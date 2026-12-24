@@ -30,9 +30,11 @@ struct BatchKey {
     RenderPassKind passKind = RenderPassKind::Opaque;
     bool is3DSkybox = false;
     bool isDisplacement = false;
+    uint32_t entityId = kInvalidIndex;
     uint32_t uniqueGroup = 0; // Non-zero for translucent faces so each sorts independently
 
     bool operator<(const BatchKey& o) const noexcept {
+        if (entityId != o.entityId) return entityId < o.entityId;
         if (is3DSkybox != o.is3DSkybox) return is3DSkybox < o.is3DSkybox;
         if (passKind != o.passKind) return passKind < o.passKind;
         if (cluster != o.cluster) return cluster < o.cluster;
@@ -306,7 +308,8 @@ struct BuilderContext {
         bool is3DSkybox,
         const glm::vec3& brushOrigin,
         const glm::mat3& brushRot,
-        bool hasBrushTransform) {
+        bool hasBrushTransform,
+        uint32_t entityId = kInvalidIndex) {
 
         if (face.numEdges < 3 || face.firstEdge < 0) return;
         if (face.texInfo < 0 || static_cast<size_t>(face.texInfo) >= bsp.texInfo.size()) return;
@@ -549,6 +552,7 @@ struct BuilderContext {
         key.passKind = passKind;
         key.is3DSkybox = is3DSkybox;
         key.isDisplacement = false;
+        key.entityId = entityId;
         key.uniqueGroup = (passKind == RenderPassKind::Translucent) ? nextTranslucentGroup++ : 0u;
 
         BatchAccumulator& acc = batchMap[key];
@@ -617,6 +621,7 @@ Result<WorldScene> BuildWorldScene(
     scene.usingHdr = bsp.usingHdr;
     scene.initialCamera = formats::ResolveInitialCamera(bsp.entities);
     scene.skybox3D = formats::ExtractSkyCamera(bsp.entities);
+    scene.entities = bsp.entities;
 
     // Copy BSP visibility tree data for runtime CPU PVS culling
     scene.bspPlanes = bsp.planes;
@@ -669,20 +674,19 @@ Result<WorldScene> BuildWorldScene(
         }
     }
 
-    // 2. Emit static brush entities (models[1..N], skipping StartDisabled=1 per Phase 0 S3)
+    // 2. Emit brush entities in LOCAL entity space (M6: moved dynamically by SimWorld transforms)
     const auto brushEntities = formats::CollectRenderableBrushEntities(bsp.entities);
     for (const auto& be : brushEntities) {
-        if (be.startDisabled || be.renderMode == 10 || be.renderAmt <= 0) {
-            scene.skippedDisabledBrushCount += 1u;
-            continue;
-        }
         if (be.modelIndex == 0 || be.modelIndex >= bsp.models.size()) {
             continue;
+        }
+        const bool initiallyHidden = be.startDisabled || be.renderMode == 10 || be.renderAmt <= 0;
+        if (initiallyHidden) {
+            scene.skippedDisabledBrushCount += 1u;
         }
 
         const formats::BspModel& model = bsp.models[be.modelIndex];
         const math::BasisVectors basis = math::QAngleToBasis(be.angles);
-        // Column-major mat3 mapping Source local (+X, +Y, +Z) -> rotated basis (forward, left, up)
         const glm::mat3 rot(basis.forward, basis.left, basis.up);
         const glm::vec3 localCenter = 0.5f * (model.mins + model.maxs);
         const glm::vec3 worldCenter = rot * localCenter + be.origin;
@@ -695,12 +699,27 @@ Result<WorldScene> BuildWorldScene(
         const bool isSky3D = (skyCluster >= 0 && brushCluster >= 0 &&
                               bsp.visibility.IsClusterVisible(skyCluster, brushCluster));
 
+        DynamicEntityMeta meta{};
+        meta.entityId = be.entityIndex;
+        meta.initialOrigin = be.origin;
+        meta.initialAngles = be.angles;
+        meta.localMins = model.mins;
+        meta.localMaxs = model.maxs;
+        meta.initialVisible = !initiallyHidden;
+        meta.is3DSkybox = isSky3D;
+        meta.cluster = brushCluster;
+        scene.dynamicEntities.push_back(meta);
+
+        // Emit in local space (hasBrushTransform=false) with entityId so runtime multiplies by model matrix.
+        const glm::mat3 identityRot(1.0f);
         const size_t firstFace = static_cast<size_t>(model.firstFace);
         const size_t endFace = firstFace + static_cast<size_t>(model.numFaces);
         for (size_t fIdx = firstFace; fIdx < endFace && fIdx < bsp.faces.size(); ++fIdx) {
-            ctx.EmitFace(bsp.faces[fIdx], brushCluster, isSky3D, be.origin, rot, true);
+            ctx.EmitFace(bsp.faces[fIdx], brushCluster, isSky3D, glm::vec3(0.0f), identityRot, false, be.entityIndex);
         }
-        scene.staticBrushEntityCount += 1u;
+        if (!initiallyHidden) {
+            scene.dynamicBrushEntityCount += 1u;
+        }
     }
 
     // 3. Finalize lightmap atlas and normalize all deferred lightmap UVs using final atlas dimensions
@@ -743,6 +762,7 @@ Result<WorldScene> BuildWorldScene(
         batch.cluster = key.cluster;
         batch.is3DSkybox = key.is3DSkybox;
         batch.isDisplacement = key.isDisplacement;
+        batch.entityId = key.entityId;
         batch.boundsMin = acc.boundsMin;
         batch.boundsMax = acc.boundsMax;
         batch.sortCenter = (acc.vertexRefCount > 0)
@@ -752,6 +772,85 @@ Result<WorldScene> BuildWorldScene(
         scene.indices.insert(scene.indices.end(), acc.indices.begin(), acc.indices.end());
         scene.batches.push_back(batch);
     }
+
+    // Shared helper for selecting top-4 strongest PVS-visible static WorldLights (used by static & dynamic props).
+    auto selectLocalLights = [&](const glm::vec3& samplePos, int32_t propCluster, uint32_t& outCount) -> std::array<PropLocalLight, 4> {
+        std::array<float, 4> bestScores{ -1.0f, -1.0f, -1.0f, -1.0f };
+        std::array<PropLocalLight, 4> bestLights{};
+        uint32_t count = 0;
+
+        auto consider = [&](float score, const PropLocalLight& pl) {
+            uint32_t insertAt = count;
+            if (count == 4u) {
+                if (score <= bestScores[3]) return;
+                insertAt = 3u;
+            } else {
+                count += 1u;
+            }
+            while (insertAt > 0u && score > bestScores[insertAt - 1u]) {
+                bestScores[insertAt] = bestScores[insertAt - 1u];
+                bestLights[insertAt] = bestLights[insertAt - 1u];
+                insertAt -= 1u;
+            }
+            bestScores[insertAt] = score;
+            bestLights[insertAt] = pl;
+        };
+
+        const bool usePvs = propCluster >= 0 && !bsp.visibility.IsEmpty();
+
+        for (const auto& wl : bsp.worldLights) {
+            if (wl.type == formats::WorldLightType::SkyAmbient) continue;
+            if (wl.style != 0) continue; // Ignore switchable/animated light styles for baked props
+            if (usePvs && wl.cluster >= 0 && !bsp.visibility.IsClusterVisible(propCluster, wl.cluster)) {
+                continue;
+            }
+            const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
+            if (lum <= 1e-4f) continue;
+
+            PropLocalLight pl{};
+            float score = lum;
+            if (wl.type == formats::WorldLightType::Skylight) {
+                const glm::vec3 toLight = -wl.normal;
+                const float len = glm::length(toLight);
+                if (len < 1e-4f) continue;
+                pl.posAndType = glm::vec4(toLight / len, 3.0f);
+                pl.colorAndConst = glm::vec4(wl.intensity, 0.0f);
+            } else {
+                const glm::vec3 d = wl.origin - samplePos;
+                const float distSq = glm::dot(d, d);
+                const float dist = std::sqrt(distSq);
+                if (wl.radius > 0.0f && dist > wl.radius) {
+                    continue;
+                }
+                const float denom = wl.constantAttn + wl.linearAttn * dist + wl.quadraticAttn * distSq;
+                const float atten = (denom > 1e-4f) ? (1.0f / denom) : (1.0f / std::max(distSq, 1.0f));
+                float typeCode = 1.0f;
+                glm::vec3 spotDir(0.0f);
+                if (wl.type == formats::WorldLightType::Spotlight && dist > 1e-4f) {
+                    const float nLen = glm::length(wl.normal);
+                    if (nLen > 1e-4f) {
+                        spotDir = wl.normal / nLen;
+                        const glm::vec3 fromLight = -d / dist;
+                        const float coneCos = glm::dot(fromLight, spotDir);
+                        if (coneCos <= wl.stopDot2) {
+                            continue;
+                        }
+                        typeCode = 2.0f;
+                    }
+                }
+                score = lum * atten;
+                if (score <= 1e-4f) continue;
+                pl.posAndType = glm::vec4(wl.origin, typeCode);
+                pl.colorAndConst = glm::vec4(wl.intensity, wl.constantAttn);
+                pl.linQuadStop = glm::vec4(wl.linearAttn, wl.quadraticAttn, wl.stopDot, wl.stopDot2);
+                pl.spotDirRadius = glm::vec4(spotDir, std::max(wl.radius, 0.0f));
+            }
+            consider(score, pl);
+        }
+
+        outCount = count;
+        return bestLights;
+    };
 
     // 5. Build M5 static props (sprp v6, .mdl/.vvd/.dx90.vtx, Ambient Cubes + WorldLights + .vhv)
     if (!bsp.staticProps.empty() && !bsp.staticPropDict.empty()) {
@@ -771,84 +870,6 @@ Result<WorldScene> BuildWorldScene(
                 }
             }
             return modelCache[propType].has_value() ? &(*modelCache[propType]) : nullptr;
-        };
-
-        auto selectLocalLights = [&](const glm::vec3& samplePos, int32_t propCluster, uint32_t& outCount) -> std::array<PropLocalLight, 4> {
-            std::array<float, 4> bestScores{ -1.0f, -1.0f, -1.0f, -1.0f };
-            std::array<PropLocalLight, 4> bestLights{};
-            uint32_t count = 0;
-
-            auto consider = [&](float score, const PropLocalLight& pl) {
-                uint32_t insertAt = count;
-                if (count == 4u) {
-                    if (score <= bestScores[3]) return;
-                    insertAt = 3u;
-                } else {
-                    count += 1u;
-                }
-                while (insertAt > 0u && score > bestScores[insertAt - 1u]) {
-                    bestScores[insertAt] = bestScores[insertAt - 1u];
-                    bestLights[insertAt] = bestLights[insertAt - 1u];
-                    insertAt -= 1u;
-                }
-                bestScores[insertAt] = score;
-                bestLights[insertAt] = pl;
-            };
-
-            const bool usePvs = propCluster >= 0 && !bsp.visibility.IsEmpty();
-
-            for (const auto& wl : bsp.worldLights) {
-                if (wl.type == formats::WorldLightType::SkyAmbient) continue;
-                if (wl.style != 0) continue; // Ignore switchable/animated light styles for static props
-                if (usePvs && wl.cluster >= 0 && !bsp.visibility.IsClusterVisible(propCluster, wl.cluster)) {
-                    continue;
-                }
-                const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
-                if (lum <= 1e-4f) continue;
-
-                PropLocalLight pl{};
-                float score = lum;
-                if (wl.type == formats::WorldLightType::Skylight) {
-                    const glm::vec3 toLight = -wl.normal;
-                    const float len = glm::length(toLight);
-                    if (len < 1e-4f) continue;
-                    pl.posAndType = glm::vec4(toLight / len, 3.0f);
-                    pl.colorAndConst = glm::vec4(wl.intensity, 0.0f);
-                } else {
-                    const glm::vec3 d = wl.origin - samplePos;
-                    const float distSq = glm::dot(d, d);
-                    const float dist = std::sqrt(distSq);
-                    if (wl.radius > 0.0f && dist > wl.radius) {
-                        continue;
-                    }
-                    const float denom = wl.constantAttn + wl.linearAttn * dist + wl.quadraticAttn * distSq;
-                    const float atten = (denom > 1e-4f) ? (1.0f / denom) : (1.0f / std::max(distSq, 1.0f));
-                    float typeCode = 1.0f;
-                    glm::vec3 spotDir(0.0f);
-                    if (wl.type == formats::WorldLightType::Spotlight && dist > 1e-4f) {
-                        const float nLen = glm::length(wl.normal);
-                        if (nLen > 1e-4f) {
-                            spotDir = wl.normal / nLen;
-                            const glm::vec3 fromLight = -d / dist;
-                            const float coneCos = glm::dot(fromLight, spotDir);
-                            if (coneCos <= wl.stopDot2) {
-                                continue;
-                            }
-                            typeCode = 2.0f;
-                        }
-                    }
-                    score = lum * atten;
-                    if (score <= 1e-4f) continue;
-                    pl.posAndType = glm::vec4(wl.origin, typeCode);
-                    pl.colorAndConst = glm::vec4(wl.intensity, wl.constantAttn);
-                    pl.linQuadStop = glm::vec4(wl.linearAttn, wl.quadraticAttn, wl.stopDot, wl.stopDot2);
-                    pl.spotDirRadius = glm::vec4(spotDir, std::max(wl.radius, 0.0f));
-                }
-                consider(score, pl);
-            }
-
-            outCount = count;
-            return bestLights;
         };
 
         for (size_t propIdx = 0; propIdx < bsp.staticProps.size(); ++propIdx) {
@@ -889,6 +910,7 @@ Result<WorldScene> BuildWorldScene(
 
             uint32_t missingVhvVerts = 0;
             for (const auto& mesh : model->meshes) {
+                if (mesh.subModelIndex != 0u) continue; // Static props always use sub-model 0
                 if (mesh.vertices.empty() || mesh.indices.empty()) continue;
 
                 const int32_t texIdx = model->ResolveTextureIndex(sp.skin, mesh.skinRefIndex);
@@ -952,6 +974,152 @@ Result<WorldScene> BuildWorldScene(
                           sp.sprpIndex, bsp.staticPropDict[sp.propType], missingVhvVerts);
             }
             scene.staticPropCount += 1u;
+        }
+    }
+
+    // 6. Build M6 prop_dynamic / prop_dynamic_override entities (bind pose + bodygroups + parenting)
+    {
+        std::unordered_map<std::string, std::optional<formats::ParsedStaticModel>> dynModelCache;
+        auto getDynModel = [&](const std::string& path) -> const formats::ParsedStaticModel* {
+            if (path.empty()) return nullptr;
+            std::string key = path;
+            for (char& c : key) {
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            }
+            auto it = dynModelCache.find(key);
+            if (it == dynModelCache.end()) {
+                auto loaded = formats::LoadStaticModelFromVfs(vfs, key);
+                if (loaded) {
+                    it = dynModelCache.emplace(key, std::move(*loaded)).first;
+                } else {
+                    log::Warn("Failed to load prop_dynamic model '{}': {}", key, loaded.error().message);
+                    it = dynModelCache.emplace(key, std::nullopt).first;
+                }
+            }
+            return it->second.has_value() ? &(*it->second) : nullptr;
+        };
+
+        for (size_t entIdx = 0; entIdx < bsp.entities.entities.size(); ++entIdx) {
+            const formats::Entity& ent = bsp.entities.entities[entIdx];
+            const std::string_view cls = ent.ClassName();
+            auto eqCI = [](std::string_view a, std::string_view b) noexcept {
+                if (a.size() != b.size()) return false;
+                for (size_t k = 0; k < a.size(); ++k) {
+                    const unsigned char ca = static_cast<unsigned char>(a[k]);
+                    const unsigned char cb = static_cast<unsigned char>(b[k]);
+                    const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
+                    const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
+                    if (la != lb) return false;
+                }
+                return true;
+            };
+            const bool isDynProp = eqCI(cls, "prop_dynamic") || eqCI(cls, "prop_dynamic_override");
+            if (!isDynProp) continue;
+
+            const std::string_view mdlView = ent.Model();
+            if (mdlView.empty()) continue;
+            std::string mdlPath(mdlView);
+            std::replace(mdlPath.begin(), mdlPath.end(), '\\', '/');
+            const formats::ParsedStaticModel* model = getDynModel(mdlPath);
+            if (!model || model->meshes.empty()) continue;
+
+            const glm::vec3 origin = ent.Origin();
+            const glm::vec3 angles = ent.Angles();
+            const int32_t skin = ent.FindInt("skin").value_or(0);
+            const uint32_t bodyGroup = static_cast<uint32_t>(std::max<int32_t>(0,
+                ent.FindInt("SetBodyGroup").value_or(ent.FindInt("body").value_or(0))));
+            const bool startDisabled = ent.FindInt("StartDisabled").value_or(0) != 0;
+            const int32_t renderMode = ent.FindInt("rendermode").value_or(0);
+            const int32_t renderAmt = ent.FindInt("renderamt").value_or(255);
+
+            const int32_t propLeaf = bsp.FindLeafForPoint(origin);
+            int32_t propCluster = -1;
+            if (propLeaf >= 0 && static_cast<size_t>(propLeaf) < bsp.leafs.size()) {
+                propCluster = bsp.leafs[static_cast<size_t>(propLeaf)].cluster;
+            }
+            const bool isSky3D = (skyCluster >= 0 && propCluster >= 0 &&
+                                  bsp.visibility.IsClusterVisible(skyCluster, propCluster));
+
+            const std::array<glm::vec3, 6> ambientCube = bsp.SampleAmbientCube(origin);
+            uint32_t lightCount = 0;
+            const std::array<PropLocalLight, 4> lights = selectLocalLights(origin, propCluster, lightCount);
+
+            glm::vec3 localMins(std::numeric_limits<float>::max());
+            glm::vec3 localMaxs(std::numeric_limits<float>::lowest());
+
+            for (const auto& mesh : model->meshes) {
+                if (mesh.vertices.empty() || mesh.indices.empty()) continue;
+
+                const int32_t texIdx = model->ResolveTextureIndex(skin, mesh.skinRefIndex);
+                const std::string vmtPath = formats::ResolveModelMaterialVmtPath(vfs, *model, texIdx);
+                bool skipMat = false;
+                const uint32_t matIdx = ctx.GetOrLoadMaterial(vmtPath, 0u, skipMat);
+                if (skipMat || matIdx == kInvalidIndex) continue;
+
+                const uint32_t vBase = static_cast<uint32_t>(scene.propVertices.size());
+                const uint32_t iBase = static_cast<uint32_t>(scene.propIndices.size());
+
+                glm::vec3 bMin(std::numeric_limits<float>::max());
+                glm::vec3 bMax(std::numeric_limits<float>::lowest());
+
+                scene.propVertices.reserve(scene.propVertices.size() + mesh.vertices.size());
+                for (const auto& mv : mesh.vertices) {
+                    PropVertex pv{};
+                    pv.position = mv.position; // Local space; transformed by SimWorld entity matrix
+                    pv.normal = mv.normal;
+                    pv.uv = mv.uv;
+                    pv.vertexColor = glm::vec3(1.0f);
+                    bMin = glm::min(bMin, pv.position);
+                    bMax = glm::max(bMax, pv.position);
+                    scene.propVertices.push_back(pv);
+                }
+                localMins = glm::min(localMins, bMin);
+                localMaxs = glm::max(localMaxs, bMax);
+
+                scene.propIndices.reserve(scene.propIndices.size() + mesh.indices.size());
+                for (uint32_t idx : mesh.indices) {
+                    scene.propIndices.push_back(vBase + idx);
+                }
+
+                PropBatch pb{};
+                pb.firstIndex = iBase;
+                pb.indexCount = static_cast<uint32_t>(mesh.indices.size());
+                pb.materialIndex = matIdx;
+                pb.passKind = scene.materials[matIdx].passKind;
+                pb.cluster = propCluster;
+                pb.is3DSkybox = isSky3D;
+                pb.useVhv = false;
+                pb.entityId = static_cast<uint32_t>(entIdx);
+                pb.bodyPartIndex = mesh.bodyPartIndex;
+                pb.subModelIndex = mesh.subModelIndex;
+                if (mesh.bodyPartIndex < model->bodyPartBaseValues.size() &&
+                    mesh.bodyPartIndex < model->bodyPartModelCounts.size()) {
+                    pb.bodyPartBase = model->bodyPartBaseValues[mesh.bodyPartIndex];
+                    pb.bodyPartModelCount = model->bodyPartModelCounts[mesh.bodyPartIndex];
+                }
+                pb.boundsMin = bMin;
+                pb.boundsMax = bMax;
+                pb.sortCenter = 0.5f * (bMin + bMax);
+                pb.ambientCube = ambientCube;
+                pb.lightCount = lightCount;
+                pb.lights = lights;
+                scene.propBatches.push_back(pb);
+            }
+
+            if (localMins.x <= localMaxs.x) {
+                DynamicEntityMeta meta{};
+                meta.entityId = static_cast<uint32_t>(entIdx);
+                meta.initialOrigin = origin;
+                meta.initialAngles = angles;
+                meta.localMins = localMins;
+                meta.localMaxs = localMaxs;
+                meta.initialVisible = !startDisabled && renderMode != 10 && renderAmt > 0;
+                meta.initialBodyGroup = bodyGroup;
+                meta.is3DSkybox = isSky3D;
+                meta.cluster = propCluster;
+                scene.dynamicEntities.push_back(meta);
+                scene.dynamicPropCount += 1u;
+            }
         }
     }
 

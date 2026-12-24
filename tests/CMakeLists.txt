@@ -4,6 +4,7 @@ add_executable(slw_tests
     test_bsp.cpp
     test_materials.cpp
     test_scene.cpp
+    test_sim.cpp
 )
 
 target_compile_options(slw_tests
@@ -23,6 +24,7 @@ target_link_libraries(slw_tests
         slw_vfs
         slw_formats
         slw_scene
+        slw_sim
         doctest::doctest
         miniz::miniz
         LibLZMA::LibLZMA

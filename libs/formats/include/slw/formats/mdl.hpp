@@ -25,6 +25,8 @@ struct ModelVertex {
 
 struct ModelMesh {
     int32_t skinRefIndex = 0; // Index into skin family row -> texture index
+    uint32_t bodyPartIndex = 0;
+    uint32_t subModelIndex = 0;
     std::vector<ModelVertex> vertices;
     std::vector<uint32_t> indices; // Triangle list, outward CCW winding
 };
@@ -40,11 +42,16 @@ struct ParsedStaticModel {
     uint32_t numSkinRef = 0;
     uint32_t numSkinFamilies = 0;
     std::vector<int16_t> skinTable; // [family * numSkinRef + skinRef] -> texture index
+    std::vector<uint32_t> bodyPartBaseValues; // Multiplier base per bodypart for SetBodyGroup decoding
+    std::vector<uint32_t> bodyPartModelCounts;
 
     std::vector<ModelMesh> meshes;
 
     // Resolves the material index into textureNames for a given skin family & skinRefIndex.
     [[nodiscard]] int32_t ResolveTextureIndex(int32_t skinFamily, int32_t skinRefIndex) const noexcept;
+
+    // Returns the active sub-model index for bodyPartIndex given Source packed bodyGroup value.
+    [[nodiscard]] uint32_t ActiveSubModelForBodyGroup(uint32_t bodyGroup, uint32_t bodyPartIndex) const noexcept;
 };
 
 // Parsed Source 1 Hardware Vertex Colors (.vhv v2, e.g. sp_hdr_<id>.vhv / sp_<id>.vhv).

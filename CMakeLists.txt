@@ -22,6 +22,7 @@ add_subdirectory(libs/core)
 add_subdirectory(libs/vfs)
 add_subdirectory(libs/formats)
 add_subdirectory(libs/scene)
+add_subdirectory(libs/sim)
 
 if(SLW_BUILD_TOOLS)
     add_subdirectory(tools/mapdump)

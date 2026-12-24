@@ -84,7 +84,7 @@ VisibleBatchLists WorldScene::CollectVisibleBatches(
 
     for (uint32_t i = 0; i < static_cast<uint32_t>(batches.size()); ++i) {
         const DrawBatch& b = batches[i];
-        if (b.indexCount == 0) continue;
+        if (b.indexCount == 0 || b.entityId != kInvalidIndex) continue;
 
         if (b.is3DSkybox) {
             if (!skybox3D.has_value()) continue;

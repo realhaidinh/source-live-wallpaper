@@ -20,12 +20,20 @@ struct VSOutput
     float3 vertexColor : COLOR0;
 };
 
+float3 RotateByQuat(float3 v, float4 q)
+{
+    float3 t = 2.0f * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
 VSOutput VSMain(VSInput input)
 {
     VSOutput o;
-    o.position = mul(g_pc.viewProj, float4(input.position, 1.0f));
-    o.worldPos = input.position;
-    o.worldNormal = input.normal;
+    float3 wp = RotateByQuat(input.position, g_pc.modelQuat) + g_pc.modelPos;
+    float3 wn = RotateByQuat(input.normal, g_pc.modelQuat);
+    o.position = mul(g_pc.viewProj, float4(wp, 1.0f));
+    o.worldPos = wp;
+    o.worldNormal = wn;
     o.uv = input.uv;
     o.vertexColor = input.vertexColor;
     return o;

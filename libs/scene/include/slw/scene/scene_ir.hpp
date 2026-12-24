@@ -65,6 +65,11 @@ struct PropBatch {
     int32_t cluster = -1;
     bool is3DSkybox = false;
     bool useVhv = false;
+    uint32_t entityId = kInvalidIndex;      // kInvalidIndex = static prop; else dynamic entity index
+    uint32_t bodyPartIndex = kInvalidIndex; // kInvalidIndex = always active; else SetBodyGroup gated
+    uint32_t subModelIndex = 0;
+    uint32_t bodyPartBase = 1;
+    uint32_t bodyPartModelCount = 1;
     glm::vec3 boundsMin{ 0.0f };
     glm::vec3 boundsMax{ 0.0f };
     glm::vec3 sortCenter{ 0.0f };
@@ -111,9 +116,22 @@ struct DrawBatch {
     int32_t cluster = -1; // BSP visibility cluster (-1 = always visible, bypass PVS)
     bool is3DSkybox = false;
     bool isDisplacement = false;
+    uint32_t entityId = kInvalidIndex; // kInvalidIndex = static world; else index into entities[]
     glm::vec3 boundsMin{ 0.0f };
     glm::vec3 boundsMax{ 0.0f };
     glm::vec3 sortCenter{ 0.0f }; // Used for back-to-front sorting of Translucent batches
+};
+
+struct DynamicEntityMeta {
+    uint32_t entityId = 0; // Index into WorldScene::entities
+    glm::vec3 initialOrigin{ 0.0f };
+    glm::vec3 initialAngles{ 0.0f };
+    glm::vec3 localMins{ 0.0f };
+    glm::vec3 localMaxs{ 0.0f };
+    bool initialVisible = true;
+    uint32_t initialBodyGroup = 0;
+    bool is3DSkybox = false;
+    int32_t cluster = -1;
 };
 
 // 2D Skybox cubemap face order matching Source naming: bk, dn, ft, lf, rt, up.
@@ -181,6 +199,10 @@ struct WorldScene {
     std::optional<formats::SkyCameraInfo> skybox3D;
     std::optional<formats::ResolvedCamera> initialCamera;
 
+    // M6 simulation metadata (consumed by slw::sim::SimWorld)
+    formats::EntityList entities;
+    std::vector<DynamicEntityMeta> dynamicEntities;
+
     // Visibility acceleration data copied from BSP for CPU PVS culling (Spec v3.1 Section 7.3)
     std::vector<formats::BspPlane> bspPlanes;
     std::vector<formats::BspNode> bspNodes;
@@ -192,10 +214,12 @@ struct WorldScene {
     uint32_t worldFaceCount = 0;
     uint32_t displacementCount = 0;
     uint32_t staticBrushEntityCount = 0;
+    uint32_t dynamicBrushEntityCount = 0;
     uint32_t skippedDisabledBrushCount = 0;
     uint32_t skippedToolFaceCount = 0;
     uint32_t staticPropCount = 0;
     uint32_t staticPropVhvCount = 0;
+    uint32_t dynamicPropCount = 0;
     uint32_t bumpedLightmapFaceCount = 0;
 
     // Traverses the stored BSP tree to find the cluster containing worldPoint (-1 if outside).

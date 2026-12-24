@@ -84,7 +84,8 @@ std::optional<EntityOutput> TryParseEntityOutput(std::string_view key, std::stri
     char sep = '\0';
     if (value.find('\x1b') != std::string_view::npos) {
         sep = '\x1b';
-    } else if (StartsWithIgnoreCase(key, "on") && value.find(',') != std::string_view::npos) {
+    } else if ((StartsWithIgnoreCase(key, "on") || EqualsIgnoreCase(key, "OutValue")) &&
+               value.find(',') != std::string_view::npos) {
         sep = ',';
     } else {
         return std::nullopt;
@@ -398,7 +399,8 @@ std::optional<SkyCameraInfo> ExtractSkyCamera(const EntityList& list) noexcept {
 
 std::vector<StaticBrushEntity> CollectRenderableBrushEntities(const EntityList& list) {
     std::vector<StaticBrushEntity> out;
-    for (const auto& ent : list.entities) {
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& ent = list.entities[i];
         const std::string_view cls = ent.ClassName();
         if (cls.empty() || EqualsIgnoreCase(cls, "worldspawn") || IsNonRenderableBrushClass(cls)) {
             continue;
@@ -414,6 +416,7 @@ std::vector<StaticBrushEntity> CollectRenderableBrushEntities(const EntityList& 
         }
 
         StaticBrushEntity brush{};
+        brush.entityIndex = static_cast<uint32_t>(i);
         brush.className = std::string(cls);
         brush.targetName = std::string(ent.TargetName());
         brush.modelIndex = static_cast<uint32_t>(*idxOpt);

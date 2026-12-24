@@ -5,6 +5,9 @@
 #include "slw/renderer/renderer.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/scene/scene_builder.hpp"
+#include "slw/sim/sim_thread.hpp"
+#include "slw/sim/sim_world.hpp"
+#include "slw/sim/triple_buffer.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
 
@@ -250,6 +253,7 @@ struct DaemonSharedState {
     double lastAvgFrameCpuMs = 0.0;
     double lastMaxFrameCpuMs = 0.0;
     double lastMeasuredFps = 0.0;
+    slw::sim::SimThread* activeSimThread = nullptr; // Guarded by mutex; null when stopped
 };
 
 struct RenderRuntime {
@@ -261,11 +265,38 @@ struct RenderRuntime {
     slw::renderer::CameraParams camera{};
     slw::rhi::vk::VkDeviceContext rhi;
     slw::renderer::WorldRenderer renderer;
+    slw::sim::SimWorld simWorld;
+    slw::sim::TripleBuffer<slw::sim::SimSnapshot> simTriple;
+    slw::sim::SimThread simThread;
+    std::vector<slw::renderer::DynamicDrawTransform> dynamicTransforms;
+    std::chrono::steady_clock::time_point lastSimAcquireTime{};
+    DaemonSharedState* sharedState = nullptr;
     bool gpuReady = false;
     uint32_t retryCount = 0;
     uint32_t successfulFramesSinceRecovery = 0;
 
+    void StopSim() {
+        if (sharedState) {
+            std::scoped_lock lock(sharedState->mutex);
+            if (sharedState->activeSimThread == &simThread) {
+                sharedState->activeSimThread = nullptr;
+            }
+        }
+        simThread.Stop();
+    }
+
+    void StartSim() {
+        if (!sharedState) return;
+        simThread.Start(simWorld, simTriple, sharedState->pauseState);
+        lastSimAcquireTime = std::chrono::steady_clock::now();
+        {
+            std::scoped_lock lock(sharedState->mutex);
+            sharedState->activeSimThread = &simThread;
+        }
+    }
+
     void ReleaseGpu() {
+        StopSim();
         renderer.Shutdown();
         rhi.Shutdown();
         gpuReady = false;
@@ -326,10 +357,21 @@ struct RenderRuntime {
         vfs.UnmountPakfile();
         loadedMap = cfg.map;
 
+        // Rebuild and restart 20 Hz simulation world for the newly loaded map.
+        StopSim();
+        std::vector<slw::sim::EntityBounds> entBounds;
+        entBounds.reserve(sceneRes->dynamicEntities.size());
+        for (const auto& de : sceneRes->dynamicEntities) {
+            entBounds.push_back(slw::sim::EntityBounds{ de.entityId, de.localMins, de.localMaxs });
+        }
+        simWorld.Load(sceneRes->entities, entBounds);
+        dynamicTransforms.clear();
+        StartSim();
+
         const float ms = std::chrono::duration<float, std::milli>(
             std::chrono::steady_clock::now() - loadStart).count();
-        slw::log::Info("Daemon loaded map '{}' in {:.1f} ms (RAM={:.1f} MB)",
-                       loadedMap, ms, QueryWorkingSetMB());
+        slw::log::Info("Daemon loaded map '{}' in {:.1f} ms (dynEntities={}, RAM={:.1f} MB)",
+                       loadedMap, ms, sceneRes->dynamicEntities.size(), QueryWorkingSetMB());
         return {};
     }
 
@@ -376,6 +418,7 @@ struct RenderRuntime {
 
 void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tray) {
     RenderRuntime rt{};
+    rt.sharedState = &shared;
     HighResFrameTimer frameTimer;
 
     auto windowStart = std::chrono::steady_clock::now();
@@ -574,7 +617,39 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
         rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         rtv.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
-        if (auto rec = rt.renderer.RecordFrame(frame.cmd, rtv, rt.camera, cfgCopy.exposure); !rec) {
+        // Acquire latest 20 Hz simulation snapshot from lock-free TripleBuffer.
+        // Anchor interpolation alpha to the snapshot's actual publish timestamp (not Acquire time).
+        const auto simNow = std::chrono::steady_clock::now();
+        const double simNowSec = std::chrono::duration<double>(simNow.time_since_epoch()).count();
+        if (rt.simTriple.Acquire()) {
+            rt.lastSimAcquireTime = simNow;
+        }
+        const slw::sim::SimSnapshot& snap = rt.simTriple.ReadBuffer();
+        const double refTime = (snap.publishTime > 0.0) ? snap.publishTime
+            : std::chrono::duration<double>(rt.lastSimAcquireTime.time_since_epoch()).count();
+        const float simAlpha = std::clamp(
+            static_cast<float>((simNowSec - refTime) / slw::sim::kSimDt),
+            0.0f, 1.0f);
+
+        rt.dynamicTransforms.resize(snap.transforms.size());
+        for (size_t i = 0; i < snap.transforms.size(); ++i) {
+            const auto& t = snap.transforms[i];
+            rt.dynamicTransforms[i] = slw::renderer::DynamicDrawTransform{
+                t.entityId,
+                slw::sim::InterpolateTransformMatrix(t, simAlpha),
+                t.visible,
+                t.bodyGroup
+            };
+        }
+
+        slw::renderer::CameraParams frameCam = rt.camera;
+        if (!cfgCopy.cameraOverride.has_value() && snap.camera.active) {
+            frameCam.origin = glm::mix(snap.camera.prevOrigin, snap.camera.currOrigin, simAlpha);
+            frameCam.angles = slw::sim::LerpQAngle(snap.camera.prevAngles, snap.camera.currAngles, simAlpha);
+            frameCam.fov43 = glm::mix(snap.camera.prevFov43, snap.camera.currFov43, simAlpha);
+        }
+
+        if (auto rec = rt.renderer.RecordFrame(frame.cmd, rtv, frameCam, cfgCopy.exposure, rt.dynamicTransforms); !rec) {
             // Recreate GPU state so the unsignaled fence / acquired imageAvailable semaphore is cleaned safely.
             slw::log::Error("RecordFrame failed: {}", rec.error().message);
             scheduleRecovery(slw::Error{ slw::ErrorCode::DeviceLost, rec.error().message });
@@ -764,6 +839,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                isPaused ? "PAUSED" : "RUNNING", reasonStr);
             }
             tray.SetPausedState(isPaused, Utf8ToWide(reasonStr));
+            {
+                std::scoped_lock lock(shared.mutex);
+                if (shared.activeSimThread) shared.activeSimThread->NotifyStateChanged();
+            }
             shared.cv.notify_all();
         }
     };

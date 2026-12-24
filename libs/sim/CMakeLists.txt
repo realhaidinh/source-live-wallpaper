@@ -1,0 +1,17 @@
+add_library(slw_sim STATIC
+    src/entity_io.cpp
+    src/sim_world.cpp
+    src/sim_thread.cpp
+)
+
+target_include_directories(slw_sim PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+target_link_libraries(slw_sim
+    PUBLIC
+        slw_core
+        slw_formats
+    PRIVATE
+        slw_no_exceptions
+)

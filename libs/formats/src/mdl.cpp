@@ -155,6 +155,16 @@ int32_t ParsedStaticModel::ResolveTextureIndex(int32_t skinFamily, int32_t skinR
     return -1;
 }
 
+uint32_t ParsedStaticModel::ActiveSubModelForBodyGroup(uint32_t bodyGroup, uint32_t bodyPartIndex) const noexcept {
+    if (bodyPartIndex >= bodyPartModelCounts.size() || bodyPartIndex >= bodyPartBaseValues.size()) {
+        return 0u;
+    }
+    const uint32_t count = bodyPartModelCounts[bodyPartIndex];
+    const uint32_t base = bodyPartBaseValues[bodyPartIndex];
+    if (count <= 1u || base == 0u) return 0u;
+    return (bodyGroup / base) % count;
+}
+
 Result<ParsedStaticModel> ParseStaticModel(
     std::string_view modelPath,
     std::span<const std::byte> mdlBytes,
@@ -281,56 +291,66 @@ Result<ParsedStaticModel> ParseStaticModel(
         }
 
         const int32_t mdlNumModels = ReadLE<int32_t>(mdlBytes, mdlBpOff + 4);
+        const int32_t mdlBase = ReadLE<int32_t>(mdlBytes, mdlBpOff + 8);
         const int32_t mdlModelOffRel = ReadLE<int32_t>(mdlBytes, mdlBpOff + 12);
         const int32_t vtxNumModels = ReadLE<int32_t>(vtxBytes, vtxBpOff + 0);
         const int32_t vtxModelOffRel = ReadLE<int32_t>(vtxBytes, vtxBpOff + 4);
-        if (mdlNumModels <= 0 || vtxNumModels <= 0) continue;
-
-        // Bind pose / static prop uses model[0] of each bodypart.
-        const int64_t mdlModelOff = static_cast<int64_t>(mdlBpOff) + mdlModelOffRel;
-        const int64_t vtxModelOff = static_cast<int64_t>(vtxBpOff) + vtxModelOffRel;
-        if (mdlModelOff < 0 || vtxModelOff < 0 ||
-            !HasRange(mdlBytes, static_cast<size_t>(mdlModelOff), kMdlModelSize) ||
-            !HasRange(vtxBytes, static_cast<size_t>(vtxModelOff), kVtxModelSize)) {
+        if (mdlNumModels <= 0 || vtxNumModels <= 0) {
+            model.bodyPartBaseValues.push_back(1u);
+            model.bodyPartModelCounts.push_back(0u);
             continue;
         }
+        const int32_t subModelCount = std::min(mdlNumModels, vtxNumModels);
+        model.bodyPartBaseValues.push_back(mdlBase > 0 ? static_cast<uint32_t>(mdlBase) : 0u);
+        model.bodyPartModelCounts.push_back(static_cast<uint32_t>(subModelCount));
 
-        const int32_t mdlNumMeshes = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 72);
-        const int32_t mdlMeshOffRel = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 76);
-        const int32_t mdlVertByteIdx = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 84);
-        const int64_t modelBaseVert = (mdlVertByteIdx >= 0) ? (static_cast<int64_t>(mdlVertByteIdx) / 48) : 0;
+        for (int32_t sub = 0; sub < subModelCount; ++sub) {
+            const int64_t mdlModelOff = static_cast<int64_t>(mdlBpOff) + mdlModelOffRel + static_cast<int64_t>(sub) * kMdlModelSize;
+            const int64_t vtxModelOff = static_cast<int64_t>(vtxBpOff) + vtxModelOffRel + static_cast<int64_t>(sub) * kVtxModelSize;
+            if (mdlModelOff < 0 || vtxModelOff < 0 ||
+                !HasRange(mdlBytes, static_cast<size_t>(mdlModelOff), kMdlModelSize) ||
+                !HasRange(vtxBytes, static_cast<size_t>(vtxModelOff), kVtxModelSize)) {
+                break;
+            }
 
-        const int32_t vtxNumLods = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxModelOff) + 0);
-        const int32_t vtxLodOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxModelOff) + 4);
-        if (mdlNumMeshes <= 0 || vtxNumLods <= 0) continue;
+            const int32_t mdlNumMeshes = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 72);
+            const int32_t mdlMeshOffRel = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 76);
+            const int32_t mdlVertByteIdx = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 84);
+            const int64_t modelBaseVert = (mdlVertByteIdx >= 0) ? (static_cast<int64_t>(mdlVertByteIdx) / 48) : 0;
 
-        const int64_t vtxLod0Off = vtxModelOff + vtxLodOffRel;
-        if (vtxLod0Off < 0 || !HasRange(vtxBytes, static_cast<size_t>(vtxLod0Off), kVtxLodSize)) {
-            continue;
-        }
+            const int32_t vtxNumLods = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxModelOff) + 0);
+            const int32_t vtxLodOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxModelOff) + 4);
+            if (mdlNumMeshes <= 0 || vtxNumLods <= 0) continue;
 
-        const int32_t vtxNumMeshes = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxLod0Off) + 0);
-        const int32_t vtxMeshOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxLod0Off) + 4);
-        const int32_t meshCount = std::min(mdlNumMeshes, vtxNumMeshes);
-
-        for (int32_t m = 0; m < meshCount; ++m) {
-            const uint32_t thisVhvMeshIdx = globalVhvMeshIdx++;
-            const int64_t mdlMeshOff = mdlModelOff + mdlMeshOffRel + static_cast<int64_t>(m) * kMdlMeshSize;
-            const int64_t vtxMeshOff = vtxLod0Off + vtxMeshOffRel + static_cast<int64_t>(m) * kVtxMeshSize;
-            if (mdlMeshOff < 0 || vtxMeshOff < 0 ||
-                !HasRange(mdlBytes, static_cast<size_t>(mdlMeshOff), kMdlMeshSize) ||
-                !HasRange(vtxBytes, static_cast<size_t>(vtxMeshOff), kVtxMeshSize)) {
+            const int64_t vtxLod0Off = vtxModelOff + vtxLodOffRel;
+            if (vtxLod0Off < 0 || !HasRange(vtxBytes, static_cast<size_t>(vtxLod0Off), kVtxLodSize)) {
                 continue;
             }
 
-            const int32_t skinRef = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlMeshOff) + 0);
-            const int32_t meshVertOff = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlMeshOff) + 12);
+            const int32_t vtxNumMeshes = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxLod0Off) + 0);
+            const int32_t vtxMeshOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxLod0Off) + 4);
+            const int32_t meshCount = std::min(mdlNumMeshes, vtxNumMeshes);
 
-            const int32_t numStripGroups = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxMeshOff) + 0);
-            const int32_t sgOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxMeshOff) + 4);
+            for (int32_t m = 0; m < meshCount; ++m) {
+                const uint32_t thisVhvMeshIdx = (sub == 0) ? globalVhvMeshIdx++ : UINT32_MAX;
+                const int64_t mdlMeshOff = mdlModelOff + mdlMeshOffRel + static_cast<int64_t>(m) * kMdlMeshSize;
+                const int64_t vtxMeshOff = vtxLod0Off + vtxMeshOffRel + static_cast<int64_t>(m) * kVtxMeshSize;
+                if (mdlMeshOff < 0 || vtxMeshOff < 0 ||
+                    !HasRange(mdlBytes, static_cast<size_t>(mdlMeshOff), kMdlMeshSize) ||
+                    !HasRange(vtxBytes, static_cast<size_t>(vtxMeshOff), kVtxMeshSize)) {
+                    break;
+                }
 
-            ModelMesh outMesh{};
-            outMesh.skinRefIndex = skinRef;
+                const int32_t skinRef = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlMeshOff) + 0);
+                const int32_t meshVertOff = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlMeshOff) + 12);
+
+                const int32_t numStripGroups = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxMeshOff) + 0);
+                const int32_t sgOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxMeshOff) + 4);
+
+                ModelMesh outMesh{};
+                outMesh.skinRefIndex = skinRef;
+                outMesh.bodyPartIndex = static_cast<uint32_t>(bp);
+                outMesh.subModelIndex = static_cast<uint32_t>(sub);
 
             for (int32_t sg = 0; sg < numStripGroups; ++sg) {
                 const int64_t sgOff = vtxMeshOff + sgOffRel + static_cast<int64_t>(sg) * kVtxStripGroupSize;
@@ -444,6 +464,7 @@ Result<ParsedStaticModel> ParseStaticModel(
             if (!outMesh.indices.empty()) {
                 model.meshes.push_back(std::move(outMesh));
             }
+        }
         }
     }
 

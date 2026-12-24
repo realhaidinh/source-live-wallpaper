@@ -48,7 +48,7 @@ struct WorldPushConstants
     float _pad2;
 };
 
-// 112 bytes (<= 128 byte push constant budget)
+// 128 bytes (exact Vulkan minimum guaranteed push constant budget)
 struct PropPushConstants
 {
     float4x4 viewProj;
@@ -58,9 +58,8 @@ struct PropPushConstants
     uint lightCount;
     float4 tintAndAlpha;
     float alphaTestRef;
-    float _pad1;
-    float _pad2;
-    float _pad3;
+    float3 modelPos;   // World translation for dynamic props (0 for static props)
+    float4 modelQuat;  // Unit rotation quaternion (x,y,z,w) for dynamic props ((0,0,0,1) for static)
 };
 
 // 80 bytes (<= 128 byte push constant budget)

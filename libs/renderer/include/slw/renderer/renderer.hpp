@@ -5,12 +5,14 @@
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/scene/scene_ir.hpp"
 
+#include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
 
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace slw::renderer {
 
@@ -37,6 +39,13 @@ struct RenderTargetView {
     uint32_t height = 0;
     VkImageLayout initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkImageLayout finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+};
+
+struct DynamicDrawTransform {
+    uint32_t entityId = 0;
+    glm::mat4 modelMatrix{ 1.0f };
+    bool visible = true;
+    uint32_t bodyGroup = 0;
 };
 
 struct RendererStats {
@@ -83,7 +92,8 @@ public:
         VkCommandBuffer cmd,
         const RenderTargetView& target,
         const CameraParams& camera,
-        float exposure);
+        float exposure,
+        std::span<const DynamicDrawTransform> dynamicTransforms = {});
 
     [[nodiscard]] const RendererStats& LastStats() const noexcept { return m_stats; }
     [[nodiscard]] const std::optional<formats::ResolvedCamera>& InitialCamera() const noexcept {

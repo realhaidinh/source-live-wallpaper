@@ -1,0 +1,551 @@
+#include <doctest/doctest.h>
+
+#include "slw/core/pause_state.hpp"
+#include "slw/formats/entity.hpp"
+#include "slw/formats/mdl.hpp"
+#include "slw/scene/scene_builder.hpp"
+#include "slw/sim/entity_io.hpp"
+#include "slw/sim/sim_snapshot.hpp"
+#include "slw/sim/sim_thread.hpp"
+#include "slw/sim/sim_world.hpp"
+#include "slw/sim/triple_buffer.hpp"
+#include "slw/vfs/steam.hpp"
+#include "slw/vfs/vfs.hpp"
+
+#include <chrono>
+#include <thread>
+
+TEST_CASE("TripleBuffer SPSC publish, overwrite, and acquire semantics") {
+    slw::sim::TripleBuffer<int> tb;
+    CHECK(!tb.Acquire());
+
+    tb.WriteBuffer() = 10;
+    tb.Publish();
+    CHECK(tb.Acquire());
+    CHECK(tb.ReadBuffer() == 10);
+    CHECK(!tb.Acquire());
+
+    // Multiple publishes before acquire: reader sees newest snapshot only
+    tb.WriteBuffer() = 20;
+    tb.Publish();
+    tb.WriteBuffer() = 30;
+    tb.Publish();
+    CHECK(tb.Acquire());
+    CHECK(tb.ReadBuffer() == 30);
+    CHECK(!tb.Acquire());
+}
+
+TEST_CASE("EntityIoQueue orders by fireTime then FIFO seq and respects timesToFire") {
+    slw::sim::EntityIoQueue q;
+    q.Schedule(1.0, 0, 0, "a", "In1", "");
+    q.Schedule(0.5, 0, 0, "b", "First", "");
+    q.Schedule(0.5, 0, 0, "c", "Second", "");
+
+    CHECK(!q.HasReady(0.49));
+    CHECK(q.HasReady(0.50));
+    CHECK(q.PopReady().target == "b");
+    CHECK(q.PopReady().target == "c");
+    CHECK(!q.HasReady(0.99));
+    CHECK(q.PopReady().target == "a");
+
+    std::vector<slw::formats::EntityOutput> outs;
+    outs.push_back(slw::formats::EntityOutput{ "OnTest", "t", "Do", "", 0.0f, 1 });
+    q.FireOutputList(2.0, 0, 0, outs, "OnTest");
+    q.FireOutputList(2.1, 0, 0, outs, "OnTest"); // Exhausted
+    CHECK(q.Size() == 1);
+    CHECK(slw::sim::TargetNameMatches("maker_*", "maker_random_1"));
+    CHECK(!slw::sim::TargetNameMatches("maker_*", "other_1"));
+}
+
+TEST_CASE("SimWorld logic entities: auto, relay, counter, case, timer, template") {
+    const std::string entText = R"(
+{
+"classname" "logic_auto"
+"OnMapSpawn" "r1,Trigger,,0,-1"
+"OnMapSpawn" "tmpl,ForceSpawn,,0.1,-1"
+}
+{
+"classname" "logic_relay"
+"targetname" "r1"
+"OnTrigger" "cnt,Add,5,0,-1"
+"OnTrigger" "cs,InValue,alpha,0,-1"
+}
+{
+"classname" "math_counter"
+"targetname" "cnt"
+"startvalue" "0"
+"min" "0"
+"max" "5"
+"OnHitMax" "dyn,SetBodyGroup,2,0,-1"
+}
+{
+"classname" "logic_case"
+"targetname" "cs"
+"Case01" "alpha"
+"Case02" "beta"
+"OnCase01" "dyn,Enable,,0,-1"
+}
+{
+"classname" "point_template"
+"targetname" "tmpl"
+"Template01" "spawned_prop"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "dyn"
+"StartDisabled" "1"
+"origin" "10 20 30"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "spawned_prop"
+"StartDisabled" "1"
+"origin" "0 0 0"
+}
+{
+"classname" "logic_timer"
+"targetname" "tmr"
+"RefireTime" "0.2"
+"OnTimer" "cnt,Subtract,1,0,-1"
+}
+)";
+    auto listRes = slw::formats::ParseEntityLump(entText);
+    REQUIRE(listRes.has_value());
+
+    slw::sim::SimWorld world;
+    world.Load(*listRes);
+
+    const uint32_t dynId = world.FindFirstEntityByTarget("dyn");
+    const uint32_t spId = world.FindFirstEntityByTarget("spawned_prop");
+    const uint32_t cntId = world.FindFirstEntityByTarget("cnt");
+    REQUIRE(dynId != slw::sim::kInvalidEntityId);
+    // Load() drains t=0 OnMapSpawn events immediately: r1 -> cnt(+5 -> bodygroup=2) & cs(alpha -> dyn Enable)
+    CHECK(world.Entities()[dynId].visible);
+    CHECK(world.Entities()[dynId].bodyGroup == 2u);
+    CHECK(!world.Entities()[spId].visible);
+
+    // Ticks 1..2 advance to t=0.10 (ForceSpawn)
+    world.Step();
+    world.Step();
+    CHECK(world.Entities()[spId].visible);
+
+    // Ticks 3..4 advance to t=0.20 (logic_timer fires OnTimer -> drains Subtract 1 on same tick)
+    world.Step();
+    world.Step();
+    CHECK(world.Entities()[cntId].counterValue == doctest::Approx(4.0f));
+}
+
+TEST_CASE("SimWorld rigid motion: func_door, func_rotating, func_tracktrain, parenting, camera") {
+    const std::string entText = R"(
+{
+"classname" "func_door"
+"targetname" "door1"
+"origin" "0 0 0"
+"movedir" "0 0 0"
+"speed" "200"
+"lip" "10"
+"model" "*1"
+}
+{
+"classname" "func_rotating"
+"targetname" "rot1"
+"origin" "100 0 0"
+"maxspeed" "90"
+"spawnflags" "1"
+"model" "*2"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "child_prop"
+"parentname" "rot1"
+"origin" "110 0 0"
+}
+{
+"classname" "path_track"
+"targetname" "pt1"
+"target" "pt2"
+"origin" "0 100 0"
+}
+{
+"classname" "path_track"
+"targetname" "pt2"
+"origin" "100 100 0"
+"OnPass" "door1,Open,,0,-1"
+}
+{
+"classname" "func_tracktrain"
+"targetname" "train1"
+"target" "pt1"
+"origin" "0 100 0"
+"speed" "200"
+"startspeed" "200"
+"model" "*3"
+}
+{
+"classname" "point_viewcontrol"
+"targetname" "cam1"
+"target" "train1"
+"origin" "0 0 0"
+"fov" "75"
+}
+{
+"classname" "env_zoom"
+"targetname" "zm1"
+"FOV" "60"
+}
+)";
+    auto listRes = slw::formats::ParseEntityLump(entText);
+    REQUIRE(listRes.has_value());
+
+    std::vector<slw::sim::EntityBounds> bounds;
+    bounds.push_back(slw::sim::EntityBounds{ 0u, glm::vec3(0.0f), glm::vec3(110.0f, 16.0f, 64.0f) });
+
+    slw::sim::SimWorld world;
+    world.Load(*listRes, bounds);
+
+    const uint32_t doorId = world.FindFirstEntityByTarget("door1");
+    const uint32_t rotId = world.FindFirstEntityByTarget("rot1");
+    const uint32_t childId = world.FindFirstEntityByTarget("child_prop");
+    const uint32_t trainId = world.FindFirstEntityByTarget("train1");
+
+    // Step 1.0 second (20 ticks at 20 Hz):
+    // - train1 moves from (0,100,0) -> (100,100,0) in 0.5s, fires pt2 OnPass -> opens door1 (travel = 110-10 = 100 in 0.5s)
+    // - rot1 rotates 90 deg CCW around Z -> child_prop swings from (110,0,0) to ~(100,10,0)
+    world.DispatchInput("zm1", "Zoom");
+    for (int i = 0; i < 22; ++i) {
+        world.Step();
+    }
+
+    CHECK(world.Entities()[trainId].worldOrigin.x == doctest::Approx(100.0f).epsilon(0.5));
+    CHECK(world.Entities()[doorId].worldOrigin.x == doctest::Approx(100.0f).epsilon(0.5));
+    CHECK(world.Entities()[rotId].worldAngles.y == doctest::Approx(99.0f).epsilon(1.0));
+    // Child rotated 99 deg around (100,0,0) from offset (10,0,0)
+    CHECK(world.Entities()[childId].worldOrigin.y > 9.0f);
+
+    slw::sim::SimSnapshot snap{};
+    world.WriteSnapshot(snap);
+    CHECK(snap.camera.active);
+    CHECK(snap.camera.currFov43 == doctest::Approx(60.0f));
+    CHECK(snap.camera.currAngles.y == doctest::Approx(45.0f).epsilon(0.5));
+    CHECK(!snap.transforms.empty());
+}
+
+TEST_CASE("SimThread parks cleanly on PauseState and wakes on unpause") {
+    auto listRes = slw::formats::ParseEntityLump(R"(
+{
+"classname" "func_rotating"
+"targetname" "spinner"
+"maxspeed" "90"
+"spawnflags" "1"
+}
+)");
+    REQUIRE(listRes.has_value());
+
+    slw::sim::SimWorld world;
+    world.Load(*listRes);
+    slw::sim::TripleBuffer<slw::sim::SimSnapshot> tb;
+    slw::PauseState pauseState;
+    pauseState.SetReason(slw::PauseReason::Manual, true);
+
+    slw::sim::SimThread thread;
+    thread.Start(world, tb, pauseState);
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    CHECK(tb.Acquire());
+    const uint64_t pausedTicks = tb.ReadBuffer().tickIndex;
+    CHECK(pausedTicks == 0u);
+
+    pauseState.SetReason(slw::PauseReason::Manual, false);
+    thread.NotifyStateChanged();
+    std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    CHECK(tb.Acquire());
+    CHECK(tb.ReadBuffer().tickIndex >= 2u);
+
+    thread.Stop();
+    CHECK(!thread.IsRunning());
+}
+
+TEST_CASE("Optional real HL2 M6 entity & prop_dynamic loading: background01, background03, background06") {
+    auto hl2Dir = slw::vfs::FindHl2GameDir();
+    if (!hl2Dir) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+
+    for (const char* mapName : { "background01", "background03", "background06" }) {
+        auto sceneRes = slw::scene::LoadWorldSceneFromVfs(vfs, mapName);
+        REQUIRE(sceneRes.has_value());
+        std::vector<slw::sim::EntityBounds> bounds;
+        for (const auto& de : sceneRes->dynamicEntities) {
+            bounds.push_back(slw::sim::EntityBounds{ de.entityId, de.localMins, de.localMaxs });
+        }
+        slw::sim::SimWorld world;
+        world.Load(sceneRes->entities, bounds);
+        for (int i = 0; i < 40; ++i) {
+            world.Step();
+        }
+        slw::sim::SimSnapshot snap{};
+        world.WriteSnapshot(snap);
+        CHECK(snap.tickIndex == 40u);
+        if (std::string_view(mapName) == "background03" || std::string_view(mapName) == "background06") {
+            CHECK(sceneRes->dynamicPropCount > 0u);
+        }
+    }
+
+    vfs.UnmountPakfile();
+}
+
+TEST_CASE("M6 regressions: door Toggle, start-open parent, tracktrain reverse/teleport, roll, OutValue, bodygroup") {
+    // 1. Door Toggle must open/close (not flip visibility); start-open door + parented child stays attached.
+    {
+        auto listRes = slw::formats::ParseEntityLump(R"(
+{
+"classname" "func_door"
+"targetname" "d_tog"
+"origin" "0 0 0"
+"movedir" "0 0 0"
+"speed" "200"
+"lip" "0"
+"model" "*1"
+}
+{
+"classname" "func_door"
+"targetname" "d_open"
+"origin" "0 0 0"
+"movedir" "0 0 0"
+"speed" "200"
+"lip" "0"
+"spawnflags" "1"
+"model" "*2"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "d_child"
+"parentname" "d_open"
+"origin" "50 0 0"
+}
+)");
+        REQUIRE(listRes.has_value());
+        std::vector<slw::sim::EntityBounds> bounds = {
+            { 0u, glm::vec3(0.0f), glm::vec3(100.0f, 10.0f, 10.0f) },
+            { 1u, glm::vec3(0.0f), glm::vec3(100.0f, 10.0f, 10.0f) },
+        };
+        slw::sim::SimWorld w;
+        w.Load(*listRes, bounds);
+        const uint32_t dTog = w.FindFirstEntityByTarget("d_tog");
+        const uint32_t dOpen = w.FindFirstEntityByTarget("d_open");
+        const uint32_t dChild = w.FindFirstEntityByTarget("d_child");
+
+        // Start-open door starts at x=100; child stays at world x=50 (offset -50)
+        CHECK(w.Entities()[dOpen].worldOrigin.x == doctest::Approx(100.0f));
+        CHECK(w.Entities()[dChild].worldOrigin.x == doctest::Approx(50.0f));
+
+        // Toggle d_tog opens it while keeping it visible
+        w.DispatchInput("d_tog", "Toggle");
+        for (int i = 0; i < 12; ++i) w.Step();
+        CHECK(w.Entities()[dTog].visible);
+        CHECK(w.Entities()[dTog].worldOrigin.x == doctest::Approx(100.0f).epsilon(0.5));
+        w.DispatchInput("d_tog", "Toggle");
+        for (int i = 0; i < 12; ++i) w.Step();
+        CHECK(w.Entities()[dTog].visible);
+        CHECK(w.Entities()[dTog].worldOrigin.x == doctest::Approx(0.0f).epsilon(0.5));
+    }
+
+    // 2. func_tracktrain initial snap, reverse travel, and TeleportToPathTrack without lerp smear
+    {
+        auto listRes = slw::formats::ParseEntityLump(R"(
+{
+"classname" "path_track"
+"targetname" "p1"
+"target" "p2"
+"origin" "10 0 0"
+}
+{
+"classname" "path_track"
+"targetname" "p2"
+"origin" "110 0 0"
+}
+{
+"classname" "func_tracktrain"
+"targetname" "tr"
+"target" "p1"
+"origin" "0 0 0"
+"speed" "200"
+"startspeed" "200"
+}
+)");
+        REQUIRE(listRes.has_value());
+        slw::sim::SimWorld w;
+        w.Load(*listRes);
+        const uint32_t trId = w.FindFirstEntityByTarget("tr");
+        // Snapped to p1 at spawn
+        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(10.0f));
+        for (int i = 0; i < 11; ++i) w.Step();
+        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(110.0f).epsilon(0.5));
+
+        // Reverse back to p1
+        w.DispatchInput("tr", "StartBackward");
+        for (int i = 0; i < 11; ++i) w.Step();
+        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(10.0f).epsilon(0.5));
+
+        // Teleport snaps both prevWorldOrigin and worldOrigin
+        w.DispatchInput("tr", "TeleportToPathTrack", "p2");
+        w.Step();
+        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(110.0f));
+        CHECK(w.Entities()[trId].prevWorldOrigin.x == doctest::Approx(110.0f));
+    }
+
+    // 3. Multi-level parenting + roll preservation on ClearParent + Kill active camera/zoom
+    {
+        auto listRes = slw::formats::ParseEntityLump(R"(
+{
+"classname" "func_rotating"
+"targetname" "a"
+"origin" "0 0 0"
+"angles" "0 0 0"
+"maxspeed" "60"
+"spawnflags" "5"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "b"
+"parentname" "a"
+"origin" "0 10 0"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "c"
+"parentname" "b"
+"origin" "0 20 0"
+}
+{
+"classname" "point_viewcontrol"
+"targetname" "cam"
+"origin" "0 0 0"
+}
+{
+"classname" "env_zoom"
+"targetname" "zm"
+"FOV" "50"
+}
+{
+"classname" "logic_auto"
+"OnMapSpawn" "zm,Zoom,,0,-1"
+}
+)");
+        REQUIRE(listRes.has_value());
+        slw::sim::SimWorld w;
+        w.Load(*listRes);
+        // t=0 OnMapSpawn Zoom flushed during Load()!
+        slw::sim::SimSnapshot snap0{};
+        w.WriteSnapshot(snap0);
+        CHECK(snap0.camera.currFov43 == doctest::Approx(50.0f));
+
+        // Step 0.5 s (10 ticks) so parent 'a' rolls 30 deg around X -> propagates through 'b' to 'c'
+        for (int i = 0; i < 10; ++i) w.Step();
+        const uint32_t cId = w.FindFirstEntityByTarget("c");
+        CHECK(w.Entities()[cId].worldAngles.z == doctest::Approx(30.0f).epsilon(0.5));
+        w.DispatchInput("c", "ClearParent");
+        w.DispatchInput("cam", "Kill");
+        w.DispatchInput("zm", "Kill");
+        w.Step();
+        CHECK(w.Entities()[cId].angles.z == doctest::Approx(30.0f).epsilon(0.5));
+        slw::sim::SimSnapshot snap1{};
+        w.WriteSnapshot(snap1);
+        CHECK(!snap1.camera.active);
+    }
+
+    // 4. logic_case OnDefault/PickRandomShuffle + math_counter OutValue default param + SetValueNoFire + OnHitMin
+    {
+        auto listRes = slw::formats::ParseEntityLump(R"(
+{
+"classname" "math_counter"
+"targetname" "mc"
+"startvalue" "2"
+"min" "0"
+"max" "10"
+"OutValue" "lc,InValue,,0,-1"
+"OnHitMin" "target_min,Enable,,0,-1"
+}
+{
+"classname" "logic_case"
+"targetname" "lc"
+"Case01" "5.000000"
+"OnCase01" "target_hit,Enable,,0,-1"
+"OnDefault" "target_def,Enable,,0,-1"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "target_hit"
+"StartDisabled" "1"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "target_def"
+"StartDisabled" "1"
+}
+{
+"classname" "prop_dynamic"
+"targetname" "target_min"
+"StartDisabled" "1"
+}
+)");
+        REQUIRE(listRes.has_value());
+        slw::sim::SimWorld w;
+        w.Load(*listRes);
+        w.DispatchInput("mc", "SetValueNoFire", "5");
+        w.Step();
+        CHECK(!w.Entities()[w.FindFirstEntityByTarget("target_hit")].visible);
+        w.DispatchInput("mc", "GetValue");
+        w.Step();
+        CHECK(w.Entities()[w.FindFirstEntityByTarget("target_hit")].visible);
+        w.DispatchInput("mc", "Subtract", "10");
+        w.Step();
+        CHECK(w.Entities()[w.FindFirstEntityByTarget("target_min")].visible);
+        CHECK(w.Entities()[w.FindFirstEntityByTarget("target_def")].visible);
+    }
+
+    // 5. LerpQAngle wraparound & ActiveSubModelForBodyGroup
+    const glm::vec3 wrapped = slw::sim::LerpQAngle(glm::vec3(0.0f, 175.0f, 0.0f), glm::vec3(0.0f, -175.0f, 0.0f), 0.5f);
+    CHECK(std::abs(wrapped.y) == doctest::Approx(180.0f).epsilon(0.1));
+
+    slw::formats::ParsedStaticModel mdl{};
+    mdl.bodyPartBaseValues = { 1u, 0u };
+    mdl.bodyPartModelCounts = { 3u, 2u };
+    CHECK(mdl.ActiveSubModelForBodyGroup(2u, 0u) == 2u);
+    CHECK(mdl.ActiveSubModelForBodyGroup(5u, 0u) == 2u);
+    CHECK(mdl.ActiveSubModelForBodyGroup(1u, 1u) == 0u);
+}
+
+TEST_CASE("SimThread rapid pause/unpause stress test (no lost wakeup)") {
+    auto listRes = slw::formats::ParseEntityLump(R"(
+{
+"classname" "func_rotating"
+"targetname" "s"
+"maxspeed" "90"
+"spawnflags" "1"
+}
+)");
+    REQUIRE(listRes.has_value());
+    slw::sim::SimWorld world;
+    world.Load(*listRes);
+    slw::sim::TripleBuffer<slw::sim::SimSnapshot> tb;
+    slw::PauseState pauseState;
+    slw::sim::SimThread thread;
+    thread.Start(world, tb, pauseState);
+
+    for (int i = 0; i < 20; ++i) {
+        pauseState.SetReason(slw::PauseReason::Manual, true);
+        thread.NotifyStateChanged();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        pauseState.SetReason(slw::PauseReason::Manual, false);
+        thread.NotifyStateChanged();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    (void)tb.Acquire();
+    const uint64_t before = tb.ReadBuffer().tickIndex;
+    std::this_thread::sleep_for(std::chrono::milliseconds(180));
+    CHECK(tb.Acquire());
+    CHECK(tb.ReadBuffer().tickIndex > before);
+    thread.Stop();
+}

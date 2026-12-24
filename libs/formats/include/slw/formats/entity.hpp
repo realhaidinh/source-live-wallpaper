@@ -71,6 +71,7 @@ struct SkyCameraInfo {
 };
 
 struct StaticBrushEntity {
+    uint32_t entityIndex = 0; // Index into EntityList::entities (matches SimWorld entity ID)
     std::string className;
     std::string targetName;
     uint32_t modelIndex = 0; // Index into BspFile::models (>= 1)

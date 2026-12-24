@@ -3,6 +3,8 @@
 #include "slw/core/math.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/mat3x3.hpp>
 #include <glm/mat4x4.hpp>
 
 #include <algorithm>
@@ -47,11 +49,10 @@ struct PropPushConstants {
     uint32_t lightCount = 0;
     glm::vec4 tintAndAlpha{ 1.0f, 1.0f, 1.0f, 1.0f };
     float alphaTestRef = 0.5f;
-    float _pad1 = 0.0f;
-    float _pad2 = 0.0f;
-    float _pad3 = 0.0f;
+    glm::vec3 modelPos{ 0.0f };
+    glm::vec4 modelQuat{ 0.0f, 0.0f, 0.0f, 1.0f }; // (x, y, z, w) unit quaternion
 };
-static_assert(sizeof(PropPushConstants) == 112);
+static_assert(sizeof(PropPushConstants) == 128);
 
 struct PropLightingEntryGpu {
     glm::vec4 ambientCube[6]{};
@@ -70,11 +71,40 @@ struct PropCullMeta {
     int32_t cluster = -1;
     bool is3DSkybox = false;
     bool useVhv = false;
+    uint32_t entityId = scene::kInvalidIndex;
+    uint32_t bodyPartIndex = scene::kInvalidIndex;
+    uint32_t subModelIndex = 0;
+    uint32_t bodyPartBase = 1;
+    uint32_t bodyPartModelCount = 1;
     uint32_t lightCount = 0;
     glm::vec3 boundsMin{ 0.0f };
     glm::vec3 boundsMax{ 0.0f };
     glm::vec3 sortCenter{ 0.0f };
 };
+
+struct DynamicEntityGpuState {
+    glm::mat4 modelMatrix{ 1.0f };
+    bool visible = true;
+    uint32_t bodyGroup = 0;
+    bool present = false;
+};
+
+void TransformAabb(
+    const glm::mat4& m,
+    const glm::vec3& localMin,
+    const glm::vec3& localMax,
+    glm::vec3& outMin,
+    glm::vec3& outMax) noexcept {
+    const glm::vec3 center = 0.5f * (localMin + localMax);
+    const glm::vec3 extents = 0.5f * (localMax - localMin);
+    const glm::vec3 worldCenter = glm::vec3(m * glm::vec4(center, 1.0f));
+    const glm::vec3 ax(std::abs(m[0][0]), std::abs(m[0][1]), std::abs(m[0][2]));
+    const glm::vec3 ay(std::abs(m[1][0]), std::abs(m[1][1]), std::abs(m[1][2]));
+    const glm::vec3 az(std::abs(m[2][0]), std::abs(m[2][1]), std::abs(m[2][2]));
+    const glm::vec3 worldExt = ax * extents.x + ay * extents.y + az * extents.z;
+    outMin = worldCenter - worldExt;
+    outMax = worldCenter + worldExt;
+}
 
 struct TranslucentDrawItem {
     float distSq = 0.0f;
@@ -185,6 +215,9 @@ struct WorldRenderer::Impl {
     std::vector<rhi::TextureHandle> sceneTextures;
     std::vector<GpuMaterial> gpuMaterials;
     std::vector<PropCullMeta> propCullMeta;
+    std::vector<uint32_t> dynamicWorldBatchIndices;
+    std::vector<DynamicEntityGpuState> dynamicEntityDefaults;
+    std::vector<DynamicEntityGpuState> dynamicEntityActive;
     std::array<uint32_t, 6> skyFaceBindless{};
     std::array<bool, 6> skyFacePresent{};
     std::array<uint32_t, 6> skyFaceHdrMode{};
@@ -224,6 +257,9 @@ struct WorldRenderer::Impl {
             rhi->BindGlobalStorageBuffer(dummyPropLightBuffer);
         }
         propCullMeta.clear();
+        dynamicWorldBatchIndices.clear();
+        dynamicEntityDefaults.clear();
+        dynamicEntityActive.clear();
         gpuMaterials.clear();
         skyFaceBindless.fill(whiteFallbackBindless);
         skyFacePresent.fill(false);
@@ -307,7 +343,12 @@ struct WorldRenderer::Impl {
             }
 
             WorldPushConstants pc{};
-            pc.viewProj = viewProj;
+            const glm::mat4 mvp = (batch.entityId != scene::kInvalidIndex &&
+                                   batch.entityId < dynamicEntityActive.size() &&
+                                   dynamicEntityActive[batch.entityId].present)
+                                      ? (viewProj * dynamicEntityActive[batch.entityId].modelMatrix)
+                                      : viewProj;
+            pc.viewProj = mvp;
             pc.baseTexIndex = mat.baseTexBindless;
             pc.baseTex2Index = mat.baseTex2Bindless;
             pc.lightmapTexIndex = camera.debugNoLightmap ? whiteFallbackBindless : lightmapBindless;
@@ -379,6 +420,14 @@ struct WorldRenderer::Impl {
 
             PropPushConstants pc{};
             pc.viewProj = viewProj;
+            if (pb.entityId != scene::kInvalidIndex &&
+                pb.entityId < dynamicEntityActive.size() &&
+                dynamicEntityActive[pb.entityId].present) {
+                const glm::mat4& mm = dynamicEntityActive[pb.entityId].modelMatrix;
+                const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(mm)));
+                pc.modelPos = glm::vec3(mm[3]);
+                pc.modelQuat = glm::vec4(q.x, q.y, q.z, q.w);
+            }
             pc.baseTexIndex = mat.baseTexBindless;
             pc.flags = mat.baseFlags;
             if (camera.debugNoLightmap) {
@@ -420,13 +469,25 @@ struct WorldRenderer::Impl {
         items.reserve((canWorld ? worldList.size() : 0u) + (canProp ? propList.size() : 0u));
         if (canWorld) {
             for (uint32_t idx : worldList) {
-                const glm::vec3 d = cullScene.batches[idx].sortCenter - refPos;
+                const auto& b = cullScene.batches[idx];
+                glm::vec3 sc = b.sortCenter;
+                if (b.entityId != scene::kInvalidIndex && b.entityId < dynamicEntityActive.size() &&
+                    dynamicEntityActive[b.entityId].present) {
+                    sc = glm::vec3(dynamicEntityActive[b.entityId].modelMatrix * glm::vec4(sc, 1.0f));
+                }
+                const glm::vec3 d = sc - refPos;
                 items.push_back(TranslucentDrawItem{ glm::dot(d, d), idx, false });
             }
         }
         if (canProp) {
             for (uint32_t idx : propList) {
-                const glm::vec3 d = propCullMeta[idx].sortCenter - refPos;
+                const auto& pb = propCullMeta[idx];
+                glm::vec3 sc = pb.sortCenter;
+                if (pb.entityId != scene::kInvalidIndex && pb.entityId < dynamicEntityActive.size() &&
+                    dynamicEntityActive[pb.entityId].present) {
+                    sc = glm::vec3(dynamicEntityActive[pb.entityId].modelMatrix * glm::vec4(sc, 1.0f));
+                }
+                const glm::vec3 d = sc - refPos;
                 items.push_back(TranslucentDrawItem{ glm::dot(d, d), idx, true });
             }
         }
@@ -458,7 +519,12 @@ struct WorldRenderer::Impl {
                     activePipe = pipe;
                 }
                 WorldPushConstants pc{};
-                pc.viewProj = viewProj;
+                const glm::mat4 mvp = (batch.entityId != scene::kInvalidIndex &&
+                                       batch.entityId < dynamicEntityActive.size() &&
+                                       dynamicEntityActive[batch.entityId].present)
+                                          ? (viewProj * dynamicEntityActive[batch.entityId].modelMatrix)
+                                          : viewProj;
+                pc.viewProj = mvp;
                 pc.baseTexIndex = mat.baseTexBindless;
                 pc.baseTex2Index = mat.baseTex2Bindless;
                 pc.lightmapTexIndex = camera.debugNoLightmap ? whiteFallbackBindless : lightmapBindless;
@@ -488,6 +554,14 @@ struct WorldRenderer::Impl {
                 }
                 PropPushConstants pc{};
                 pc.viewProj = viewProj;
+                if (pb.entityId != scene::kInvalidIndex &&
+                    pb.entityId < dynamicEntityActive.size() &&
+                    dynamicEntityActive[pb.entityId].present) {
+                    const glm::mat4& mm = dynamicEntityActive[pb.entityId].modelMatrix;
+                    const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(mm)));
+                    pc.modelPos = glm::vec3(mm[3]);
+                    pc.modelQuat = glm::vec4(q.x, q.y, q.z, q.w);
+                }
                 pc.baseTexIndex = mat.baseTexBindless;
                 pc.flags = mat.baseFlags;
                 if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
@@ -1080,12 +1154,45 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         pm.cluster = pb.cluster;
         pm.is3DSkybox = pb.is3DSkybox;
         pm.useVhv = pb.useVhv;
+        pm.entityId = pb.entityId;
+        pm.bodyPartIndex = pb.bodyPartIndex;
+        pm.subModelIndex = pb.subModelIndex;
+        pm.bodyPartBase = pb.bodyPartBase;
+        pm.bodyPartModelCount = pb.bodyPartModelCount;
         pm.lightCount = pb.lightCount;
         pm.boundsMin = pb.boundsMin;
         pm.boundsMax = pb.boundsMax;
         pm.sortCenter = pb.sortCenter;
         m_impl->propCullMeta.push_back(pm);
     }
+    m_impl->dynamicWorldBatchIndices.clear();
+    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.batches.size()); ++i) {
+        if (scene.batches[i].entityId != scene::kInvalidIndex) {
+            m_impl->dynamicWorldBatchIndices.push_back(i);
+        }
+    }
+    uint32_t maxEntId = 0;
+    for (const auto& de : scene.dynamicEntities) {
+        if (de.entityId == scene::kInvalidIndex) continue;
+        maxEntId = std::max(maxEntId, de.entityId + 1u);
+    }
+    m_impl->dynamicEntityDefaults.assign(maxEntId, DynamicEntityGpuState{});
+    for (const auto& de : scene.dynamicEntities) {
+        if (de.entityId == scene::kInvalidIndex) continue;
+        const math::BasisVectors b = math::QAngleToBasis(de.initialAngles);
+        glm::mat4 m(1.0f);
+        m[0] = glm::vec4(b.forward, 0.0f);
+        m[1] = glm::vec4(b.left, 0.0f);
+        m[2] = glm::vec4(b.up, 0.0f);
+        m[3] = glm::vec4(de.initialOrigin, 1.0f);
+        DynamicEntityGpuState st{};
+        st.modelMatrix = m;
+        st.visible = de.initialVisible;
+        st.bodyGroup = de.initialBodyGroup;
+        st.present = true;
+        m_impl->dynamicEntityDefaults[de.entityId] = st;
+    }
+    m_impl->dynamicEntityActive = m_impl->dynamicEntityDefaults;
     m_impl->cullScene.skybox3D = scene.skybox3D;
     m_impl->cullScene.bspPlanes = scene.bspPlanes;
     m_impl->cullScene.bspNodes = scene.bspNodes;
@@ -1116,7 +1223,8 @@ VoidResult WorldRenderer::RecordFrame(
     VkCommandBuffer cmd,
     const RenderTargetView& target,
     const CameraParams& camera,
-    float exposure) {
+    float exposure,
+    std::span<const DynamicDrawTransform> dynamicTransforms) {
 
     if (!m_impl || !m_impl->rhi || !m_impl->tonemapPipe.IsValid()) {
         return MakeError(ErrorCode::Internal, "WorldRenderer is not initialized");
@@ -1180,22 +1288,68 @@ VoidResult WorldRenderer::RecordFrame(
             vis = m_impl->cullScene.CollectVisibleBatches(camera.origin, worldFrustum, sky3DFrustumPtr);
         }
 
-        // Collect visible static prop batches (PVS + frustum culling)
+        // Refresh dynamic entity states from SimWorld snapshot (or fall back to initial map state)
+        m_impl->dynamicEntityActive = m_impl->dynamicEntityDefaults;
+        for (const auto& dt : dynamicTransforms) {
+            if (dt.entityId >= m_impl->dynamicEntityActive.size()) continue;
+            auto& st = m_impl->dynamicEntityActive[dt.entityId];
+            if (!st.present) continue;
+            st.modelMatrix = dt.modelMatrix;
+            st.visible = dt.visible;
+            st.bodyGroup = dt.bodyGroup;
+        }
+
+        // Collect visible dynamic brush entity batches (world-space transformed AABB culling)
         const auto& cs = m_impl->cullScene;
         const int32_t camCluster = camera.debugNoPvs ? -1 : cs.FindClusterForPoint(camera.origin);
         const bool usePvs = !camera.debugNoPvs && camCluster >= 0 && !cs.visibility.IsEmpty();
+        for (uint32_t bIdx : m_impl->dynamicWorldBatchIndices) {
+            const scene::DrawBatch& b = cs.batches[bIdx];
+            if (b.indexCount == 0 || b.entityId >= m_impl->dynamicEntityActive.size()) continue;
+            const auto& st = m_impl->dynamicEntityActive[b.entityId];
+            if (!st.present || !st.visible) continue;
+            glm::vec3 wMin{}, wMax{};
+            TransformAabb(st.modelMatrix, b.boundsMin, b.boundsMax, wMin, wMax);
+            if (b.is3DSkybox) {
+                if (camera.debugNoSky3D) continue;
+                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(wMin, wMax)) continue;
+                if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(bIdx);
+                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(bIdx);
+                else vis.sky3DTranslucent.push_back(bIdx);
+            } else {
+                if (!worldFrustum.IntersectsAabb(wMin, wMax)) continue;
+                if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(bIdx);
+                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(bIdx);
+                else vis.worldTranslucent.push_back(bIdx);
+            }
+        }
+
+        // Collect visible static and dynamic prop batches (PVS + frustum + SetBodyGroup filtering)
         for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->propCullMeta.size()); ++i) {
             const PropCullMeta& pb = m_impl->propCullMeta[i];
             if (pb.indexCount == 0) continue;
+            glm::vec3 bMin = pb.boundsMin;
+            glm::vec3 bMax = pb.boundsMax;
+            bool isDynamic = (pb.entityId != scene::kInvalidIndex);
+            if (isDynamic) {
+                if (pb.entityId >= m_impl->dynamicEntityActive.size()) continue;
+                const auto& st = m_impl->dynamicEntityActive[pb.entityId];
+                if (!st.present || !st.visible) continue;
+                if (pb.bodyPartIndex != scene::kInvalidIndex && pb.bodyPartModelCount > 1u && pb.bodyPartBase > 0u) {
+                    const uint32_t activeSub = (st.bodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
+                    if (activeSub != pb.subModelIndex) continue;
+                }
+                TransformAabb(st.modelMatrix, pb.boundsMin, pb.boundsMax, bMin, bMax);
+            }
             if (pb.is3DSkybox) {
                 if (camera.debugNoSky3D) continue;
-                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(pb.boundsMin, pb.boundsMax)) continue;
+                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(bMin, bMax)) continue;
                 if (pb.passKind == scene::RenderPassKind::Opaque) sky3DPropOpaque.push_back(i);
                 else if (pb.passKind == scene::RenderPassKind::AlphaTest) sky3DPropAlphaTest.push_back(i);
                 else sky3DPropTranslucent.push_back(i);
             } else {
-                if (usePvs && pb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, pb.cluster)) continue;
-                if (!worldFrustum.IntersectsAabb(pb.boundsMin, pb.boundsMax)) continue;
+                if (!isDynamic && usePvs && pb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, pb.cluster)) continue;
+                if (!worldFrustum.IntersectsAabb(bMin, bMax)) continue;
                 if (pb.passKind == scene::RenderPassKind::Opaque) worldPropOpaque.push_back(i);
                 else if (pb.passKind == scene::RenderPassKind::AlphaTest) worldPropAlphaTest.push_back(i);
                 else worldPropTranslucent.push_back(i);
