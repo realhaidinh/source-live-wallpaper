@@ -1,7 +1,7 @@
 # Clustered Forward Rendering & EnTT ECS Technical Specification
 
-**Status:** Approved design (from `/grill-me` alignment)  
-**Target Branch / Baseline:** `master` @ `a788fdd`  
+**Status:** Implemented & verified (`master` @ `21ec84a`)  
+**Target Branch / Baseline:** `master` @ `a788fdd` → `21ec84a`  
 **Related Docs:**
 - Engine spec: [source_live_wallpaper_technical_specification.md](source_live_wallpaper_technical_specification.md)
 - Roadmap: [source_live_wallpaper_implementation_plan.md](../plans/source_live_wallpaper_implementation_plan.md)
@@ -86,32 +86,31 @@ All components are plain-data structs in `namespace slw::ecs`:
 | `Visibility` | `bool alive, enabled, visible, renderTracked; uint32_t bodyGroup` | Rendering & `SetBodyGroup` state |
 | `LocalBounds` | `glm::vec3 mins, maxs` | Local AABB for doors and culling |
 | `LightComponent` | `LightKind kind` (`Point`/`Spot`/`Directional`), `glm::vec3 linearColor`, `float intensity`, `float radius`, `float constantAttn`, `float linearAttn`, `float quadraticAttn`, `float stopDot`, `float stopDot2`, `float spotExponent`, `uint32_t flags` (`kLightFlagEnabled`, `kLightFlagBakedInLightmap`, `kLightFlagDynamic`), `bool on` | Common light data shared by Sim & Render |
-| `LightStyle` | `int32_t styleIndex`, `std::string customPattern`, `float currentMultiplier` | Source `'a'..'z'` flicker/pulse modulation |
+| `LightStyle` | `int32_t styleIndex`, `std::string customPattern`, `float currentMultiplier`, `float prevEffectiveIntensity` | Source `'a'..'z'` flicker/pulse modulation & tick interpolation |
 
 ### 4.2 Simulation Domain (`SimRegistry` inside `libs/sim`)
-Replaces `SimEntityState` fields with focused EnTT components attached only to entities that need them:
+Pure EnTT ownership (`SimEntityState` and `SyncEcsTransforms()` removed in `21ec84a`). Components live in `libs/sim/include/slw/sim/sim_components.hpp` and are attached only to entities that need them:
 - `EntityIoComponent`: `std::vector<formats::EntityProperty> properties; std::vector<formats::EntityOutput> outputs;`
 - `EntityKindTag`: `SimEntityKind kind;`
-- `DoorComponent`: closed/open pose, axis, angle, progress, target, speed, wait, `autoCloseAt`, `locked`.
+- `RenderTrackedTag`: zero-size tag marking entities emitted into `SimSnapshot::transforms` (including `SpawnStressEntities`).
+- `HierarchyVisit`: `uint32_t stamp` memoization for allocation-free, cycle-safe `ResolveHierarchy()`.
+- `DoorComponent`: closed/open pose, axis, angle, progress, target, speed, wait, `autoCloseAt`, `locked`, `isRotating`.
 - `RotatingComponent`: `active`, `speed`, `maxSpeed`, `initialSign`, `axisLocal`.
-- `TrackTrainComponent` & `PathTrackComponent`: train speed/height/orientation/links & reverse track link.
+- `TrackTrainComponent` & `PathTrackComponent`: train speed/height/orientation/`entt::entity` track links & reverse track link.
 - `LogicTimerComponent`, `LogicCaseComponent`, `MathCounterComponent`, `PointTemplateComponent`.
-- `CameraControlComponent`: `targetName`, `fov43`, `active`.
-- `FogControllerComponent`, `TonemapControllerComponent`, `SpriteComponent`.
-- `StressOrbitComponent` (optional, for `--stress-lights` / `--stress-entities`): `center`, `orbitRadius`, `angularSpeed`, `verticalAmp`, `phase`, `baseIntensity`.
+- `CameraControlComponent`, `ZoomControlComponent`, `FogControllerComponent`, `TonemapControllerComponent`, `SpriteComponent`.
+- `StressOrbitComponent` (optional, for `--stress-lights` / `--stress-entities`): `center`, `orbitRadius`, `angularSpeed`, `verticalAmp`, `phase`, `baseIntensity`, `flicker`.
 
-**Tick Systems (executed strictly in order inside `SimWorld::StepTick()`):**
-1. Drain due `EntityIoQueue` events → mutate target components (`TurnOn`/`TurnOff`/`Toggle`/`SetLightStyle`/`Color`/doors/etc.).
-2. `TimerSystem` (fires `OnTimer` outputs).
-3. `DoorSystem` (linear & rotating doors + auto-close timers).
-4. `RotatingSystem` (`func_rotating` angular integration).
-5. `TrackTrainSystem` (`path_track` traversal + `OnPass`).
-6. `StressMotionSystem` (updates `StressOrbitComponent` positions/orientations/flicker).
-7. `HierarchySystem` (topological / cycle-safe parent→child `WorldTransform` propagation).
-8. `LightStyleSystem` (evaluates Source `'a'..'z'` style table at 10 Hz / interpolated to sim time, updating `LightStyle::currentMultiplier`).
-9. `FogSystem` & `TonemapSystem` (linear lerp transitions).
-10. `SpriteSystem` (active sprites).
-11. `SnapshotPublishSystem` (writes `SimSnapshot` into `TripleBuffer<SimSnapshot>` — preserving `transforms`, `sprites`, `fog`, `tonemap`, `camera`, and adding `lights`).
+**Tick Systems (executed strictly in order inside `SimWorld::Step()`):**
+1. Snapshot `prevPos`/`prevRot` (`WorldTransform`) and `prevEffectiveIntensity` (`LightComponent` + `LightStyle`).
+2. Drain due `EntityIoQueue` events → mutate target components (`TurnOn`/`TurnOff`/`Toggle`/`SetLightStyle`/`SetPattern`/`Color`/`Brightness`/doors/etc.).
+3. `RunStressMotionSystem` (updates `StressOrbitComponent` positions/orientations/flicker).
+4. `RunTimerSystem`, `RunDoorSystem`, `RunRotatingSystem`, `RunTrackTrainSystem`, `RunFogLerpSystem`.
+5. Drain 0-delay outputs queued during step 4.
+6. `ResolveHierarchy` (allocation-free memoized parent→child `WorldTransform` propagation).
+7. `RunLightStyleSystem` (evaluates Source `'a'..'z'` style table at 10 Hz, updating `LightStyle::currentMultiplier`).
+8. `UpdateCameraSnapshot`, `UpdateFogSnapshot`, `UpdateTonemapSnapshot`.
+9. `WriteSnapshot` (packed EnTT views into `TripleBuffer<SimSnapshot>` for `transforms`, `sprites`, `lights`, `fog`, `tonemap`, `camera`).
 
 **Entity ID → `entt::entity` Lookup Map:** `std::unordered_map<uint32_t, entt::entity>` (plus `targetName` index) for O(1) I/O and snapshot lookup.
 
@@ -143,15 +142,16 @@ struct LightSnapshot {
 Add `std::vector<LightSnapshot> lights;` to `SimSnapshot`. (Reused across TripleBuffer slots — zero steady-state allocations!)
 
 ### 4.4 Render Domain (`RenderRegistry` inside `libs/renderer`)
-Replaces parallel `propCullMeta`, `dynamicEntityDefaults`/`Active`, `sprites`/`spriteActiveStates`, and `cullScene.batches` iteration with EnTT components:
-- `RenderWorldBatchComponent`: `firstIndex`, `indexCount`, `materialIndex`, `passKind`, `cluster`, `is3DSkybox`, `isDisplacement`, `isWater`, `isHorizontalWater`, `waterPlaneZ`, `waterApproxArea`, `envMapCubemapBindless`.
-- `RenderPropBatchComponent`: `firstIndex`, `indexCount`, `materialIndex`, `passKind`, `cluster`, `is3DSkybox`, `useVhv`, `bodyPartIndex`, `subModelIndex`, `bodyPartBase`, `bodyPartModelCount`, `ambientCubeIndex`.
-- `RenderSpriteComponent`: `materialIndex`, `cluster`, `is3DSkybox`, `baseWidth`, `baseHeight`, `hdrColorScale`, `color`, `alpha`, `scale`, `renderMode`.
-- `RenderLightComponent`: static/baked `BspWorldLight` or dynamic `LightSnapshot`-linked GPU light data.
-- `DynamicEntityLinkComponent`: `uint32_t entityId`, `bool present`, `uint32_t bodyGroup`, `glm::mat4 defaultModel`, `glm::mat4 activeModel`, `glm::vec3 activePos`, `glm::vec4 activeQuat`.
-- `CullBoundsComponent`: `glm::vec3 localMin, localMax, sortCenter`.
+Pure EnTT ownership (parallel `propCullMeta`, `dynamicEntityDefaults`/`Active`, `sprites`/`spriteActiveStates`, `batchCubemapBindless`, and duplicated `cullScene.batches`/`staticLights`/`dynamicLights` removed in `21ec84a`):
+- `RenderWorldBatchComponent`: `firstIndex`, `indexCount`, `materialIndex`, `envCubemapBindless`, `passKind`, `isDisplacement`, `isWater`, `isHorizontalWater`, `waterPlaneZ`, `waterApproxArea`.
+- `RenderPropBatchComponent`: `firstIndex`, `indexCount`, `materialIndex`, `lightEntryIndex`, `passKind`, `useVhv`, `bodyPartIndex`, `subModelIndex`, `bodyPartBase`, `bodyPartModelCount`.
+- `RenderSpriteComponent`: `materialIndex`, `baseWidth`, `baseHeight`, `hdrColorScale`, default/active `pos`, `color`, `alpha`, `scale`, `visible`, `renderMode`, `dirty`.
+- `RenderLightComponent` (+ zero-size `StaticLightTag` / `DynamicLightTag`): `GpuLightDataGpu gpu`, `startsOn`, `isDirectional`.
+- `DynamicEntityStateComponent`: `entityId`, default/active `model`, `pos`, `quat`, `visible`, `bodyGroup`, `dirty`.
+- `DynamicEntityLinkComponent`: `entt::entity stateEntity` (direct link to `DynamicEntityStateComponent`).
+- `CullBoundsComponent`: `boundsMin`, `boundsMax`, `sortCenter`, `cluster`, `is3DSkybox`.
 
-`WorldRenderer` still uses reusable scratch vectors (`std::vector<entt::entity>` or `std::vector<uint32_t>`) for sorted draw submission and zero steady-state heap allocations per frame.
+`WorldRenderer` uses reusable `std::vector<entt::entity>` draw lists and precomputed `SortDrawKey` arrays before `std::sort` to avoid `O(N log N)` EnTT sparse-set lookups inside comparators (zero steady-state heap allocations per frame).
 
 ---
 
@@ -175,7 +175,7 @@ Color & intensity decoding (Source `_light` format `"R G B Brightness"`):
 
 ### 5.2 Avoiding Duplicate Lights on Props
 Wait — `BspWorldLight` contains baked `light` / `light_spot` entries for props. To prevent double-lighting props when an entity `light` / `light_spot` is also extracted:
-- Extract **`BspWorldLight`s** (Point, Spot, Surface→Point, Skylight→Directional) directly into `WorldScene::staticLights` with `kLightFlagBakedInLightmap` — props evaluate these directly!
+- Extract **`BspWorldLight`s** with `wl.style == 0` (Point, Spot, Surface→Point, Skylight→Directional) directly into `WorldScene::staticLights` with `kLightFlagBakedInLightmap` — props evaluate these directly! Switchable/animated `wl.style != 0` lights are excluded so they cannot double-count or remain stuck on after `TurnOff`.
 - Only add **`light` / `light_spot` entities** to `WorldScene::dynamicLights` when they are **non-baked** (i.e., `style != 0` or have a `targetname`), plus **all** `light_dynamic` and `point_spotlight` entities!
 - That guarantees **zero** double-lighting on BOTH world geometry AND props!
 
@@ -282,7 +282,7 @@ struct PropLightingEntry
 | 5 | `STORAGE_BUFFER` | FS \| CS | `g_exposure` / `g_exposureRW` | Existing |
 | 6 | `STORAGE_BUFFER` | VS \| FS | `g_waterMats` | Existing (`80 B` per water mat) |
 | 7 | `SAMPLED_IMAGE` | FS | `g_depthMsaa` | Existing (`Texture2DMS<float>`) |
-| **8** | `STORAGE_BUFFER` | **FS \| CS** | **`g_lights`** | `StructuredBuffer<GpuLightData>` (1,024 × 64 B = `64 KB`) |
+| **8** | `STORAGE_BUFFER` | **ALL** (`VS \| FS \| CS`) | **`g_lights`** | `StructuredBuffer<GpuLightData>` (1,024 × 64 B = `64 KB`) |
 | **9** | `STORAGE_BUFFER` | **CS** | **`g_clusterAabbs`** | `RWStructuredBuffer<ClusterAabb>` in `cluster_build_cs`, `StructuredBuffer<ClusterAabb>` in `cluster_cull_cs` |
 | **10** | `STORAGE_BUFFER` | **FS \| CS** | **`g_clusterGrid`** | `RWStructuredBuffer<ClusterGridEntry>` in `cluster_cull_cs`, read-only in fragment shaders |
 | **11** | `STORAGE_BUFFER` | **FS \| CS** | **`g_clusterIndices`** | `RWStructuredBuffer<uint>` in `cluster_cull_cs`, read-only in fragment shaders |
@@ -292,22 +292,25 @@ struct PropLightingEntry
 **FrameGlobalsData additions (400 B → 448 B, 16-byte aligned):**
 - `uint4 clusterDimsAndCounts;` — `x=16, y=9, z=24, w=debugClusters (0/1)`
 - `float4 clusterZParams;` — `x=zNear, y=zFar, z=scale (Nz / log(zFar/zNear)), w=bias (-Nz * log(zNear) / log(zFar/zNear))`
-- `uint4 lightCountsAndFlags;` — `x=totalLightCount, y=dirLightCount, z=dirLightOffset, w=unused`
+- `uint4 lightCountsAndFlags;` — `x=totalLightCount, y=dirLightCount, z=dirLightOffset, w=nonBakedPointSpotCount`
 
-### 6.4 Compute Shaders
+> **Light Buffer Ordering:** Non-baked dynamic point/spot lights are packed first (`[0 .. nonBakedPointSpotCount)`), followed by baked `BspWorldLight`s, followed by directional lights (`[dirLightOffset .. dirLightOffset + dirLightCount)`). Dynamic lights are never truncated when `staticLights > 1024`, and `world.hlsl`/`water.hlsl` early-out immediately when `nonBakedPointSpotCount == 0` (or `break` once `lightIdx >= nonBakedPointSpotCount`).
+
+### 6.4 Compute Shaders (Single Graphics Queue — No Async Compute)
+All compute dispatches (`cluster_build_cs`, `cluster_cull_cs`, `exposure_cs`) run synchronously on `graphicsQueue` separated by `VkBufferMemoryBarrier2` (Sync2) barriers. Async compute is intentionally omitted because `cluster_cull_cs` takes only `0.010–0.021 ms` on normal HL2 maps (and `0.125 ms` at 1,024 stress lights), where cross-queue semaphore overhead outweighs potential overlap with planar reflection (`0.23–0.28 ms`).
+
 1. **`shaders/cluster_build.hlsl` (`cluster_build_cs.spv`):**
-   - Dispatch `(16, 9, 24)` with `[numthreads(1, 1, 1)]` (or `(1, 1, 24)` with `[numthreads(16, 9, 1)]` — `(16, 9, 1)` matches 16×9 tiles cleanly in 144 threads!).
-   - Runs **only** when viewport aspect, `fov43`, `zNear`, or `zFar` changes (cached in `WorldRenderer::Impl`).
-   - Unprojects screen tile corners to view space at `z = -1` (RH view space where forward is `-Z`), intersects rays with near/far logarithmic Z planes, stores `ClusterAabb`.
+   - Dispatch `(1, 1, 24)` with `[numthreads(16, 9, 1)]`.
+   - Runs **only** when viewport dimensions, `fov43`, `zNear`, or `zFar` change (cached in `WorldRenderer::Impl`).
+   - Unprojects screen tile corners to view space (RH view space where forward is `-Z`, Vulkan negative-Y `ndc.y = 1.0 - uv.y * 2.0`), intersects rays with near/far logarithmic Z planes, stores `ClusterAabb`.
    - Barrier: `COMPUTE SHADER_STORAGE_WRITE → COMPUTE SHADER_STORAGE_READ`.
 2. **`shaders/cluster_cull.hlsl` (`cluster_cull_cs.spv`):**
-   - Dispatch `(1, 1, 24)` with `[numthreads(16, 9, 1)]` (3,456 threads total, 1 thread per cluster) — or shared-memory batched loop over `lightCount` in chunks of 144 threads (`groupshared GpuLightData s_lights[144]`). Shared-memory batching cuts global memory traffic by **~144×** at `1,024` lights!
-   - Transforms each non-directional enabled light's center into view space (`mul(view, float4(pos, 1.0f)).xyz`).
+   - Dispatch `(1, 1, 24)` with `[numthreads(16, 9, 1)]` (3,456 threads total, 1 thread per cluster).
+   - Shared-memory batches of 144 lights caching only `groupshared float4 s_lightBounds[144]` (`viewPos.xyz, radius`, `2.3 KB/WG` vs. `9.2 KB/WG`); view-space transform runs **once per light on load** (encoding disabled/directional/zero-radius as `radius = -1.0f`).
    - Tests sphere-AABB intersection (`distSq <= radius * radius`).
-   - Writes matching light indices into `g_clusterIndices[clusterIdx * kMaxLightsPerCluster + localCount]` (clamped at `128`).
-   - Stores `{ clusterIdx * kMaxLightsPerCluster, localCount }` into `g_clusterGrid[clusterIdx]`. *(No global atomic counter needed! Fixed stride per cluster = zero contention, deterministic order, ~1.77 MB total!)*
+   - Writes matching light indices monotonically into `g_clusterIndices[clusterIdx * kMaxLightsPerCluster + localCount]` (clamped at `128`).
+   - Stores `{ clusterIdx * kMaxLightsPerCluster, localCount }` into `g_clusterGrid[clusterIdx]` (no global atomics; ~1.77 MB fixed stride).
    - Barrier: `COMPUTE SHADER_STORAGE_WRITE → FRAGMENT SHADER_STORAGE_READ`.
-   - Directional lights are sorted to the tail/head of `g_lights` (`[dirLightOffset .. dirLightOffset + dirLightCount)`) and evaluated globally (up to `kMaxDirectionalLights = 8`).
 
 ### 6.5 Fragment Shader Integration (`shaders/common/clustered.hlsli`)
 - **`GetClusterIndex(float2 fragCoordXY, float viewDepth)`:**
@@ -351,4 +354,15 @@ struct PropLightingEntry
 - **Format & Scene tests (`tests/test_materials.cpp`, `tests/test_scene.cpp`):** `ExtractMapLights` parsing of `light`, `light_spot`, `light_dynamic`, `point_spotlight`, `_light` color/brightness decoding, `BakedInLightmap` classification, cone angles, zero-attenuation default, and no duplicate prop lighting when `BspWorldLight` coexists with static `light` entities.
 - **Cluster math tests (`tests/test_scene.cpp`):** logarithmic Z slice monotonicity, `scale`/`bias` round-trip, sphere-AABB cull edge cases (tangent, behind camera, `z == zNear`, `z == zFar`, radius 0).
 - **Sim I/O tests (`tests/test_sim.cpp`):** `TurnOn`/`TurnOff`/`Toggle`/`SetLightStyle`/`Color` on dynamic lights, `SimWorld` full EnTT migration regression parity on all existing M6/M7 tests + real HL2 `background01`/`03`/`06`.
-- **Runtime verification:** Debug Vulkan + SyncVal `0` errors across `background01`/`02`/`04`/`05`, `--debug-clusters`, `--stress-lights 512 --stress-entities 200`, `slw-daemon` smoke tests, and Release 1080p 4× MSAA benchmarks (normal + `--stress-lights 256`, `512`, `1024`) vs. `a788fdd`.
+- **Runtime verification:** Debug Vulkan + SyncVal (`VK_LAYER_VALIDATE_SYNC=1`) `0` errors across `background01`/`02`/`04`/`05`, `--debug-clusters`, `--stress-lights 256 --debug-clusters`, `--stress-lights 256 --stress-entities 200`, `slw-daemon` smoke tests (`background01`, `background02`), and Release 1080p 4× MSAA benchmarks (AMD Radeon 780M, 60 frames):
+
+| Workload | Baseline (`a788fdd`) GPU / CPU rec | Pure ECS + `SortDrawKey` (`21ec84a`) GPU / CPU rec | `cull_l` |
+| :--- | :---: | :---: | :---: |
+| `background01` | `2.366 ms` / `0.199 ms` | `2.456 ms` / `0.191 ms` | `0.011 ms` |
+| `background02` | `3.244 ms` / `0.207 ms` | `3.289 ms` / `0.210 ms` | `0.010 ms` |
+| `background04` | `2.395 ms` / — | `2.562 ms` / `0.365 ms` | `0.017 ms` |
+| `background05` | `2.401 ms` / — | `2.857 ms` / `0.136 ms` | `0.021 ms` |
+| `bg01` + 256L, 200E | n/a | `3.537 ms` / `0.221 ms` | `0.051 ms` |
+| `bg01` + 512L, 200E | n/a | `4.224 ms` / `0.325 ms` | `0.073 ms` |
+| `bg01` + 1024L, 200E | n/a | `5.536 ms` / `0.499 ms` (~181 FPS) | `0.125 ms` |
+| `bg02` + 256L (water) | n/a | `5.638 ms` / `0.521 ms` (~177 FPS) | `0.045 ms` |

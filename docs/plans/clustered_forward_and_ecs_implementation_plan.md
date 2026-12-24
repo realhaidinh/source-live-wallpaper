@@ -57,7 +57,9 @@
 
 ---
 
-### Task 1: Add EnTT & Create `libs/ecs` (`slw_ecs`)
+**Status:** **COMPLETED** (`master` @ `21ec84a` — all tasks implemented, code-reviewed, optimized, verified with `VK_LAYER_VALIDATE_SYNC=1`, and benchmarked).
+
+### Task 1: Add EnTT & Create `libs/ecs` (`slw_ecs`) — DONE (`e2d336a`)
 
 **Files:**
 - Modify: `cmake/Dependencies.cmake`, `CMakeLists.txt`
@@ -67,19 +69,19 @@
 **Interfaces:**
 - Produces: `slw_ecs` target (links `EnTT::EnTT`, `glm`, `slw_core`, defines `ENTT_NOEXCEPTION`, `slw_no_exceptions`), `slw::ecs` POD components (`EntityId`, `NameTag`, `LocalTransform`, `WorldTransform`, `ParentLink`, `Visibility`, `LocalBounds`, `LightKind`, `LightComponent`, `LightStyle`, `StressOrbitComponent`, `kLightFlag*`), and `float EvaluateLightStyle(int32_t styleIndex, std::string_view customPattern, double timeSec) noexcept`.
 
-- [ ] **Step 1: Add EnTT (`v3.14.0`, `GIT_SHALLOW TRUE`) to `cmake/Dependencies.cmake` with `ENTT_BUILD_TESTING OFF` and `ENTT_NOEXCEPTION`**
-- [ ] **Step 2: Create `libs/ecs/CMakeLists.txt`, `components.hpp`, `light_style.hpp`, and `light_style.cpp`**
+- [x] **Step 1: Add EnTT (`v3.14.0`, `GIT_SHALLOW TRUE`) to `cmake/Dependencies.cmake` with `ENTT_BUILD_TESTING OFF` and `ENTT_NOEXCEPTION`**
+- [x] **Step 2: Create `libs/ecs/CMakeLists.txt`, `components.hpp`, `light_style.hpp`, and `light_style.cpp`**
   - Implement Source `'a'..'z'` patterns (`0..11`) and custom pattern string evaluation at 10 Hz (`floor(timeSec * 10.0) % len`), returning `1.0f` for invalid/empty patterns and `clamp((ch - 'a') / 12.0f, 0.0f, 3.0f)`.
-- [ ] **Step 3: Write failing tests in `tests/test_ecs.cpp`**
+- [x] **Step 3: Write failing tests in `tests/test_ecs.cpp`**
   - Verify `entt::registry` compiles and runs with `_HAS_EXCEPTIONS=0` + `ENTT_NOEXCEPTION`.
   - Verify `EvaluateLightStyle(0, "", 0.5) == 1.0f`, `'a'` == `0.0f`, `'z'` == `25.0f/12.0f`, custom pattern wraps cleanly, empty/out-of-range style returns `1.0f`.
-- [ ] **Step 4: Build & run `ctest --preset win-msvc-debug -R slw_tests`**
+- [x] **Step 4: Build & run `ctest --preset win-msvc-debug -R slw_tests`**
   - Expected: PASS (zero warnings under `/W4`).
-- [ ] **Step 5: Commit `feat(ecs): add EnTT dependency and slw_ecs core components`**
+- [x] **Step 5: Commit `feat(ecs): add EnTT dependency and slw_ecs core components`**
 
 ---
 
-### Task 2: HL2 Light Entity Parsing & Scene IR Integration
+### Task 2: HL2 Light Entity Parsing & Scene IR Integration — DONE (`a92d4c7`)
 
 **Files:**
 - Modify: `libs/formats/include/slw/formats/entity.hpp`, `libs/formats/src/entity.cpp`
@@ -89,17 +91,17 @@
 **Interfaces:**
 - Produces: `formats::MapLightInfo`, `std::vector<MapLightInfo> ExtractMapLights(const EntityList&)`, `scene::SceneLight`, `WorldScene::staticLights`, `WorldScene::dynamicLights` (non-baked / toggleable / animated only), `PropBatch::ambientCube` (unchanged 6-vec3; removes 4-light packing cap).
 
-- [ ] **Step 1: Write failing tests in `tests/test_materials.cpp` and `tests/test_scene.cpp`**
+- [x] **Step 1: Write failing tests in `tests/test_materials.cpp` and `tests/test_scene.cpp`**
   - Parse `light`, `light_spot` (`_inner_cone`/`_cone`/`pitch`/`angles`), `light_dynamic`, and `point_spotlight`; check sRGB→linear conversion, zero-attenuation default (`quadratic = 1.0f`), finite radius clamping `[64, 4096]`, `_inner_cone >= _cone` guard, and `bakedInLightmap` classification.
   - Real HL2 check (`background01`, `background03`, `background05`): assert `staticLights` populated from `BspWorldLight` (flagged `kLightFlagBakedInLightmap`) and no unnamed static `style == 0` `light`/`light_spot` is duplicated into `dynamicLights`.
-- [ ] **Step 2: Run tests to confirm FAIL**
-- [ ] **Step 3: Implement `ExtractMapLights` in `libs/formats/src/entity.cpp` and wire into `libs/scene/src/scene_builder.cpp`**
-- [ ] **Step 4: Build & run `ctest --preset win-msvc-debug`** — Expected: PASS.
-- [ ] **Step 5: Commit `feat(scene): extract HL2 light entities and remove 4-light prop cap`**
+- [x] **Step 2: Run tests to confirm FAIL**
+- [x] **Step 3: Implement `ExtractMapLights` in `libs/formats/src/entity.cpp` and wire into `libs/scene/src/scene_builder.cpp`**
+- [x] **Step 4: Build & run `ctest --preset win-msvc-debug`** — Expected: PASS.
+- [x] **Step 5: Commit `feat(scene): extract HL2 light entities and remove 4-light prop cap`**
 
 ---
 
-### Task 3: Migrate `SimWorld` to EnTT `SimRegistry` + Dynamic Light I/O + Stress Spawner
+### Task 3: Migrate `SimWorld` to EnTT `SimRegistry` + Dynamic Light I/O + Stress Spawner — DONE (`7d7cfca`)
 
 **Files:**
 - Modify: `libs/sim/CMakeLists.txt`, `libs/sim/include/slw/sim/sim_snapshot.hpp`, `libs/sim/include/slw/sim/sim_world.hpp`, `libs/sim/src/sim_world.cpp`
@@ -109,19 +111,19 @@
 - Consumes: `slw_ecs` components, `EvaluateLightStyle`, `scene::SceneLight`.
 - Produces: `sim::LightSnapshot`, `SimSnapshot::lights`, EnTT-backed `SimWorld` supporting `TurnOn`/`TurnOff`/`Toggle`/`SetLightStyle`/`Color` on light entities, `SpawnStressLights(uint32_t count, const glm::vec3& center)`, and `SpawnStressEntities(uint32_t count, const glm::vec3& center)`.
 
-- [ ] **Step 1: Write failing tests in `tests/test_sim.cpp` and `tests/test_ecs.cpp`**
+- [x] **Step 1: Write failing tests in `tests/test_sim.cpp` and `tests/test_ecs.cpp`**
   - Verify `TurnOff`/`TurnOn`/`Toggle`, `SetLightStyle`, and `Color` mutate `LightSnapshot` on the next tick.
   - Verify `HierarchySystem` cycle safety (`A -> B -> A` terminates without hang).
   - Verify `SpawnStressLights(1024, ...)` and `SpawnStressEntities(1000, ...)` publish bounded, finite snapshots with deterministic tick motion.
   - Verify all existing M6/M7 tests remain unchanged in expected behavior.
-- [ ] **Step 2: Run tests to confirm FAIL**
-- [ ] **Step 3: Refactor `SimWorld` onto `entt::registry m_registry` with focused tick systems (`Timer`, `Door`, `Rotating`, `TrackTrain`, `StressMotion`, `Hierarchy`, `LightStyle`, `Fog`, `Tonemap`, `Sprite`, `SnapshotPublish`)**
-- [ ] **Step 4: Build & run `ctest --preset win-msvc-debug`** — Expected: PASS.
-- [ ] **Step 5: Commit `refactor(sim): migrate SimWorld to EnTT SimRegistry with dynamic lights and stress spawners`**
+- [x] **Step 2: Run tests to confirm FAIL**
+- [x] **Step 3: Refactor `SimWorld` onto `entt::registry m_registry` with focused tick systems (`Timer`, `Door`, `Rotating`, `TrackTrain`, `StressMotion`, `Hierarchy`, `LightStyle`, `Fog`, `Tonemap`, `Sprite`, `SnapshotPublish`)**
+- [x] **Step 4: Build & run `ctest --preset win-msvc-debug`** — Expected: PASS.
+- [x] **Step 5: Commit `refactor(sim): migrate SimWorld to EnTT SimRegistry with dynamic lights and stress spawners`**
 
 ---
 
-### Task 4: Vulkan RHI Descriptor Set 0 Bindings `8..11`
+### Task 4: Vulkan RHI Descriptor Set 0 Bindings `8..11` — DONE (`b230370`)
 
 **Files:**
 - Modify: `libs/rhi/vulkan/include/slw/rhi/vulkan/vk_device.hpp`, `libs/rhi/vulkan/src/vk_device.cpp`
@@ -129,14 +131,14 @@
 **Interfaces:**
 - Produces: Set 0 bindings `8` (`g_lights`, SSBO, `VS|FS|CS`), `9` (`g_clusterAabbs`, SSBO, `CS`), `10` (`g_clusterGrid`, SSBO, `FS|CS`), `11` (`g_clusterIndices`, SSBO, `FS|CS`), plus `BindGlobalLightsBuffer(BufferHandle)`, `BindGlobalClusterBuffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices)` (with documented `WaitIdle()` preconditions where `UPDATE_AFTER_BIND` is not set).
 
-- [ ] **Step 1: Expand descriptor set layout from 8 → 12 bindings and bump pool `STORAGE_BUFFER` count `3 → 7`**
-- [ ] **Step 2: Implement `BindGlobalLightsBuffer` and `BindGlobalClusterBuffers`**
-- [ ] **Step 3: Build Debug & Release** — Expected: clean compile, zero `/W4` warnings.
-- [ ] **Step 4: Commit `feat(rhi): add clustered forward SSBO bindings (8..11) to Set 0`**
+- [x] **Step 1: Expand descriptor set layout from 8 → 12 bindings and bump pool `STORAGE_BUFFER` count `3 → 7`**
+- [x] **Step 2: Implement `BindGlobalLightsBuffer` and `BindGlobalClusterBuffers`**
+- [x] **Step 3: Build Debug & Release** — Expected: clean compile, zero `/W4` warnings.
+- [x] **Step 4: Commit `feat(rhi): add clustered forward SSBO bindings (8..11) to Set 0`**
 
 ---
 
-### Task 5: Clustered Forward Compute & Fragment Shaders
+### Task 5: Clustered Forward Compute & Fragment Shaders — DONE (`048d8db`)
 
 **Files:**
 - Create: `shaders/common/clustered.hlsli`, `shaders/cluster_build.hlsl`, `shaders/cluster_cull.hlsl`
@@ -146,20 +148,20 @@
 **Interfaces:**
 - Produces: `cluster_build_cs.spv`, `cluster_cull_cs.spv`, `GpuLightData` (`64 B`), `ClusterAabb` (`32 B`), `ClusterGridEntry` (`8 B`), `ClusterBuildPushConstants` (`80 B`), `ClusterCullPushConstants` (`80 B`), shrunk `PropLightingEntry` (`96 B`), extended `FrameGlobalsData` (`448 B`).
 
-- [ ] **Step 1: Add unit test in `tests/test_scene.cpp` for log-Z slice round-trip & sphere-AABB culling edge cases**
-- [ ] **Step 2: Write `shaders/common/types.hlsli` updates and `shaders/common/clustered.hlsli`**
+- [x] **Step 1: Add unit test in `tests/test_scene.cpp` for log-Z slice round-trip & sphere-AABB culling edge cases**
+- [x] **Step 2: Write `shaders/common/types.hlsli` updates and `shaders/common/clustered.hlsli`**
   - Implement `GetClusterIndex`, `EvalClusterLight`, `EvalClusteredLightingWorld`, `EvalClusteredLightingProp`, `EvalClusteredSpecularWater`, and `ApplyClusterDebugHeatmap`.
-- [ ] **Step 3: Write `shaders/cluster_build.hlsl` and `shaders/cluster_cull.hlsl`**
+- [x] **Step 3: Write `shaders/cluster_build.hlsl` and `shaders/cluster_cull.hlsl`**
   - `cluster_build_cs`: `[numthreads(16, 9, 1)]`, dispatch `(1, 1, 24)` — builds view-space `ClusterAabb` (RH view space, `-Z` forward).
-  - `cluster_cull_cs`: `[numthreads(16, 9, 1)]`, dispatch `(1, 1, 24)` — shared-memory batches of 144 lights (`groupshared GpuLightData s_lights[144]`), clamps `localCount` at `128`, writes fixed-stride `g_clusterIndices[clusterIdx * 128 + i]`.
-- [ ] **Step 4: Update `world.hlsl` (non-baked only + heatmap), `prop.hlsl` (all lights + `ambientCube` + heatmap), `water.hlsl` (dynamic specular-only), and register both compute shaders in `shaders/CMakeLists.txt`**
+  - `cluster_cull_cs`: `[numthreads(16, 9, 1)]`, dispatch `(1, 1, 24)` — shared-memory batches of 144 lights (`groupshared float4 s_lightBounds[144]`), clamps `localCount` at `128`, writes fixed-stride `g_clusterIndices[clusterIdx * 128 + i]`.
+- [x] **Step 4: Update `world.hlsl` (non-baked only + heatmap), `prop.hlsl` (all lights + `ambientCube` + heatmap), `water.hlsl` (dynamic specular-only), and register both compute shaders in `shaders/CMakeLists.txt`**
   - Guard `SLW_PLANAR_CLIP` and `SLW_MAT_SKY3D` so planar reflection & 3D skybox skip clustered lookups and keep `ambientCube` + directional sun.
-- [ ] **Step 5: Build Debug & Release (`slw_shaders` compiles all `.spv` cleanly)**
-- [ ] **Step 6: Commit `feat(shaders): add clustered forward build/cull compute and fragment lighting`**
+- [x] **Step 5: Build Debug & Release (`slw_shaders` compiles all `.spv` cleanly)**
+- [x] **Step 6: Commit `feat(shaders): add clustered forward build/cull compute and fragment lighting`**
 
 ---
 
-### Task 6: Migrate `WorldRenderer` to EnTT `RenderRegistry` & Wire Clustered Passes
+### Task 6: Migrate `WorldRenderer` to EnTT `RenderRegistry` & Wire Clustered Passes — DONE (`6fef223`)
 
 **Files:**
 - Modify: `libs/renderer/CMakeLists.txt`, `libs/renderer/include/slw/renderer/renderer.hpp`, `libs/renderer/src/world_renderer.cpp`
@@ -169,20 +171,20 @@
 - Consumes: `slw_ecs`, `cluster_build_cs.spv`, `cluster_cull_cs.spv`, `SimSnapshot::lights`.
 - Produces: `WorldRenderer` backed by `entt::registry m_renderRegistry`, `AtmosphereParams::lights`, `AtmosphereParams::debugClusters`, `7`-slot `FrameGpuQuery` (`[0] start`, `[1] afterClusterCull`, `[2] afterPlanarRefl`, `[3] afterPassAOpq`, `[4] afterPassASky`, `[5] afterPassB`, `[6] afterTonemap`), persistent dummy buffers for bindings 2, 6, 8 on empty scenes / `UnloadScene()`.
 
-- [ ] **Step 1: Add `slw_ecs` link, `RenderRegistry` components, and dummy `lightsBuffer` + cluster buffers (`g_clusterAabbs`, `g_clusterGrid`, `g_clusterIndices`)**
+- [x] **Step 1: Add `slw_ecs` link, `RenderRegistry` components, and dummy `lightsBuffer` + cluster buffers (`g_clusterAabbs`, `g_clusterGrid`, `g_clusterIndices`)**
   - Cleanly destroy & rebind dummy buffers in `DestroySceneResources()` and `Shutdown()`.
-- [ ] **Step 2: Migrate `UploadScene()` and `RecordFrame()` culling/draw loops onto `RenderRegistry` views**
-- [ ] **Step 3: Wire `cluster_build_cs` (dirty on resize/FOV/`zNear`/`zFar`) and `cluster_cull_cs` (every frame with `COMPUTE → VS|FS` Sync2 barrier and pre-write WAR/WAW guards for `kFramesInFlight = 2`)**
+- [x] **Step 2: Migrate `UploadScene()` and `RecordFrame()` culling/draw loops onto `RenderRegistry` views**
+- [x] **Step 3: Wire `cluster_build_cs` (dirty on resize/FOV/`zNear`/`zFar`) and `cluster_cull_cs` (every frame with `COMPUTE → VS|FS` Sync2 barrier and pre-write WAR/WAW guards for `kFramesInFlight = 2`)**
   - Sort directional lights cleanly to `[dirLightOffset .. dirLightOffset + dirLightCount)`.
   - Update `g_lights` via `vkCmdUpdateBuffer` for `activeCount * 64 B` (guaranteed `<= 65,536 B`).
-- [ ] **Step 4: Shrink `PropLightingEntryGpu` to `96 B` (`ambientCube[6]`) and update `FrameGlobalsGpu` to `448 B`**
-- [ ] **Step 5: Update `apps/daemon/src/main.cpp` to forward `SimSnapshot::lights` into `AtmosphereParams`**
-- [ ] **Step 6: Build Debug & Release and run `ctest`** — Expected: PASS, zero warnings.
-- [ ] **Step 7: Commit `feat(renderer): migrate WorldRenderer to EnTT RenderRegistry and dispatch clustered forward`**
+- [x] **Step 4: Shrink `PropLightingEntryGpu` to `96 B` (`ambientCube[6]`) and update `FrameGlobalsGpu` to `448 B`**
+- [x] **Step 5: Update `apps/daemon/src/main.cpp` to forward `SimSnapshot::lights` into `AtmosphereParams`**
+- [x] **Step 6: Build Debug & Release and run `ctest`** — Expected: PASS, zero warnings.
+- [x] **Step 7: Commit `feat(renderer): migrate WorldRenderer to EnTT RenderRegistry and dispatch clustered forward`**
 
 ---
 
-### Task 7: Viewer Stress/Debug CLI & End-to-End Verification
+### Task 7: Viewer Stress/Debug CLI & End-to-End Verification — DONE (`a6f66ef`, `586d749`)
 
 **Files:**
 - Modify: `tools/viewer/src/main.cpp`
@@ -190,13 +192,23 @@
 **Interfaces:**
 - Produces CLI flags: `--stress-lights <N>`, `--stress-entities <M>`, `--debug-clusters`, and 7-slot GPU timestamp logging (`cull_l=...`, `refl=...`, `p1_opq=...`, `p1_sky=...`, `p2_water_trans=...`, `p3_tone=...`).
 
-- [ ] **Step 1: Wire `--stress-lights`, `--stress-entities`, `--debug-clusters`, and 7-slot `VkQueryPool` into `tools/viewer/src/main.cpp`**
-- [ ] **Step 2: Build Debug & Release + run full `ctest` for both**
-- [ ] **Step 3: Debug Vulkan Validation + SyncVal verification (`0` `[ERR]` messages)**
-  - Screenshots (`1280×720`): `background01`, `background02`, `background04`, `background05`, `background02 --debug-clusters`, `background01 --stress-lights 256 --stress-entities 200`, `background02 --stress-lights 256`.
-  - Visually inspect screenshots (confirm no double-lighting on `background01`/`02`/`05`, crisp heatmap gradient on `--debug-clusters`, colorful dynamic specular glints on `background02 --stress-lights 256`).
+- [x] **Step 1: Wire `--stress-lights`, `--stress-entities`, `--debug-clusters`, and 7-slot `VkQueryPool` into `tools/viewer/src/main.cpp`**
+- [x] **Step 2: Build Debug & Release + run full `ctest` for both**
+- [x] **Step 3: Debug Vulkan Validation + SyncVal verification (`0` `[ERR]` messages)**
+  - Screenshots (`1280×720`): `background01`, `background02`, `background04`, `background05`, `background02 --debug-clusters`, `background02 --stress-lights 256 --debug-clusters`, `background01 --stress-lights 256 --stress-entities 200`, `background02 --stress-lights 256`.
+  - Visually inspected screenshots (`0` double-lighting, crisp heatmap, colorful water specular glints).
   - `slw-daemon --smoke-test 4 --ignore-occlusion` on `background01` and `background02` (`0` errors, `0` recoveries).
-- [ ] **Step 4: Release 1080p 4× MSAA Benchmarks (AMD Radeon 780M, 60 frames)**
-  - Record baseline HL2 maps (`background01`, `background02`, `background04`, `background05`) vs. `a788fdd`, PLUS stress cases (`background01 --stress-lights 256/512/1024 --stress-entities 200`, `background02 --stress-lights 256/512`).
-- [ ] **Step 5: Review & Commit**
-  - Run `/requesting-code-review` on the branch diff, fix any Critical/Important issues, re-verify, and commit `feat(viewer): add stress benchmark and cluster heatmap debug flags`.
+- [x] **Step 4: Release 1080p 4× MSAA Benchmarks (AMD Radeon 780M, 60 frames)**
+- [x] **Step 5: Review & Commit** — fixed all Critical/Important review findings in `586d749` (excluded `wl.style != 0` from `staticLights`, added `SyncEcsTransforms()`/`prevEffectiveIntensity` interpolation, removed dead `selectLocalLights`, optimized `cluster_cull.hlsl` `groupshared float4`, sorted non-baked dynamic lights first for `world.hlsl`/`water.hlsl` early-out, aligned `lightsBuffer` barriers to `VS|FS|CS`).
+
+---
+
+### Task 8: Pure EnTT ECS Migration & `SortDrawKey` Optimization — DONE (`21ec84a`)
+
+- [x] **Step 1: Create `libs/sim/include/slw/sim/sim_components.hpp` and migrate `SimWorld` to pure `SimRegistry`**
+  - Removed `SimEntityState`, `m_entities`, `m_renderTrackedIds`, `m_spriteIds`, and `SyncEcsTransforms()`; added allocation-free `HierarchyVisit::stamp` and `RenderTrackedTag` on stress entities.
+- [x] **Step 2: Migrate `WorldRenderer` to pure `RenderRegistry`**
+  - Removed parallel `propCullMeta`, `dynamicEntityDefaults`/`Active`, `sprites`/`spriteActiveStates`/`spriteEntityToSlot`, `batchCubemapBindless`, and duplicated `cullScene.batches`/`staticLights`/`dynamicLights`.
+- [x] **Step 3: Precompute flat `SortDrawKey` arrays before `std::sort` in `DrawBatchList` and `DrawPropBatchList`**
+- [x] **Step 4: Update `tests/test_sim.cpp` to assert directly against `world.Registry()` and verify `snap.transforms.size() >= 1000`**
+- [x] **Step 5: Verified Debug/Release builds, `ctest`, `VK_LAYER_VALIDATE_SYNC=1` (`0` errors), daemon smoke tests, and 1080p 4× MSAA benchmarks (`bg01`: `2.456 ms` / `0.191 ms` CPU, `bg02`: `3.289 ms` / `0.210 ms` CPU, `bg01 + 1024L/200E`: `5.536 ms`)**

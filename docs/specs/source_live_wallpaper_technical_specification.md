@@ -11,11 +11,11 @@ A live desktop wallpaper engine that directly renders Source Engine maps from th
 | Version | Included | Out of Scope |
 | :--- | :--- | :--- |
 | **v0.1** | Windows 10/11, Vulkan 1.3, HL2 static map (`background05` → `background01`), static camera (`point_viewcontrol` + `env_zoom`), world brushes + static brush entities + displacements + HDR lightmaps + 2D/3D skybox, auto-pause, clean wallpaper restore | Props, animation, NPCs, audio, settings UI |
-| **v0.2** | Static props & model lighting (Ambient Cubes + `.vhv`), `prop_dynamic` (bind pose + `SetBodyGroup`), Entity I/O, scripted camera, water, fog, disk cache, `slw-ui` | NPC AI, skeletal animation, physics (`prop_physics`) |
+| **v0.2** | Static props & model lighting (Ambient Cubes + `.vhv`), `prop_dynamic` (bind pose + `SetBodyGroup`), Entity I/O, scripted camera, water (planar reflection + `Texture2DMS` depth), fog, **EnTT ECS (`SimRegistry` + `RenderRegistry`)**, **clustered forward lighting (`16×9×24`, 1,024 lights)**, disk cache, `slw-ui` | NPC AI, skeletal animation, physics (`prop_physics`) |
 | **v0.3** | Skeletal animation, NPC navigation & ambient AI, mouse interaction | |
 | **Post-v0.3** | Linux, ambient audio, DX12, Source 2 (re-evaluate each separately) | |
 
-**Guiding Principle:** Add architectural complexity only when profiling proves it necessary. GPU-driven culling, Hi-Z, clustered forward, and work-stealing schedulers are excluded from v0.1–v0.3.
+**Guiding Principle:** Add architectural complexity only when profiling proves it necessary. GPU-driven culling, Hi-Z, async compute, and work-stealing schedulers are excluded from v0.1–v0.3. *(Clustered forward + pure EnTT ECS were added in v0.2 on top of the single graphics queue with Sync2 barriers; see [clustered_forward_and_ecs_specification.md](clustered_forward_and_ecs_specification.md).)*
 
 **Assets & Licensing:** Read strictly from the user's installed game. Never bundle or redistribute Valve assets. Disk caches stay local. Review the Source SDK 2013 license before referencing any SDK code.
 
@@ -126,7 +126,8 @@ Mount priority: `User Override Dir` → `BSP Pakfile (Lump 40)` → `gameinfo.tx
 Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) hiding Vulkan types.
 * **Required Vulkan 1.3 Features:** `dynamicRendering`, `synchronization2`, `timelineSemaphore`, descriptor indexing (`runtimeDescriptorArray`, non-uniform indexing, partially bound), `scalarBlockLayout`.
 * **Swapchain Sync (P0 Lesson):** Allocate `renderFinished` semaphores **per swapchain image** (indexed by `imgIdx`), or use `VK_KHR_swapchain_maintenance1`.
-* **Bindless:** Explicit unbounded texture array in HLSL (do not use `ResourceDescriptorHeap` to avoid `VK_EXT_mutable_descriptor_type`).
+* **Bindless (`Set 0`, bindings `0..11`):** Explicit unbounded texture/cubemap arrays in HLSL (do not use `ResourceDescriptorHeap` to avoid `VK_EXT_mutable_descriptor_type`), plus global SSBO/UBO bindings for `g_propLights` (`96 B`), `g_frame` (`448 B`), `g_exposure`, `g_waterMats` (`80 B`), `g_depthMsaa` (`Texture2DMS<float>`), `g_lights` (`1024 × 64 B`), `g_clusterAabbs`, `g_clusterGrid`, and `g_clusterIndices`.
+* **Queues:** Single `graphicsQueue` (graphics + compute + transfer) with explicit `VkBufferMemoryBarrier2` / `VkImageMemoryBarrier2` Synchronization2 barriers (no async compute queue).
 
 ### 7.2. Shader Conventions
 * DXC flags: `-spirv -fspv-target-env=vulkan1.3 -fvk-use-dx-layout`.
@@ -134,8 +135,8 @@ Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) h
 * Pass **Object ID** via per-instance vertex stream (never rely on `SV_InstanceID` due to base-instance divergence between SPIR-V and D3D12).
 
 ### 7.3. Render Pipeline (v0.1–v0.3)
-* **CPU Culling:** PVS by camera leaf → frustum culling → batch by pipeline/material.
-* **Pass Order:** 2D Skybox → 3D Skybox (`sky_camera`) → Opaque → Alpha-Test (alpha-to-coverage with `$alphatestreference` + `fwidth` + mip coverage check) → Translucent (back-to-front) → Tonemap.
+* **CPU Culling:** Pure EnTT `RenderRegistry` PVS by camera leaf → frustum culling → precomputed `SortDrawKey` front-to-back sort → batch by pipeline/material.
+* **Pass Order:** Light Upload + `cluster_build_cs` (on resize/FOV/`zNear`/`zFar` change) + `cluster_cull_cs` (`16×9×24` log-Z, single queue) → Half-Res Planar Reflection (when water present, `SLW_PLANAR_CLIP`) → Pass A (World/Props Opaque + Alpha-Test + 3D/2D Skybox) → Pass B (Water with `Texture2DMS<float>` depth read & `STORE_OP_NONE` + optional depth stamp + Translucent back-to-front + Sprites) → Auto-Exposure Compute → ACES Tonemap.
 * **Static Brush Entities (v0.1):** Render visible `func_brush` / `func_door` / `func_illusionary` sub-models statically at their entity `origin`/`angles`, skipping `StartDisabled=1`, triggers, and tool faces.
 * **Target:** HDR render target, 4x MSAA, 30 or 60 FPS cap. Fixed exposure in v0.1; `env_tonemap_controller` in v0.2.
 * **Cubemaps (v0.2):** Use the surface's assigned `env_cubemap` (no parallax correction, no clustering).
@@ -151,7 +152,8 @@ Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) h
 
 ### 8.2. Sim → Render (v0.2+)
 **Triple Buffer:** Sim owns one slot, Render owns one slot, middle slot is held in a `std::atomic` with a "new data" flag.
-* Snapshots store `simTime`, camera, fog, previous/current transforms, and **previous/current `AnimState`** (`seq`, `prevSeq`, `cycle`, `blendWeight`, `poseParams`) — never bone matrices.
+* Snapshots store `simTime`, camera, fog, tonemap, sprites, `LightSnapshot` (dynamic/animated lights), previous/current transforms, and **previous/current `AnimState`** (`seq`, `prevSeq`, `cycle`, `blendWeight`, `poseParams`) — never bone matrices.
+* Thread-isolated pure EnTT registries: `SimRegistry` on `SimThread` and `RenderRegistry` on `RenderThread` (`ENTT_NOEXCEPTION`, `_HAS_EXCEPTIONS=0`).
 * Render interpolates `AnimState` with `alpha ∈ [0, 1]` and evaluates/blends bone poses in TRS (position + quaternion `slerp`/`nlerp`) so animation runs smoothly at render FPS.
 
 ---
