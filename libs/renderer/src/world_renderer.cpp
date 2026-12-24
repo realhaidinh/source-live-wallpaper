@@ -1,7 +1,9 @@
 #include "slw/renderer/renderer.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
+#include "slw/ecs/components.hpp"
 
+#include <entt/entt.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat3x3.hpp>
@@ -43,6 +45,87 @@ constexpr uint32_t kMatFlagHasDepthTex     = 1u << 20u;
 constexpr uint32_t kMatFlagNormalSnorm     = 1u << 21u;
 
 constexpr uint32_t kMaxWaterMaterials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
+
+constexpr uint32_t kClusterX = 16u;
+constexpr uint32_t kClusterY = 9u;
+constexpr uint32_t kClusterZ = 24u;
+constexpr uint32_t kClusterCount = kClusterX * kClusterY * kClusterZ; // 3456
+constexpr uint32_t kMaxGpuLights = 1024u;
+constexpr uint32_t kMaxDirectionalLights = 8u;
+constexpr uint32_t kMaxLightsPerCluster = 128u;
+
+constexpr uint32_t kLightTypePoint       = 0u;
+constexpr uint32_t kLightTypeSpot        = 1u;
+constexpr uint32_t kLightTypeDirectional = 2u;
+
+struct GpuLightDataGpu {
+    glm::vec3 position{ 0.0f };
+    float radius = 0.0f;
+    glm::vec3 color{ 0.0f };
+    uint32_t type = kLightTypePoint;
+    glm::vec3 spotDir{ 0.0f, 0.0f, -1.0f };
+    uint32_t flags = 0u;
+    float constantAttn = 0.0f;
+    float linearAttn = 0.0f;
+    float quadraticAttn = 1.0f;
+    uint32_t packedSpotDots = 0u;
+};
+static_assert(sizeof(GpuLightDataGpu) == 64);
+static_assert(static_cast<uint64_t>(kMaxGpuLights) * sizeof(GpuLightDataGpu) == 65536ull);
+
+struct ClusterAabbGpu {
+    glm::vec4 minBounds{ 0.0f };
+    glm::vec4 maxBounds{ 0.0f };
+};
+static_assert(sizeof(ClusterAabbGpu) == 32);
+
+struct ClusterGridEntryGpu {
+    uint32_t offset = 0u;
+    uint32_t count = 0u;
+};
+static_assert(sizeof(ClusterGridEntryGpu) == 8);
+
+struct ClusterBuildPushConstants {
+    glm::mat4 invProj{ 1.0f };
+    float zNear = 4.0f;
+    float zFar = 32768.0f;
+    float screenWidth = 1.0f;
+    float screenHeight = 1.0f;
+};
+static_assert(sizeof(ClusterBuildPushConstants) == 80);
+
+struct ClusterCullPushConstants {
+    glm::mat4 view{ 1.0f };
+    uint32_t lightCount = 0u;
+    uint32_t maxLightsPerCluster = kMaxLightsPerCluster;
+    uint32_t clusterCount = kClusterCount;
+    uint32_t _pad = 0u;
+};
+static_assert(sizeof(ClusterCullPushConstants) == 80);
+
+// EnTT RenderRegistry components
+struct RenderWorldBatchComponent {
+    uint32_t batchIndex = 0u;
+};
+
+struct RenderPropBatchComponent {
+    uint32_t propBatchIndex = 0u;
+};
+
+struct RenderSpriteComponent {
+    uint32_t spriteIndex = 0u;
+};
+
+struct CullBoundsComponent {
+    glm::vec3 boundsMin{ 0.0f };
+    glm::vec3 boundsMax{ 0.0f };
+    int32_t cluster = -1;
+    bool is3DSkybox = false;
+};
+
+struct DynamicEntityLinkComponent {
+    uint32_t entityId = scene::kInvalidIndex;
+};
 
 inline uint32_t PackHalf2(float a, float b) noexcept {
     return static_cast<uint32_t>(scene::FloatToHalf(a)) |
@@ -86,7 +169,7 @@ struct CpuWaterMaterial {
     glm::dvec2 scroll2{ 0.0 };
 };
 
-// 400 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
+// 448 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
 struct FrameGlobalsGpu {
     glm::vec4 camPosAndTime{ 0.0f };
     glm::vec4 camForwardAndDt{ 0.0f, 0.0f, 0.0f, 0.016f };
@@ -110,8 +193,11 @@ struct FrameGlobalsGpu {
     glm::vec4 skyClipPlane{ 0.0f, 0.0f, 1.0f, 1e6f };
     glm::vec4 worldZRange{ 4.0f, 16384.0f, 1.0f, 16.0f };
     glm::vec4 reflCamPosAndFlags{ 0.0f };
+    glm::uvec4 clusterDimsAndCounts{ kClusterX, kClusterY, kClusterZ, 0u };
+    glm::vec4 clusterZParams{ 4.0f, 32768.0f, 1.0f, 0.0f };
+    glm::uvec4 lightCountsAndFlags{ 0u, 0u, 0u, 0u };
 };
-static_assert(sizeof(FrameGlobalsGpu) == 400);
+static_assert(sizeof(FrameGlobalsGpu) == 448);
 
 struct WorldPushConstants {
     glm::mat4 viewProj{ 1.0f };
@@ -176,12 +262,8 @@ static_assert(sizeof(PropPushConstants) == 128);
 
 struct PropLightingEntryGpu {
     glm::vec4 ambientCube[6]{};
-    glm::vec4 lightPosType[4]{};
-    glm::vec4 lightColorConst[4]{};
-    glm::vec4 lightLinQuadStop[4]{};
-    glm::vec4 lightSpotDirRad[4]{};
 };
-static_assert(sizeof(PropLightingEntryGpu) == 352);
+static_assert(sizeof(PropLightingEntryGpu) == 96);
 
 struct PropCullMeta {
     uint32_t firstIndex = 0;
@@ -331,6 +413,8 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle spriteAlphaPipe{};
     rhi::PipelineHandle spriteAdditivePipe{};
     rhi::PipelineHandle exposurePipe{};
+    rhi::PipelineHandle clusterBuildPipe{};
+    rhi::PipelineHandle clusterCullPipe{};
     rhi::PipelineHandle tonemapPipe{};
     rhi::PipelineHandle reflWorldCullBackPipe{};
     rhi::PipelineHandle reflWorldNoCullPipe{};
@@ -355,6 +439,8 @@ struct WorldRenderer::Impl {
     VkPipeline vkSpriteAlphaPipe = VK_NULL_HANDLE;
     VkPipeline vkSpriteAdditivePipe = VK_NULL_HANDLE;
     VkPipeline vkExposurePipe = VK_NULL_HANDLE;
+    VkPipeline vkClusterBuildPipe = VK_NULL_HANDLE;
+    VkPipeline vkClusterCullPipe = VK_NULL_HANDLE;
     VkPipeline vkTonemapPipe = VK_NULL_HANDLE;
     VkPipeline vkReflWorldCullBackPipe = VK_NULL_HANDLE;
     VkPipeline vkReflWorldNoCullPipe = VK_NULL_HANDLE;
@@ -369,7 +455,21 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle dummyWaterMatBuffer{};
     rhi::BufferHandle frameGlobalsBuffer{};
     rhi::BufferHandle exposureBuffer{};
+    rhi::BufferHandle lightsBuffer{};
+    rhi::BufferHandle clusterAabbBuffer{};
+    rhi::BufferHandle clusterGridBuffer{};
+    rhi::BufferHandle clusterIndicesBuffer{};
     bool exposureNeedsReset = true;
+    uint32_t lastClusterWidth = 0;
+    uint32_t lastClusterHeight = 0;
+    float lastClusterFov43 = 0.0f;
+    float lastClusterZNear = 0.0f;
+    float lastClusterZFar = 0.0f;
+    bool clusterAabbsDirty = true;
+    bool clusterBuffersInitialized = false;
+    entt::registry renderRegistry;
+    std::vector<GpuLightDataGpu> scratchGpuLights;
+    std::vector<GpuLightDataGpu> scratchDirLights;
 
     // Offscreen HDR 4x MSAA + 1x resolve + 4x depth targets (+ lazy water targets when scene has water)
     rhi::TextureFormat hdrFormat = rhi::TextureFormat::Rgba16Float;
@@ -587,6 +687,9 @@ struct WorldRenderer::Impl {
         indexCount = 0;
         hasScene = false;
         cullScene = {};
+        renderRegistry.clear();
+        scratchGpuLights.clear();
+        scratchDirLights.clear();
         scratchVis.sky3DOpaque.clear();
         scratchVis.sky3DAlphaTest.clear();
         scratchVis.sky3DTranslucent.clear();
@@ -638,6 +741,8 @@ struct WorldRenderer::Impl {
         kill(spriteAlphaPipe, vkSpriteAlphaPipe);
         kill(spriteAdditivePipe, vkSpriteAdditivePipe);
         kill(exposurePipe, vkExposurePipe);
+        kill(clusterBuildPipe, vkClusterBuildPipe);
+        kill(clusterCullPipe, vkClusterCullPipe);
         kill(tonemapPipe, vkTonemapPipe);
         kill(reflWorldCullBackPipe, vkReflWorldCullBackPipe);
         kill(reflWorldNoCullPipe, vkReflWorldNoCullPipe);
@@ -1241,6 +1346,49 @@ VoidResult WorldRenderer::Initialize(
         m_impl->exposureNeedsReset = true;
     }
 
+    // 1d. Persistent clustered forward buffers (Set 0 bindings 8..11)
+    {
+        rhi::BufferDesc lDesc{};
+        lDesc.sizeBytes = static_cast<uint64_t>(kMaxGpuLights) * sizeof(GpuLightDataGpu);
+        lDesc.usage = rhi::kBufferUsageStorage | rhi::kBufferUsageTransferDst;
+        lDesc.hostVisible = false;
+        auto lRes = rhi.CreateBuffer(lDesc);
+        if (!lRes) { Shutdown(); return std::unexpected(lRes.error()); }
+        m_impl->lightsBuffer = *lRes;
+        rhi.BindGlobalLightsBuffer(m_impl->lightsBuffer);
+
+        rhi::BufferDesc aDesc{};
+        aDesc.sizeBytes = static_cast<uint64_t>(kClusterCount) * sizeof(ClusterAabbGpu);
+        aDesc.usage = rhi::kBufferUsageStorage;
+        aDesc.hostVisible = false;
+        auto aRes = rhi.CreateBuffer(aDesc);
+        if (!aRes) { Shutdown(); return std::unexpected(aRes.error()); }
+        m_impl->clusterAabbBuffer = *aRes;
+
+        rhi::BufferDesc gDesc{};
+        gDesc.sizeBytes = static_cast<uint64_t>(kClusterCount) * sizeof(ClusterGridEntryGpu);
+        gDesc.usage = rhi::kBufferUsageStorage;
+        gDesc.hostVisible = false;
+        auto gRes = rhi.CreateBuffer(gDesc);
+        if (!gRes) { Shutdown(); return std::unexpected(gRes.error()); }
+        m_impl->clusterGridBuffer = *gRes;
+
+        rhi::BufferDesc iDesc{};
+        iDesc.sizeBytes = static_cast<uint64_t>(kClusterCount) * kMaxLightsPerCluster * sizeof(uint32_t);
+        iDesc.usage = rhi::kBufferUsageStorage;
+        iDesc.hostVisible = false;
+        auto iRes = rhi.CreateBuffer(iDesc);
+        if (!iRes) { Shutdown(); return std::unexpected(iRes.error()); }
+        m_impl->clusterIndicesBuffer = *iRes;
+
+        rhi.BindGlobalClusterBuffers(
+            m_impl->clusterAabbBuffer, m_impl->clusterGridBuffer, m_impl->clusterIndicesBuffer);
+        m_impl->clusterAabbsDirty = true;
+        m_impl->clusterBuffersInitialized = false;
+        m_impl->scratchGpuLights.reserve(kMaxGpuLights);
+        m_impl->scratchDirLights.reserve(kMaxDirectionalLights);
+    }
+
     // 2. Load compiled SPIR-V shaders
     auto worldVs = rhi::vk::LoadSpirvFile(shaderDir / "world_vs.spv");
     auto worldPs = rhi::vk::LoadSpirvFile(shaderDir / "world_ps.spv");
@@ -1253,11 +1401,14 @@ VoidResult WorldRenderer::Initialize(
     auto spriteVs = rhi::vk::LoadSpirvFile(shaderDir / "sprite_vs.spv");
     auto spritePs = rhi::vk::LoadSpirvFile(shaderDir / "sprite_ps.spv");
     auto expCs = rhi::vk::LoadSpirvFile(shaderDir / "exposure_cs.spv");
+    auto clusterBuildCs = rhi::vk::LoadSpirvFile(shaderDir / "cluster_build_cs.spv");
+    auto clusterCullCs = rhi::vk::LoadSpirvFile(shaderDir / "cluster_cull_cs.spv");
     auto toneVs = rhi::vk::LoadSpirvFile(shaderDir / "tonemap_vs.spv");
     auto tonePs = rhi::vk::LoadSpirvFile(shaderDir / "tonemap_ps.spv");
 
     if (!worldVs || !worldPs || !propVs || !propPs || !skyVs || !skyPs ||
-        !waterVs || !waterPs || !spriteVs || !spritePs || !expCs || !toneVs || !tonePs) {
+        !waterVs || !waterPs || !spriteVs || !spritePs || !expCs ||
+        !clusterBuildCs || !clusterCullCs || !toneVs || !tonePs) {
         Shutdown();
         return MakeError(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shaderDir.string());
     }
@@ -1417,11 +1568,19 @@ VoidResult WorldRenderer::Initialize(
         if (auto r = assignPipe(m_impl->spriteAdditivePipe, m_impl->vkSpriteAdditivePipe, makeSpritePipe(rhi::BlendMode::Additive)); !r) { Shutdown(); return r; }
     }
 
-    // 4d. Auto-exposure compute pipeline (144 threads x 4 taps)
+    // 4d. Auto-exposure compute pipeline (144 threads x 4 taps) & clustered forward compute pipelines
     {
         rhi::ComputePipelineDesc cd{};
         cd.computeSpirv = *expCs;
         if (auto r = assignPipe(m_impl->exposurePipe, m_impl->vkExposurePipe, rhi.CreateComputePipeline(cd)); !r) { Shutdown(); return r; }
+
+        rhi::ComputePipelineDesc cbDesc{};
+        cbDesc.computeSpirv = *clusterBuildCs;
+        if (auto r = assignPipe(m_impl->clusterBuildPipe, m_impl->vkClusterBuildPipe, rhi.CreateComputePipeline(cbDesc)); !r) { Shutdown(); return r; }
+
+        rhi::ComputePipelineDesc ccDesc{};
+        ccDesc.computeSpirv = *clusterCullCs;
+        if (auto r = assignPipe(m_impl->clusterCullPipe, m_impl->vkClusterCullPipe, rhi.CreateComputePipeline(ccDesc)); !r) { Shutdown(); return r; }
     }
 
     // 4e. Half-res 1x planar reflection pipelines (dedicated SLW_PLANAR_CLIP shaders with discard;
@@ -1521,6 +1680,22 @@ void WorldRenderer::Shutdown() {
     m_impl->DestroySceneResources();
     m_impl->DestroyTargets();
     m_impl->DestroyPipelines();
+    if (m_impl->clusterIndicesBuffer.IsValid()) {
+        m_impl->rhi->DestroyBuffer(m_impl->clusterIndicesBuffer);
+        m_impl->clusterIndicesBuffer = {};
+    }
+    if (m_impl->clusterGridBuffer.IsValid()) {
+        m_impl->rhi->DestroyBuffer(m_impl->clusterGridBuffer);
+        m_impl->clusterGridBuffer = {};
+    }
+    if (m_impl->clusterAabbBuffer.IsValid()) {
+        m_impl->rhi->DestroyBuffer(m_impl->clusterAabbBuffer);
+        m_impl->clusterAabbBuffer = {};
+    }
+    if (m_impl->lightsBuffer.IsValid()) {
+        m_impl->rhi->DestroyBuffer(m_impl->lightsBuffer);
+        m_impl->lightsBuffer = {};
+    }
     if (m_impl->exposureBuffer.IsValid()) {
         m_impl->rhi->DestroyBuffer(m_impl->exposureBuffer);
         m_impl->exposureBuffer = {};
@@ -1700,13 +1875,6 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
             PropLightingEntryGpu entry{};
             for (size_t c = 0; c < 6; ++c) {
                 entry.ambientCube[c] = glm::vec4(pb.ambientCube[c], 0.0f);
-            }
-            const uint32_t nLights = std::min<uint32_t>(pb.lightCount, 4u);
-            for (uint32_t l = 0; l < nLights; ++l) {
-                entry.lightPosType[l] = pb.lights[l].posAndType;
-                entry.lightColorConst[l] = pb.lights[l].colorAndConst;
-                entry.lightLinQuadStop[l] = pb.lights[l].linQuadStop;
-                entry.lightSpotDirRad[l] = pb.lights[l].spotDirRadius;
             }
             lightEntries.push_back(entry);
         }
@@ -2094,6 +2262,8 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
     m_impl->cullScene.skybox3D = scene.skybox3D;
     m_impl->cullScene.fogController = scene.fogController;
     m_impl->cullScene.sunLight = scene.sunLight;
+    m_impl->cullScene.staticLights = scene.staticLights;
+    m_impl->cullScene.dynamicLights = scene.dynamicLights;
     m_impl->cullScene.hasWater = scene.hasWater;
     m_impl->sceneHasWater = scene.hasWater;
     if (m_impl->sceneHasWater) {
@@ -2128,6 +2298,34 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
     m_impl->cullScene.leafClusters = scene.leafClusters;
     m_impl->cullScene.worldHeadNode = scene.worldHeadNode;
     m_impl->cullScene.visibility = scene.visibility;
+
+    // Populate EnTT RenderRegistry for ECS-driven culling & visibility queries
+    m_impl->renderRegistry.clear();
+    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.batches.size()); ++i) {
+        const scene::DrawBatch& b = scene.batches[i];
+        const entt::entity e = m_impl->renderRegistry.create();
+        m_impl->renderRegistry.emplace<RenderWorldBatchComponent>(e, i);
+        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{ b.boundsMin, b.boundsMax, b.cluster, b.is3DSkybox });
+        if (b.entityId != scene::kInvalidIndex) {
+            m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, b.entityId);
+        }
+    }
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->propCullMeta.size()); ++i) {
+        const PropCullMeta& pb = m_impl->propCullMeta[i];
+        const entt::entity e = m_impl->renderRegistry.create();
+        m_impl->renderRegistry.emplace<RenderPropBatchComponent>(e, i);
+        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{ pb.boundsMin, pb.boundsMax, pb.cluster, pb.is3DSkybox });
+        if (pb.entityId != scene::kInvalidIndex) {
+            m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, pb.entityId);
+        }
+    }
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->sprites.size()); ++i) {
+        const scene::SpriteInstanceMeta& s = m_impl->sprites[i];
+        const entt::entity e = m_impl->renderRegistry.create();
+        m_impl->renderRegistry.emplace<RenderSpriteComponent>(e, i);
+        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{ s.origin, s.origin, s.cluster, s.is3DSkybox });
+    }
+
     m_impl->hasScene = true;
     m_initialCamera = scene.initialCamera;
 
@@ -2246,21 +2444,24 @@ VoidResult WorldRenderer::RecordFrame(
         const int32_t camCluster = camera.debugNoPvs ? -1 : cs.FindClusterForPoint(camera.origin);
         const bool usePvs = !camera.debugNoPvs && camCluster >= 0 && !cs.visibility.IsEmpty();
 
-        // Collect static world batches into reused scratch vectors (zero heap allocations per frame).
-        for (uint32_t i = 0; i < static_cast<uint32_t>(cs.batches.size()); ++i) {
+        // Collect static world batches via EnTT RenderRegistry (zero heap allocations per frame).
+        auto staticWorldView = m_impl->renderRegistry.view<const RenderWorldBatchComponent, const CullBoundsComponent>(
+            entt::exclude<DynamicEntityLinkComponent>);
+        for (auto [ent, wb, cb] : staticWorldView.each()) {
+            const uint32_t i = wb.batchIndex;
             const scene::DrawBatch& b = cs.batches[i];
-            if (b.indexCount == 0 || b.entityId != scene::kInvalidIndex) continue;
-            if (b.is3DSkybox) {
+            if (b.indexCount == 0) continue;
+            if (cb.is3DSkybox) {
                 if (!cs.skybox3D.has_value() || camera.debugNoSky3D) continue;
-                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(b.boundsMin, b.boundsMax)) continue;
+                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(cb.boundsMin, cb.boundsMax)) continue;
                 if (b.isWater) sky3DWater.push_back(i);
                 else if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(i);
                 else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(i);
                 else vis.sky3DTranslucent.push_back(i);
                 continue;
             }
-            if (usePvs && b.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, b.cluster)) continue;
-            if (!worldFrustum.IntersectsAabb(b.boundsMin, b.boundsMax)) continue;
+            if (usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
+            if (!worldFrustum.IntersectsAabb(cb.boundsMin, cb.boundsMax)) continue;
             if (b.isWater) worldWater.push_back(i);
             else if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(i);
             else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(i);
@@ -2292,15 +2493,18 @@ VoidResult WorldRenderer::RecordFrame(
             }
         }
 
-        // Collect visible dynamic brush entity batches (world-space transformed AABB culling)
-        for (uint32_t bIdx : m_impl->dynamicWorldBatchIndices) {
+        // Collect visible dynamic brush entity batches via EnTT RenderRegistry (world-space AABB culling)
+        auto dynWorldView = m_impl->renderRegistry.view<
+            const RenderWorldBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
+        for (auto [ent, wb, cb, link] : dynWorldView.each()) {
+            const uint32_t bIdx = wb.batchIndex;
             const scene::DrawBatch& b = cs.batches[bIdx];
-            if (b.indexCount == 0 || b.entityId >= m_impl->dynamicEntityActive.size()) continue;
-            const auto& st = m_impl->dynamicEntityActive[b.entityId];
+            if (b.indexCount == 0 || link.entityId >= m_impl->dynamicEntityActive.size()) continue;
+            const auto& st = m_impl->dynamicEntityActive[link.entityId];
             if (!st.present || !st.visible) continue;
             glm::vec3 wMin{}, wMax{};
-            TransformAabb(st.modelMatrix, b.boundsMin, b.boundsMax, wMin, wMax);
-            if (b.is3DSkybox) {
+            TransformAabb(st.modelMatrix, cb.boundsMin, cb.boundsMax, wMin, wMax);
+            if (cb.is3DSkybox) {
                 if (camera.debugNoSky3D) continue;
                 if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(wMin, wMax)) continue;
                 if (b.isWater) sky3DWater.push_back(bIdx);
@@ -2316,13 +2520,15 @@ VoidResult WorldRenderer::RecordFrame(
             }
         }
 
-        // Collect visible static and dynamic prop batches (PVS + frustum + SetBodyGroup filtering)
-        for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->propCullMeta.size()); ++i) {
+        // Collect visible static and dynamic prop batches via EnTT RenderRegistry (PVS + frustum + SetBodyGroup)
+        auto propView = m_impl->renderRegistry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
+        for (auto [ent, pbc, cb] : propView.each()) {
+            const uint32_t i = pbc.propBatchIndex;
             const PropCullMeta& pb = m_impl->propCullMeta[i];
             if (pb.indexCount == 0) continue;
-            glm::vec3 bMin = pb.boundsMin;
-            glm::vec3 bMax = pb.boundsMax;
-            bool isDynamic = (pb.entityId != scene::kInvalidIndex);
+            glm::vec3 bMin = cb.boundsMin;
+            glm::vec3 bMax = cb.boundsMax;
+            const bool isDynamic = (pb.entityId != scene::kInvalidIndex);
             if (isDynamic) {
                 if (pb.entityId >= m_impl->dynamicEntityActive.size()) continue;
                 const auto& st = m_impl->dynamicEntityActive[pb.entityId];
@@ -2331,16 +2537,16 @@ VoidResult WorldRenderer::RecordFrame(
                     const uint32_t activeSub = (st.bodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
                     if (activeSub != pb.subModelIndex) continue;
                 }
-                TransformAabb(st.modelMatrix, pb.boundsMin, pb.boundsMax, bMin, bMax);
+                TransformAabb(st.modelMatrix, cb.boundsMin, cb.boundsMax, bMin, bMax);
             }
-            if (pb.is3DSkybox) {
+            if (cb.is3DSkybox) {
                 if (camera.debugNoSky3D) continue;
                 if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(bMin, bMax)) continue;
                 if (pb.passKind == scene::RenderPassKind::Opaque) sky3DPropOpaque.push_back(i);
                 else if (pb.passKind == scene::RenderPassKind::AlphaTest) sky3DPropAlphaTest.push_back(i);
                 else sky3DPropTranslucent.push_back(i);
             } else {
-                if (!isDynamic && usePvs && pb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, pb.cluster)) continue;
+                if (!isDynamic && usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
                 if (!worldFrustum.IntersectsAabb(bMin, bMax)) continue;
                 if (pb.passKind == scene::RenderPassKind::Opaque) worldPropOpaque.push_back(i);
                 else if (pb.passKind == scene::RenderPassKind::AlphaTest) worldPropAlphaTest.push_back(i);
@@ -2348,7 +2554,7 @@ VoidResult WorldRenderer::RecordFrame(
             }
         }
 
-        // Update dynamic env_sprite states and collect visible sprites
+        // Update dynamic env_sprite states and collect visible sprites via EnTT RenderRegistry
         for (uint32_t sIdx : m_impl->dirtySprites) {
             const auto& meta = m_impl->sprites[sIdx];
             m_impl->spriteActiveStates[sIdx] = GpuSpriteState{
@@ -2367,19 +2573,21 @@ VoidResult WorldRenderer::RecordFrame(
                 m_impl->dirtySprites.push_back(slot);
             }
         }
-        for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->sprites.size()); ++i) {
+        auto spriteView = m_impl->renderRegistry.view<const RenderSpriteComponent, const CullBoundsComponent>();
+        for (auto [ent, sc, cb] : spriteView.each()) {
+            const uint32_t i = sc.spriteIndex;
             const auto& meta = m_impl->sprites[i];
             const auto& st = m_impl->spriteActiveStates[i];
             if (!st.visible || st.alpha <= 1e-4f || st.scale <= 1e-4f) continue;
             const float rad = 0.5f * std::max(meta.baseWidth, meta.baseHeight) * st.scale;
             const glm::vec3 sMin = st.worldPos - glm::vec3(rad);
             const glm::vec3 sMax = st.worldPos + glm::vec3(rad);
-            if (meta.is3DSkybox) {
+            if (cb.is3DSkybox) {
                 if (camera.debugNoSky3D) continue;
                 if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(sMin, sMax)) continue;
                 sky3DSprites.push_back(i);
             } else {
-                if (usePvs && meta.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, meta.cluster)) continue;
+                if (usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
                 if (!worldFrustum.IntersectsAabb(sMin, sMax)) continue;
                 worldSprites.push_back(i);
             }
@@ -2534,7 +2742,76 @@ VoidResult WorldRenderer::RecordFrame(
         }
     }
 
-    // Build and upload per-frame FrameGlobals uniform buffer (fog, sky fog, time, camera, viewport, planar refl, sun, clip)
+    // Assemble GPU clustered light buffer (baked staticLights + active dynamic lights).
+    // Directional lights are packed at the tail [dirOffset .. dirOffset + dirCount).
+    auto& gpuLights = m_impl->scratchGpuLights;
+    auto& dirLights = m_impl->scratchDirLights;
+    gpuLights.clear();
+    dirLights.clear();
+    if (m_impl->hasScene) {
+        auto pushLight = [&](const glm::vec3& pos, const glm::vec3& dir, const glm::vec3& linearColor,
+                             float intensity, float radius, uint8_t kind, uint32_t flags,
+                             float cAttn, float lAttn, float qAttn, float stopDot, float stopDot2) {
+            if ((flags & ecs::kLightFlagEnabled) == 0u || intensity <= 1e-5f) return;
+            GpuLightDataGpu gl{};
+            gl.position = (kind == kLightTypeDirectional) ? dir : pos;
+            gl.radius = (kind == kLightTypeDirectional) ? 0.0f : radius;
+            gl.color = linearColor * intensity;
+            gl.type = static_cast<uint32_t>(kind);
+            gl.spotDir = dir;
+            gl.flags = flags;
+            gl.constantAttn = cAttn;
+            gl.linearAttn = lAttn;
+            gl.quadraticAttn = qAttn;
+            gl.packedSpotDots = PackHalf2(stopDot, stopDot2);
+            if (kind == kLightTypeDirectional) {
+                if (dirLights.size() < kMaxDirectionalLights) {
+                    dirLights.push_back(gl);
+                }
+            } else if (gpuLights.size() < kMaxGpuLights) {
+                gpuLights.push_back(gl);
+            }
+        };
+
+        for (const auto& sl : m_impl->cullScene.staticLights) {
+            if (!sl.startsOn) continue;
+            pushLight(sl.origin, sl.dir, sl.linearColor, sl.intensity, sl.radius,
+                      static_cast<uint8_t>(sl.kind), sl.flags,
+                      sl.constantAttn, sl.linearAttn, sl.quadraticAttn, sl.stopDot, sl.stopDot2);
+        }
+        if (atmosphere && atmosphere->hasLightsOverride) {
+            for (const auto& dl : atmosphere->lights) {
+                pushLight(dl.position, dl.direction, dl.linearColor, dl.intensity, dl.radius,
+                          dl.kind, dl.flags,
+                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2);
+            }
+        } else {
+            for (const auto& dl : m_impl->cullScene.dynamicLights) {
+                if (!dl.startsOn) continue;
+                pushLight(dl.origin, dl.dir, dl.linearColor, dl.intensity, dl.radius,
+                          static_cast<uint8_t>(dl.kind), dl.flags,
+                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2);
+            }
+        }
+    }
+    const uint32_t maxNonDir = kMaxGpuLights - static_cast<uint32_t>(dirLights.size());
+    if (gpuLights.size() > maxNonDir) {
+        gpuLights.resize(maxNonDir);
+    }
+    const uint32_t dirLightOffset = static_cast<uint32_t>(gpuLights.size());
+    const uint32_t dirLightCount = static_cast<uint32_t>(dirLights.size());
+    for (const auto& dl : dirLights) {
+        gpuLights.push_back(dl);
+    }
+    const uint32_t totalGpuLights = static_cast<uint32_t>(gpuLights.size());
+    const bool debugClusters = atmosphere && atmosphere->debugClusters;
+
+    const float clusterZNear = std::max(camera.zNear, 1e-3f);
+    const float clusterZFar = std::max(camera.zFar, clusterZNear + 1.0f);
+    const float clusterZScale = static_cast<float>(kClusterZ) / std::log(clusterZFar / clusterZNear);
+    const float clusterZBias = -clusterZScale * std::log(clusterZNear);
+
+    // Build and upload per-frame FrameGlobals uniform buffer (fog, sky fog, time, camera, viewport, planar refl, sun, clip, cluster)
     FrameGlobalsGpu fg{};
     const float frameTime = atmosphere ? atmosphere->timeSeconds : 0.0f;
     const float frameDt = atmosphere ? atmosphere->deltaTimeSeconds : 0.016f;
@@ -2586,6 +2863,9 @@ VoidResult WorldRenderer::RecordFrame(
                           : glm::vec4(0.0f, 0.0f, 1.0f, 1e6f);
     fg.worldZRange = glm::vec4(camera.zNear, camera.zFar, worldMaxDepth, skyScale);
     fg.reflCamPosAndFlags = glm::vec4(reflCamPos, 0.0f);
+    fg.clusterDimsAndCounts = glm::uvec4(kClusterX, kClusterY, kClusterZ, debugClusters ? 1u : 0u);
+    fg.clusterZParams = glm::vec4(clusterZNear, clusterZFar, clusterZScale, clusterZBias);
+    fg.lightCountsAndFlags = glm::uvec4(totalGpuLights, dirLightCount, dirLightOffset, 0u);
 
     const VkBuffer fgBuf = rhi->GetVkBuffer(m_impl->frameGlobalsBuffer);
     if (fgBuf != VK_NULL_HANDLE) {
@@ -2674,8 +2954,167 @@ VoidResult WorldRenderer::RecordFrame(
     uint32_t pushBytes = 0;
     const auto tAfterCull = std::chrono::steady_clock::now();
     if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdResetQueryPool(cmd, gpuQuery->pool, gpuQuery->firstQuery, 6u);
+        vkCmdResetQueryPool(cmd, gpuQuery->pool, gpuQuery->firstQuery, 7u);
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 0u);
+    }
+
+    const VkDescriptorSet bindlessSet = rhi->BindlessDescriptorSet();
+    const VkPipelineLayout layout = rhi->SharedPipelineLayout();
+
+    // Clustered forward compute pass: upload active lights, rebuild AABBs on projection change, cull per frame.
+    {
+        const VkBuffer lBuf = rhi->GetVkBuffer(m_impl->lightsBuffer);
+        const VkBuffer aabbBuf = rhi->GetVkBuffer(m_impl->clusterAabbBuffer);
+        const VkBuffer gridBuf = rhi->GetVkBuffer(m_impl->clusterGridBuffer);
+        const VkBuffer idxBuf = rhi->GetVkBuffer(m_impl->clusterIndicesBuffer);
+
+        if (totalGpuLights > 0u && lBuf != VK_NULL_HANDLE) {
+            const VkDeviceSize byteSize = static_cast<VkDeviceSize>(totalGpuLights) * sizeof(GpuLightDataGpu);
+            VkBufferMemoryBarrier2 preL{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            preL.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            preL.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            preL.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            preL.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            preL.buffer = lBuf;
+            preL.offset = 0;
+            preL.size = byteSize;
+            VkDependencyInfo preDepL{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            preDepL.bufferMemoryBarrierCount = 1;
+            preDepL.pBufferMemoryBarriers = &preL;
+            vkCmdPipelineBarrier2(cmd, &preDepL);
+
+            vkCmdUpdateBuffer(cmd, lBuf, 0, byteSize, gpuLights.data());
+
+            VkBufferMemoryBarrier2 postL{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            postL.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            postL.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            postL.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            postL.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            postL.buffer = lBuf;
+            postL.offset = 0;
+            postL.size = byteSize;
+            VkDependencyInfo postDepL{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            postDepL.bufferMemoryBarrierCount = 1;
+            postDepL.pBufferMemoryBarriers = &postL;
+            vkCmdPipelineBarrier2(cmd, &postDepL);
+        }
+
+        const bool needClusterBuild =
+            m_impl->clusterAabbsDirty ||
+            target.width != m_impl->lastClusterWidth ||
+            target.height != m_impl->lastClusterHeight ||
+            std::abs(camera.fov43 - m_impl->lastClusterFov43) > 1e-4f ||
+            std::abs(clusterZNear - m_impl->lastClusterZNear) > 1e-4f ||
+            std::abs(clusterZFar - m_impl->lastClusterZFar) > 1e-4f;
+
+        if (needClusterBuild && m_impl->vkClusterBuildPipe != VK_NULL_HANDLE && aabbBuf != VK_NULL_HANDLE) {
+            if (m_impl->clusterBuffersInitialized) {
+                VkBufferMemoryBarrier2 preA{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+                preA.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                preA.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                preA.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                preA.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                preA.buffer = aabbBuf;
+                preA.offset = 0;
+                preA.size = VK_WHOLE_SIZE;
+                VkDependencyInfo depA{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+                depA.bufferMemoryBarrierCount = 1;
+                depA.pBufferMemoryBarriers = &preA;
+                vkCmdPipelineBarrier2(cmd, &depA);
+            }
+
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindlessSet, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vkClusterBuildPipe);
+            pipeBinds += 1u;
+
+            ClusterBuildPushConstants cbpc{};
+            cbpc.invProj = glm::inverse(worldProj);
+            cbpc.zNear = clusterZNear;
+            cbpc.zFar = clusterZFar;
+            cbpc.screenWidth = static_cast<float>(target.width);
+            cbpc.screenHeight = static_cast<float>(target.height);
+            vkCmdPushConstants(cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(cbpc), &cbpc);
+            pushBytes += static_cast<uint32_t>(sizeof(cbpc));
+            vkCmdDispatch(cmd, 1, 1, kClusterZ);
+
+            VkBufferMemoryBarrier2 postA{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            postA.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            postA.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            postA.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            postA.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            postA.buffer = aabbBuf;
+            postA.offset = 0;
+            postA.size = VK_WHOLE_SIZE;
+            VkDependencyInfo depPostA{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            depPostA.bufferMemoryBarrierCount = 1;
+            depPostA.pBufferMemoryBarriers = &postA;
+            vkCmdPipelineBarrier2(cmd, &depPostA);
+
+            m_impl->lastClusterWidth = target.width;
+            m_impl->lastClusterHeight = target.height;
+            m_impl->lastClusterFov43 = camera.fov43;
+            m_impl->lastClusterZNear = clusterZNear;
+            m_impl->lastClusterZFar = clusterZFar;
+            m_impl->clusterAabbsDirty = false;
+            m_impl->clusterBuffersInitialized = true;
+        }
+
+        const bool runClusterCull = (totalGpuLights > 0u || debugClusters) &&
+                                    m_impl->vkClusterCullPipe != VK_NULL_HANDLE &&
+                                    gridBuf != VK_NULL_HANDLE && idxBuf != VK_NULL_HANDLE;
+        if (runClusterCull) {
+            VkBufferMemoryBarrier2 preC[2]{};
+            for (int k = 0; k < 2; ++k) {
+                preC[k].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                preC[k].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                preC[k].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                preC[k].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                preC[k].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                preC[k].buffer = (k == 0) ? gridBuf : idxBuf;
+                preC[k].offset = 0;
+                preC[k].size = VK_WHOLE_SIZE;
+            }
+            VkDependencyInfo depPreC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            depPreC.bufferMemoryBarrierCount = 2;
+            depPreC.pBufferMemoryBarriers = preC;
+            vkCmdPipelineBarrier2(cmd, &depPreC);
+
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindlessSet, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vkClusterCullPipe);
+            pipeBinds += 1u;
+
+            ClusterCullPushConstants ccpc{};
+            ccpc.view = worldView;
+            ccpc.lightCount = totalGpuLights;
+            ccpc.maxLightsPerCluster = kMaxLightsPerCluster;
+            ccpc.clusterCount = kClusterCount;
+            vkCmdPushConstants(cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(ccpc), &ccpc);
+            pushBytes += static_cast<uint32_t>(sizeof(ccpc));
+            vkCmdDispatch(cmd, 1, 1, kClusterZ);
+
+            VkBufferMemoryBarrier2 postC[2]{};
+            for (int k = 0; k < 2; ++k) {
+                postC[k].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                postC[k].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                postC[k].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                postC[k].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                postC[k].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+                postC[k].buffer = (k == 0) ? gridBuf : idxBuf;
+                postC[k].offset = 0;
+                postC[k].size = VK_WHOLE_SIZE;
+            }
+            VkDependencyInfo depPostC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            depPostC.bufferMemoryBarrierCount = 2;
+            depPostC.pBufferMemoryBarriers = postC;
+            vkCmdPipelineBarrier2(cmd, &depPostC);
+        }
+    }
+    if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 1u);
     }
 
     // Prepare attachments
@@ -2734,8 +3173,6 @@ VoidResult WorldRenderer::RecordFrame(
         m_impl->hdrRefractInitialized = true;
     }
 
-    const VkDescriptorSet bindlessSet = rhi->BindlessDescriptorSet();
-    const VkPipelineLayout layout = rhi->SharedPipelineLayout();
     const VkBuffer vb = rhi->GetVkBuffer(m_impl->vertexBuffer);
     const VkBuffer ib = rhi->GetVkBuffer(m_impl->indexBuffer);
     const VkBuffer pvb = rhi->GetVkBuffer(m_impl->propVertexBuffer);
@@ -2884,7 +3321,7 @@ VoidResult WorldRenderer::RecordFrame(
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
     if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 1u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 2u);
     }
 
     std::chrono::steady_clock::time_point tAfterPass1{};
@@ -2946,7 +3383,7 @@ VoidResult WorldRenderer::RecordFrame(
 
         tAfterPass1 = std::chrono::steady_clock::now();
         if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 2u);
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 3u);
         }
 
         // 2. 3D Skybox Opaque + AlphaTest in [0.900, 0.999]
@@ -3000,7 +3437,7 @@ VoidResult WorldRenderer::RecordFrame(
         vkCmdEndRendering(cmd);
     }
     if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 3u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 4u);
     }
 
     // Optional Pass B (only when scene has visible Water): sample hdrRefractTex, draw water + translucent + sprites, resolve to hdrResolveTex.
@@ -3190,7 +3627,7 @@ VoidResult WorldRenderer::RecordFrame(
 
     tAfterPass2 = std::chrono::steady_clock::now();
     if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 4u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 5u);
     }
 
     // Transition resolved HDR texture for sampling in exposure compute / tonemap passes
@@ -3290,7 +3727,7 @@ VoidResult WorldRenderer::RecordFrame(
         vkCmdEndRendering(cmd);
     }
     if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 5u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 6u);
     }
     const auto tAfterPass3 = std::chrono::steady_clock::now();
 

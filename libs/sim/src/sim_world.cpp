@@ -487,6 +487,22 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
         lc.on = ml.startsOn;
         lc.flags = (ml.startsOn ? ecs::kLightFlagEnabled : 0u) | ecs::kLightFlagDynamic;
         m_registry.emplace_or_replace<ecs::LightComponent>(handle, lc);
+        // Source light_spot 'pitch' overrides angles.x (positive=up vs QAngle positive=down).
+        if (ml.kind == 1 && static_cast<size_t>(ml.entityIndex) < m_entities.size()) {
+            SimEntityState& lightEnt = m_entities[ml.entityIndex];
+            lightEnt.angles = DirectionToQAngle(ml.dir);
+            lightEnt.worldAngles = lightEnt.angles;
+            lightEnt.currWorldRot = QAngleToQuat(lightEnt.angles);
+            lightEnt.prevWorldRot = lightEnt.currWorldRot;
+            if (auto* lt = m_registry.try_get<ecs::LocalTransform>(handle)) {
+                lt->angles = lightEnt.angles;
+            }
+            if (auto* wt = m_registry.try_get<ecs::WorldTransform>(handle)) {
+                wt->angles = lightEnt.worldAngles;
+                wt->rot = lightEnt.currWorldRot;
+                wt->prevRot = lightEnt.prevWorldRot;
+            }
+        }
         ecs::LightStyle ls{};
         ls.styleIndex = ml.styleIndex;
         ls.customPattern = ml.customPattern;

@@ -272,6 +272,7 @@ struct RenderRuntime {
     slw::sim::SimThread simThread;
     std::vector<slw::renderer::DynamicDrawTransform> dynamicTransforms;
     std::vector<slw::renderer::DynamicSpriteState> dynamicSprites;
+    std::vector<slw::renderer::DynamicLightState> dynamicLights;
     std::chrono::steady_clock::time_point lastSimAcquireTime{};
     std::chrono::steady_clock::time_point animStartTime = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point lastFrameTime = std::chrono::steady_clock::now();
@@ -380,6 +381,7 @@ struct RenderRuntime {
         simWorld.Load(sceneRes->entities, entBounds);
         dynamicTransforms.clear();
         dynamicSprites.clear();
+        dynamicLights.clear();
         animStartTime = std::chrono::steady_clock::now();
         lastFrameTime = animStartTime;
         StartSim();
@@ -676,6 +678,27 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             };
         }
 
+        rt.dynamicLights.resize(snap.lights.size());
+        for (size_t i = 0; i < snap.lights.size(); ++i) {
+            const auto& lt = snap.lights[i];
+            const glm::vec3 dirLerp = glm::mix(lt.prevDir, lt.currDir, simAlpha);
+            const float dirLen = glm::length(dirLerp);
+            rt.dynamicLights[i] = slw::renderer::DynamicLightState{
+                glm::mix(lt.prevPos, lt.currPos, simAlpha),
+                (dirLen > 1e-4f) ? (dirLerp / dirLen) : lt.currDir,
+                lt.linearColor,
+                glm::mix(lt.prevIntensity, lt.currIntensity, simAlpha),
+                lt.radius,
+                lt.kind,
+                lt.flags,
+                lt.constantAttn,
+                lt.linearAttn,
+                lt.quadraticAttn,
+                lt.stopDot,
+                lt.stopDot2
+            };
+        }
+
         const float frameDtSec = std::clamp(
             std::chrono::duration<float>(simNow - rt.lastFrameTime).count(), 0.0f, 0.25f);
         rt.lastFrameTime = simNow;
@@ -706,6 +729,8 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             atmo.tonemap.keyValue = 0.22f;
         }
         atmo.sprites = rt.dynamicSprites;
+        atmo.hasLightsOverride = true;
+        atmo.lights = rt.dynamicLights;
 
         slw::renderer::CameraParams frameCam = rt.camera;
         if (!cfgCopy.cameraOverride.has_value() && snap.camera.active) {

@@ -58,6 +58,21 @@ struct DynamicSpriteState {
     int32_t renderMode = 5;
 };
 
+struct DynamicLightState {
+    glm::vec3 position{ 0.0f };
+    glm::vec3 direction{ 0.0f, 0.0f, -1.0f }; // Normalized dir FROM light (Spot) or TO light (Directional)
+    glm::vec3 linearColor{ 1.0f };
+    float intensity = 0.0f;
+    float radius = 256.0f;
+    uint8_t kind = 0; // 0=Point, 1=Spot, 2=Directional
+    uint32_t flags = 0;
+    float constantAttn = 0.0f;
+    float linearAttn = 0.0f;
+    float quadraticAttn = 1.0f;
+    float stopDot = 0.0f;
+    float stopDot2 = 0.0f;
+};
+
 struct FogRenderState {
     bool enabled = false;
     bool blend = false;
@@ -88,6 +103,9 @@ struct AtmosphereParams {
     FogRenderState fog{};
     TonemapRenderState tonemap{};
     std::span<const DynamicSpriteState> sprites{};
+    bool hasLightsOverride = false; // When true, replaces scene.dynamicLights even if lights is empty
+    std::span<const DynamicLightState> lights{};
+    bool debugClusters = false;
 };
 
 struct RendererStats {
@@ -113,13 +131,14 @@ struct RendererStats {
 
 struct FrameGpuQuery {
     VkQueryPool pool = VK_NULL_HANDLE;
-    // Needs 6 consecutive timestamp slots:
-    //   [0] start (before planar reflection)
-    //   [1] afterPlanarRefl
-    //   [2] afterPassAWorldOpq (intra-pass split)
-    //   [3] afterPassASkyAndResolve
-    //   [4] afterPassBWaterTransResolve
-    //   [5] afterExposureAndTonemap
+    // Needs 7 consecutive timestamp slots:
+    //   [0] start (before light upload + cluster build/cull)
+    //   [1] afterClusterCull
+    //   [2] afterPlanarRefl
+    //   [3] afterPassAWorldOpq (intra-pass split)
+    //   [4] afterPassASkyAndResolve
+    //   [5] afterPassBWaterTransResolve
+    //   [6] afterExposureAndTonemap
     uint32_t firstQuery = 0;
 };
 
