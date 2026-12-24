@@ -278,7 +278,6 @@ struct PropCullMeta {
     uint32_t subModelIndex = 0;
     uint32_t bodyPartBase = 1;
     uint32_t bodyPartModelCount = 1;
-    uint32_t lightCount = 0;
     glm::vec3 boundsMin{ 0.0f };
     glm::vec3 boundsMax{ 0.0f };
     glm::vec3 sortCenter{ 0.0f };
@@ -511,7 +510,6 @@ struct WorldRenderer::Impl {
     std::vector<WaterMaterialGpu> scratchWaterMatsGpu;
     std::vector<uint32_t> batchCubemapBindless;
     std::vector<PropCullMeta> propCullMeta;
-    std::vector<uint32_t> dynamicWorldBatchIndices;
     std::vector<DynamicEntityGpuState> dynamicEntityDefaults;
     std::vector<DynamicEntityGpuState> dynamicEntityActive;
     std::vector<uint32_t> dirtyDynamicEntities;
@@ -664,7 +662,6 @@ struct WorldRenderer::Impl {
         cpuWaterMaterials.clear();
         scratchWaterMatsGpu.clear();
         propCullMeta.clear();
-        dynamicWorldBatchIndices.clear();
         dynamicEntityDefaults.clear();
         dynamicEntityActive.clear();
         dirtyDynamicEntities.clear();
@@ -946,7 +943,7 @@ struct WorldRenderer::Impl {
                 pc.flags |= kMatFlagPropVhv;
             }
             pc.lightEntryIndex = pbIdx;
-            pc.lightCount = std::min<uint32_t>(pb.lightCount, 4u);
+            pc.lightCount = 0u;
             pc.tintAndAlpha = mat.tintAndAlpha;
             pc.alphaTestRef = mat.alphaTestRef;
 
@@ -1095,7 +1092,7 @@ struct WorldRenderer::Impl {
                 if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
                 else if (pb.useVhv) pc.flags |= kMatFlagPropVhv;
                 pc.lightEntryIndex = item.index;
-                pc.lightCount = std::min<uint32_t>(pb.lightCount, 4u);
+                pc.lightCount = 0u;
                 pc.tintAndAlpha = mat.tintAndAlpha;
                 pc.alphaTestRef = mat.alphaTestRef;
                 vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
@@ -2213,17 +2210,10 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         pm.subModelIndex = pb.subModelIndex;
         pm.bodyPartBase = pb.bodyPartBase;
         pm.bodyPartModelCount = pb.bodyPartModelCount;
-        pm.lightCount = pb.lightCount;
         pm.boundsMin = pb.boundsMin;
         pm.boundsMax = pb.boundsMax;
         pm.sortCenter = pb.sortCenter;
         m_impl->propCullMeta.push_back(pm);
-    }
-    m_impl->dynamicWorldBatchIndices.clear();
-    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.batches.size()); ++i) {
-        if (scene.batches[i].entityId != scene::kInvalidIndex) {
-            m_impl->dynamicWorldBatchIndices.push_back(i);
-        }
     }
     uint32_t maxEntId = 0;
     for (const auto& de : scene.dynamicEntities) {
@@ -2742,16 +2732,20 @@ VoidResult WorldRenderer::RecordFrame(
         }
     }
 
-    // Assemble GPU clustered light buffer (baked staticLights + active dynamic lights).
-    // Directional lights are packed at the tail [dirOffset .. dirOffset + dirCount).
+    // Assemble GPU clustered light buffer:
+    //   [0 .. nonBakedCount)             = dynamic non-baked point/spot lights (never truncated by >1024 baked lights)
+    //   [nonBakedCount .. dirOffset)     = baked static point/spot lights (skipped immediately by world/water shaders)
+    //   [dirOffset .. dirOffset+dirCnt)  = directional lights (evaluated globally)
     auto& gpuLights = m_impl->scratchGpuLights;
     auto& dirLights = m_impl->scratchDirLights;
     gpuLights.clear();
     dirLights.clear();
+    uint32_t nonBakedPointSpotCount = 0u;
     if (m_impl->hasScene) {
         auto pushLight = [&](const glm::vec3& pos, const glm::vec3& dir, const glm::vec3& linearColor,
                              float intensity, float radius, uint8_t kind, uint32_t flags,
-                             float cAttn, float lAttn, float qAttn, float stopDot, float stopDot2) {
+                             float cAttn, float lAttn, float qAttn, float stopDot, float stopDot2,
+                             bool countNonBaked) {
             if ((flags & ecs::kLightFlagEnabled) == 0u || intensity <= 1e-5f) return;
             GpuLightDataGpu gl{};
             gl.position = (kind == kLightTypeDirectional) ? dir : pos;
@@ -2770,33 +2764,39 @@ VoidResult WorldRenderer::RecordFrame(
                 }
             } else if (gpuLights.size() < kMaxGpuLights) {
                 gpuLights.push_back(gl);
+                if (countNonBaked) {
+                    nonBakedPointSpotCount += 1u;
+                }
             }
         };
 
-        for (const auto& sl : m_impl->cullScene.staticLights) {
-            if (!sl.startsOn) continue;
-            pushLight(sl.origin, sl.dir, sl.linearColor, sl.intensity, sl.radius,
-                      static_cast<uint8_t>(sl.kind), sl.flags,
-                      sl.constantAttn, sl.linearAttn, sl.quadraticAttn, sl.stopDot, sl.stopDot2);
-        }
         if (atmosphere && atmosphere->hasLightsOverride) {
             for (const auto& dl : atmosphere->lights) {
+                const bool isNonBaked = (dl.flags & ecs::kLightFlagBakedInLightmap) == 0u;
                 pushLight(dl.position, dl.direction, dl.linearColor, dl.intensity, dl.radius,
                           dl.kind, dl.flags,
-                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2);
+                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2, isNonBaked);
             }
         } else {
             for (const auto& dl : m_impl->cullScene.dynamicLights) {
                 if (!dl.startsOn) continue;
+                const bool isNonBaked = (dl.flags & ecs::kLightFlagBakedInLightmap) == 0u;
                 pushLight(dl.origin, dl.dir, dl.linearColor, dl.intensity, dl.radius,
                           static_cast<uint8_t>(dl.kind), dl.flags,
-                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2);
+                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2, isNonBaked);
             }
+        }
+        for (const auto& sl : m_impl->cullScene.staticLights) {
+            if (!sl.startsOn) continue;
+            pushLight(sl.origin, sl.dir, sl.linearColor, sl.intensity, sl.radius,
+                      static_cast<uint8_t>(sl.kind), sl.flags,
+                      sl.constantAttn, sl.linearAttn, sl.quadraticAttn, sl.stopDot, sl.stopDot2, false);
         }
     }
     const uint32_t maxNonDir = kMaxGpuLights - static_cast<uint32_t>(dirLights.size());
     if (gpuLights.size() > maxNonDir) {
         gpuLights.resize(maxNonDir);
+        nonBakedPointSpotCount = std::min(nonBakedPointSpotCount, maxNonDir);
     }
     const uint32_t dirLightOffset = static_cast<uint32_t>(gpuLights.size());
     const uint32_t dirLightCount = static_cast<uint32_t>(dirLights.size());
@@ -2865,7 +2865,7 @@ VoidResult WorldRenderer::RecordFrame(
     fg.reflCamPosAndFlags = glm::vec4(reflCamPos, 0.0f);
     fg.clusterDimsAndCounts = glm::uvec4(kClusterX, kClusterY, kClusterZ, debugClusters ? 1u : 0u);
     fg.clusterZParams = glm::vec4(clusterZNear, clusterZFar, clusterZScale, clusterZBias);
-    fg.lightCountsAndFlags = glm::uvec4(totalGpuLights, dirLightCount, dirLightOffset, 0u);
+    fg.lightCountsAndFlags = glm::uvec4(totalGpuLights, dirLightCount, dirLightOffset, nonBakedPointSpotCount);
 
     const VkBuffer fgBuf = rhi->GetVkBuffer(m_impl->frameGlobalsBuffer);
     if (fgBuf != VK_NULL_HANDLE) {
@@ -2971,7 +2971,9 @@ VoidResult WorldRenderer::RecordFrame(
         if (totalGpuLights > 0u && lBuf != VK_NULL_HANDLE) {
             const VkDeviceSize byteSize = static_cast<VkDeviceSize>(totalGpuLights) * sizeof(GpuLightDataGpu);
             VkBufferMemoryBarrier2 preL{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            preL.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            preL.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             preL.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
             preL.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
             preL.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -2988,7 +2990,9 @@ VoidResult WorldRenderer::RecordFrame(
             VkBufferMemoryBarrier2 postL{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
             postL.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
             postL.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            postL.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            postL.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             postL.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
             postL.buffer = lBuf;
             postL.offset = 0;

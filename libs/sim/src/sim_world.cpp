@@ -592,6 +592,18 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
         ent.prevWorldOrigin = ent.worldOrigin;
         ent.prevWorldRot = ent.currWorldRot;
     }
+    SyncEcsTransforms();
+    {
+        auto wtView = m_registry.view<ecs::WorldTransform>();
+        for (auto [handle, wt] : wtView.each()) {
+            wt.prevPos = wt.pos;
+            wt.prevRot = wt.rot;
+        }
+        auto lView = m_registry.view<const ecs::LightComponent, ecs::LightStyle>();
+        for (auto [handle, lc, ls] : lView.each()) {
+            ls.prevEffectiveIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
+        }
+    }
 
     UpdateCameraSnapshot();
     m_camera.prevOrigin = m_camera.currOrigin;
@@ -1172,6 +1184,10 @@ void SimWorld::Step(double dt) {
             wt.prevPos = wt.pos;
             wt.prevRot = wt.rot;
         }
+        auto lView = m_registry.view<const ecs::LightComponent, ecs::LightStyle>();
+        for (auto [handle, lc, ls] : lView.each()) {
+            ls.prevEffectiveIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
+        }
     }
 
     // 2. Drain ready Entity I/O events (min-heap, FIFO tie-breaking, bounded per tick)
@@ -1403,7 +1419,7 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
         dst.currDir = (glm::length(currFwd) > 1e-4f) ? glm::normalize(currFwd) : glm::vec3(0.0f, 0.0f, -1.0f);
         dst.linearColor = lc.linearColor;
         const float effIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
-        dst.prevIntensity = effIntensity;
+        dst.prevIntensity = ls.prevEffectiveIntensity;
         dst.currIntensity = effIntensity;
         dst.radius = lc.radius;
         dst.constantAttn = lc.constantAttn;
@@ -1510,8 +1526,10 @@ void SimWorld::SpawnStressLights(uint32_t count, const glm::vec3& center) {
         m_registry.emplace<ecs::StressOrbitComponent>(e, orbit);
 
         const glm::vec3 initPos = orbit.center + glm::vec3(std::cos(phase) * radius, std::sin(phase) * radius, 0.0f);
-        m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), glm::quat(1,0,0,0), true });
-        m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, glm::quat(1,0,0,0), glm::quat(1,0,0,0), glm::mat4(1.0f) });
+        const glm::vec3 initTangent(-std::sin(phase), std::cos(phase), -0.25f);
+        const glm::quat initRot = QAngleToQuat(DirectionToQAngle(initTangent));
+        m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), initRot, true });
+        m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, initRot, initRot, glm::mat4(1.0f) });
         m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, false, 0u });
 
         ecs::LightComponent lc{};
@@ -1550,8 +1568,10 @@ void SimWorld::SpawnStressEntities(uint32_t count, const glm::vec3& center) {
         orbit.phase = phase;
         m_registry.emplace<ecs::StressOrbitComponent>(e, orbit);
         const glm::vec3 initPos = orbit.center + glm::vec3(std::cos(phase) * radius, std::sin(phase) * radius, 0.0f);
-        m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), glm::quat(1,0,0,0), true });
-        m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, glm::quat(1,0,0,0), glm::quat(1,0,0,0), glm::mat4(1.0f) });
+        const glm::vec3 initTangent(-std::sin(phase), std::cos(phase), -0.25f);
+        const glm::quat initRot = QAngleToQuat(DirectionToQAngle(initTangent));
+        m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), initRot, true });
+        m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, initRot, initRot, glm::mat4(1.0f) });
         m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, false, 0u });
         m_entityHandles[id] = e;
     }

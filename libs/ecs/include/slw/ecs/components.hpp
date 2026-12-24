@@ -89,6 +89,7 @@ struct LightStyle {
     int32_t styleIndex = 0;
     std::string customPattern;
     float currentMultiplier = 1.0f;
+    float prevEffectiveIntensity = 0.0f;
 };
 
 // Optional motion/flicker component for --stress-lights / --stress-entities benchmarking.

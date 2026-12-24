@@ -5,7 +5,7 @@
 ClusterCullPushConstants g_pc;
 
 static const uint kBatchSize = 144u; // 16 * 9 threads per workgroup
-groupshared GpuLightData s_lights[kBatchSize];
+groupshared float4 s_lightBounds[kBatchSize]; // xyz = view-space position, w = radius (< 0 if skipped)
 
 bool SphereIntersectsAabb(float3 center, float radius, float3 bMin, float3 bMax)
 {
@@ -39,7 +39,18 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         uint loadIdx = batchStart + gIndex;
         if (loadIdx < totalLights)
         {
-            s_lights[gIndex] = g_lights[loadIdx];
+            GpuLightData light = g_lights[loadIdx];
+            if ((light.flags & SLW_LIGHT_FLAG_ENABLED) != 0u &&
+                light.type != SLW_LIGHT_DIRECTIONAL &&
+                light.radius > 0.0f)
+            {
+                float3 viewPos = mul(g_pc.view, float4(light.position, 1.0f)).xyz;
+                s_lightBounds[gIndex] = float4(viewPos, light.radius);
+            }
+            else
+            {
+                s_lightBounds[gIndex] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+            }
         }
         GroupMemoryBarrierWithGroupSync();
 
@@ -48,19 +59,14 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
             uint batchCount = min(kBatchSize, totalLights - batchStart);
             for (uint i = 0u; i < batchCount; ++i)
             {
-                GpuLightData light = s_lights[i];
-                if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
-                if (light.type == SLW_LIGHT_DIRECTIONAL) continue;
-                if (light.radius <= 0.0f) continue;
+                float4 bound = s_lightBounds[i];
+                if (bound.w <= 0.0f) continue;
 
-                float3 viewPos = mul(g_pc.view, float4(light.position, 1.0f)).xyz;
-                if (SphereIntersectsAabb(viewPos, light.radius, bMin, bMax))
+                if (SphereIntersectsAabb(bound.xyz, bound.w, bMin, bMax))
                 {
-                    if (localCount < g_pc.maxLightsPerCluster)
-                    {
-                        g_clusterIndicesRW[baseOffset + localCount] = batchStart + i;
-                        localCount += 1u;
-                    }
+                    g_clusterIndicesRW[baseOffset + localCount] = batchStart + i;
+                    localCount += 1u;
+                    if (localCount >= g_pc.maxLightsPerCluster) break;
                 }
             }
         }

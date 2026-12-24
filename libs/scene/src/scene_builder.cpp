@@ -966,6 +966,7 @@ Result<WorldScene> BuildWorldScene(
         float bestLum = 0.0f;
         for (const auto& wl : bsp.worldLights) {
             if (wl.type == formats::WorldLightType::SkyAmbient) continue;
+            if (wl.style != 0) continue; // Switchable/animated lights come from ExtractMapLights -> dynamicLights
             const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
             if (lum <= 1e-4f) continue;
 
@@ -1014,6 +1015,8 @@ Result<WorldScene> BuildWorldScene(
                     sl.radius = (disc > 0.0f)
                                     ? std::clamp((-sl.linearAttn + std::sqrt(disc)) / (2.0f * sl.quadraticAttn), 64.0f, 4096.0f)
                                     : 512.0f;
+                } else if (sl.linearAttn > 1e-6f) {
+                    sl.radius = std::clamp((targetDenom - sl.constantAttn) / sl.linearAttn, 64.0f, 4096.0f);
                 } else {
                     sl.radius = 512.0f;
                 }
@@ -1059,86 +1062,7 @@ Result<WorldScene> BuildWorldScene(
         }
     }
 
-    // Shared helper for selecting top-4 strongest PVS-visible static WorldLights (used by static & dynamic props).
-    auto selectLocalLights = [&](const glm::vec3& samplePos, int32_t propCluster, uint32_t& outCount) -> std::array<PropLocalLight, 4> {
-        std::array<float, 4> bestScores{ -1.0f, -1.0f, -1.0f, -1.0f };
-        std::array<PropLocalLight, 4> bestLights{};
-        uint32_t count = 0;
-
-        auto consider = [&](float score, const PropLocalLight& pl) {
-            uint32_t insertAt = count;
-            if (count == 4u) {
-                if (score <= bestScores[3]) return;
-                insertAt = 3u;
-            } else {
-                count += 1u;
-            }
-            while (insertAt > 0u && score > bestScores[insertAt - 1u]) {
-                bestScores[insertAt] = bestScores[insertAt - 1u];
-                bestLights[insertAt] = bestLights[insertAt - 1u];
-                insertAt -= 1u;
-            }
-            bestScores[insertAt] = score;
-            bestLights[insertAt] = pl;
-        };
-
-        const bool usePvs = propCluster >= 0 && !bsp.visibility.IsEmpty();
-
-        for (const auto& wl : bsp.worldLights) {
-            if (wl.type == formats::WorldLightType::SkyAmbient) continue;
-            if (wl.style != 0) continue; // Ignore switchable/animated light styles for baked props
-            if (usePvs && wl.cluster >= 0 && !bsp.visibility.IsClusterVisible(propCluster, wl.cluster)) {
-                continue;
-            }
-            const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
-            if (lum <= 1e-4f) continue;
-
-            PropLocalLight pl{};
-            float score = lum;
-            if (wl.type == formats::WorldLightType::Skylight) {
-                const glm::vec3 toLight = -wl.normal;
-                const float len = glm::length(toLight);
-                if (len < 1e-4f) continue;
-                pl.posAndType = glm::vec4(toLight / len, 3.0f);
-                pl.colorAndConst = glm::vec4(wl.intensity, 0.0f);
-            } else {
-                const glm::vec3 d = wl.origin - samplePos;
-                const float distSq = glm::dot(d, d);
-                const float dist = std::sqrt(distSq);
-                if (wl.radius > 0.0f && dist > wl.radius) {
-                    continue;
-                }
-                const float denom = wl.constantAttn + wl.linearAttn * dist + wl.quadraticAttn * distSq;
-                const float atten = (denom > 1e-4f) ? (1.0f / denom) : (1.0f / std::max(distSq, 1.0f));
-                float typeCode = 1.0f;
-                glm::vec3 spotDir(0.0f);
-                if (wl.type == formats::WorldLightType::Spotlight && dist > 1e-4f) {
-                    const float nLen = glm::length(wl.normal);
-                    if (nLen > 1e-4f) {
-                        spotDir = wl.normal / nLen;
-                        const glm::vec3 fromLight = -d / dist;
-                        const float coneCos = glm::dot(fromLight, spotDir);
-                        if (coneCos <= wl.stopDot2) {
-                            continue;
-                        }
-                        typeCode = 2.0f;
-                    }
-                }
-                score = lum * atten;
-                if (score <= 1e-4f) continue;
-                pl.posAndType = glm::vec4(wl.origin, typeCode);
-                pl.colorAndConst = glm::vec4(wl.intensity, wl.constantAttn);
-                pl.linQuadStop = glm::vec4(wl.linearAttn, wl.quadraticAttn, wl.stopDot, wl.stopDot2);
-                pl.spotDirRadius = glm::vec4(spotDir, std::max(wl.radius, 0.0f));
-            }
-            consider(score, pl);
-        }
-
-        outCount = count;
-        return bestLights;
-    };
-
-    // 5. Build M5 static props (sprp v6, .mdl/.vvd/.dx90.vtx, Ambient Cubes + WorldLights + .vhv)
+    // 5. Build M5 static props (sprp v6, .mdl/.vvd/.dx90.vtx, Ambient Cubes + .vhv; lights via clustered forward)
     if (!bsp.staticProps.empty() && !bsp.staticPropDict.empty()) {
         uint32_t totalMissingVhvProps = 0;
         uint32_t totalMissingVhvVerts = 0;
@@ -1193,8 +1117,6 @@ Result<WorldScene> BuildWorldScene(
                                   bsp.visibility.IsClusterVisible(skyCluster, propCluster));
 
             const std::array<glm::vec3, 6> ambientCube = bsp.SampleAmbientCube(lightingPos);
-            uint32_t lightCount = 0;
-            const std::array<PropLocalLight, 4> lights = selectLocalLights(lightingPos, propCluster, lightCount);
 
             uint32_t missingVhvVerts = 0;
             for (const auto& mesh : model->meshes) {
@@ -1253,8 +1175,6 @@ Result<WorldScene> BuildWorldScene(
                 pb.boundsMax = bMax;
                 pb.sortCenter = 0.5f * (bMin + bMax);
                 pb.ambientCube = ambientCube;
-                pb.lightCount = lightCount;
-                pb.lights = lights;
                 scene.propBatches.push_back(pb);
             }
             if (missingVhvVerts > 0u) {
@@ -1335,8 +1255,6 @@ Result<WorldScene> BuildWorldScene(
                                   bsp.visibility.IsClusterVisible(skyCluster, propCluster));
 
             const std::array<glm::vec3, 6> ambientCube = bsp.SampleAmbientCube(origin);
-            uint32_t lightCount = 0;
-            const std::array<PropLocalLight, 4> lights = selectLocalLights(origin, propCluster, lightCount);
 
             glm::vec3 localMins(std::numeric_limits<float>::max());
             glm::vec3 localMaxs(std::numeric_limits<float>::lowest());
@@ -1395,8 +1313,6 @@ Result<WorldScene> BuildWorldScene(
                 pb.boundsMax = bMax;
                 pb.sortCenter = 0.5f * (bMin + bMax);
                 pb.ambientCube = ambientCube;
-                pb.lightCount = lightCount;
-                pb.lights = lights;
                 scene.propBatches.push_back(pb);
             }
 

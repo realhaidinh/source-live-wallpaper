@@ -71,20 +71,24 @@ float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
 
 float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
 {
-    if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
-
+    // lightCountsAndFlags.w holds nonBakedPointSpotCount (sorted first in g_lights & g_clusterIndices).
+    uint nonBakedCount = g_frame.lightCountsAndFlags.w;
     float3 accum = float3(0.0f, 0.0f, 0.0f);
-    uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
-    ClusterGridEntry entry = g_clusterGrid[clusterIdx];
-    uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
-
-    // World geometry skips SLW_LIGHT_FLAG_BAKED_LM (already baked in BSP lightmaps).
-    for (uint i = 0u; i < maxCount; ++i)
+    if (nonBakedCount > 0u)
     {
-        uint lightIdx = g_clusterIndices[entry.offset + i];
-        GpuLightData light = g_lights[lightIdx];
-        if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
-        accum += EvalClusterLightDiffuse(light, worldPos, N);
+        uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
+        ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+        uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+
+        for (uint i = 0u; i < maxCount; ++i)
+        {
+            uint lightIdx = g_clusterIndices[entry.offset + i];
+            // cluster_cull writes indices monotonically, so once lightIdx >= nonBakedCount only baked lights remain.
+            if (lightIdx >= nonBakedCount) break;
+            GpuLightData light = g_lights[lightIdx];
+            if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+            accum += EvalClusterLightDiffuse(light, worldPos, N);
+        }
     }
 
     // Non-baked directional lights (if any)
@@ -134,7 +138,8 @@ float3 EvalClusteredWaterSpecular(
     float roughness,
     float fresnel)
 {
-    if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
+    uint nonBakedCount = g_frame.lightCountsAndFlags.w;
+    if (nonBakedCount == 0u) return float3(0.0f, 0.0f, 0.0f);
 
     float3 accum = float3(0.0f, 0.0f, 0.0f);
     uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
@@ -149,6 +154,7 @@ float3 EvalClusteredWaterSpecular(
     for (uint i = 0u; i < maxCount; ++i)
     {
         uint lightIdx = g_clusterIndices[entry.offset + i];
+        if (lightIdx >= nonBakedCount) break;
         GpuLightData light = g_lights[lightIdx];
         if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
         if ((light.flags & SLW_LIGHT_FLAG_DYNAMIC) == 0u) continue;

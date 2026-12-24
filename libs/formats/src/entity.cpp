@@ -535,10 +535,12 @@ std::vector<MapLightInfo> ExtractMapLights(const EntityList& list) {
         }
 
         if (isDyn) {
-            // light_dynamic brightness is an exponent-like scale (default 0..5).
+            // light_dynamic brightness is an exponent-like scale (default 0..5); 0 means off.
             const float bright = ent.FindFloat("brightness").value_or(1.0f);
             if (bright > 0.0f && std::isfinite(bright)) {
                 info.intensity = std::clamp(std::pow(2.0f, bright * 0.5f), 0.1f, 16.0f);
+            } else {
+                info.intensity = 0.0f;
             }
         }
 

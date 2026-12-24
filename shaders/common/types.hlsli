@@ -104,7 +104,7 @@ struct FrameGlobalsData
     float4   reflCamPosAndFlags;   // xyz = reflected camera pos (used by radial fog in SLW_PLANAR_CLIP)
     uint4    clusterDimsAndCounts; // x = 16, y = 9, z = 24, w = debugClusters (0/1)
     float4   clusterZParams;       // x = zNear, y = zFar, z = scale, w = bias
-    uint4    lightCountsAndFlags;  // x = totalLightCount, y = dirLightCount, z = dirLightOffset, w = unused
+    uint4    lightCountsAndFlags;  // x = totalLightCount, y = dirLightCount, z = dirLightOffset, w = nonBakedPointSpotCount
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[3];
