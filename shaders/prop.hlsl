@@ -1,4 +1,5 @@
 #include "common/types.hlsli"
+#include "common/clustered.hlsli"
 
 [[vk::push_constant]]
 PropPushConstants g_pc;
@@ -100,47 +101,29 @@ float4 PSMain(VSOutput input) : SV_Target0
             PropLightingEntry entry = g_propLights[g_pc.lightEntryIndex];
             float3 irradiance = EvalAmbientCube(n, entry);
 
-            // Add up to 4 strongest static WorldLights (primary path for background01..05)
-            for (uint i = 0u; i < g_pc.lightCount; ++i)
+#ifdef SLW_PLANAR_CLIP
+            // Planar reflection pass skips clustered lookups; keep lightweight directional sun.
+            if (g_frame.sunDirAndIntensity.w > 0.0f)
             {
-                float4 pt = entry.lightPosType[i];
-                float4 cc = entry.lightColorConst[i];
-                float4 lqs = entry.lightLinQuadStop[i];
-                float4 sdr = entry.lightSpotDirRad[i];
-
-                if (pt.w > 2.5f)
+                irradiance += g_frame.sunColorAndRoughness.rgb *
+                    (g_frame.sunDirAndIntensity.w * saturate(dot(n, normalize(g_frame.sunDirAndIntensity.xyz))));
+            }
+#else
+            if ((g_pc.flags & SLW_MAT_SKY3D) != 0u)
+            {
+                // 3D skybox uses lightweight directional sun + ambientCube (no second cluster grid).
+                if (g_frame.sunDirAndIntensity.w > 0.0f)
                 {
-                    // Directional skylight
-                    float ndl = saturate(dot(n, normalize(pt.xyz)));
-                    irradiance += cc.rgb * ndl;
-                }
-                else if (pt.w > 0.5f)
-                {
-                    float3 toLight = pt.xyz - input.worldPos;
-                    float distSq = max(dot(toLight, toLight), 1.0f);
-                    float dist = sqrt(distSq);
-                    if (sdr.w > 0.0f && dist > sdr.w)
-                    {
-                        continue;
-                    }
-                    float3 lDir = toLight / dist;
-                    float ndl = saturate(dot(n, lDir));
-                    float denom = cc.w + lqs.x * dist + lqs.y * distSq;
-                    float atten = (denom > 1e-4f) ? (1.0f / denom) : (1.0f / distSq);
-                    if (pt.w > 1.5f)
-                    {
-                        // Spotlight cone falloff (stopDot = inner, stopDot2 = outer)
-                        float coneCos = dot(-lDir, sdr.xyz);
-                        if (coneCos <= lqs.w)
-                        {
-                            continue;
-                        }
-                        float inner = max(lqs.z, lqs.w + 1e-4f);
-                        atten *= saturate((coneCos - lqs.w) / (inner - lqs.w));
-                    }
-                    irradiance += cc.rgb * (ndl * atten);
+                    irradiance += g_frame.sunColorAndRoughness.rgb *
+                        (g_frame.sunDirAndIntensity.w * saturate(dot(n, normalize(g_frame.sunDirAndIntensity.xyz))));
                 }
             }
+            else
+            {
+                irradiance += EvalClusteredPropIrradiance(
+                    input.position.xy, input.viewDepth, input.worldPos, n);
+            }
+#endif
 
             litRgb = baseRgb * irradiance;
         }
@@ -158,5 +141,11 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 
     finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, g_pc.flags);
+#ifndef SLW_PLANAR_CLIP
+    if ((g_pc.flags & SLW_MAT_SKY3D) == 0u)
+    {
+        finalRgb = ApplyClusterDebugHeatmap(finalRgb, input.position.xy, input.viewDepth);
+    }
+#endif
     return float4(finalRgb, outAlpha);
 }

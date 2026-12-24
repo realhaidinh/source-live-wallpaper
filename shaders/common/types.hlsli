@@ -10,13 +10,59 @@
 //   binding 5: RW auto-exposure state float buffer (M7)
 //   binding 6: global per-material water parameter structured buffer (full fp32, Phase 1-3)
 //   binding 7: 4x MSAA D32F depth attachment read directly by water (avoids slow SAMPLE_ZERO resolve on RDNA3)
+//   binding 8: global GpuLightData buffer (clustered forward, 1024 max x 64 B)
+//   binding 9: cluster view-space AABBs (3456 x 32 B)
+//   binding 10: cluster grid (offset, count) (3456 x 8 B)
+//   binding 11: cluster light index list (3456 * 128 uints)
+static const uint SLW_CLUSTER_X = 16u;
+static const uint SLW_CLUSTER_Y = 9u;
+static const uint SLW_CLUSTER_Z = 24u;
+static const uint SLW_CLUSTER_COUNT = SLW_CLUSTER_X * SLW_CLUSTER_Y * SLW_CLUSTER_Z; // 3456
+static const uint SLW_MAX_GPU_LIGHTS = 1024u;
+static const uint SLW_MAX_DIRECTIONAL_LIGHTS = 8u;
+static const uint SLW_MAX_LIGHTS_PER_CLUSTER = 128u;
+
+static const uint SLW_LIGHT_POINT       = 0u;
+static const uint SLW_LIGHT_SPOT        = 1u;
+static const uint SLW_LIGHT_DIRECTIONAL = 2u;
+
+static const uint SLW_LIGHT_FLAG_ENABLED  = 1u << 0u;
+static const uint SLW_LIGHT_FLAG_BAKED_LM = 1u << 1u;
+static const uint SLW_LIGHT_FLAG_DYNAMIC  = 1u << 2u;
+
+// 96 bytes (shrunk from 352 B; point/spot lights now come from clustered forward grid)
 struct PropLightingEntry
 {
-    float4 ambientCube[6];     // +X, -X, +Y, -Y, +Z, -Z linear HDR RGB
-    float4 lightPosType[4];    // xyz = pos (or dir-to-light for type 3), w = type (0=none,1=point,2=spot,3=dir)
-    float4 lightColorConst[4]; // rgb = linear HDR intensity, w = constant attenuation
-    float4 lightLinQuadStop[4];// x = linearAttn, y = quadraticAttn, z = stopDot, w = stopDot2
-    float4 lightSpotDirRad[4]; // xyz = normalized spot direction (from light), w = radius (0=infinite)
+    float4 ambientCube[6]; // +X, -X, +Y, -Y, +Z, -Z linear HDR RGB
+};
+
+// 64 bytes exact
+struct GpuLightData
+{
+    float3 position;       // world pos (or normalized dir-to-light for directional)
+    float  radius;         // cull sphere radius (0 for directional)
+    float3 color;          // linear HDR intensity (pre-multiplied by lightstyle)
+    uint   type;           // SLW_LIGHT_*
+    float3 spotDir;        // normalized direction FROM light (Spot)
+    uint   flags;          // SLW_LIGHT_FLAG_*
+    float  constantAttn;
+    float  linearAttn;
+    float  quadraticAttn;
+    uint   packedSpotDots; // f16x2: low16 = stopDot (inner), high16 = stopDot2 (outer)
+};
+
+// 32 bytes exact
+struct ClusterAabb
+{
+    float4 minBounds;
+    float4 maxBounds;
+};
+
+// 8 bytes exact
+struct ClusterGridEntry
+{
+    uint offset;
+    uint count;
 };
 
 struct WaterMaterialData
@@ -31,7 +77,7 @@ struct WaterMaterialData
     uint   flags;                 // SLW_MAT_HAS_BUMP | SLW_MAT_BUMP_SNORM | SLW_MAT_HAS_NORMAL | SLW_MAT_WATER_ABOVE | SLW_MAT_WATER_FOG
 };
 
-// 400 bytes (exact 16-byte aligned)
+// 448 bytes (exact 16-byte aligned)
 struct FrameGlobalsData
 {
     float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
@@ -56,6 +102,9 @@ struct FrameGlobalsData
     float4   skyClipPlane;         // 3D skybox clip plane for planar reflection pass
     float4   worldZRange;          // x = zNear, y = zFar, z = worldMaxDepth, w = sky3DScale
     float4   reflCamPosAndFlags;   // xyz = reflected camera pos (used by radial fog in SLW_PLANAR_CLIP)
+    uint4    clusterDimsAndCounts; // x = 16, y = 9, z = 24, w = debugClusters (0/1)
+    float4   clusterZParams;       // x = zNear, y = zFar, z = scale, w = bias
+    uint4    lightCountsAndFlags;  // x = totalLightCount, y = dirLightCount, z = dirLightOffset, w = unused
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[3];
@@ -70,6 +119,19 @@ struct FrameGlobalsData
 #endif
 [[vk::binding(6, 0)]] StructuredBuffer<WaterMaterialData> g_waterMats;
 [[vk::binding(7, 0)]] Texture2DMS<float> g_depthMsaa;
+[[vk::binding(8, 0)]] StructuredBuffer<GpuLightData> g_lights;
+#ifdef SLW_CLUSTER_BUILD_WRITE
+[[vk::binding(9, 0)]] RWStructuredBuffer<ClusterAabb> g_clusterAabbsRW;
+#else
+[[vk::binding(9, 0)]] StructuredBuffer<ClusterAabb> g_clusterAabbs;
+#endif
+#ifdef SLW_CLUSTER_WRITE
+[[vk::binding(10, 0)]] RWStructuredBuffer<ClusterGridEntry> g_clusterGridRW;
+[[vk::binding(11, 0)]] RWStructuredBuffer<uint> g_clusterIndicesRW;
+#else
+[[vk::binding(10, 0)]] StructuredBuffer<ClusterGridEntry> g_clusterGrid;
+[[vk::binding(11, 0)]] StructuredBuffer<uint> g_clusterIndices;
+#endif
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
@@ -238,6 +300,26 @@ struct ExposurePushConstants
     uint reset; // 1 = snap immediately to target exposure
     float keyValue;
     float _pad;
+};
+
+// 80 bytes
+struct ClusterBuildPushConstants
+{
+    float4x4 invProj;
+    float zNear;
+    float zFar;
+    float screenWidth;
+    float screenHeight;
+};
+
+// 80 bytes
+struct ClusterCullPushConstants
+{
+    float4x4 view;
+    uint lightCount;
+    uint maxLightsPerCluster;
+    uint clusterCount;
+    uint _pad;
 };
 
 #endif

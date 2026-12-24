@@ -877,3 +877,44 @@ TEST_CASE("Double-precision wrapped UV offset stays in [0, 1) for negative scrol
     CHECK(uNeg < 1.0);
     CHECK(wrap(0.0, 99999.0) == 0.0);
 }
+
+TEST_CASE("Clustered forward log-Z slicing and sphere-AABB culling edge cases") {
+    constexpr uint32_t kZ = 24u;
+    const float zNear = 4.0f;
+    const float zFar = 16384.0f;
+    const float logRatio = std::log(zFar / zNear);
+    const float scale = static_cast<float>(kZ) / logRatio;
+    const float bias = -static_cast<float>(kZ) * std::log(zNear) / logRatio;
+
+    auto zToSlice = [&](float viewDepth) -> uint32_t {
+        const float f = std::log(std::max(viewDepth, zNear)) * scale + bias;
+        return std::min(static_cast<uint32_t>(std::max(f, 0.0f)), kZ - 1u);
+    };
+
+    // Endpoints and monotonicity
+    CHECK(zToSlice(zNear) == 0u);
+    CHECK(zToSlice(zNear * 0.5f) == 0u);
+    CHECK(zToSlice(zFar) == kZ - 1u);
+    CHECK(zToSlice(zFar * 2.0f) == kZ - 1u);
+    uint32_t prev = 0u;
+    for (uint32_t k = 0; k < kZ; ++k) {
+        const float mid = zNear * std::pow(zFar / zNear, (static_cast<float>(k) + 0.5f) / static_cast<float>(kZ));
+        const uint32_t s = zToSlice(mid);
+        CHECK(s == k);
+        CHECK(s >= prev);
+        prev = s;
+    }
+
+    auto sphereAabb = [](const glm::vec3& c, float r, const glm::vec3& bMin, const glm::vec3& bMax) {
+        const glm::vec3 closest = glm::clamp(c, bMin, bMax);
+        const glm::vec3 d = closest - c;
+        return glm::dot(d, d) <= r * r;
+    };
+    const glm::vec3 bMin(-10.0f, -10.0f, -100.0f);
+    const glm::vec3 bMax(10.0f, 10.0f, -10.0f);
+    CHECK(sphereAabb(glm::vec3(0.0f, 0.0f, -50.0f), 1.0f, bMin, bMax));     // inside
+    CHECK(sphereAabb(glm::vec3(15.0f, 0.0f, -50.0f), 5.0f, bMin, bMax));    // exact tangent
+    CHECK(!sphereAabb(glm::vec3(15.1f, 0.0f, -50.0f), 5.0f, bMin, bMax));   // just outside
+    CHECK(!sphereAabb(glm::vec3(0.0f, 0.0f, 50.0f), 20.0f, bMin, bMax));    // behind camera
+    CHECK(sphereAabb(glm::vec3(0.0f, 0.0f, -50.0f), 0.0f, bMin, bMax));     // zero radius inside
+}

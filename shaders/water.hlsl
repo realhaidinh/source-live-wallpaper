@@ -1,4 +1,5 @@
 #include "common/types.hlsli"
+#include "common/clustered.hlsli"
 
 [[vk::push_constant]]
 WaterPushConstants g_pc;
@@ -277,6 +278,14 @@ float4 PSMain(VSOutput input) : SV_Target0
         float roughness = clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);
         float spec = EvalGgxSpecular(waveN, V, sunDir, roughness);
         finalRgb += g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * spec * fresnel);
+    }
+
+    // Clustered forward: dynamic non-baked lights add specular glints only (no diffuse wash).
+    if (aboveWater && !isSky3D)
+    {
+        float roughness = clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);
+        finalRgb += EvalClusteredWaterSpecular(
+            input.position.xy, input.viewDepth, input.worldPos, waveN, V, roughness, fresnel);
     }
 
     finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, allFlags & ~SLW_MAT_ADDITIVE);

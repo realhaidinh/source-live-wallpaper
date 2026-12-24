@@ -122,6 +122,22 @@ slw_add_hlsl_shader(
     OUT_NAME exposure_cs
 )
 
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/cluster_build.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME cluster_build_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/cluster_cull.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME cluster_cull_cs
+)
+
 get_target_property(ALL_SPV slw_shaders SLW_COMPILED_SHADERS)
 add_custom_target(slw_shaders_build DEPENDS ${ALL_SPV})
 add_dependencies(slw_shaders slw_shaders_build)

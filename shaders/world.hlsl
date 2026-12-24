@@ -1,4 +1,5 @@
 #include "common/types.hlsli"
+#include "common/clustered.hlsli"
 
 [[vk::push_constant]]
 WorldPushConstants g_pc;
@@ -145,6 +146,15 @@ float4 PSMain(VSOutput input) : SV_Target0
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv).rgb;
         }
 
+#ifndef SLW_PLANAR_CLIP
+        // Clustered forward: layer non-baked dynamic lights cleanly on top of baked BSP lightmaps.
+        if ((g_pc.flags & SLW_MAT_SKY3D) == 0u)
+        {
+            lm += EvalClusteredWorldDiffuse(
+                input.position.xy, input.viewDepth, input.worldPos, normalize(input.worldNormal));
+        }
+#endif
+
         float3 litRgb = baseRgb * lm;
         if ((g_pc.flags & SLW_MAT_SELF_ILLUM) != 0u &&
             (g_pc.flags & SLW_MAT_ALPHA_TEST) == 0u &&
@@ -198,5 +208,11 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 
     finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, g_pc.flags);
+#ifndef SLW_PLANAR_CLIP
+    if ((g_pc.flags & SLW_MAT_SKY3D) == 0u)
+    {
+        finalRgb = ApplyClusterDebugHeatmap(finalRgb, input.position.xy, input.viewDepth);
+    }
+#endif
     return float4(finalRgb, outAlpha);
 }

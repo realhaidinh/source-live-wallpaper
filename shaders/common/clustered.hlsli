@@ -1,0 +1,214 @@
+#ifndef SLW_COMMON_CLUSTERED_HLSLI
+#define SLW_COMMON_CLUSTERED_HLSLI
+
+#include "common/types.hlsli"
+
+uint GetClusterIndex(float2 fragCoordXY, float viewDepth)
+{
+    float2 vp = max(g_frame.viewportAndSkyScale.xy, float2(1.0f, 1.0f));
+    uint dimsX = max(g_frame.clusterDimsAndCounts.x, 1u);
+    uint dimsY = max(g_frame.clusterDimsAndCounts.y, 1u);
+    uint dimsZ = max(g_frame.clusterDimsAndCounts.z, 1u);
+
+    uint tileX = min(uint(max(fragCoordXY.x, 0.0f) / vp.x * float(dimsX)), dimsX - 1u);
+    uint tileY = min(uint(max(fragCoordXY.y, 0.0f) / vp.y * float(dimsY)), dimsY - 1u);
+
+    float zNear = max(g_frame.clusterZParams.x, 1e-3f);
+    float zSliceF = log(max(viewDepth, zNear)) * g_frame.clusterZParams.z + g_frame.clusterZParams.w;
+    uint tileZ = min(uint(max(zSliceF, 0.0f)), dimsZ - 1u);
+
+    return tileX + tileY * dimsX + tileZ * (dimsX * dimsY);
+}
+
+float ComputeLightAttenuation(float dist, float distSq, GpuLightData light)
+{
+    if (light.radius > 0.0f && dist >= light.radius)
+    {
+        return 0.0f;
+    }
+    float denom = light.constantAttn + light.linearAttn * dist + light.quadraticAttn * distSq;
+    float atten = (denom > 1e-4f) ? (1.0f / denom) : 0.0f;
+    if (light.radius > 0.0f)
+    {
+        float ratio = saturate(dist / light.radius);
+        float r2 = ratio * ratio;
+        float win = saturate(1.0f - r2 * r2);
+        atten *= (win * win);
+    }
+    return atten;
+}
+
+float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
+{
+    if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) return float3(0.0f, 0.0f, 0.0f);
+
+    if (light.type == SLW_LIGHT_DIRECTIONAL)
+    {
+        float ndotl = saturate(dot(N, light.position));
+        return light.color * ndotl;
+    }
+
+    float3 toLight = light.position - worldPos;
+    float distSq = max(dot(toLight, toLight), 1.0f);
+    float dist = sqrt(distSq);
+    if (light.radius > 0.0f && dist >= light.radius) return float3(0.0f, 0.0f, 0.0f);
+
+    float3 L = toLight / dist;
+    float ndotl = saturate(dot(N, L));
+    if (ndotl <= 1e-4f) return float3(0.0f, 0.0f, 0.0f);
+
+    float atten = ComputeLightAttenuation(dist, distSq, light);
+    if (light.type == SLW_LIGHT_SPOT)
+    {
+        float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
+        float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
+        float coneCos = dot(-L, light.spotDir);
+        float cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+        atten *= cone;
+    }
+    return light.color * (ndotl * atten);
+}
+
+float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
+{
+    if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
+
+    float3 accum = float3(0.0f, 0.0f, 0.0f);
+    uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
+    ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+    uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+
+    // World geometry skips SLW_LIGHT_FLAG_BAKED_LM (already baked in BSP lightmaps).
+    for (uint i = 0u; i < maxCount; ++i)
+    {
+        uint lightIdx = g_clusterIndices[entry.offset + i];
+        GpuLightData light = g_lights[lightIdx];
+        if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+        accum += EvalClusterLightDiffuse(light, worldPos, N);
+    }
+
+    // Non-baked directional lights (if any)
+    uint dirOffset = g_frame.lightCountsAndFlags.z;
+    uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
+    for (uint d = 0u; d < dirCount; ++d)
+    {
+        GpuLightData light = g_lights[dirOffset + d];
+        if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+        accum += EvalClusterLightDiffuse(light, worldPos, N);
+    }
+    return accum;
+}
+
+float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
+{
+    if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
+
+    float3 accum = float3(0.0f, 0.0f, 0.0f);
+
+    // Directional lights evaluated globally so props always receive sun/skylight.
+    uint dirOffset = g_frame.lightCountsAndFlags.z;
+    uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
+    for (uint d = 0u; d < dirCount; ++d)
+    {
+        accum += EvalClusterLightDiffuse(g_lights[dirOffset + d], worldPos, N);
+    }
+
+    // Clustered point & spot lights (both baked BspWorldLights and dynamic/stress lights).
+    uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
+    ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+    uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+    for (uint i = 0u; i < maxCount; ++i)
+    {
+        uint lightIdx = g_clusterIndices[entry.offset + i];
+        accum += EvalClusterLightDiffuse(g_lights[lightIdx], worldPos, N);
+    }
+    return accum;
+}
+
+float3 EvalClusteredWaterSpecular(
+    float2 fragCoordXY,
+    float viewDepth,
+    float3 worldPos,
+    float3 N,
+    float3 V,
+    float roughness,
+    float fresnel)
+{
+    if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
+
+    float3 accum = float3(0.0f, 0.0f, 0.0f);
+    uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
+    ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+    uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+    float a = max(roughness * roughness, 1e-3f);
+    float a2 = a * a;
+    float k = ((roughness + 1.0f) * (roughness + 1.0f)) * 0.125f;
+    float ndotv = saturate(dot(N, V));
+    float gv = ndotv / (ndotv * (1.0f - k) + k);
+
+    for (uint i = 0u; i < maxCount; ++i)
+    {
+        uint lightIdx = g_clusterIndices[entry.offset + i];
+        GpuLightData light = g_lights[lightIdx];
+        if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
+        if ((light.flags & SLW_LIGHT_FLAG_DYNAMIC) == 0u) continue;
+        if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+
+        float3 toLight = light.position - worldPos;
+        float distSq = max(dot(toLight, toLight), 1.0f);
+        float dist = sqrt(distSq);
+        if (light.radius > 0.0f && dist >= light.radius) continue;
+
+        float3 L = toLight / dist;
+        float ndotl = saturate(dot(N, L));
+        if (ndotl <= 1e-4f || ndotv <= 1e-4f) continue;
+
+        float atten = ComputeLightAttenuation(dist, distSq, light);
+        if (light.type == SLW_LIGHT_SPOT)
+        {
+            float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
+            float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
+            float coneCos = dot(-L, light.spotDir);
+            atten *= smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+        }
+
+        float3 H = normalize(V + L);
+        float ndoth = saturate(dot(N, H));
+        float denom = ndoth * ndoth * (a2 - 1.0f) + 1.0f;
+        float D = a2 / max(3.14159265f * denom * denom, 1e-5f);
+        float gl = ndotl / (ndotl * (1.0f - k) + k);
+        float spec = (D * gv * gl) / max(4.0f * ndotv, 1e-4f);
+        accum += light.color * (atten * spec * fresnel);
+    }
+    return accum;
+}
+
+float3 ApplyClusterDebugHeatmap(float3 color, float2 fragCoordXY, float viewDepth)
+{
+    if (g_frame.clusterDimsAndCounts.w == 0u) return color;
+
+    uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
+    uint count = g_clusterGrid[clusterIdx].count;
+    if (count == 0u)
+    {
+        return lerp(color, float3(0.02f, 0.04f, 0.12f), 0.25f);
+    }
+
+    float t = saturate(float(count) / 32.0f);
+    float3 heat;
+    if (t < 0.33f)
+    {
+        heat = lerp(float3(0.0f, 0.15f, 1.0f), float3(0.0f, 0.9f, 0.9f), t / 0.33f);
+    }
+    else if (t < 0.66f)
+    {
+        heat = lerp(float3(0.0f, 0.9f, 0.2f), float3(1.0f, 0.9f, 0.0f), (t - 0.33f) / 0.33f);
+    }
+    else
+    {
+        heat = lerp(float3(1.0f, 0.9f, 0.0f), float3(1.0f, 0.05f, 0.05f), (t - 0.66f) / 0.34f);
+    }
+    return lerp(color, heat, 0.55f);
+}
+
+#endif
