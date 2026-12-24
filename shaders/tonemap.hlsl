@@ -36,7 +36,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     float3 hdr;
     if (g_pc.mode == 0u)
     {
-        hdr = g_textures[NonUniformResourceIndex(g_pc.hdrTextureIndex)].Sample(
+        hdr = g_textures[g_pc.hdrTextureIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv).rgb;
     }
     else

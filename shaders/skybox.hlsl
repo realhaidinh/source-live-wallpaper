@@ -77,7 +77,9 @@ VSOutput VSMain(uint vertexId : SV_VertexID)
     float3 pos = forward + right * s + up * t;
 
     VSOutput o;
-    o.position = mul(g_pc.viewProj, float4(pos, 1.0f));
+    // Project onto the exact far plane (z/w = 1.0) so early-Z skips skybox pixels occluded by world/sky3D.
+    float4 clipPos = mul(g_pc.viewProj, float4(pos, 1.0f));
+    o.position = clipPos.xyww;
     o.uv = uv;
     return o;
 }
@@ -92,7 +94,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     // Valve 2:1 half-height side skybox textures (e.g. 512x256 with $basetexturetransform scale 1 2)
     // cover zenith (v=0) down to horizon (v=1) and clamp below horizon.
     float2 sampleUv = float2(input.uv.x, saturate(input.uv.y * g_pc.vScale));
-    float4 tex = g_textures[NonUniformResourceIndex(g_pc.faceTexIndex)].Sample(
+    float4 tex = g_textures[g_pc.faceTexIndex].Sample(
         g_samplers[SLW_SAMPLER_LINEAR_CLAMP], sampleUv);
 
     float3 sky = tex.rgb;

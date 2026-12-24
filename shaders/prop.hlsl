@@ -51,7 +51,7 @@ float3 EvalAmbientCube(float3 n, PropLightingEntry entry)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
-    float4 albedo = g_textures[NonUniformResourceIndex(g_pc.baseTexIndex)].Sample(
+    float4 albedo = g_textures[g_pc.baseTexIndex].Sample(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
 
     float3 baseRgb = albedo.rgb * g_pc.tintAndAlpha.rgb;

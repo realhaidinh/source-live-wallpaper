@@ -209,6 +209,8 @@ struct VkDeviceContext::Impl {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
+    float timestampPeriodNs = 0.0f;
+    uint32_t timestampValidBits = 0;
     uint32_t graphicsQueueFamily = UINT32_MAX;
     VkQueue graphicsQueue = VK_NULL_HANDLE;
     VmaAllocator allocator = VK_NULL_HANDLE;
@@ -619,6 +621,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
             bestScore = score;
             m_impl->physicalDevice = gpu;
             m_impl->graphicsQueueFamily = chosenFamily;
+            m_impl->timestampValidBits = qProps[chosenFamily].timestampValidBits;
         }
     }
 
@@ -628,6 +631,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
 
     VkPhysicalDeviceProperties chosenProps{};
     vkGetPhysicalDeviceProperties(m_impl->physicalDevice, &chosenProps);
+    m_impl->timestampPeriodNs = (m_impl->timestampValidBits > 0u) ? chosenProps.limits.timestampPeriod : 0.0f;
     log::Info("Selected Vulkan 1.3 GPU: {}", chosenProps.deviceName);
 
     // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout
@@ -1719,6 +1723,19 @@ bool VkDeviceContext::SupportsFormatAsHdrColorTarget(TextureFormat format) const
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     return (props.optimalTilingFeatures & kRequired) == kRequired;
+}
+
+VkDevice VkDeviceContext::RawDevice() const noexcept {
+    return m_impl ? m_impl->device : VK_NULL_HANDLE;
+}
+
+float VkDeviceContext::TimestampPeriodNs() const noexcept {
+    if (!m_impl || m_impl->timestampValidBits == 0u) return 0.0f;
+    return m_impl->timestampPeriodNs;
+}
+
+uint32_t VkDeviceContext::TimestampValidBits() const noexcept {
+    return m_impl ? m_impl->timestampValidBits : 0u;
 }
 
 void VkDeviceContext::TrimUploadStaging() {

@@ -41,12 +41,12 @@ VSOutput VSMain(VSInput input)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
-    float4 albedo = g_textures[NonUniformResourceIndex(g_pc.baseTexIndex)].Sample(
+    float4 albedo = g_textures[g_pc.baseTexIndex].Sample(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv);
 
     if ((g_pc.flags & SLW_MAT_DISPLACEMENT) != 0u && (g_pc.flags & SLW_MAT_HAS_BASE2) != 0u)
     {
-        float4 albedo2 = g_textures[NonUniformResourceIndex(g_pc.baseTex2Index)].Sample(
+        float4 albedo2 = g_textures[g_pc.baseTex2Index].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv);
         albedo = lerp(albedo, albedo2, saturate(input.blendAlpha));
     }
@@ -71,7 +71,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         float3 lm;
         if (input.bumpLmStrideU > 0.0f && (g_pc.flags & SLW_MAT_HAS_BUMP) != 0u)
         {
-            float3 rawSample = g_textures[NonUniformResourceIndex(g_pc.bumpTexIndex)].Sample(
+            float3 rawSample = g_textures[g_pc.bumpTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv).xyz;
             float3 nSample;
             if ((g_pc.flags & SLW_MAT_BUMP_SNORM) != 0u)
@@ -94,17 +94,17 @@ float4 PSMain(VSOutput input) : SV_Target0
             dp *= dp;
             float dpSum = max(dp.x + dp.y + dp.z, 1e-4f);
 
-            float3 lm1 = g_textures[NonUniformResourceIndex(g_pc.lightmapTexIndex)].Sample(
+            float3 lm1 = g_textures[g_pc.lightmapTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv + float2(input.bumpLmStrideU * 1.0f, 0.0f)).rgb;
-            float3 lm2 = g_textures[NonUniformResourceIndex(g_pc.lightmapTexIndex)].Sample(
+            float3 lm2 = g_textures[g_pc.lightmapTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv + float2(input.bumpLmStrideU * 2.0f, 0.0f)).rgb;
-            float3 lm3 = g_textures[NonUniformResourceIndex(g_pc.lightmapTexIndex)].Sample(
+            float3 lm3 = g_textures[g_pc.lightmapTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv + float2(input.bumpLmStrideU * 3.0f, 0.0f)).rgb;
             lm = (lm1 * dp.x + lm2 * dp.y + lm3 * dp.z) / dpSum;
         }
         else
         {
-            lm = g_textures[NonUniformResourceIndex(g_pc.lightmapTexIndex)].Sample(
+            lm = g_textures[g_pc.lightmapTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv).rgb;
         }
 

@@ -33,6 +33,7 @@ struct CliOptions {
     uint32_t width = 1280;
     uint32_t height = 720;
     uint32_t maxFrames = 0;
+    uint32_t benchFrames = 0;
     std::optional<float> exposure;
     bool hasMapArg = false;
     bool showHelp = false;
@@ -52,6 +53,7 @@ void PrintUsage() {
         "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
         "  --height <px>         Viewport height in [1, 16384] (default: 720)\n"
         "  --screenshot <path>   Render offscreen frame to 24-bit BMP and exit\n"
+        "  --bench <n>           Benchmark N offscreen frames with GPU timestamps and exit\n"
         "  --frames <n>          Exit cleanly after N presented frames\n"
         "  --no-cull             Disable backface culling (debug)\n"
         "  --no-pvs              Bypass PVS visibility check (debug)\n"
@@ -136,6 +138,13 @@ bool ParseArgs(int argc, char** argv, CliOptions& opt) {
             const char* val = requireValue(i, arg);
             if (!val) return false;
             opt.screenshotPath = val;
+        } else if (arg == "--bench") {
+            const char* val = requireValue(i, arg);
+            if (!val) return false;
+            if (!ParseUint32Strict(val, opt.benchFrames) || opt.benchFrames < 1) {
+                std::fprintf(stderr, "Invalid --bench value: '%s' (expected >= 1)\n", val);
+                return false;
+            }
         } else if (arg == "--frames") {
             const char* val = requireValue(i, arg);
             if (!val) return false;
@@ -497,6 +506,136 @@ int main(int argc, char** argv) {
         renderer.Shutdown();
         rhi.Shutdown();
         return 0;
+    }
+
+    // Offscreen GPU/CPU benchmark mode (--bench <n>)
+    if (opt.benchFrames > 0) {
+        if (auto rtRes = renderer.ResizeTargets(opt.width, opt.height); !rtRes) {
+            slw::log::Error("ResizeTargets failed: {}", rtRes.error().message);
+            return 1;
+        }
+
+        slw::rhi::TextureDesc td{};
+        td.width = opt.width;
+        td.height = opt.height;
+        td.format = rhi.SwapchainFormat();
+        td.samples = slw::rhi::SampleCount::Count1;
+        td.usage = slw::rhi::kTextureUsageColorAttachment;
+        td.registerBindless = false;
+        auto capTex = rhi.CreateTexture(td);
+        if (!capTex) {
+            slw::log::Error("Failed to create bench target texture: {}", capTex.error().message);
+            return 1;
+        }
+        const auto capInfo = rhi.GetVkTexture(*capTex);
+
+        VkDevice dev = rhi.RawDevice();
+        const float periodNs = rhi.TimestampPeriodNs();
+        const uint32_t validBits = rhi.TimestampValidBits();
+        const uint64_t tsMask = (validBits >= 64u) ? ~0ull : ((validBits > 0u) ? ((1ull << validBits) - 1ull) : 0ull);
+        VkQueryPool qp = VK_NULL_HANDLE;
+        if (periodNs > 0.0f && validBits > 0u) {
+            VkQueryPoolCreateInfo qpInfo{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+            qpInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qpInfo.queryCount = 4;
+            const VkResult qpRes = vkCreateQueryPool(dev, &qpInfo, nullptr, &qp);
+            if (qpRes != VK_SUCCESS) {
+                slw::log::Warn("vkCreateQueryPool failed (VkResult {}); GPU timing unavailable", static_cast<int>(qpRes));
+                qp = VK_NULL_HANDLE;
+            }
+        }
+
+        const uint32_t warmup = 10;
+        const uint32_t total = warmup + opt.benchFrames;
+        double gpuP1 = 0.0, gpuP2 = 0.0, gpuP3 = 0.0, gpuTot = 0.0, gpuMax = 0.0;
+        double cpuCull = 0.0, cpuP1 = 0.0, cpuP2 = 0.0, cpuP3 = 0.0, cpuTot = 0.0, cpuMax = 0.0;
+        double wallMsSum = 0.0;
+        uint32_t validGpu = 0;
+        uint32_t completedFrames = 0;
+        bool benchFailed = false;
+        slw::renderer::FrameGpuQuery fq{ qp, 0 };
+
+        for (uint32_t i = 0; i < total; ++i) {
+            slw::VoidResult recordStatus{};
+            const auto t0 = std::chrono::steady_clock::now();
+            auto drawRes = rhi.SubmitOneShot([&](VkCommandBuffer cmd) {
+                slw::renderer::RenderTargetView rtv{};
+                rtv.image = capInfo.image;
+                rtv.view = capInfo.view;
+                rtv.width = opt.width;
+                rtv.height = opt.height;
+                rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                rtv.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                recordStatus = renderer.RecordFrame(
+                    cmd, rtv, camera, exposure, {}, (qp != VK_NULL_HANDLE) ? &fq : nullptr);
+            });
+            const auto t1 = std::chrono::steady_clock::now();
+            if (!drawRes || !recordStatus) {
+                slw::log::Error("Bench render failed: {}",
+                                !drawRes ? drawRes.error().message : recordStatus.error().message);
+                benchFailed = true;
+                break;
+            }
+            if (i < warmup) continue;
+
+            const auto& st = renderer.LastStats();
+            cpuCull += st.cpuCullMs;
+            cpuP1 += st.cpuPass1Ms;
+            cpuP2 += st.cpuPass2Ms;
+            cpuP3 += st.cpuPass3Ms;
+            cpuTot += st.cpuTotalRecordMs;
+            cpuMax = std::max(cpuMax, st.cpuTotalRecordMs);
+            wallMsSum += std::chrono::duration<double, std::milli>(t1 - t0).count();
+            completedFrames += 1u;
+
+            if (qp != VK_NULL_HANDLE) {
+                uint64_t ts[4]{};
+                if (vkGetQueryPoolResults(dev, qp, 0, 4, sizeof(ts), ts, sizeof(uint64_t),
+                                          VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
+                    const double toMs = static_cast<double>(periodNs) * 1e-6;
+                    const double p1 = static_cast<double>((ts[1] - ts[0]) & tsMask) * toMs;
+                    const double p2 = static_cast<double>((ts[2] - ts[1]) & tsMask) * toMs;
+                    const double p3 = static_cast<double>((ts[3] - ts[2]) & tsMask) * toMs;
+                    const double tot = p1 + p2 + p3;
+                    gpuP1 += p1; gpuP2 += p2; gpuP3 += p3; gpuTot += tot;
+                    gpuMax = std::max(gpuMax, tot);
+                    validGpu += 1u;
+                }
+            }
+        }
+
+        if (!benchFailed && completedFrames > 0u) {
+            const double n = static_cast<double>(completedFrames);
+            const auto& st = renderer.LastStats();
+            if (validGpu > 0u) {
+                const double gn = static_cast<double>(validGpu);
+                slw::log::Info(
+                    "BENCH '{}' ({}x{}, {} frames) | draws={} (pipeBinds={}, push={} B) | "
+                    "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
+                    "GPU avg={:.3f}ms max={:.3f}ms (p1_world_opq={:.3f}, p2_sky_trans_resolve={:.3f}, p3_tone={:.3f}) | "
+                    "sync_wall={:.3f}ms",
+                    opt.mapName, opt.width, opt.height, completedFrames,
+                    st.drawCalls, st.pipelineBinds, st.pushConstantBytes,
+                    cpuTot / n, cpuMax, cpuCull / n, cpuP1 / n, cpuP2 / n, cpuP3 / n,
+                    gpuTot / gn, gpuMax, gpuP1 / gn, gpuP2 / gn, gpuP3 / gn,
+                    wallMsSum / n);
+            } else {
+                slw::log::Info(
+                    "BENCH '{}' ({}x{}, {} frames) | draws={} (pipeBinds={}, push={} B) | "
+                    "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
+                    "GPU n/a | sync_wall={:.3f}ms",
+                    opt.mapName, opt.width, opt.height, completedFrames,
+                    st.drawCalls, st.pipelineBinds, st.pushConstantBytes,
+                    cpuTot / n, cpuMax, cpuCull / n, cpuP1 / n, cpuP2 / n, cpuP3 / n,
+                    wallMsSum / n);
+            }
+        }
+
+        if (qp != VK_NULL_HANDLE) vkDestroyQueryPool(dev, qp, nullptr);
+        rhi.DestroyTexture(*capTex);
+        renderer.Shutdown();
+        rhi.Shutdown();
+        return benchFailed ? 1 : 0;
     }
 
     // Interactive render loop

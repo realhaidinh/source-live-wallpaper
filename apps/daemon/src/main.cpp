@@ -252,6 +252,8 @@ struct DaemonSharedState {
     uint32_t lastDrawCalls = 0;
     double lastAvgFrameCpuMs = 0.0;
     double lastMaxFrameCpuMs = 0.0;
+    double lastAvgRecCpuMs = 0.0;
+    double lastMaxRecCpuMs = 0.0;
     double lastMeasuredFps = 0.0;
     slw::sim::SimThread* activeSimThread = nullptr; // Guarded by mutex; null when stopped
 };
@@ -433,6 +435,8 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
     uint32_t windowFrames = 0;
     double windowCpuMsSum = 0.0;
     double windowCpuMsMax = 0.0;
+    double windowRecMsSum = 0.0;
+    double windowRecMsMax = 0.0;
 
     auto pauseWithError = [&](slw::PauseReason reason, std::wstring_view tooltip, std::wstring_view balloon) {
         shared.pauseState.SetReason(reason, true);
@@ -544,6 +548,8 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
                 windowFrames = 0;
                 windowCpuMsSum = 0.0;
                 windowCpuMsMax = 0.0;
+                windowRecMsSum = 0.0;
+                windowRecMsMax = 0.0;
             }
             continue;
         }
@@ -686,6 +692,9 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
         windowFrames += 1u;
         windowCpuMsSum += cpuMs;
         windowCpuMsMax = std::max(windowCpuMsMax, cpuMs);
+        const double recMs = rt.renderer.LastStats().cpuTotalRecordMs;
+        windowRecMsSum += recMs;
+        windowRecMsMax = std::max(windowRecMsMax, recMs);
 
         {
             std::scoped_lock lock(shared.mutex);
@@ -696,23 +705,28 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
         const double elapsedSec = std::chrono::duration<double>(frameEnd - windowStart).count();
         if (elapsedSec >= 5.0) {
             const double avgMs = windowCpuMsSum / std::max<uint32_t>(1, windowFrames);
+            const double avgRecMs = windowRecMsSum / std::max<uint32_t>(1, windowFrames);
             const double fps = static_cast<double>(windowFrames) / elapsedSec;
             const double ramMb = QueryWorkingSetMB();
             {
                 std::scoped_lock lock(shared.mutex);
                 shared.lastAvgFrameCpuMs = avgMs;
                 shared.lastMaxFrameCpuMs = windowCpuMsMax;
+                shared.lastAvgRecCpuMs = avgRecMs;
+                shared.lastMaxRecCpuMs = windowRecMsMax;
                 shared.lastMeasuredFps = fps;
             }
             slw::log::Info(
-                "SLO | fps={:.1f}/{} | frame_cpu avg={:.2f}ms max={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
-                fps, fpsCap, avgMs, windowCpuMsMax,
+                "SLO | fps={:.1f}/{} | rec_cpu avg={:.3f}ms max={:.3f}ms | wall avg={:.2f}ms max={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
+                fps, fpsCap, avgRecMs, windowRecMsMax, avgMs, windowCpuMsMax,
                 rt.renderer.LastStats().drawCalls, ramMb, shared.totalDeviceLostRecoveries);
 
             windowStart = frameEnd;
             windowFrames = 0;
             windowCpuMsSum = 0.0;
             windowCpuMsMax = 0.0;
+            windowRecMsSum = 0.0;
+            windowRecMsMax = 0.0;
         }
 
         frameTimer.WaitUntil(frameStart + frameBudget);
@@ -1012,9 +1026,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     slw::log::Info(
-        "slw-daemon summary | frames={} | lastFps={:.1f} | avgCpu={:.2f}ms | maxCpu={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
-        shared.totalFramesRendered, shared.lastMeasuredFps, shared.lastAvgFrameCpuMs,
-        shared.lastMaxFrameCpuMs, shared.lastDrawCalls, QueryWorkingSetMB(),
+        "slw-daemon summary | frames={} | lastFps={:.1f} | avgRecCpu={:.3f}ms maxRecCpu={:.3f}ms | avgWall={:.2f}ms maxWall={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
+        shared.totalFramesRendered, shared.lastMeasuredFps,
+        shared.lastAvgRecCpuMs, shared.lastMaxRecCpuMs,
+        shared.lastAvgFrameCpuMs, shared.lastMaxFrameCpuMs,
+        shared.lastDrawCalls, QueryWorkingSetMB(),
         shared.totalDeviceLostRecoveries);
     slw::log::Info("slw-daemon exited cleanly (code={})", exitCode);
     return exitCode;

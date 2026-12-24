@@ -56,7 +56,21 @@ struct RendererStats {
     uint32_t visibleSky3D = 0;
     uint32_t visibleProps = 0;
     uint32_t drawCalls = 0;
+    uint32_t pipelineBinds = 0;
+    uint32_t pushConstantBytes = 0;
     uint32_t uploadedTextures = 0;
+    double cpuCullMs = 0.0;
+    double cpuPass1Ms = 0.0;
+    double cpuPass2Ms = 0.0;
+    double cpuPass3Ms = 0.0;
+    double cpuTotalRecordMs = 0.0;
+};
+
+struct FrameGpuQuery {
+    VkQueryPool pool = VK_NULL_HANDLE;
+    // Needs 4 consecutive timestamp slots: [start, afterWorldOpq, afterSceneResolve, afterTonemap].
+    // Note: afterWorldOpq is an approximate intra-pass split inside single-pass dynamic rendering.
+    uint32_t firstQuery = 0;
 };
 
 // M3 static world renderer (Spec v3.1 Section 7.3):
@@ -93,7 +107,8 @@ public:
         const RenderTargetView& target,
         const CameraParams& camera,
         float exposure,
-        std::span<const DynamicDrawTransform> dynamicTransforms = {});
+        std::span<const DynamicDrawTransform> dynamicTransforms = {},
+        const FrameGpuQuery* gpuQuery = nullptr);
 
     [[nodiscard]] const RendererStats& LastStats() const noexcept { return m_stats; }
     [[nodiscard]] const std::optional<formats::ResolvedCamera>& InitialCamera() const noexcept {
