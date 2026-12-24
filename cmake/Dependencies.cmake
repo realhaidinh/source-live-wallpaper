@@ -60,7 +60,20 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
-FetchContent_MakeAvailable(glm miniz xz tomlplusplus)
+# EnTT (header-only sparse-set ECS)
+set(ENTT_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+set(ENTT_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+set(ENTT_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(ENTT_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(ENTT_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    entt
+    GIT_REPOSITORY https://github.com/skypjack/entt.git
+    GIT_TAG        v3.14.0
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(glm miniz xz tomlplusplus entt)
 
 # Normalize target aliases across FetchContent builds
 if(TARGET miniz AND NOT TARGET miniz::miniz)

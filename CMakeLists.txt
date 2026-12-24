@@ -21,6 +21,7 @@ include(Dependencies)
 add_subdirectory(libs/core)
 add_subdirectory(libs/vfs)
 add_subdirectory(libs/formats)
+add_subdirectory(libs/ecs)
 add_subdirectory(libs/scene)
 add_subdirectory(libs/sim)
 

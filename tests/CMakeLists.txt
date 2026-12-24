@@ -5,6 +5,7 @@ add_executable(slw_tests
     test_materials.cpp
     test_scene.cpp
     test_sim.cpp
+    test_ecs.cpp
 )
 
 target_compile_options(slw_tests
@@ -21,6 +22,7 @@ target_link_libraries(slw_tests
     PRIVATE
         slw_compiler_options
         slw_core
+        slw_ecs
         slw_vfs
         slw_formats
         slw_scene
