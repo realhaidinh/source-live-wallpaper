@@ -1,0 +1,19 @@
+add_library(slw_formats STATIC
+    src/entity.cpp
+    src/bsp.cpp
+    src/keyvalues.cpp
+    src/vmt.cpp
+    src/vtf.cpp
+)
+
+target_include_directories(slw_formats PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+target_link_libraries(slw_formats
+    PUBLIC
+        slw_core
+        slw_vfs
+    PRIVATE
+        slw_no_exceptions
+)

@@ -1,0 +1,100 @@
+#pragma once
+
+#include "slw/core/error.hpp"
+
+#include <glm/vec3.hpp>
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace slw::formats {
+
+struct EntityProperty {
+    std::string key;
+    std::string value;
+};
+
+struct EntityOutput {
+    std::string outputName; // e.g. "OnMapSpawn"
+    std::string target;
+    std::string input;
+    std::string parameter;
+    float delay = 0.0f;
+    int32_t timesToFire = -1; // -1 = infinite
+};
+
+struct Entity {
+    std::vector<EntityProperty> properties;
+    std::vector<EntityOutput> outputs;
+
+    // Case-insensitive lookup for the first matching key.
+    [[nodiscard]] std::optional<std::string_view> FindString(std::string_view key) const noexcept;
+    [[nodiscard]] std::optional<int32_t> FindInt(std::string_view key) const noexcept;
+    [[nodiscard]] std::optional<float> FindFloat(std::string_view key) const noexcept;
+    [[nodiscard]] std::optional<glm::vec3> FindVec3(std::string_view key) const noexcept;
+
+    [[nodiscard]] std::string_view ClassName() const noexcept;
+    [[nodiscard]] std::string_view TargetName() const noexcept;
+    [[nodiscard]] std::string_view Model() const noexcept;
+    [[nodiscard]] glm::vec3 Origin() const noexcept;
+    [[nodiscard]] glm::vec3 Angles() const noexcept;
+};
+
+struct EntityList {
+    std::vector<Entity> entities;
+
+    // Returns all entities whose classname matches (case-insensitive).
+    [[nodiscard]] std::vector<const Entity*> FindByClassName(std::string_view className) const;
+
+    // Returns first entity whose targetname matches (case-insensitive), or nullptr.
+    [[nodiscard]] const Entity* FindByTargetName(std::string_view targetName) const noexcept;
+};
+
+struct ResolvedCamera {
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 angles{ 0.0f }; // Source QAngle: (pitch, yaw, roll) in degrees
+    float fov43 = 75.0f;      // Source 4:3 horizontal FOV in degrees (from env_zoom or point_viewcontrol)
+    bool hasTarget = false;
+    bool fovFromEnvZoom = false;
+};
+
+struct SkyCameraInfo {
+    glm::vec3 origin{ 0.0f };
+    float scale = 16.0f;
+    bool fogEnabled = false;
+    glm::vec3 fogColor{ 1.0f };
+    float fogStart = 0.0f;
+    float fogEnd = 0.0f;
+};
+
+struct StaticBrushEntity {
+    std::string className;
+    std::string targetName;
+    uint32_t modelIndex = 0; // Index into BspFile::models (>= 1)
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 angles{ 0.0f };
+    bool startDisabled = false;
+    int32_t renderMode = 0;
+    int32_t renderAmt = 255;
+};
+
+// Parses BSP LUMP_ENTITIES text into structured entities and Entity I/O outputs.
+// Handles both ESC (0x1B) and comma-delimited I/O output records.
+[[nodiscard]] Result<EntityList> ParseEntityLump(std::string_view entityText);
+
+// Resolves initial camera per Spec v3.1 Section 6.5 & Phase 0 S3 findings:
+// - Reads first point_viewcontrol; if 'target' is set, computes QAngle looking at target entity.
+// - Reads FOV from point_viewcontrol or env_zoom (when triggered via OnMapSpawn -> Zoom or present).
+[[nodiscard]] std::optional<ResolvedCamera> ResolveInitialCamera(const EntityList& list) noexcept;
+
+// Extracts 3D skybox parameters from sky_camera if present.
+[[nodiscard]] std::optional<SkyCameraInfo> ExtractSkyCamera(const EntityList& list) noexcept;
+
+// Extracts brush entities referencing LUMP_MODELS (*1..*N).
+// Excludes non-rendered volume classes (trigger_*, func_areaportal*, func_occluder, func_clip*).
+[[nodiscard]] std::vector<StaticBrushEntity> CollectRenderableBrushEntities(const EntityList& list);
+
+} // namespace slw::formats

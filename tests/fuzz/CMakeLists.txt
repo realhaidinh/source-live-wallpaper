@@ -1,0 +1,12 @@
+function(slw_add_fuzz_target TARGET_NAME SOURCE_FILE LINK_LIB)
+    add_executable(${TARGET_NAME} ${SOURCE_FILE})
+    target_compile_options(${TARGET_NAME} PRIVATE -fsanitize=fuzzer,address,undefined -fno-omit-frame-pointer)
+    target_link_options(${TARGET_NAME} PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_libraries(${TARGET_NAME} PRIVATE slw_compiler_options ${LINK_LIB})
+endfunction()
+
+slw_add_fuzz_target(fuzz_bsp     fuzz_bsp.cpp     slw_formats)
+slw_add_fuzz_target(fuzz_vpk     fuzz_vpk.cpp     slw_vfs)
+slw_add_fuzz_target(fuzz_pakfile fuzz_pakfile.cpp slw_vfs)
+slw_add_fuzz_target(fuzz_vmt     fuzz_vmt.cpp     slw_formats)
+slw_add_fuzz_target(fuzz_vtf     fuzz_vtf.cpp     slw_formats)

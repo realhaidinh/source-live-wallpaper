@@ -1,0 +1,146 @@
+include(FetchContent)
+
+# Build all fetched third-party C/C++ libraries statically
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(FETCHCONTENT_QUIET FALSE)
+
+# Avoid building third-party test suites inside dependencies
+set(_slw_saved_build_testing "${BUILD_TESTING}")
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+
+# ---------------------------------------------------------------------------
+# 1. Cross-platform core dependencies
+# ---------------------------------------------------------------------------
+
+# GLM
+set(GLM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(GLM_BUILD_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG        1.0.3
+    GIT_SHALLOW    TRUE
+)
+
+# miniz (ZIP stored/deflate for BSP pakfile)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_HEADER_ONLY OFF CACHE BOOL "" FORCE)
+set(AMALGAMATE_SOURCES OFF CACHE BOOL "" FORCE)
+set(INSTALL_PROJECT OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    miniz
+    GIT_REPOSITORY https://github.com/richgel999/miniz.git
+    GIT_TAG        3.0.2
+    GIT_SHALLOW    TRUE
+)
+
+# xz / liblzma (LZMA lumps & ZIP method 14 decoding)
+set(XZ_TOOL_XZ OFF CACHE BOOL "" FORCE)
+set(XZ_TOOL_XZDEC OFF CACHE BOOL "" FORCE)
+set(XZ_TOOL_LZMADEC OFF CACHE BOOL "" FORCE)
+set(XZ_TOOL_LZMAINFO OFF CACHE BOOL "" FORCE)
+set(XZ_TOOL_SCRIPTS OFF CACHE BOOL "" FORCE)
+set(XZ_DOC OFF CACHE BOOL "" FORCE)
+set(XZ_NLS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    xz
+    GIT_REPOSITORY https://github.com/tukaani-project/xz.git
+    GIT_TAG        v5.8.2
+    GIT_SHALLOW    TRUE
+)
+
+# toml++ (v0.1 configuration)
+set(TOML_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(TOML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    tomlplusplus
+    GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
+    GIT_TAG        v3.4.0
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(glm miniz xz tomlplusplus)
+
+# Normalize target aliases across FetchContent builds
+if(TARGET miniz AND NOT TARGET miniz::miniz)
+    add_library(miniz::miniz ALIAS miniz)
+endif()
+
+if(TARGET liblzma AND NOT TARGET LibLZMA::LibLZMA)
+    add_library(slw_liblzma INTERFACE)
+    target_link_libraries(slw_liblzma INTERFACE liblzma)
+    target_include_directories(slw_liblzma SYSTEM INTERFACE "${xz_SOURCE_DIR}/src/liblzma/api")
+    add_library(LibLZMA::LibLZMA ALIAS slw_liblzma)
+endif()
+
+# ---------------------------------------------------------------------------
+# 2. Windows runtime graphics stack (Vulkan 1.3)
+# ---------------------------------------------------------------------------
+
+if(SLW_BUILD_RUNTIME)
+    set(VULKAN_HEADERS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(VULKAN_HEADERS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        Vulkan-Headers
+        GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
+        GIT_TAG        vulkan-sdk-1.4.370.0
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(Vulkan-Headers)
+
+    set(VOLK_PULL_IN_VULKAN ON CACHE BOOL "" FORCE)
+    set(VULKAN_HEADERS_INSTALL_DIR "${vulkan-headers_SOURCE_DIR}" CACHE PATH "" FORCE)
+    set(VOLK_INSTALL OFF CACHE BOOL "" FORCE)
+    if(WIN32)
+        set(VOLK_STATIC_DEFINES VK_USE_PLATFORM_WIN32_KHR CACHE STRING "" FORCE)
+    endif()
+    FetchContent_Declare(
+        volk
+        GIT_REPOSITORY https://github.com/zeux/volk.git
+        GIT_TAG        vulkan-sdk-1.4.370.0
+        GIT_SHALLOW    TRUE
+    )
+
+    set(VMA_BUILD_DOCUMENTATION OFF CACHE BOOL "" FORCE)
+    set(VMA_BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
+    set(VMA_BUILD_SAMPLE_SHADERS OFF CACHE BOOL "" FORCE)
+    set(VMA_STATIC_VULKAN_FUNCTIONS OFF CACHE BOOL "" FORCE)
+    set(VMA_DYNAMIC_VULKAN_FUNCTIONS ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        VulkanMemoryAllocator
+        GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+        GIT_TAG        v3.5.0
+        GIT_SHALLOW    TRUE
+    )
+
+    FetchContent_MakeAvailable(volk VulkanMemoryAllocator)
+
+    if(TARGET volk AND NOT TARGET volk::volk)
+        add_library(volk::volk ALIAS volk)
+    endif()
+    if(TARGET VulkanMemoryAllocator AND NOT TARGET GPUOpen::VulkanMemoryAllocator)
+        add_library(GPUOpen::VulkanMemoryAllocator ALIAS VulkanMemoryAllocator)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# 3. Unit test framework
+# ---------------------------------------------------------------------------
+
+if(SLW_BUILD_TESTS)
+    set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
+    set(DOCTEST_WITH_MAIN_IN_STATIC_LIB OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        doctest
+        GIT_REPOSITORY https://github.com/doctest/doctest.git
+        GIT_TAG        v2.4.11
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(doctest)
+endif()
+
+# Restore BUILD_TESTING for project tests
+if(_slw_saved_build_testing)
+    set(BUILD_TESTING "${_slw_saved_build_testing}" CACHE BOOL "" FORCE)
+endif()

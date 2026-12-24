@@ -1,0 +1,26 @@
+#pragma once
+
+#include <cstdint>
+
+namespace slw::rhi {
+
+inline constexpr uint32_t kInvalidBindlessIndex = UINT32_MAX;
+
+template <typename Tag>
+struct Handle {
+    uint32_t index = 0;
+    uint32_t generation = 0;
+
+    [[nodiscard]] constexpr bool IsValid() const noexcept { return generation != 0; }
+    constexpr bool operator==(const Handle&) const noexcept = default;
+};
+
+struct BufferTag {};
+struct TextureTag {};
+struct PipelineTag {};
+
+using BufferHandle = Handle<BufferTag>;
+using TextureHandle = Handle<TextureTag>;
+using PipelineHandle = Handle<PipelineTag>;
+
+} // namespace slw::rhi

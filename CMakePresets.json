@@ -1,0 +1,141 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 28,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "SLW_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "win-msvc-debug",
+      "inherits": "base",
+      "displayName": "Windows MSVC Debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "SLW_BUILD_RUNTIME": "ON"
+      }
+    },
+    {
+      "name": "win-msvc-release",
+      "inherits": "base",
+      "displayName": "Windows MSVC Release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "cl",
+        "CMAKE_CXX_COMPILER": "cl",
+        "SLW_BUILD_RUNTIME": "ON"
+      }
+    },
+    {
+      "name": "win-msvc-asan",
+      "inherits": "win-msvc-debug",
+      "displayName": "Windows MSVC Debug + ASan",
+      "cacheVariables": {
+        "SLW_ENABLE_ASAN": "ON"
+      }
+    },
+    {
+      "name": "linux-gcc-debug",
+      "inherits": "base",
+      "displayName": "Linux GCC Debug (Core + Tests)",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++",
+        "SLW_BUILD_RUNTIME": "OFF",
+        "SLW_ENABLE_ASAN": "ON"
+      }
+    },
+    {
+      "name": "linux-clang-tsan",
+      "inherits": "base",
+      "displayName": "Linux Clang 19+ TSan (Core + Tests)",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "SLW_BUILD_RUNTIME": "OFF",
+        "SLW_ENABLE_TSAN": "ON"
+      }
+    },
+    {
+      "name": "linux-clang-fuzz",
+      "inherits": "base",
+      "displayName": "Linux Clang 19+ libFuzzer",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "SLW_BUILD_RUNTIME": "OFF",
+        "SLW_BUILD_TESTS": "OFF",
+        "SLW_ENABLE_FUZZ": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "win-msvc-debug", "configurePreset": "win-msvc-debug" },
+    { "name": "win-msvc-release", "configurePreset": "win-msvc-release" },
+    { "name": "win-msvc-asan", "configurePreset": "win-msvc-asan" },
+    { "name": "linux-gcc-debug", "configurePreset": "linux-gcc-debug" },
+    { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan" },
+    { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" }
+  ],
+  "testPresets": [
+    {
+      "name": "win-msvc-debug",
+      "configurePreset": "win-msvc-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "win-msvc-release",
+      "configurePreset": "win-msvc-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-gcc-debug",
+      "configurePreset": "linux-gcc-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-clang-tsan",
+      "configurePreset": "linux-clang-tsan",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

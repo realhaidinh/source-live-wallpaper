@@ -1,0 +1,22 @@
+# Source Live Wallpaper Engine configuration (v0.1)
+
+# Optional: leave empty to auto-detect Half-Life 2 via Steam registry + libraryfolders.vdf
+game_dir = ""
+
+# Map name inside <game_dir>/maps (without .bsp extension)
+map = "background05"
+
+# Target framerate cap (30 or 60)
+fps_cap = 30
+
+# Fixed exposure multiplier for v0.1 tonemapping
+exposure = 1.0
+
+# Pause rendering automatically when running on battery power
+pause_on_battery = true
+
+# Optional static camera override (comment out to use point_viewcontrol + env_zoom from map)
+# [camera_override]
+# origin = [-1168.53, 3344.18, 424.0]
+# angles = [0.0, 0.0, 0.0]
+# fov = 75.0

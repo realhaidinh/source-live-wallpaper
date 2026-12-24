@@ -1,0 +1,17 @@
+add_library(slw_scene STATIC
+    src/lightmap_atlas.cpp
+    src/scene_ir.cpp
+    src/scene_builder.cpp
+)
+
+target_include_directories(slw_scene PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
+target_link_libraries(slw_scene
+    PUBLIC
+        slw_core
+        slw_formats
+    PRIVATE
+        slw_no_exceptions
+)
