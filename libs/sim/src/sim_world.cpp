@@ -36,8 +36,9 @@ std::string ToLowerAscii(std::string_view s) {
     return out;
 }
 
-std::optional<std::string_view> FindProp(const SimEntityState& ent, std::string_view key) noexcept {
-    for (const auto& p : ent.properties) {
+std::optional<std::string_view> FindProp(const EntityIoComponent* io, std::string_view key) noexcept {
+    if (!io) return std::nullopt;
+    for (const auto& p : io->properties) {
         if (EqualsCI(p.key, key)) return std::string_view(p.value);
     }
     return std::nullopt;
@@ -94,10 +95,6 @@ glm::vec3 DirectionToQAngle(const glm::vec3& dir) noexcept {
 
 glm::vec3 QuatToQAngle(const glm::quat& q) noexcept {
     const glm::mat3 m = glm::mat3_cast(glm::normalize(q));
-    // Matches math::QAngleToBasis: Rz(yaw) * Ry(pitch) * Rx(roll)
-    // m[0] = forward = (cp*cy, cp*sy, -sp)
-    // m[1] = left    = (sr*sp*cy - cr*sy, sr*sp*sy + cr*cy, sr*cp)
-    // m[2] = up      = (cr*sp*cy + sr*sy, cr*sp*sy - sr*cy, cr*cp)
     const float sinP = std::clamp(-m[0][2], -1.0f, 1.0f);
     const float pitchRad = std::asin(sinP);
     const float cosP = std::cos(pitchRad);
@@ -180,7 +177,6 @@ float ComputeBoxExtentAlongDir(const glm::vec3& size, const glm::vec3& dir) noex
 
 glm::quat QAngleToQuat(const glm::vec3& qangleDeg) noexcept {
     const math::BasisVectors b = math::QAngleToBasis(qangleDeg);
-    // Column-major mat3 mapping Source local (+X, +Y, +Z) -> (forward, left, up)
     const glm::mat3 rot(b.forward, b.left, b.up);
     return glm::normalize(glm::quat_cast(rot));
 }
@@ -204,27 +200,24 @@ glm::mat4 InterpolateTransformMatrix(const EntityRenderTransform& t, float alpha
 void SimWorld::Clear() {
     m_registry.clear();
     m_entityHandles.clear();
-    m_entities.clear();
-    m_renderTrackedIds.clear();
-    m_spriteIds.clear();
     m_targetIndex.clear();
     m_ioQueue.Clear();
     m_prevSimTime = 0.0;
     m_simTime = 0.0;
     m_tickIndex = 0;
+    m_hierarchyStamp = 0;
     m_camera = {};
     m_fog = {};
     m_tonemap = {};
-    m_activeCamId = kInvalidEntityId;
-    m_activeZoomId = kInvalidEntityId;
-    m_activeFogId = kInvalidEntityId;
-    m_activeTonemapId = kInvalidEntityId;
+    m_activeCam = entt::null;
+    m_activeZoom = entt::null;
+    m_activeFog = entt::null;
+    m_activeTonemap = entt::null;
     m_defaultFov43 = 75.0f;
     m_nextStressEntityId = 1000000u;
 }
 
 uint32_t SimWorld::NextRandom() noexcept {
-    // xorshift64*
     uint64_t x = m_rngState;
     x ^= x >> 12u;
     x ^= x << 25u;
@@ -233,246 +226,279 @@ uint32_t SimWorld::NextRandom() noexcept {
     return static_cast<uint32_t>((x * 0x2545F4914F6CDD1Dull) >> 32u);
 }
 
-uint32_t SimWorld::FindFirstEntityByTarget(std::string_view targetName) const noexcept {
-    if (targetName.empty()) return kInvalidEntityId;
+entt::entity SimWorld::FindEntity(uint32_t externalId) const noexcept {
+    const auto it = m_entityHandles.find(externalId);
+    return (it != m_entityHandles.end()) ? it->second : entt::null;
+}
+
+entt::entity SimWorld::FindFirstHandleByTarget(std::string_view targetName) const noexcept {
+    if (targetName.empty()) return entt::null;
     const auto it = m_targetIndex.find(ToLowerAscii(targetName));
     if (it != m_targetIndex.end() && !it->second.empty()) {
         return it->second.front();
     }
-    return kInvalidEntityId;
+    return entt::null;
+}
+
+uint32_t SimWorld::FindFirstEntityByTarget(std::string_view targetName) const noexcept {
+    const entt::entity h = FindFirstHandleByTarget(targetName);
+    if (h == entt::null || !m_registry.valid(h)) return kInvalidEntityId;
+    const auto* id = m_registry.try_get<ecs::EntityId>(h);
+    return id ? id->value : kInvalidEntityId;
 }
 
 void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds) {
     Clear();
 
-    m_entities.reserve(list.entities.size());
     for (size_t i = 0; i < list.entities.size(); ++i) {
         const auto& src = list.entities[i];
-        SimEntityState st{};
-        st.id = static_cast<uint32_t>(i);
-        st.className = std::string(src.ClassName());
-        st.targetName = std::string(src.TargetName());
-        st.parentName = std::string(src.FindString("parentname").value_or(""));
-        st.kind = ClassifyEntity(st.className);
-        st.properties = src.properties;
-        st.outputs = src.outputs;
-        st.origin = src.Origin();
-        st.angles = src.Angles();
-        st.worldOrigin = st.origin;
-        st.worldAngles = st.angles;
-        st.prevWorldOrigin = st.origin;
-        st.currWorldRot = QAngleToQuat(st.angles);
-        st.prevWorldRot = st.currWorldRot;
+        const uint32_t extId = static_cast<uint32_t>(i);
+        const std::string className(src.ClassName());
+        const std::string targetName(src.TargetName());
+        const std::string parentName(src.FindString("parentname").value_or(""));
+        const SimEntityKind kind = ClassifyEntity(className);
+        const glm::vec3 origin = src.Origin();
+        const glm::vec3 angles = src.Angles();
+        const glm::quat initRot = QAngleToQuat(angles);
 
         const bool startDisabled = src.FindInt("StartDisabled").value_or(0) != 0;
         const int32_t renderMode = src.FindInt("rendermode").value_or(0);
         const int32_t renderAmt = src.FindInt("renderamt").value_or(255);
-        st.enabled = !startDisabled;
-        st.visible = !startDisabled && renderMode != 10 && renderAmt > 0;
-        st.renderTracked = IsRenderTrackedKind(st.kind);
-        st.bodyGroup = static_cast<uint32_t>(std::max<int32_t>(0, src.FindInt("SetBodyGroup").value_or(
+        const bool enabled = !startDisabled;
+        bool visible = !startDisabled && renderMode != 10 && renderAmt > 0;
+        const bool renderTracked = IsRenderTrackedKind(kind);
+        const uint32_t bodyGroup = static_cast<uint32_t>(std::max<int32_t>(0, src.FindInt("SetBodyGroup").value_or(
             src.FindInt("body").value_or(0))));
-
         const int32_t spawnFlags = src.FindInt("spawnflags").value_or(0);
 
-        switch (st.kind) {
+        const entt::entity h = m_registry.create();
+        m_registry.emplace<ecs::EntityId>(h, extId);
+        m_registry.emplace<ecs::NameTag>(h, ecs::NameTag{ className, targetName, parentName });
+        m_registry.emplace<EntityKindTag>(h, kind);
+        m_registry.emplace<EntityIoComponent>(h, EntityIoComponent{ src.properties, src.outputs });
+        m_registry.emplace<ecs::LocalTransform>(h, ecs::LocalTransform{ origin, angles, initRot, false });
+        m_registry.emplace<ecs::WorldTransform>(h, ecs::WorldTransform{ origin, angles, origin, initRot, initRot, glm::mat4(1.0f) });
+        m_registry.emplace<ecs::Visibility>(h, ecs::Visibility{ true, enabled, visible, renderTracked, bodyGroup });
+        m_registry.emplace<HierarchyVisit>(h);
+        if (renderTracked) {
+            m_registry.emplace<RenderTrackedTag>(h);
+        }
+
+        auto& lt = m_registry.get<ecs::LocalTransform>(h);
+        auto& wt = m_registry.get<ecs::WorldTransform>(h);
+        auto& vis = m_registry.get<ecs::Visibility>(h);
+
+        switch (kind) {
         case SimEntityKind::FuncDoor: {
-            st.doorClosedPos = st.origin;
-            st.doorSpeed = std::max(1.0f, src.FindFloat("speed").value_or(100.0f));
-            st.doorWait = src.FindFloat("wait").value_or(-1.0f);
+            DoorComponent dc{};
+            dc.closedPos = origin;
+            dc.speed = std::max(1.0f, src.FindFloat("speed").value_or(100.0f));
+            dc.wait = src.FindFloat("wait").value_or(-1.0f);
             const float lip = src.FindFloat("lip").value_or(0.0f);
             glm::vec3 moveDir = math::QAngleToBasis(src.FindVec3("movedir").value_or(glm::vec3(0.0f))).forward;
             const float moveLen = glm::length(moveDir);
             if (moveLen > 1e-4f) moveDir /= moveLen;
-            st.doorOpenPos = st.doorClosedPos + moveDir * (100.0f - lip); // refined once bounds attached
+            dc.openPos = dc.closedPos + moveDir * (100.0f - lip); // refined once bounds attached
             if ((spawnFlags & 1) != 0) {
-                st.doorProgress = 1.0f;
-                st.doorTarget = 1.0f;
+                dc.progress = 1.0f;
+                dc.target = 1.0f;
             }
+            m_registry.emplace<DoorComponent>(h, dc);
             break;
         }
         case SimEntityKind::FuncDoorRotating: {
-            st.doorClosedRot = QAngleToQuat(st.angles);
-            st.localQuat = st.doorClosedRot;
-            st.useLocalQuat = true;
-            st.doorRotDistanceDeg = src.FindFloat("distance").value_or(90.0f);
-            st.doorSpeed = std::max(1.0f, src.FindFloat("speed").value_or(100.0f));
-            st.doorWait = src.FindFloat("wait").value_or(-1.0f);
-            glm::vec3 axis(0.0f, 0.0f, 1.0f); // Default Z-axis (yaw)
-            if ((spawnFlags & 64) != 0) axis = glm::vec3(1.0f, 0.0f, 0.0f);      // X-axis (roll)
-            else if ((spawnFlags & 128) != 0) axis = glm::vec3(0.0f, 1.0f, 0.0f); // Y-axis (pitch)
-            if ((spawnFlags & 2) != 0) axis = -axis;                              // Reverse dir
-            st.doorRotAxisLocal = axis;
+            DoorComponent dc{};
+            dc.isRotating = true;
+            dc.closedRot = initRot;
+            lt.localQuat = initRot;
+            lt.useLocalQuat = true;
+            dc.rotDistanceDeg = src.FindFloat("distance").value_or(90.0f);
+            dc.speed = std::max(1.0f, src.FindFloat("speed").value_or(100.0f));
+            dc.wait = src.FindFloat("wait").value_or(-1.0f);
+            glm::vec3 axis(0.0f, 0.0f, 1.0f);
+            if ((spawnFlags & 64) != 0) axis = glm::vec3(1.0f, 0.0f, 0.0f);
+            else if ((spawnFlags & 128) != 0) axis = glm::vec3(0.0f, 1.0f, 0.0f);
+            if ((spawnFlags & 2) != 0) axis = -axis;
+            dc.rotAxisLocal = axis;
             if ((spawnFlags & 1) != 0) {
-                st.doorProgress = 1.0f;
-                st.doorTarget = 1.0f;
-                const glm::quat deltaQ = glm::angleAxis(glm::radians(st.doorRotDistanceDeg), st.doorRotAxisLocal);
-                st.localQuat = glm::normalize(st.doorClosedRot * deltaQ);
-                st.angles = QuatToQAngle(st.localQuat);
-                st.worldAngles = st.angles;
-                st.currWorldRot = st.localQuat;
+                dc.progress = 1.0f;
+                dc.target = 1.0f;
+                const glm::quat deltaQ = glm::angleAxis(glm::radians(dc.rotDistanceDeg), dc.rotAxisLocal);
+                lt.localQuat = glm::normalize(dc.closedRot * deltaQ);
+                lt.angles = QuatToQAngle(lt.localQuat);
+                wt.angles = lt.angles;
+                wt.rot = lt.localQuat;
             }
+            m_registry.emplace<DoorComponent>(h, dc);
             break;
         }
         case SimEntityKind::FuncRotating: {
-            st.rotMaxSpeed = std::max(0.0f, src.FindFloat("maxspeed").value_or(100.0f));
-            st.rotAxisLocal = glm::vec3(0.0f, 0.0f, 1.0f); // Default Z-axis (yaw)
-            if ((spawnFlags & 4) != 0) st.rotAxisLocal = glm::vec3(1.0f, 0.0f, 0.0f);      // X-axis (roll)
-            else if ((spawnFlags & 8) != 0) st.rotAxisLocal = glm::vec3(0.0f, 1.0f, 0.0f); // Y-axis (pitch)
-            st.rotInitialSign = ((spawnFlags & 2) != 0) ? -1.0f : 1.0f;
-            st.rotActive = (spawnFlags & 1) != 0;
-            st.rotSpeed = st.rotActive ? (st.rotInitialSign * st.rotMaxSpeed) : 0.0f;
-            st.localQuat = QAngleToQuat(st.angles);
-            st.useLocalQuat = true;
+            RotatingComponent rc{};
+            rc.maxSpeed = std::max(0.0f, src.FindFloat("maxspeed").value_or(100.0f));
+            rc.axisLocal = glm::vec3(0.0f, 0.0f, 1.0f);
+            if ((spawnFlags & 4) != 0) rc.axisLocal = glm::vec3(1.0f, 0.0f, 0.0f);
+            else if ((spawnFlags & 8) != 0) rc.axisLocal = glm::vec3(0.0f, 1.0f, 0.0f);
+            rc.initialSign = ((spawnFlags & 2) != 0) ? -1.0f : 1.0f;
+            rc.active = (spawnFlags & 1) != 0;
+            rc.speed = rc.active ? (rc.initialSign * rc.maxSpeed) : 0.0f;
+            lt.localQuat = initRot;
+            lt.useLocalQuat = true;
+            m_registry.emplace<RotatingComponent>(h, rc);
             break;
         }
         case SimEntityKind::FuncTracktrain: {
-            st.trainTargetName = std::string(src.FindString("target").value_or(""));
-            st.trainMaxSpeed = std::max(0.0f, src.FindFloat("speed").value_or(100.0f));
-            st.trainSpeed = src.FindFloat("startspeed").value_or(0.0f);
-            st.trainHeight = src.FindFloat("height").value_or(0.0f);
-            st.trainOrientationType = src.FindInt("orientationtype").value_or(1);
-            if (st.trainSpeed > 0.0f && st.trainMaxSpeed < st.trainSpeed) {
-                st.trainMaxSpeed = st.trainSpeed;
+            TrackTrainComponent tc{};
+            tc.targetName = std::string(src.FindString("target").value_or(""));
+            tc.maxSpeed = std::max(0.0f, src.FindFloat("speed").value_or(100.0f));
+            tc.speed = src.FindFloat("startspeed").value_or(0.0f);
+            tc.height = src.FindFloat("height").value_or(0.0f);
+            tc.orientationType = src.FindInt("orientationtype").value_or(1);
+            if (tc.speed > 0.0f && tc.maxSpeed < tc.speed) {
+                tc.maxSpeed = tc.speed;
             }
+            m_registry.emplace<TrackTrainComponent>(h, std::move(tc));
+            break;
+        }
+        case SimEntityKind::PathTrack: {
+            m_registry.emplace<PathTrackComponent>(h);
             break;
         }
         case SimEntityKind::LogicTimer: {
-            st.timerUseRandom = src.FindInt("UseRandomTime").value_or(0) != 0;
-            st.timerRefire = std::max(0.05f, src.FindFloat("RefireTime").value_or(1.0f));
-            st.timerLower = std::max(0.05f, src.FindFloat("LowerRandomBound").value_or(st.timerRefire));
-            st.timerUpper = std::max(st.timerLower, src.FindFloat("UpperRandomBound").value_or(st.timerLower));
-            st.timerNextFireAt = st.timerUseRandom
-                                     ? (st.timerLower + (st.timerUpper - st.timerLower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
-                                     : st.timerRefire;
+            LogicTimerComponent tm{};
+            tm.useRandom = src.FindInt("UseRandomTime").value_or(0) != 0;
+            tm.refire = std::max(0.05f, src.FindFloat("RefireTime").value_or(1.0f));
+            tm.lower = std::max(0.05f, src.FindFloat("LowerRandomBound").value_or(tm.refire));
+            tm.upper = std::max(tm.lower, src.FindFloat("UpperRandomBound").value_or(tm.lower));
+            tm.nextFireAt = tm.useRandom
+                ? (tm.lower + (tm.upper - tm.lower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
+                : tm.refire;
+            m_registry.emplace<LogicTimerComponent>(h, tm);
             break;
         }
         case SimEntityKind::LogicCase: {
+            LogicCaseComponent lc{};
             for (uint32_t c = 1; c <= 16; ++c) {
                 if (auto v = src.FindString(MakeCaseKeyName(c))) {
-                    st.caseValues[c - 1u] = std::string(*v);
+                    lc.values[c - 1u] = std::string(*v);
                 }
             }
+            m_registry.emplace<LogicCaseComponent>(h, std::move(lc));
             break;
         }
         case SimEntityKind::MathCounter: {
-            st.counterValue = src.FindFloat("startvalue").value_or(0.0f);
-            st.counterMin = src.FindFloat("min").value_or(0.0f);
-            st.counterMax = src.FindFloat("max").value_or(0.0f);
+            MathCounterComponent mc{};
+            mc.value = src.FindFloat("startvalue").value_or(0.0f);
+            mc.minVal = src.FindFloat("min").value_or(0.0f);
+            mc.maxVal = src.FindFloat("max").value_or(0.0f);
+            m_registry.emplace<MathCounterComponent>(h, mc);
             break;
         }
         case SimEntityKind::PointTemplate: {
+            PointTemplateComponent pt{};
             for (uint32_t t = 1; t <= 16; ++t) {
                 if (auto v = src.FindString(MakeTemplateKeyName(t)); v && !v->empty()) {
-                    st.templateNames.emplace_back(*v);
+                    pt.templateNames.emplace_back(*v);
                 }
             }
+            m_registry.emplace<PointTemplateComponent>(h, std::move(pt));
             break;
         }
         case SimEntityKind::PointViewcontrol: {
-            st.camTargetName = std::string(src.FindString("target").value_or(""));
+            CameraControlComponent cc{};
+            cc.targetName = std::string(src.FindString("target").value_or(""));
             const float fov = src.FindFloat("fov").value_or(75.0f);
-            st.camFov43 = (fov > 1.0f && fov < 170.0f) ? fov : 75.0f;
-            if (m_activeCamId == kInvalidEntityId) {
-                m_activeCamId = st.id;
-                st.camActive = true;
-                m_defaultFov43 = st.camFov43;
+            cc.fov43 = (fov > 1.0f && fov < 170.0f) ? fov : 75.0f;
+            if (m_activeCam == entt::null) {
+                m_activeCam = h;
+                cc.active = true;
+                m_defaultFov43 = cc.fov43;
             }
+            m_registry.emplace<CameraControlComponent>(h, std::move(cc));
             break;
         }
         case SimEntityKind::EnvZoom: {
             const float fov = src.FindFloat("FOV").value_or(75.0f);
-            st.zoomFov43 = (fov > 1.0f && fov < 170.0f) ? fov : 75.0f;
+            m_registry.emplace<ZoomControlComponent>(h, (fov > 1.0f && fov < 170.0f) ? fov : 75.0f);
             break;
         }
         case SimEntityKind::EnvFogController: {
-            st.fogEnabled = src.FindInt("fogenable").value_or(0) != 0;
-            st.fogBlend = src.FindInt("fogblend").value_or(0) != 0;
-            st.fogRadial = src.FindInt("fogradial").value_or(0) != 0;
+            FogControllerComponent fc{};
+            fc.enabled = src.FindInt("fogenable").value_or(0) != 0;
+            fc.blend = src.FindInt("fogblend").value_or(0) != 0;
+            fc.radial = src.FindInt("fogradial").value_or(0) != 0;
             if (auto col = src.FindVec3("fogcolor_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
-                st.fogColor = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+                fc.color = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
             } else if (auto col2 = src.FindVec3("fogcolor")) {
-                st.fogColor = glm::clamp((*col2) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+                fc.color = glm::clamp((*col2) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
             }
             if (auto col = src.FindVec3("fogcolor2_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
-                st.fogColor2 = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+                fc.color2 = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
             } else if (auto col2 = src.FindVec3("fogcolor2")) {
-                st.fogColor2 = glm::clamp((*col2) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+                fc.color2 = glm::clamp((*col2) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
             }
             if (auto d = src.FindVec3("fogdir")) {
                 const float len = glm::length(*d);
-                if (len > 1e-4f) st.fogDir = (*d) / len;
+                if (len > 1e-4f) fc.dir = (*d) / len;
             }
-            st.fogStart = src.FindFloat("fogstart").value_or(512.0f);
-            st.fogEnd = src.FindFloat("fogend").value_or(20000.0f);
-            st.fogMaxDensity = std::clamp(src.FindFloat("fogmaxdensity").value_or(1.0f), 0.0f, 1.0f);
-            st.fogFarZ = src.FindFloat("farz").value_or(-1.0f);
-            st.fogLerpStartDist = st.fogStart;
-            st.fogLerpEndDist = st.fogEnd;
-            st.fogLerpMaxDensity = st.fogMaxDensity;
-            st.fogLerpColor = st.fogColor;
-            st.fogLerpColor2 = st.fogColor2;
-            st.fogFromStartDist = st.fogStart;
-            st.fogFromEndDist = st.fogEnd;
-            st.fogFromMaxDensity = st.fogMaxDensity;
-            st.fogFromColor = st.fogColor;
-            st.fogFromColor2 = st.fogColor2;
-            st.fogLerpDuration = std::max(0.0f, src.FindFloat("foglerptime").value_or(0.0f));
+            fc.start = src.FindFloat("fogstart").value_or(512.0f);
+            fc.end = src.FindFloat("fogend").value_or(20000.0f);
+            fc.maxDensity = std::clamp(src.FindFloat("fogmaxdensity").value_or(1.0f), 0.0f, 1.0f);
+            fc.farZ = src.FindFloat("farz").value_or(-1.0f);
+            fc.lerpStartDist = fc.start;
+            fc.lerpEndDist = fc.end;
+            fc.lerpMaxDensity = fc.maxDensity;
+            fc.lerpColor = fc.color;
+            fc.lerpColor2 = fc.color2;
+            fc.fromStartDist = fc.start;
+            fc.fromEndDist = fc.end;
+            fc.fromMaxDensity = fc.maxDensity;
+            fc.fromColor = fc.color;
+            fc.fromColor2 = fc.color2;
+            fc.lerpDuration = std::max(0.0f, src.FindFloat("foglerptime").value_or(0.0f));
             const bool isMaster = (spawnFlags & 1) != 0;
-            if (m_activeFogId == kInvalidEntityId || isMaster) {
-                m_activeFogId = st.id;
+            if (m_activeFog == entt::null || isMaster) {
+                m_activeFog = h;
             }
+            m_registry.emplace<FogControllerComponent>(h, fc);
             break;
         }
         case SimEntityKind::EnvTonemapController: {
-            st.autoExposureMin = 0.5f;
-            st.autoExposureMax = 2.0f;
-            st.tonemapRate = 1.0f;
-            st.bloomScale = 1.0f;
-            if (m_activeTonemapId == kInvalidEntityId) {
-                m_activeTonemapId = st.id;
+            m_registry.emplace<TonemapControllerComponent>(h);
+            if (m_activeTonemap == entt::null) {
+                m_activeTonemap = h;
             }
             break;
         }
         case SimEntityKind::EnvSprite: {
+            SpriteComponent sc{};
             if (auto col = src.FindVec3("rendercolor")) {
-                st.spriteColor = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+                sc.color = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
             }
-            st.spriteAlpha = std::clamp(static_cast<float>(src.FindInt("renderamt").value_or(255)) / 255.0f, 0.0f, 1.0f);
-            st.spriteScale = std::max(0.01f, src.FindFloat("scale").value_or(1.0f));
-            st.spriteRenderMode = src.FindInt("rendermode").value_or(5);
-            // In Source CSprite::Spawn, unnamed sprites start ON even when spawnflags=0 (e.g. background05 glow06).
+            sc.alpha = std::clamp(static_cast<float>(src.FindInt("renderamt").value_or(255)) / 255.0f, 0.0f, 1.0f);
+            sc.scale = std::max(0.01f, src.FindFloat("scale").value_or(1.0f));
+            sc.renderMode = src.FindInt("rendermode").value_or(5);
             const bool startOn = (spawnFlags & 1) != 0;
-            st.visible = (st.targetName.empty() || startOn) && st.spriteRenderMode != 10 && st.spriteAlpha > 0.0f;
-            st.enabled = st.visible;
-            m_spriteIds.push_back(st.id);
+            visible = (targetName.empty() || startOn) && sc.renderMode != 10 && sc.alpha > 0.0f;
+            vis.visible = visible;
+            vis.enabled = visible;
+            m_registry.emplace<SpriteComponent>(h, sc);
             break;
         }
         default:
             break;
         }
 
-        if (!st.targetName.empty()) {
-            m_targetIndex[ToLowerAscii(st.targetName)].push_back(st.id);
+        if (!targetName.empty()) {
+            m_targetIndex[ToLowerAscii(targetName)].push_back(h);
         }
-        if (st.renderTracked) {
-            m_renderTrackedIds.push_back(st.id);
-        }
-        const entt::entity handle = m_registry.create();
-        m_registry.emplace<ecs::EntityId>(handle, st.id);
-        m_registry.emplace<ecs::LocalTransform>(handle, ecs::LocalTransform{ st.origin, st.angles, st.localQuat, st.useLocalQuat });
-        m_registry.emplace<ecs::WorldTransform>(handle, ecs::WorldTransform{ st.worldOrigin, st.worldAngles, st.prevWorldOrigin, st.currWorldRot, st.prevWorldRot, glm::mat4(1.0f) });
-        m_registry.emplace<ecs::Visibility>(handle, ecs::Visibility{ st.alive, st.enabled, st.visible, st.renderTracked, st.bodyGroup });
-        m_entityHandles[st.id] = handle;
-        m_entities.push_back(std::move(st));
+        m_entityHandles[extId] = h;
     }
 
     // Populate EnTT LightComponent + LightStyle for non-baked/toggleable/animated HL2 lights.
     for (const auto& ml : formats::ExtractMapLights(list)) {
         if (ml.bakedInLightmap) continue;
-        const auto hIt = m_entityHandles.find(ml.entityIndex);
-        if (hIt == m_entityHandles.end()) continue;
-        const entt::entity handle = hIt->second;
+        const entt::entity handle = FindEntity(ml.entityIndex);
+        if (handle == entt::null) continue;
         ecs::LightComponent lc{};
         lc.kind = static_cast<ecs::LightKind>(ml.kind);
         lc.linearColor = ml.linearColor;
@@ -488,190 +514,190 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
         lc.flags = (ml.startsOn ? ecs::kLightFlagEnabled : 0u) | ecs::kLightFlagDynamic;
         m_registry.emplace_or_replace<ecs::LightComponent>(handle, lc);
         // Source light_spot 'pitch' overrides angles.x (positive=up vs QAngle positive=down).
-        if (ml.kind == 1 && static_cast<size_t>(ml.entityIndex) < m_entities.size()) {
-            SimEntityState& lightEnt = m_entities[ml.entityIndex];
-            lightEnt.angles = DirectionToQAngle(ml.dir);
-            lightEnt.worldAngles = lightEnt.angles;
-            lightEnt.currWorldRot = QAngleToQuat(lightEnt.angles);
-            lightEnt.prevWorldRot = lightEnt.currWorldRot;
-            if (auto* lt = m_registry.try_get<ecs::LocalTransform>(handle)) {
-                lt->angles = lightEnt.angles;
-            }
-            if (auto* wt = m_registry.try_get<ecs::WorldTransform>(handle)) {
-                wt->angles = lightEnt.worldAngles;
-                wt->rot = lightEnt.currWorldRot;
-                wt->prevRot = lightEnt.prevWorldRot;
-            }
+        if (ml.kind == 1) {
+            const glm::vec3 spotAngles = DirectionToQAngle(ml.dir);
+            const glm::quat spotRot = QAngleToQuat(spotAngles);
+            auto& lt = m_registry.get<ecs::LocalTransform>(handle);
+            auto& wt = m_registry.get<ecs::WorldTransform>(handle);
+            lt.angles = spotAngles;
+            wt.angles = spotAngles;
+            wt.rot = spotRot;
+            wt.prevRot = spotRot;
         }
         ecs::LightStyle ls{};
         ls.styleIndex = ml.styleIndex;
         ls.customPattern = ml.customPattern;
         ls.currentMultiplier = ecs::EvaluateLightStyle(ls.styleIndex, ls.customPattern, 0.0);
+        ls.prevEffectiveIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
         m_registry.emplace_or_replace<ecs::LightStyle>(handle, ls);
     }
 
-    // Apply optional model bounds to refine func_door travel distance (in local rotated space).
+    // Apply optional model bounds to refine func_door travel distance.
     for (const auto& b : bounds) {
-        if (b.entityId >= m_entities.size()) continue;
-        SimEntityState& ent = m_entities[b.entityId];
-        ent.localMins = b.localMins;
-        ent.localMaxs = b.localMaxs;
-        if (ent.kind == SimEntityKind::FuncDoor) {
-            const float lip = FindProp(ent, "lip").and_then(ParseFloat).value_or(0.0f);
-            glm::vec3 moveDir = math::QAngleToBasis(
-                FindProp(ent, "movedir").and_then(ParseVec3).value_or(glm::vec3(0.0f))).forward;
-            const float moveLen = glm::length(moveDir);
-            if (moveLen > 1e-4f) moveDir /= moveLen;
-            const glm::vec3 size = glm::max(ent.localMaxs - ent.localMins, glm::vec3(0.0f));
-            const glm::vec3 localMoveDir = glm::conjugate(QAngleToQuat(ent.angles)) * moveDir;
-            const float travel = std::max(0.0f, ComputeBoxExtentAlongDir(size, localMoveDir) - lip);
-            ent.doorOpenPos = ent.doorClosedPos + moveDir * travel;
-            ent.origin = glm::mix(ent.doorClosedPos, ent.doorOpenPos, ent.doorProgress);
-            ent.worldOrigin = ent.origin;
-        }
+        const entt::entity h = FindEntity(b.entityId);
+        if (h == entt::null) continue;
+        m_registry.emplace_or_replace<ecs::LocalBounds>(h, ecs::LocalBounds{ b.localMins, b.localMaxs });
+        auto* dc = m_registry.try_get<DoorComponent>(h);
+        if (!dc || dc->isRotating) continue;
+        const auto* io = m_registry.try_get<EntityIoComponent>(h);
+        auto& lt = m_registry.get<ecs::LocalTransform>(h);
+        auto& wt = m_registry.get<ecs::WorldTransform>(h);
+        const float lip = FindProp(io, "lip").and_then(ParseFloat).value_or(0.0f);
+        glm::vec3 moveDir = math::QAngleToBasis(
+            FindProp(io, "movedir").and_then(ParseVec3).value_or(glm::vec3(0.0f))).forward;
+        const float moveLen = glm::length(moveDir);
+        if (moveLen > 1e-4f) moveDir /= moveLen;
+        const glm::vec3 size = glm::max(b.localMaxs - b.localMins, glm::vec3(0.0f));
+        const glm::vec3 localMoveDir = glm::conjugate(QAngleToQuat(lt.angles)) * moveDir;
+        const float travel = std::max(0.0f, ComputeBoxExtentAlongDir(size, localMoveDir) - lip);
+        dc->openPos = dc->closedPos + moveDir * travel;
+        lt.origin = glm::mix(dc->closedPos, dc->openPos, dc->progress);
+        wt.pos = lt.origin;
     }
 
     // Build reverse path_track links for func_tracktrain backward motion.
-    for (auto& tr : m_entities) {
-        if (tr.kind != SimEntityKind::PathTrack) continue;
-        if (auto nextName = FindProp(tr, "target"); nextName && !nextName->empty()) {
-            const uint32_t nextId = FindFirstEntityByTarget(*nextName);
-            if (nextId != kInvalidEntityId && nextId < m_entities.size() && nextId != tr.id) {
-                if (m_entities[nextId].prevTrackId == kInvalidEntityId) {
-                    m_entities[nextId].prevTrackId = tr.id;
+    auto ptView = m_registry.view<PathTrackComponent, const EntityIoComponent>();
+    for (auto [trHandle, pt, io] : ptView.each()) {
+        if (auto nextName = FindProp(&io, "target"); nextName && !nextName->empty()) {
+            const entt::entity nextHandle = FindFirstHandleByTarget(*nextName);
+            if (nextHandle != entt::null && nextHandle != trHandle) {
+                if (auto* nextPt = m_registry.try_get<PathTrackComponent>(nextHandle); nextPt && nextPt->prevTrack == entt::null) {
+                    nextPt->prevTrack = trHandle;
                 }
             }
         }
     }
 
     // Resolve initial placement & track targets for func_tracktrain.
-    for (auto& ent : m_entities) {
-        if (ent.kind == SimEntityKind::FuncTracktrain && !ent.trainTargetName.empty()) {
-            const uint32_t trackId = FindFirstEntityByTarget(ent.trainTargetName);
-            if (trackId != kInvalidEntityId) {
-                const SimEntityState& tr = m_entities[trackId];
-                ent.origin = tr.origin + glm::vec3(0.0f, 0.0f, ent.trainHeight);
-                ent.worldOrigin = ent.origin;
-                ent.trainCurrentTrackId = trackId;
-                if (auto nextName = FindProp(tr, "target"); nextName && !nextName->empty()) {
-                    ent.trainNextTrackId = FindFirstEntityByTarget(*nextName);
-                } else {
-                    ent.trainNextTrackId = trackId;
-                }
-            }
+    auto trView = m_registry.view<TrackTrainComponent, ecs::LocalTransform, ecs::WorldTransform>();
+    for (auto [h, tc, lt, wt] : trView.each()) {
+        if (tc.targetName.empty()) continue;
+        const entt::entity trackH = FindFirstHandleByTarget(tc.targetName);
+        if (trackH == entt::null) continue;
+        const auto& trLt = m_registry.get<ecs::LocalTransform>(trackH);
+        lt.origin = trLt.origin + glm::vec3(0.0f, 0.0f, tc.height);
+        wt.pos = lt.origin;
+        tc.currentTrack = trackH;
+        const auto* trIo = m_registry.try_get<EntityIoComponent>(trackH);
+        if (auto nextName = FindProp(trIo, "target"); nextName && !nextName->empty()) {
+            tc.nextTrack = FindFirstHandleByTarget(*nextName);
+        } else {
+            tc.nextTrack = trackH;
         }
     }
 
-    // Resolve initial parenting hierarchy (attach using synced initial world poses).
-    for (auto& ent : m_entities) {
-        ent.worldOrigin = ent.origin;
-        ent.worldAngles = ent.angles;
-        ent.currWorldRot = ent.useLocalQuat ? ent.localQuat : QAngleToQuat(ent.angles);
+    // Resolve initial parenting hierarchy.
+    auto syncInitView = m_registry.view<const ecs::LocalTransform, ecs::WorldTransform>();
+    for (auto [h, lt, wt] : syncInitView.each()) {
+        wt.pos = lt.origin;
+        wt.angles = lt.angles;
+        wt.rot = lt.useLocalQuat ? lt.localQuat : QAngleToQuat(lt.angles);
     }
-    for (auto& ent : m_entities) {
-        if (!ent.parentName.empty()) {
-            const uint32_t pId = FindFirstEntityByTarget(ent.parentName);
-            if (pId != kInvalidEntityId && pId != ent.id) {
-                AttachParent(ent, pId);
-            }
+    auto parentInitView = m_registry.view<const ecs::NameTag>();
+    for (auto [h, tag] : parentInitView.each()) {
+        if (tag.parentName.empty()) continue;
+        const entt::entity pH = FindFirstHandleByTarget(tag.parentName);
+        if (pH != entt::null && pH != h) {
+            AttachParent(h, pH);
         }
     }
     ResolveHierarchy();
 
-    // Schedule and immediately drain t=0 logic_auto OnMapSpawn events so initial camera/zoom is exact.
-    for (auto& ent : m_entities) {
-        if (ent.kind == SimEntityKind::LogicAuto && ent.enabled) {
-            m_ioQueue.FireOutputList(0.0, ent.id, ent.id, ent.outputs, "OnMapSpawn");
+    // Schedule and immediately drain t=0 logic_auto OnMapSpawn events.
+    auto autoView = m_registry.view<const ecs::EntityId, const EntityKindTag, const ecs::Visibility, EntityIoComponent>();
+    for (auto [h, id, kind, vis, io] : autoView.each()) {
+        if (kind.kind == SimEntityKind::LogicAuto && vis.enabled) {
+            m_ioQueue.FireOutputList(0.0, id.value, id.value, io.outputs, "OnMapSpawn");
         }
     }
     uint32_t initProcessed = 0;
     DrainReadyEvents(initProcessed);
     ResolveHierarchy();
 
-    for (auto& ent : m_entities) {
-        ent.prevWorldOrigin = ent.worldOrigin;
-        ent.prevWorldRot = ent.currWorldRot;
+    auto prevSyncView = m_registry.view<ecs::WorldTransform>();
+    for (auto [h, wt] : prevSyncView.each()) {
+        wt.prevPos = wt.pos;
+        wt.prevRot = wt.rot;
     }
-    SyncEcsTransforms();
-    {
-        auto wtView = m_registry.view<ecs::WorldTransform>();
-        for (auto [handle, wt] : wtView.each()) {
-            wt.prevPos = wt.pos;
-            wt.prevRot = wt.rot;
-        }
-        auto lView = m_registry.view<const ecs::LightComponent, ecs::LightStyle>();
-        for (auto [handle, lc, ls] : lView.each()) {
-            ls.prevEffectiveIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
-        }
+    auto lInitView = m_registry.view<const ecs::LightComponent, ecs::LightStyle>();
+    for (auto [h, lc, ls] : lInitView.each()) {
+        ls.prevEffectiveIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
     }
 
     UpdateCameraSnapshot();
     m_camera.prevOrigin = m_camera.currOrigin;
     m_camera.prevAngles = m_camera.currAngles;
     m_camera.prevFov43 = m_camera.currFov43;
-
-    // Sync initial fog and tonemap snapshots after t=0 logic_auto OnMapSpawn drained.
-    if (m_activeFogId != kInvalidEntityId && m_activeFogId < m_entities.size()) {
-        const SimEntityState& f = m_entities[m_activeFogId];
-        m_fog = FogSnapshot{
-            true, f.fogEnabled, f.fogBlend, f.fogRadial,
-            f.fogColor, f.fogColor2, f.fogDir,
-            f.fogStart, f.fogEnd, f.fogMaxDensity, f.fogFarZ
-        };
-    }
-    if (m_activeTonemapId != kInvalidEntityId && m_activeTonemapId < m_entities.size()) {
-        const SimEntityState& t = m_entities[m_activeTonemapId];
-        m_tonemap = TonemapSnapshot{
-            true, t.autoExposureMin, t.autoExposureMax, t.tonemapRate, t.bloomScale
-        };
-    }
+    UpdateFogSnapshot();
+    UpdateTonemapSnapshot();
 }
 
-void SimWorld::AttachParent(SimEntityState& child, uint32_t parentId) {
-    if (parentId >= m_entities.size() || parentId == child.id) return;
-    // Cycle check: ensure child is not an ancestor of parentId.
-    uint32_t cur = parentId;
-    for (size_t guard = 0; guard < m_entities.size() && cur != kInvalidEntityId; ++guard) {
-        if (cur == child.id) return;
-        cur = m_entities[cur].parentId;
+void SimWorld::AttachParent(entt::entity childHandle, entt::entity parentHandle) {
+    if (childHandle == entt::null || parentHandle == entt::null || childHandle == parentHandle) return;
+    if (!m_registry.valid(childHandle) || !m_registry.valid(parentHandle)) return;
+
+    // Cycle check: ensure child is not an ancestor of parentHandle.
+    entt::entity cur = parentHandle;
+    const size_t maxSteps = m_registry.storage<entt::entity>().size() + 1u;
+    for (size_t guard = 0; guard < maxSteps && cur != entt::null; ++guard) {
+        if (cur == childHandle) return;
+        const auto* pl = m_registry.try_get<ecs::ParentLink>(cur);
+        cur = pl ? pl->parent : entt::null;
     }
+
     // Ensure both parent and child world transforms reflect any mid-tick motion before computing offsets.
-    std::vector<uint8_t> visitState(m_entities.size(), 0u);
-    UpdateEntityWorldTransform(parentId, visitState);
-    UpdateEntityWorldTransform(child.id, visitState);
+    m_hierarchyStamp += 2u;
+    const uint32_t visiting = m_hierarchyStamp - 1u;
+    const uint32_t done = m_hierarchyStamp;
+    UpdateEntityWorldTransform(parentHandle, visiting, done);
+    UpdateEntityWorldTransform(childHandle, visiting, done);
 
-    const SimEntityState& parent = m_entities[parentId];
-    const glm::quat invParentRot = glm::conjugate(parent.currWorldRot);
-    child.parentId = parentId;
-    child.localPosOffset = invParentRot * (child.worldOrigin - parent.worldOrigin);
-    child.localRotOffset = glm::normalize(invParentRot * child.currWorldRot);
+    const auto& pWt = m_registry.get<ecs::WorldTransform>(parentHandle);
+    const auto& cWt = m_registry.get<ecs::WorldTransform>(childHandle);
+    const uint32_t pExtId = m_registry.get<ecs::EntityId>(parentHandle).value;
+    const glm::quat invParentRot = glm::conjugate(pWt.rot);
+
+    ecs::ParentLink link{};
+    link.parent = parentHandle;
+    link.parentExternalId = pExtId;
+    link.localPosOffset = invParentRot * (cWt.pos - pWt.pos);
+    link.localRotOffset = glm::normalize(invParentRot * cWt.rot);
+    m_registry.emplace_or_replace<ecs::ParentLink>(childHandle, link);
 }
 
-void SimWorld::UpdateEntityWorldTransform(uint32_t idx, std::vector<uint8_t>& visitState) {
-    if (idx >= m_entities.size()) return;
-    if (visitState[idx] == 2u) return;
-    if (visitState[idx] == 1u) return; // Cycle guard
+void SimWorld::UpdateEntityWorldTransform(entt::entity handle, uint32_t visitingStamp, uint32_t doneStamp) {
+    if (handle == entt::null || !m_registry.valid(handle)) return;
+    auto* visit = m_registry.try_get<HierarchyVisit>(handle);
+    if (!visit || visit->stamp == doneStamp || visit->stamp == visitingStamp) return;
 
-    visitState[idx] = 1u;
-    SimEntityState& ent = m_entities[idx];
-    if (ent.parentId != kInvalidEntityId && ent.parentId < m_entities.size()) {
-        UpdateEntityWorldTransform(ent.parentId, visitState);
-        const SimEntityState& parent = m_entities[ent.parentId];
-        ent.worldOrigin = parent.worldOrigin + parent.currWorldRot * ent.localPosOffset;
-        ent.currWorldRot = glm::normalize(parent.currWorldRot * ent.localRotOffset);
-        ent.worldAngles = QuatToQAngle(ent.currWorldRot);
-    } else {
-        ent.worldOrigin = ent.origin;
-        ent.currWorldRot = ent.useLocalQuat ? glm::normalize(ent.localQuat) : QAngleToQuat(ent.angles);
-        ent.worldAngles = ent.useLocalQuat ? QuatToQAngle(ent.currWorldRot) : ent.angles;
+    visit->stamp = visitingStamp;
+    auto& wt = m_registry.get<ecs::WorldTransform>(handle);
+    if (const auto* pl = m_registry.try_get<ecs::ParentLink>(handle); pl && pl->parent != entt::null && m_registry.valid(pl->parent)) {
+        UpdateEntityWorldTransform(pl->parent, visitingStamp, doneStamp);
+        const auto& pWt = m_registry.get<ecs::WorldTransform>(pl->parent);
+        wt.pos = pWt.pos + pWt.rot * pl->localPosOffset;
+        wt.rot = glm::normalize(pWt.rot * pl->localRotOffset);
+        wt.angles = QuatToQAngle(wt.rot);
+    } else if (const auto* lt = m_registry.try_get<ecs::LocalTransform>(handle)) {
+        wt.pos = lt->origin;
+        wt.rot = lt->useLocalQuat ? glm::normalize(lt->localQuat) : QAngleToQuat(lt->angles);
+        wt.angles = lt->useLocalQuat ? QuatToQAngle(wt.rot) : lt->angles;
     }
-    visitState[idx] = 2u;
+    visit->stamp = doneStamp;
 }
 
 void SimWorld::ResolveHierarchy() {
-    std::vector<uint8_t> visitState(m_entities.size(), 0u);
-    for (uint32_t i = 0; i < static_cast<uint32_t>(m_entities.size()); ++i) {
-        UpdateEntityWorldTransform(i, visitState);
+    m_hierarchyStamp += 2u;
+    if (m_hierarchyStamp == 0u) {
+        auto resetView = m_registry.view<HierarchyVisit>();
+        for (auto [h, v] : resetView.each()) v.stamp = 0u;
+        m_hierarchyStamp = 2u;
+    }
+    const uint32_t visiting = m_hierarchyStamp - 1u;
+    const uint32_t done = m_hierarchyStamp;
+    auto view = m_registry.view<ecs::WorldTransform, HierarchyVisit>();
+    for (auto [h, wt, v] : view.each()) {
+        UpdateEntityWorldTransform(h, visiting, done);
     }
 }
 
@@ -687,314 +713,332 @@ void SimWorld::DispatchInput(
     m_ioQueue.Schedule(fireTime, activatorId, callerId, std::string(target), std::string(input), std::string(parameter));
 }
 
-void SimWorld::ApplyInput(SimEntityState& ent, const SimIoEvent& ev) {
-    if (!ent.alive) return;
+void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
+    if (handle == entt::null || !m_registry.valid(handle)) return;
+    auto& vis = m_registry.get<ecs::Visibility>(handle);
+    if (!vis.alive) return;
+
+    const uint32_t entId = m_registry.get<ecs::EntityId>(handle).value;
+    const SimEntityKind kind = m_registry.get<EntityKindTag>(handle).kind;
+    auto* io = m_registry.try_get<EntityIoComponent>(handle);
 
     // Generic lifecycle & hierarchy inputs
     if (EqualsCI(ev.input, "Kill")) {
-        ent.alive = false;
-        ent.enabled = false;
-        ent.visible = false;
-        if (m_activeCamId == ent.id) m_activeCamId = kInvalidEntityId;
-        if (m_activeZoomId == ent.id) m_activeZoomId = kInvalidEntityId;
+        vis.alive = false;
+        vis.enabled = false;
+        vis.visible = false;
+        if (m_activeCam == handle) m_activeCam = entt::null;
+        if (m_activeZoom == handle) m_activeZoom = entt::null;
         return;
     }
     if (EqualsCI(ev.input, "Enable")) {
-        ent.enabled = true;
-        if (ent.renderTracked) ent.visible = true;
-        if (ent.kind == SimEntityKind::PointViewcontrol) {
-            ent.camActive = true;
-            m_activeCamId = ent.id;
-        } else if (ent.kind == SimEntityKind::LogicTimer) {
-            const float interval = ent.timerUseRandom
-                ? (ent.timerLower + (ent.timerUpper - ent.timerLower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
-                : ent.timerRefire;
-            ent.timerNextFireAt = m_simTime + std::max(0.05f, interval);
+        vis.enabled = true;
+        if (vis.renderTracked) vis.visible = true;
+        if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+            cc->active = true;
+            m_activeCam = handle;
+        } else if (auto* tm = m_registry.try_get<LogicTimerComponent>(handle)) {
+            const float interval = tm->useRandom
+                ? (tm->lower + (tm->upper - tm->lower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
+                : tm->refire;
+            tm->nextFireAt = m_simTime + std::max(0.05f, interval);
         }
         return;
     }
     if (EqualsCI(ev.input, "Disable")) {
-        ent.enabled = false;
-        if (ent.renderTracked) ent.visible = false;
-        if (ent.kind == SimEntityKind::PointViewcontrol) {
-            ent.camActive = false;
-            if (m_activeCamId == ent.id) m_activeCamId = kInvalidEntityId;
+        vis.enabled = false;
+        if (vis.renderTracked) vis.visible = false;
+        if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+            cc->active = false;
+            if (m_activeCam == handle) m_activeCam = entt::null;
         }
         return;
     }
     if (EqualsCI(ev.input, "Toggle") &&
-        ent.kind != SimEntityKind::FuncDoor &&
-        ent.kind != SimEntityKind::FuncDoorRotating) {
-        if (ent.enabled) {
-            ent.enabled = false;
-            if (ent.renderTracked) ent.visible = false;
-            if (ent.kind == SimEntityKind::PointViewcontrol) {
-                ent.camActive = false;
-                if (m_activeCamId == ent.id) m_activeCamId = kInvalidEntityId;
+        kind != SimEntityKind::FuncDoor &&
+        kind != SimEntityKind::FuncDoorRotating) {
+        if (vis.enabled) {
+            vis.enabled = false;
+            if (vis.renderTracked) vis.visible = false;
+            if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+                cc->active = false;
+                if (m_activeCam == handle) m_activeCam = entt::null;
             }
         } else {
-            ent.enabled = true;
-            if (ent.renderTracked) ent.visible = true;
-            if (ent.kind == SimEntityKind::PointViewcontrol) {
-                ent.camActive = true;
-                m_activeCamId = ent.id;
-            } else if (ent.kind == SimEntityKind::LogicTimer) {
-                const float interval = ent.timerUseRandom
-                    ? (ent.timerLower + (ent.timerUpper - ent.timerLower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
-                    : ent.timerRefire;
-                ent.timerNextFireAt = m_simTime + std::max(0.05f, interval);
+            vis.enabled = true;
+            if (vis.renderTracked) vis.visible = true;
+            if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+                cc->active = true;
+                m_activeCam = handle;
+            } else if (auto* tm = m_registry.try_get<LogicTimerComponent>(handle)) {
+                const float interval = tm->useRandom
+                    ? (tm->lower + (tm->upper - tm->lower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
+                    : tm->refire;
+                tm->nextFireAt = m_simTime + std::max(0.05f, interval);
             }
         }
         return;
     }
+    auto detachParent = [&]() {
+        m_hierarchyStamp += 2u;
+        UpdateEntityWorldTransform(handle, m_hierarchyStamp - 1u, m_hierarchyStamp);
+        const auto& wt = m_registry.get<ecs::WorldTransform>(handle);
+        auto& lt = m_registry.get<ecs::LocalTransform>(handle);
+        m_registry.remove<ecs::ParentLink>(handle);
+        lt.origin = wt.pos;
+        lt.angles = wt.angles;
+        if (lt.useLocalQuat) lt.localQuat = wt.rot;
+    };
     if (EqualsCI(ev.input, "SetParent")) {
         if (ev.parameter.empty()) {
-            std::vector<uint8_t> visitState(m_entities.size(), 0u);
-            UpdateEntityWorldTransform(ent.id, visitState);
-            ent.parentId = kInvalidEntityId;
-            ent.origin = ent.worldOrigin;
-            ent.angles = ent.worldAngles;
-            if (ent.useLocalQuat) ent.localQuat = ent.currWorldRot;
+            detachParent();
         } else {
-            const uint32_t pId = FindFirstEntityByTarget(ev.parameter);
-            if (pId != kInvalidEntityId) AttachParent(ent, pId);
+            const entt::entity pH = FindFirstHandleByTarget(ev.parameter);
+            if (pH != entt::null) AttachParent(handle, pH);
         }
         return;
     }
     if (EqualsCI(ev.input, "ClearParent")) {
-        std::vector<uint8_t> visitState(m_entities.size(), 0u);
-        UpdateEntityWorldTransform(ent.id, visitState);
-        ent.parentId = kInvalidEntityId;
-        ent.origin = ent.worldOrigin;
-        ent.angles = ent.worldAngles;
-        if (ent.useLocalQuat) ent.localQuat = ent.currWorldRot;
+        detachParent();
         return;
     }
     if (EqualsCI(ev.input, "SetBodyGroup")) {
         if (auto bg = ParseInt(ev.parameter); bg && *bg >= 0) {
-            ent.bodyGroup = static_cast<uint32_t>(*bg);
+            vis.bodyGroup = static_cast<uint32_t>(*bg);
         }
         return;
     }
 
-    switch (ent.kind) {
+    switch (kind) {
     case SimEntityKind::LogicRelay:
-        if (EqualsCI(ev.input, "Trigger") && ent.enabled) {
-            m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OnTrigger");
+        if (EqualsCI(ev.input, "Trigger") && vis.enabled && io) {
+            m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OnTrigger");
         }
         break;
 
     case SimEntityKind::LogicTimer:
-        if (EqualsCI(ev.input, "FireTimer") && ent.enabled) {
-            m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OnTimer");
-        } else if (EqualsCI(ev.input, "RefireTime")) {
-            if (auto rf = ParseFloat(ev.parameter); rf && *rf >= 0.05f) {
-                ent.timerRefire = *rf;
+        if (auto* tm = m_registry.try_get<LogicTimerComponent>(handle)) {
+            if (EqualsCI(ev.input, "FireTimer") && vis.enabled && io) {
+                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OnTimer");
+            } else if (EqualsCI(ev.input, "RefireTime")) {
+                if (auto rf = ParseFloat(ev.parameter); rf && *rf >= 0.05f) {
+                    tm->refire = *rf;
+                }
             }
         }
         break;
 
     case SimEntityKind::LogicCase:
-        if (EqualsCI(ev.input, "InValue")) {
-            bool matched = false;
-            for (uint32_t c = 0; c < 16; ++c) {
-                if (!ent.caseValues[c].empty() && EqualsCI(ent.caseValues[c], ev.parameter)) {
-                    m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, MakeCaseOutputName(c + 1u));
-                    matched = true;
-                    break;
-                }
-            }
-            if (!matched) {
-                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OnDefault");
-            }
-        } else if (EqualsCI(ev.input, "PickRandom") || EqualsCI(ev.input, "PickRandomShuffle")) {
-            std::array<uint32_t, 16> valid{};
-            uint32_t n = 0;
-            const bool shuffle = EqualsCI(ev.input, "PickRandomShuffle");
-            for (uint32_t c = 0; c < 16; ++c) {
-                const bool hasVal = !ent.caseValues[c].empty();
-                const std::string outName = MakeCaseOutputName(c + 1u);
-                bool hasOut = false;
-                for (const auto& o : ent.outputs) {
-                    if (EqualsCI(o.outputName, outName) && o.timesToFire != 0) { hasOut = true; break; }
-                }
-                if (!hasVal && !hasOut) continue;
-                if (shuffle && (ent.caseShuffleMask & (1u << c)) != 0u) continue;
-                valid[n++] = c;
-            }
-            if (shuffle && n == 0u) {
-                ent.caseShuffleMask = 0u;
+        if (auto* lc = m_registry.try_get<LogicCaseComponent>(handle); lc && io) {
+            if (EqualsCI(ev.input, "InValue")) {
+                bool matched = false;
                 for (uint32_t c = 0; c < 16; ++c) {
+                    if (!lc->values[c].empty() && EqualsCI(lc->values[c], ev.parameter)) {
+                        m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, MakeCaseOutputName(c + 1u));
+                        matched = true;
+                        break;
+                    }
+                }
+                if (!matched) {
+                    m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OnDefault");
+                }
+            } else if (EqualsCI(ev.input, "PickRandom") || EqualsCI(ev.input, "PickRandomShuffle")) {
+                std::array<uint32_t, 16> valid{};
+                uint32_t n = 0;
+                const bool shuffle = EqualsCI(ev.input, "PickRandomShuffle");
+                for (uint32_t c = 0; c < 16; ++c) {
+                    const bool hasVal = !lc->values[c].empty();
                     const std::string outName = MakeCaseOutputName(c + 1u);
                     bool hasOut = false;
-                    for (const auto& o : ent.outputs) {
+                    for (const auto& o : io->outputs) {
                         if (EqualsCI(o.outputName, outName) && o.timesToFire != 0) { hasOut = true; break; }
                     }
-                    if (!ent.caseValues[c].empty() || hasOut) valid[n++] = c;
+                    if (!hasVal && !hasOut) continue;
+                    if (shuffle && (lc->shuffleMask & (1u << c)) != 0u) continue;
+                    valid[n++] = c;
                 }
-            }
-            if (n > 0u) {
-                const uint32_t picked = valid[NextRandom() % n];
-                if (shuffle) ent.caseShuffleMask |= (1u << picked);
-                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, MakeCaseOutputName(picked + 1u));
+                if (shuffle && n == 0u) {
+                    lc->shuffleMask = 0u;
+                    for (uint32_t c = 0; c < 16; ++c) {
+                        const std::string outName = MakeCaseOutputName(c + 1u);
+                        bool hasOut = false;
+                        for (const auto& o : io->outputs) {
+                            if (EqualsCI(o.outputName, outName) && o.timesToFire != 0) { hasOut = true; break; }
+                        }
+                        if (!lc->values[c].empty() || hasOut) valid[n++] = c;
+                    }
+                }
+                if (n > 0u) {
+                    const uint32_t picked = valid[NextRandom() % n];
+                    if (shuffle) lc->shuffleMask |= (1u << picked);
+                    m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, MakeCaseOutputName(picked + 1u));
+                }
             }
         }
         break;
 
-    case SimEntityKind::MathCounter: {
-        auto updateVal = [&](float newVal, bool fire) {
-            const bool hasBounds = (ent.counterMax > ent.counterMin);
-            if (hasBounds) newVal = std::clamp(newVal, ent.counterMin, ent.counterMax);
-            ent.counterValue = newVal;
-            if (!fire) return;
-            const std::string valStr = std::to_string(newVal);
-            m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OutValue", valStr);
-            if (hasBounds && newVal <= ent.counterMin + 1e-4f) {
-                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OnHitMin");
+    case SimEntityKind::MathCounter:
+        if (auto* mc = m_registry.try_get<MathCounterComponent>(handle); mc && io) {
+            auto updateVal = [&](float newVal, bool fire) {
+                const bool hasBounds = (mc->maxVal > mc->minVal);
+                if (hasBounds) newVal = std::clamp(newVal, mc->minVal, mc->maxVal);
+                mc->value = newVal;
+                if (!fire) return;
+                const std::string valStr = std::to_string(newVal);
+                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OutValue", valStr);
+                if (hasBounds && newVal <= mc->minVal + 1e-4f) {
+                    m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OnHitMin");
+                }
+                if (hasBounds && newVal >= mc->maxVal - 1e-4f) {
+                    m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OnHitMax");
+                }
+            };
+            if (EqualsCI(ev.input, "Add")) {
+                updateVal(mc->value + ParseFloat(ev.parameter).value_or(0.0f), true);
+            } else if (EqualsCI(ev.input, "Subtract")) {
+                updateVal(mc->value - ParseFloat(ev.parameter).value_or(0.0f), true);
+            } else if (EqualsCI(ev.input, "SetValue")) {
+                updateVal(ParseFloat(ev.parameter).value_or(mc->value), true);
+            } else if (EqualsCI(ev.input, "SetValueNoFire")) {
+                updateVal(ParseFloat(ev.parameter).value_or(mc->value), false);
+            } else if (EqualsCI(ev.input, "GetValue")) {
+                const std::string valStr = std::to_string(mc->value);
+                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OutValue", valStr);
             }
-            if (hasBounds && newVal >= ent.counterMax - 1e-4f) {
-                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OnHitMax");
-            }
-        };
-        if (EqualsCI(ev.input, "Add")) {
-            updateVal(ent.counterValue + ParseFloat(ev.parameter).value_or(0.0f), true);
-        } else if (EqualsCI(ev.input, "Subtract")) {
-            updateVal(ent.counterValue - ParseFloat(ev.parameter).value_or(0.0f), true);
-        } else if (EqualsCI(ev.input, "SetValue")) {
-            updateVal(ParseFloat(ev.parameter).value_or(ent.counterValue), true);
-        } else if (EqualsCI(ev.input, "SetValueNoFire")) {
-            updateVal(ParseFloat(ev.parameter).value_or(ent.counterValue), false);
-        } else if (EqualsCI(ev.input, "GetValue")) {
-            const std::string valStr = std::to_string(ent.counterValue);
-            m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OutValue", valStr);
         }
         break;
-    }
 
     case SimEntityKind::PointTemplate:
         if (EqualsCI(ev.input, "ForceSpawn")) {
-            for (const auto& tName : ent.templateNames) {
-                const auto it = m_targetIndex.find(ToLowerAscii(tName));
-                if (it == m_targetIndex.end()) continue;
-                for (uint32_t tId : it->second) {
-                    if (tId < m_entities.size()) {
-                        m_entities[tId].alive = true;
-                        m_entities[tId].enabled = true;
-                        if (m_entities[tId].renderTracked) m_entities[tId].visible = true;
+            if (const auto* pt = m_registry.try_get<PointTemplateComponent>(handle)) {
+                for (const auto& tName : pt->templateNames) {
+                    const auto it = m_targetIndex.find(ToLowerAscii(tName));
+                    if (it == m_targetIndex.end()) continue;
+                    for (entt::entity tH : it->second) {
+                        if (auto* tVis = m_registry.try_get<ecs::Visibility>(tH)) {
+                            tVis->alive = true;
+                            tVis->enabled = true;
+                            if (tVis->renderTracked) tVis->visible = true;
+                        }
                     }
                 }
             }
-            m_ioQueue.FireOutputList(m_simTime, ev.activatorId, ent.id, ent.outputs, "OnEntitySpawned");
+            if (io) {
+                m_ioQueue.FireOutputList(m_simTime, ev.activatorId, entId, io->outputs, "OnEntitySpawned");
+            }
         }
         break;
 
     case SimEntityKind::EnvZoom:
         if (EqualsCI(ev.input, "Zoom")) {
-            m_activeZoomId = ent.id;
+            m_activeZoom = handle;
         } else if (EqualsCI(ev.input, "UnZoom")) {
-            if (m_activeZoomId == ent.id) m_activeZoomId = kInvalidEntityId;
+            if (m_activeZoom == handle) m_activeZoom = entt::null;
         }
         break;
 
     case SimEntityKind::EnvFogController:
-        if (EqualsCI(ev.input, "TurnOn")) {
-            ent.fogEnabled = true;
-            m_activeFogId = ent.id;
-        } else if (EqualsCI(ev.input, "TurnOff")) {
-            ent.fogEnabled = false;
-        } else if (EqualsCI(ev.input, "SetStartDist")) {
-            if (auto v = ParseFloat(ev.parameter)) { ent.fogStart = *v; ent.fogLerpStartDist = *v; ent.fogLerpStartTime = -1.0; }
-        } else if (EqualsCI(ev.input, "SetEndDist")) {
-            if (auto v = ParseFloat(ev.parameter)) { ent.fogEnd = *v; ent.fogLerpEndDist = *v; ent.fogLerpStartTime = -1.0; }
-        } else if (EqualsCI(ev.input, "SetColor")) {
-            if (auto c = ParseVec3(ev.parameter)) { ent.fogColor = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); ent.fogLerpColor = ent.fogColor; ent.fogLerpStartTime = -1.0; }
-        } else if (EqualsCI(ev.input, "SetColorSecondary")) {
-            if (auto c = ParseVec3(ev.parameter)) { ent.fogColor2 = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); ent.fogLerpColor2 = ent.fogColor2; ent.fogLerpStartTime = -1.0; }
-        } else if (EqualsCI(ev.input, "SetMaxDensity")) {
-            if (auto v = ParseFloat(ev.parameter)) { ent.fogMaxDensity = std::clamp(*v, 0.0f, 1.0f); ent.fogLerpMaxDensity = ent.fogMaxDensity; ent.fogLerpStartTime = -1.0; }
-        } else if (EqualsCI(ev.input, "SetFarZ")) {
-            if (auto v = ParseFloat(ev.parameter)) { ent.fogFarZ = *v; }
-        } else if (EqualsCI(ev.input, "SetStartDistLerpTo")) {
-            if (auto v = ParseFloat(ev.parameter)) { ent.fogLerpStartDist = *v; }
-        } else if (EqualsCI(ev.input, "SetEndDistLerpTo")) {
-            if (auto v = ParseFloat(ev.parameter)) { ent.fogLerpEndDist = *v; }
-        } else if (EqualsCI(ev.input, "SetColorLerpTo")) {
-            if (auto c = ParseVec3(ev.parameter)) { ent.fogLerpColor = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); }
-        } else if (EqualsCI(ev.input, "SetColorSecondaryLerpTo")) {
-            if (auto c = ParseVec3(ev.parameter)) { ent.fogLerpColor2 = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); }
-        } else if (EqualsCI(ev.input, "SetMaxDensityLerpTo")) {
-            if (auto v = ParseFloat(ev.parameter)) { ent.fogLerpMaxDensity = std::clamp(*v, 0.0f, 1.0f); }
-        } else if (EqualsCI(ev.input, "StartFogTransition")) {
-            if (ent.fogLerpDuration > 1e-4f) {
-                ent.fogFromStartDist = ent.fogStart;
-                ent.fogFromEndDist = ent.fogEnd;
-                ent.fogFromMaxDensity = ent.fogMaxDensity;
-                ent.fogFromColor = ent.fogColor;
-                ent.fogFromColor2 = ent.fogColor2;
-                ent.fogLerpStartTime = m_simTime;
-            } else {
-                ent.fogStart = ent.fogLerpStartDist;
-                ent.fogEnd = ent.fogLerpEndDist;
-                ent.fogColor = ent.fogLerpColor;
-                ent.fogColor2 = ent.fogLerpColor2;
-                ent.fogMaxDensity = ent.fogLerpMaxDensity;
-                ent.fogLerpStartTime = -1.0;
+        if (auto* fc = m_registry.try_get<FogControllerComponent>(handle)) {
+            if (EqualsCI(ev.input, "TurnOn")) {
+                fc->enabled = true;
+                m_activeFog = handle;
+            } else if (EqualsCI(ev.input, "TurnOff")) {
+                fc->enabled = false;
+            } else if (EqualsCI(ev.input, "SetStartDist")) {
+                if (auto v = ParseFloat(ev.parameter)) { fc->start = *v; fc->lerpStartDist = *v; fc->lerpStartTime = -1.0; }
+            } else if (EqualsCI(ev.input, "SetEndDist")) {
+                if (auto v = ParseFloat(ev.parameter)) { fc->end = *v; fc->lerpEndDist = *v; fc->lerpStartTime = -1.0; }
+            } else if (EqualsCI(ev.input, "SetColor")) {
+                if (auto c = ParseVec3(ev.parameter)) { fc->color = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); fc->lerpColor = fc->color; fc->lerpStartTime = -1.0; }
+            } else if (EqualsCI(ev.input, "SetColorSecondary")) {
+                if (auto c = ParseVec3(ev.parameter)) { fc->color2 = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); fc->lerpColor2 = fc->color2; fc->lerpStartTime = -1.0; }
+            } else if (EqualsCI(ev.input, "SetMaxDensity")) {
+                if (auto v = ParseFloat(ev.parameter)) { fc->maxDensity = std::clamp(*v, 0.0f, 1.0f); fc->lerpMaxDensity = fc->maxDensity; fc->lerpStartTime = -1.0; }
+            } else if (EqualsCI(ev.input, "SetFarZ")) {
+                if (auto v = ParseFloat(ev.parameter)) { fc->farZ = *v; }
+            } else if (EqualsCI(ev.input, "SetStartDistLerpTo")) {
+                if (auto v = ParseFloat(ev.parameter)) { fc->lerpStartDist = *v; }
+            } else if (EqualsCI(ev.input, "SetEndDistLerpTo")) {
+                if (auto v = ParseFloat(ev.parameter)) { fc->lerpEndDist = *v; }
+            } else if (EqualsCI(ev.input, "SetColorLerpTo")) {
+                if (auto c = ParseVec3(ev.parameter)) { fc->lerpColor = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); }
+            } else if (EqualsCI(ev.input, "SetColorSecondaryLerpTo")) {
+                if (auto c = ParseVec3(ev.parameter)) { fc->lerpColor2 = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); }
+            } else if (EqualsCI(ev.input, "SetMaxDensityLerpTo")) {
+                if (auto v = ParseFloat(ev.parameter)) { fc->lerpMaxDensity = std::clamp(*v, 0.0f, 1.0f); }
+            } else if (EqualsCI(ev.input, "StartFogTransition")) {
+                if (fc->lerpDuration > 1e-4f) {
+                    fc->fromStartDist = fc->start;
+                    fc->fromEndDist = fc->end;
+                    fc->fromMaxDensity = fc->maxDensity;
+                    fc->fromColor = fc->color;
+                    fc->fromColor2 = fc->color2;
+                    fc->lerpStartTime = m_simTime;
+                } else {
+                    fc->start = fc->lerpStartDist;
+                    fc->end = fc->lerpEndDist;
+                    fc->color = fc->lerpColor;
+                    fc->color2 = fc->lerpColor2;
+                    fc->maxDensity = fc->lerpMaxDensity;
+                    fc->lerpStartTime = -1.0;
+                }
             }
         }
         break;
 
     case SimEntityKind::EnvTonemapController:
-        if (EqualsCI(ev.input, "SetAutoExposureMin")) {
-            if (auto v = ParseFloat(ev.parameter); v && *v > 0.0f) { ent.autoExposureMin = std::clamp(*v, 0.01f, 32.0f); m_activeTonemapId = ent.id; }
-        } else if (EqualsCI(ev.input, "SetAutoExposureMax")) {
-            if (auto v = ParseFloat(ev.parameter); v && *v > 0.0f) { ent.autoExposureMax = std::clamp(*v, 0.01f, 32.0f); m_activeTonemapId = ent.id; }
-        } else if (EqualsCI(ev.input, "SetTonemapRate")) {
-            if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) { ent.tonemapRate = std::clamp(*v, 0.0f, 100.0f); m_activeTonemapId = ent.id; }
-        } else if (EqualsCI(ev.input, "SetBloomScale")) {
-            if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) { ent.bloomScale = std::clamp(*v, 0.0f, 16.0f); m_activeTonemapId = ent.id; }
-        } else if (EqualsCI(ev.input, "UseDefaultAutoExposure")) {
-            ent.autoExposureMin = 0.5f;
-            ent.autoExposureMax = 2.0f;
-            m_activeTonemapId = ent.id;
-        } else if (EqualsCI(ev.input, "UseDefaultBloomScale")) {
-            ent.bloomScale = 1.0f;
-            m_activeTonemapId = ent.id;
+        if (auto* tc = m_registry.try_get<TonemapControllerComponent>(handle)) {
+            if (EqualsCI(ev.input, "SetAutoExposureMin")) {
+                if (auto v = ParseFloat(ev.parameter); v && *v > 0.0f) { tc->autoExposureMin = std::clamp(*v, 0.01f, 32.0f); m_activeTonemap = handle; }
+            } else if (EqualsCI(ev.input, "SetAutoExposureMax")) {
+                if (auto v = ParseFloat(ev.parameter); v && *v > 0.0f) { tc->autoExposureMax = std::clamp(*v, 0.01f, 32.0f); m_activeTonemap = handle; }
+            } else if (EqualsCI(ev.input, "SetTonemapRate")) {
+                if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) { tc->tonemapRate = std::clamp(*v, 0.0f, 100.0f); m_activeTonemap = handle; }
+            } else if (EqualsCI(ev.input, "SetBloomScale")) {
+                if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) { tc->bloomScale = std::clamp(*v, 0.0f, 16.0f); m_activeTonemap = handle; }
+            } else if (EqualsCI(ev.input, "UseDefaultAutoExposure")) {
+                tc->autoExposureMin = 0.5f;
+                tc->autoExposureMax = 2.0f;
+                m_activeTonemap = handle;
+            } else if (EqualsCI(ev.input, "UseDefaultBloomScale")) {
+                tc->bloomScale = 1.0f;
+                m_activeTonemap = handle;
+            }
         }
         break;
 
     case SimEntityKind::EnvSprite:
-        if (EqualsCI(ev.input, "ShowSprite")) {
-            ent.visible = true;
-            ent.enabled = true;
-        } else if (EqualsCI(ev.input, "HideSprite")) {
-            ent.visible = false;
-            ent.enabled = false;
-        } else if (EqualsCI(ev.input, "ToggleSprite")) {
-            ent.visible = !ent.visible;
-            ent.enabled = ent.visible;
-        } else if (EqualsCI(ev.input, "SetScale")) {
-            if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) {
-                ent.spriteScale = *v;
+        if (auto* sc = m_registry.try_get<SpriteComponent>(handle)) {
+            if (EqualsCI(ev.input, "ShowSprite")) {
+                vis.visible = true;
+                vis.enabled = true;
+            } else if (EqualsCI(ev.input, "HideSprite")) {
+                vis.visible = false;
+                vis.enabled = false;
+            } else if (EqualsCI(ev.input, "ToggleSprite")) {
+                vis.visible = !vis.visible;
+                vis.enabled = vis.visible;
+            } else if (EqualsCI(ev.input, "SetScale")) {
+                if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) {
+                    sc->scale = *v;
+                }
+            } else if (EqualsCI(ev.input, "Color")) {
+                if (auto c = ParseVec3(ev.parameter)) {
+                    sc->color = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+                }
+            } else if (EqualsCI(ev.input, "ColorRedValue")) {
+                if (auto v = ParseFloat(ev.parameter)) sc->color.r = std::clamp(*v / 255.0f, 0.0f, 1.0f);
+            } else if (EqualsCI(ev.input, "ColorGreenValue")) {
+                if (auto v = ParseFloat(ev.parameter)) sc->color.g = std::clamp(*v / 255.0f, 0.0f, 1.0f);
+            } else if (EqualsCI(ev.input, "ColorBlueValue")) {
+                if (auto v = ParseFloat(ev.parameter)) sc->color.b = std::clamp(*v / 255.0f, 0.0f, 1.0f);
+            } else if (EqualsCI(ev.input, "Alpha")) {
+                if (auto v = ParseFloat(ev.parameter)) sc->alpha = std::clamp(*v / 255.0f, 0.0f, 1.0f);
             }
-        } else if (EqualsCI(ev.input, "Color")) {
-            if (auto c = ParseVec3(ev.parameter)) {
-                ent.spriteColor = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
-            }
-        } else if (EqualsCI(ev.input, "ColorRedValue")) {
-            if (auto v = ParseFloat(ev.parameter)) ent.spriteColor.r = std::clamp(*v / 255.0f, 0.0f, 1.0f);
-        } else if (EqualsCI(ev.input, "ColorGreenValue")) {
-            if (auto v = ParseFloat(ev.parameter)) ent.spriteColor.g = std::clamp(*v / 255.0f, 0.0f, 1.0f);
-        } else if (EqualsCI(ev.input, "ColorBlueValue")) {
-            if (auto v = ParseFloat(ev.parameter)) ent.spriteColor.b = std::clamp(*v / 255.0f, 0.0f, 1.0f);
-        } else if (EqualsCI(ev.input, "Alpha")) {
-            if (auto v = ParseFloat(ev.parameter)) ent.spriteAlpha = std::clamp(*v / 255.0f, 0.0f, 1.0f);
         }
         break;
 
     case SimEntityKind::Light: {
-        const auto hIt = m_entityHandles.find(ent.id);
-        if (hIt == m_entityHandles.end()) break;
-        const entt::entity handle = hIt->second;
         auto* lc = m_registry.try_get<ecs::LightComponent>(handle);
         auto* ls = m_registry.try_get<ecs::LightStyle>(handle);
         if (!lc) break;
@@ -1030,73 +1074,79 @@ void SimWorld::ApplyInput(SimEntityState& ent, const SimIoEvent& ev) {
 
     case SimEntityKind::FuncDoor:
     case SimEntityKind::FuncDoorRotating:
-        if (EqualsCI(ev.input, "Lock")) {
-            ent.doorLocked = true;
-        } else if (EqualsCI(ev.input, "Unlock")) {
-            ent.doorLocked = false;
-        } else if (EqualsCI(ev.input, "Open") && !ent.doorLocked) {
-            ent.doorTarget = 1.0f;
-            ent.doorAutoCloseAt = -1.0;
-        } else if (EqualsCI(ev.input, "Close") && !ent.doorLocked) {
-            ent.doorTarget = 0.0f;
-            ent.doorAutoCloseAt = -1.0;
-        } else if (EqualsCI(ev.input, "Toggle") && !ent.doorLocked) {
-            ent.doorTarget = (ent.doorTarget > 0.5f) ? 0.0f : 1.0f;
-            ent.doorAutoCloseAt = -1.0;
+        if (auto* dc = m_registry.try_get<DoorComponent>(handle)) {
+            if (EqualsCI(ev.input, "Lock")) {
+                dc->locked = true;
+            } else if (EqualsCI(ev.input, "Unlock")) {
+                dc->locked = false;
+            } else if (EqualsCI(ev.input, "Open") && !dc->locked) {
+                dc->target = 1.0f;
+                dc->autoCloseAt = -1.0;
+            } else if (EqualsCI(ev.input, "Close") && !dc->locked) {
+                dc->target = 0.0f;
+                dc->autoCloseAt = -1.0;
+            } else if (EqualsCI(ev.input, "Toggle") && !dc->locked) {
+                dc->target = (dc->target > 0.5f) ? 0.0f : 1.0f;
+                dc->autoCloseAt = -1.0;
+            }
         }
         break;
 
     case SimEntityKind::FuncRotating:
-        if (EqualsCI(ev.input, "Start")) {
-            ent.rotActive = true;
-            ent.rotSpeed = ent.rotInitialSign * ent.rotMaxSpeed;
-        } else if (EqualsCI(ev.input, "StartForward")) {
-            ent.rotActive = true;
-            ent.rotSpeed = ent.rotInitialSign * ent.rotMaxSpeed;
-        } else if (EqualsCI(ev.input, "StartBackward")) {
-            ent.rotActive = true;
-            ent.rotSpeed = -ent.rotInitialSign * ent.rotMaxSpeed;
-        } else if (EqualsCI(ev.input, "Stop")) {
-            ent.rotActive = false;
-            ent.rotSpeed = 0.0f;
-        } else if (EqualsCI(ev.input, "Reverse")) {
-            ent.rotSpeed = -ent.rotSpeed;
-        } else if (EqualsCI(ev.input, "SetSpeed")) {
-            const float ratio = ParseFloat(ev.parameter).value_or(1.0f);
-            ent.rotSpeed = ratio * ent.rotMaxSpeed;
-            ent.rotActive = std::abs(ent.rotSpeed) > 1e-4f;
+        if (auto* rc = m_registry.try_get<RotatingComponent>(handle)) {
+            if (EqualsCI(ev.input, "Start") || EqualsCI(ev.input, "StartForward")) {
+                rc->active = true;
+                rc->speed = rc->initialSign * rc->maxSpeed;
+            } else if (EqualsCI(ev.input, "StartBackward")) {
+                rc->active = true;
+                rc->speed = -rc->initialSign * rc->maxSpeed;
+            } else if (EqualsCI(ev.input, "Stop")) {
+                rc->active = false;
+                rc->speed = 0.0f;
+            } else if (EqualsCI(ev.input, "Reverse")) {
+                rc->speed = -rc->speed;
+            } else if (EqualsCI(ev.input, "SetSpeed")) {
+                const float ratio = ParseFloat(ev.parameter).value_or(1.0f);
+                rc->speed = ratio * rc->maxSpeed;
+                rc->active = std::abs(rc->speed) > 1e-4f;
+            }
         }
         break;
 
     case SimEntityKind::FuncTracktrain:
-        if (EqualsCI(ev.input, "StartForward")) {
-            ent.trainSpeed = std::max(1.0f, ent.trainMaxSpeed);
-        } else if (EqualsCI(ev.input, "StartBackward")) {
-            ent.trainSpeed = -std::max(1.0f, ent.trainMaxSpeed);
-        } else if (EqualsCI(ev.input, "Stop")) {
-            ent.trainSpeed = 0.0f;
-        } else if (EqualsCI(ev.input, "Resume")) {
-            ent.trainSpeed = (ent.trainSpeed >= 0.0f) ? ent.trainMaxSpeed : -ent.trainMaxSpeed;
-        } else if (EqualsCI(ev.input, "SetSpeed")) {
-            const float ratio = ParseFloat(ev.parameter).value_or(0.0f);
-            ent.trainSpeed = ratio * ent.trainMaxSpeed;
-        } else if (EqualsCI(ev.input, "SetSpeedDir")) {
-            ent.trainSpeed = ParseFloat(ev.parameter).value_or(ent.trainSpeed);
-        } else if (EqualsCI(ev.input, "TeleportToPathTrack")) {
-            const uint32_t trackId = FindFirstEntityByTarget(ev.parameter);
-            if (trackId != kInvalidEntityId) {
-                ent.origin = m_entities[trackId].worldOrigin + glm::vec3(0.0f, 0.0f, ent.trainHeight);
-                ent.trainCurrentTrackId = trackId;
-                if (auto nextName = FindProp(m_entities[trackId], "target"); nextName && !nextName->empty()) {
-                    ent.trainNextTrackId = FindFirstEntityByTarget(*nextName);
-                } else {
-                    ent.trainNextTrackId = kInvalidEntityId;
+        if (auto* tc = m_registry.try_get<TrackTrainComponent>(handle)) {
+            if (EqualsCI(ev.input, "StartForward")) {
+                tc->speed = std::max(1.0f, tc->maxSpeed);
+            } else if (EqualsCI(ev.input, "StartBackward")) {
+                tc->speed = -std::max(1.0f, tc->maxSpeed);
+            } else if (EqualsCI(ev.input, "Stop")) {
+                tc->speed = 0.0f;
+            } else if (EqualsCI(ev.input, "Resume")) {
+                tc->speed = (tc->speed >= 0.0f) ? tc->maxSpeed : -tc->maxSpeed;
+            } else if (EqualsCI(ev.input, "SetSpeed")) {
+                const float ratio = ParseFloat(ev.parameter).value_or(0.0f);
+                tc->speed = ratio * tc->maxSpeed;
+            } else if (EqualsCI(ev.input, "SetSpeedDir")) {
+                tc->speed = ParseFloat(ev.parameter).value_or(tc->speed);
+            } else if (EqualsCI(ev.input, "TeleportToPathTrack")) {
+                const entt::entity trackH = FindFirstHandleByTarget(ev.parameter);
+                if (trackH != entt::null) {
+                    const auto& trWt = m_registry.get<ecs::WorldTransform>(trackH);
+                    auto& lt = m_registry.get<ecs::LocalTransform>(handle);
+                    auto& wt = m_registry.get<ecs::WorldTransform>(handle);
+                    lt.origin = trWt.pos + glm::vec3(0.0f, 0.0f, tc->height);
+                    tc->currentTrack = trackH;
+                    const auto* trIo = m_registry.try_get<EntityIoComponent>(trackH);
+                    if (auto nextName = FindProp(trIo, "target"); nextName && !nextName->empty()) {
+                        tc->nextTrack = FindFirstHandleByTarget(*nextName);
+                    } else {
+                        tc->nextTrack = entt::null;
+                    }
+                    wt.pos = lt.origin;
+                    wt.prevPos = lt.origin;
+                    wt.rot = QAngleToQuat(lt.angles);
+                    wt.prevRot = wt.rot;
                 }
-                // Snap prev/curr world state immediately so teleport never interpolates across the map.
-                ent.worldOrigin = ent.origin;
-                ent.prevWorldOrigin = ent.origin;
-                ent.currWorldRot = QAngleToQuat(ent.angles);
-                ent.prevWorldRot = ent.currWorldRot;
             }
         }
         break;
@@ -1111,25 +1161,46 @@ void SimWorld::UpdateCameraSnapshot() {
     m_camera.prevAngles = m_camera.currAngles;
     m_camera.prevFov43 = m_camera.currFov43;
 
-    if (m_activeCamId != kInvalidEntityId && m_activeCamId < m_entities.size()) {
-        const SimEntityState& cam = m_entities[m_activeCamId];
+    if (m_activeCam != entt::null && m_registry.valid(m_activeCam)) {
+        const auto& wt = m_registry.get<ecs::WorldTransform>(m_activeCam);
+        const auto& cc = m_registry.get<CameraControlComponent>(m_activeCam);
         m_camera.active = true;
-        m_camera.currOrigin = cam.worldOrigin;
-        m_camera.currAngles = cam.worldAngles;
-        if (!cam.camTargetName.empty()) {
-            const uint32_t targetId = FindFirstEntityByTarget(cam.camTargetName);
-            if (targetId != kInvalidEntityId && targetId < m_entities.size()) {
-                m_camera.currAngles = DirectionToQAngle(m_entities[targetId].worldOrigin - cam.worldOrigin);
+        m_camera.currOrigin = wt.pos;
+        m_camera.currAngles = wt.angles;
+        if (!cc.targetName.empty()) {
+            const entt::entity tH = FindFirstHandleByTarget(cc.targetName);
+            if (tH != entt::null && m_registry.valid(tH)) {
+                m_camera.currAngles = DirectionToQAngle(m_registry.get<ecs::WorldTransform>(tH).pos - wt.pos);
             }
         }
-        m_camera.currFov43 = cam.camFov43;
+        m_camera.currFov43 = cc.fov43;
     } else {
         m_camera.active = false;
         m_camera.currFov43 = m_defaultFov43;
     }
 
-    if (m_activeZoomId != kInvalidEntityId && m_activeZoomId < m_entities.size()) {
-        m_camera.currFov43 = m_entities[m_activeZoomId].zoomFov43;
+    if (m_activeZoom != entt::null && m_registry.valid(m_activeZoom)) {
+        m_camera.currFov43 = m_registry.get<ZoomControlComponent>(m_activeZoom).fov43;
+    }
+}
+
+void SimWorld::UpdateFogSnapshot() {
+    if (m_activeFog != entt::null && m_registry.valid(m_activeFog)) {
+        const auto& f = m_registry.get<FogControllerComponent>(m_activeFog);
+        m_fog = FogSnapshot{
+            true, f.enabled, f.blend, f.radial,
+            f.color, f.color2, f.dir,
+            f.start, f.end, f.maxDensity, f.farZ
+        };
+    }
+}
+
+void SimWorld::UpdateTonemapSnapshot() {
+    if (m_activeTonemap != entt::null && m_registry.valid(m_activeTonemap)) {
+        const auto& t = m_registry.get<TonemapControllerComponent>(m_activeTonemap);
+        m_tonemap = TonemapSnapshot{
+            true, t.autoExposureMin, t.autoExposureMax, t.tonemapRate, t.bloomScale
+        };
     }
 }
 
@@ -1139,30 +1210,167 @@ void SimWorld::DrainReadyEvents(uint32_t& ioProcessed) {
         ioProcessed += 1u;
 
         if (EqualsCI(ev.target, "!self")) {
-            if (ev.callerId < m_entities.size()) ApplyInput(m_entities[ev.callerId], ev);
+            ApplyInput(FindEntity(ev.callerId), ev);
             continue;
         }
         if (EqualsCI(ev.target, "!activator")) {
-            if (ev.activatorId < m_entities.size()) ApplyInput(m_entities[ev.activatorId], ev);
+            ApplyInput(FindEntity(ev.activatorId), ev);
             continue;
         }
 
         if (!ev.target.empty() && ev.target.back() == '*') {
-            for (auto& ent : m_entities) {
-                if (ent.alive && TargetNameMatches(ev.target, ent.targetName)) {
-                    ApplyInput(ent, ev);
+            auto view = m_registry.view<const ecs::NameTag, const ecs::Visibility>();
+            for (auto [h, tag, vis] : view.each()) {
+                if (vis.alive && TargetNameMatches(ev.target, tag.targetName)) {
+                    ApplyInput(h, ev);
                 }
             }
         } else {
             const auto it = m_targetIndex.find(ToLowerAscii(ev.target));
             if (it != m_targetIndex.end()) {
-                for (uint32_t id : it->second) {
-                    if (id < m_entities.size() && m_entities[id].alive) {
-                        ApplyInput(m_entities[id], ev);
+                for (entt::entity h : it->second) {
+                    if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
+                        ApplyInput(h, ev);
                     }
                 }
             }
         }
+    }
+}
+
+void SimWorld::RunTimerSystem() {
+    auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, LogicTimerComponent, EntityIoComponent>();
+    for (auto [h, id, vis, tm, io] : view.each()) {
+        if (!vis.alive || !vis.enabled) continue;
+        if (m_simTime + 1e-6 >= tm.nextFireAt) {
+            m_ioQueue.FireOutputList(m_simTime, id.value, id.value, io.outputs, "OnTimer");
+            const float interval = tm.useRandom
+                ? (tm.lower + (tm.upper - tm.lower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
+                : tm.refire;
+            tm.nextFireAt = m_simTime + std::max(0.05f, interval);
+        }
+    }
+}
+
+void SimWorld::RunDoorSystem(float fdt) {
+    auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, DoorComponent, ecs::LocalTransform, EntityIoComponent>();
+    for (auto [h, id, vis, dc, lt, io] : view.each()) {
+        if (!vis.alive) continue;
+        if (dc.autoCloseAt >= 0.0 && m_simTime >= dc.autoCloseAt) {
+            dc.target = 0.0f;
+            dc.autoCloseAt = -1.0;
+        }
+        const float travel = dc.isRotating ? std::abs(dc.rotDistanceDeg) : glm::length(dc.openPos - dc.closedPos);
+        if (travel <= 1e-3f || std::abs(dc.progress - dc.target) <= 1e-5f) continue;
+
+        const float step = (dc.speed * fdt) / travel;
+        if (dc.progress < dc.target) {
+            dc.progress = std::min(dc.target, dc.progress + step);
+            if (dc.progress >= 1.0f - 1e-5f) {
+                m_ioQueue.FireOutputList(m_simTime, id.value, id.value, io.outputs, "OnFullyOpen");
+                if (dc.wait > 0.0f) dc.autoCloseAt = m_simTime + dc.wait;
+            }
+        } else {
+            dc.progress = std::max(dc.target, dc.progress - step);
+            if (dc.progress <= 1e-5f) {
+                m_ioQueue.FireOutputList(m_simTime, id.value, id.value, io.outputs, "OnFullyClosed");
+            }
+        }
+        if (dc.isRotating) {
+            const float angleRad = glm::radians(dc.rotDistanceDeg * dc.progress);
+            lt.localQuat = glm::normalize(dc.closedRot * glm::angleAxis(angleRad, dc.rotAxisLocal));
+            lt.angles = QuatToQAngle(lt.localQuat);
+        } else {
+            lt.origin = glm::mix(dc.closedPos, dc.openPos, dc.progress);
+        }
+    }
+}
+
+void SimWorld::RunRotatingSystem(float fdt) {
+    auto view = m_registry.view<const ecs::Visibility, const RotatingComponent, ecs::LocalTransform>();
+    for (auto [h, vis, rc, lt] : view.each()) {
+        if (!vis.alive || !rc.active || std::abs(rc.speed) <= 1e-4f) continue;
+        const float deltaRad = glm::radians(rc.speed * fdt);
+        lt.localQuat = glm::normalize(lt.localQuat * glm::angleAxis(deltaRad, rc.axisLocal));
+        lt.angles = QuatToQAngle(lt.localQuat);
+    }
+}
+
+void SimWorld::RunTrackTrainSystem(float fdt) {
+    auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, TrackTrainComponent, ecs::LocalTransform>();
+    for (auto [h, id, vis, tc, lt] : view.each()) {
+        if (!vis.alive || std::abs(tc.speed) <= 1e-4f) continue;
+        float rem = std::abs(tc.speed) * fdt;
+        for (uint32_t hops = 0; hops < 4u && rem > 1e-4f; ++hops) {
+            const bool forward = (tc.speed >= 0.0f);
+            entt::entity goalH = entt::null;
+            if (forward) {
+                goalH = tc.nextTrack;
+            } else if (tc.currentTrack != entt::null && m_registry.valid(tc.currentTrack)) {
+                if (const auto* pt = m_registry.try_get<PathTrackComponent>(tc.currentTrack)) {
+                    goalH = pt->prevTrack;
+                }
+            }
+            if (goalH == entt::null || !m_registry.valid(goalH)) {
+                tc.speed = 0.0f;
+                break;
+            }
+            const auto& nodeLt = m_registry.get<ecs::LocalTransform>(goalH);
+            const glm::vec3 goal = nodeLt.origin + glm::vec3(0.0f, 0.0f, tc.height);
+            const glm::vec3 delta = goal - lt.origin;
+            const float dist = glm::length(delta);
+            if (dist <= rem) {
+                lt.origin = goal;
+                rem -= dist;
+                if (tc.orientationType != 0 && dist > 1e-3f) {
+                    lt.angles = DirectionToQAngle(forward ? (delta / dist) : (-delta / dist));
+                }
+                tc.currentTrack = goalH;
+                const uint32_t nodeExtId = m_registry.get<ecs::EntityId>(goalH).value;
+                auto* nodeIo = m_registry.try_get<EntityIoComponent>(goalH);
+                if (nodeIo) {
+                    m_ioQueue.FireOutputList(m_simTime, id.value, nodeExtId, nodeIo->outputs, "OnPass");
+                }
+                if (auto spd = FindProp(nodeIo, "speed").and_then(ParseFloat); spd && *spd > 0.0f) {
+                    tc.speed = (tc.speed >= 0.0f ? 1.0f : -1.0f) * (*spd);
+                }
+                if (auto nextName = FindProp(nodeIo, "target"); nextName && !nextName->empty()) {
+                    tc.nextTrack = FindFirstHandleByTarget(*nextName);
+                } else {
+                    tc.nextTrack = entt::null;
+                    if (forward) {
+                        tc.speed = 0.0f;
+                        break;
+                    }
+                }
+                const auto* nodePt = m_registry.try_get<PathTrackComponent>(goalH);
+                if (!forward && (!nodePt || nodePt->prevTrack == entt::null)) {
+                    tc.speed = 0.0f;
+                    break;
+                }
+            } else {
+                const glm::vec3 dir = delta / dist;
+                lt.origin += dir * rem;
+                if (tc.orientationType != 0) {
+                    lt.angles = DirectionToQAngle(forward ? dir : -dir);
+                }
+                rem = 0.0f;
+            }
+        }
+    }
+}
+
+void SimWorld::RunFogLerpSystem() {
+    auto view = m_registry.view<const ecs::Visibility, FogControllerComponent>();
+    for (auto [h, vis, fc] : view.each()) {
+        if (!vis.alive || fc.lerpStartTime < 0.0 || fc.lerpDuration <= 1e-4f) continue;
+        const float t = std::clamp(static_cast<float>((m_simTime - fc.lerpStartTime) / fc.lerpDuration), 0.0f, 1.0f);
+        fc.start = glm::mix(fc.fromStartDist, fc.lerpStartDist, t);
+        fc.end = glm::mix(fc.fromEndDist, fc.lerpEndDist, t);
+        fc.maxDensity = glm::mix(fc.fromMaxDensity, fc.lerpMaxDensity, t);
+        fc.color = glm::mix(fc.fromColor, fc.lerpColor, t);
+        fc.color2 = glm::mix(fc.fromColor2, fc.lerpColor2, t);
+        if (t >= 1.0f) fc.lerpStartTime = -1.0;
     }
 }
 
@@ -1173,11 +1381,7 @@ void SimWorld::Step(double dt) {
     m_simTime += dt;
     m_tickIndex += 1u;
 
-    // 1. Save previous world transforms for smooth Render-thread interpolation
-    for (auto& ent : m_entities) {
-        ent.prevWorldOrigin = ent.worldOrigin;
-        ent.prevWorldRot = ent.currWorldRot;
-    }
+    // 1. Save previous world transforms & light intensities for smooth Render-thread interpolation
     {
         auto wtView = m_registry.view<ecs::WorldTransform>();
         for (auto [handle, wt] : wtView.each()) {
@@ -1190,180 +1394,28 @@ void SimWorld::Step(double dt) {
         }
     }
 
-    // 2. Drain ready Entity I/O events (min-heap, FIFO tie-breaking, bounded per tick)
+    // 2. Drain ready Entity I/O events
     uint32_t processed = 0;
     DrainReadyEvents(processed);
 
-    // 2b. Advance EnTT stress orbit entities & lights
-    RunStressMotionSystem(dt);
-
-    // 3. Advance active entity behaviors (timers, doors, rotators, tracktrains)
+    // 3. Execute EnTT simulation systems in deterministic order
     const float fdt = static_cast<float>(dt);
-    for (auto& ent : m_entities) {
-        if (!ent.alive) continue;
+    RunStressMotionSystem(dt);
+    RunTimerSystem();
+    RunDoorSystem(fdt);
+    RunRotatingSystem(fdt);
+    RunTrackTrainSystem(fdt);
+    RunFogLerpSystem();
 
-        switch (ent.kind) {
-        case SimEntityKind::LogicTimer:
-            if (ent.enabled && m_simTime + 1e-6 >= ent.timerNextFireAt) {
-                m_ioQueue.FireOutputList(m_simTime, ent.id, ent.id, ent.outputs, "OnTimer");
-                const float interval = ent.timerUseRandom
-                    ? (ent.timerLower + (ent.timerUpper - ent.timerLower) * (static_cast<float>(NextRandom()) / 4294967296.0f))
-                    : ent.timerRefire;
-                ent.timerNextFireAt = m_simTime + std::max(0.05f, interval);
-            }
-            break;
-
-        case SimEntityKind::FuncDoor: {
-            if (ent.doorAutoCloseAt >= 0.0 && m_simTime >= ent.doorAutoCloseAt) {
-                ent.doorTarget = 0.0f;
-                ent.doorAutoCloseAt = -1.0;
-            }
-            const float travel = glm::length(ent.doorOpenPos - ent.doorClosedPos);
-            if (travel > 1e-3f && std::abs(ent.doorProgress - ent.doorTarget) > 1e-5f) {
-                const float step = (ent.doorSpeed * fdt) / travel;
-                if (ent.doorProgress < ent.doorTarget) {
-                    ent.doorProgress = std::min(ent.doorTarget, ent.doorProgress + step);
-                    if (ent.doorProgress >= 1.0f - 1e-5f) {
-                        m_ioQueue.FireOutputList(m_simTime, ent.id, ent.id, ent.outputs, "OnFullyOpen");
-                        if (ent.doorWait > 0.0f) ent.doorAutoCloseAt = m_simTime + ent.doorWait;
-                    }
-                } else {
-                    ent.doorProgress = std::max(ent.doorTarget, ent.doorProgress - step);
-                    if (ent.doorProgress <= 1e-5f) {
-                        m_ioQueue.FireOutputList(m_simTime, ent.id, ent.id, ent.outputs, "OnFullyClosed");
-                    }
-                }
-                ent.origin = glm::mix(ent.doorClosedPos, ent.doorOpenPos, ent.doorProgress);
-            }
-            break;
-        }
-
-        case SimEntityKind::FuncDoorRotating: {
-            if (ent.doorAutoCloseAt >= 0.0 && m_simTime >= ent.doorAutoCloseAt) {
-                ent.doorTarget = 0.0f;
-                ent.doorAutoCloseAt = -1.0;
-            }
-            const float travel = std::abs(ent.doorRotDistanceDeg);
-            if (travel > 1e-3f && std::abs(ent.doorProgress - ent.doorTarget) > 1e-5f) {
-                const float step = (ent.doorSpeed * fdt) / travel;
-                if (ent.doorProgress < ent.doorTarget) {
-                    ent.doorProgress = std::min(ent.doorTarget, ent.doorProgress + step);
-                    if (ent.doorProgress >= 1.0f - 1e-5f) {
-                        m_ioQueue.FireOutputList(m_simTime, ent.id, ent.id, ent.outputs, "OnFullyOpen");
-                        if (ent.doorWait > 0.0f) ent.doorAutoCloseAt = m_simTime + ent.doorWait;
-                    }
-                } else {
-                    ent.doorProgress = std::max(ent.doorTarget, ent.doorProgress - step);
-                    if (ent.doorProgress <= 1e-5f) {
-                        m_ioQueue.FireOutputList(m_simTime, ent.id, ent.id, ent.outputs, "OnFullyClosed");
-                    }
-                }
-                const float angleRad = glm::radians(ent.doorRotDistanceDeg * ent.doorProgress);
-                ent.localQuat = glm::normalize(ent.doorClosedRot * glm::angleAxis(angleRad, ent.doorRotAxisLocal));
-                ent.angles = QuatToQAngle(ent.localQuat);
-            }
-            break;
-        }
-
-        case SimEntityKind::FuncRotating:
-            if (ent.rotActive && std::abs(ent.rotSpeed) > 1e-4f) {
-                const float deltaRad = glm::radians(ent.rotSpeed * fdt);
-                ent.localQuat = glm::normalize(ent.localQuat * glm::angleAxis(deltaRad, ent.rotAxisLocal));
-                ent.angles = QuatToQAngle(ent.localQuat);
-            }
-            break;
-
-        case SimEntityKind::FuncTracktrain:
-            if (std::abs(ent.trainSpeed) > 1e-4f) {
-                float rem = std::abs(ent.trainSpeed) * fdt;
-                for (uint32_t hops = 0; hops < 4u && rem > 1e-4f; ++hops) {
-                    const bool forward = (ent.trainSpeed >= 0.0f);
-                    uint32_t goalId = forward ? ent.trainNextTrackId :
-                        ((ent.trainCurrentTrackId < m_entities.size()) ? m_entities[ent.trainCurrentTrackId].prevTrackId : kInvalidEntityId);
-                    if (goalId == kInvalidEntityId || goalId >= m_entities.size()) {
-                        ent.trainSpeed = 0.0f;
-                        break;
-                    }
-                    SimEntityState& node = m_entities[goalId];
-                    const glm::vec3 goal = node.origin + glm::vec3(0.0f, 0.0f, ent.trainHeight);
-                    const glm::vec3 delta = goal - ent.origin;
-                    const float dist = glm::length(delta);
-                    if (dist <= rem) {
-                        ent.origin = goal;
-                        rem -= dist;
-                        if (ent.trainOrientationType != 0 && dist > 1e-3f) {
-                            const glm::vec3 orientDir = forward ? (delta / dist) : (-delta / dist);
-                            ent.angles = DirectionToQAngle(orientDir);
-                        }
-                        ent.trainCurrentTrackId = goalId;
-                        m_ioQueue.FireOutputList(m_simTime, ent.id, node.id, node.outputs, "OnPass");
-                        if (auto spd = FindProp(node, "speed").and_then(ParseFloat); spd && *spd > 0.0f) {
-                            ent.trainSpeed = (ent.trainSpeed >= 0.0f ? 1.0f : -1.0f) * (*spd);
-                        }
-                        if (auto nextName = FindProp(node, "target"); nextName && !nextName->empty()) {
-                            ent.trainNextTrackId = FindFirstEntityByTarget(*nextName);
-                        } else {
-                            ent.trainNextTrackId = kInvalidEntityId;
-                            if (forward) {
-                                ent.trainSpeed = 0.0f;
-                                break;
-                            }
-                        }
-                        if (!forward && node.prevTrackId == kInvalidEntityId) {
-                            ent.trainSpeed = 0.0f;
-                            break;
-                        }
-                    } else {
-                        const glm::vec3 dir = delta / dist;
-                        ent.origin += dir * rem;
-                        if (ent.trainOrientationType != 0) {
-                            ent.angles = DirectionToQAngle(forward ? dir : -dir);
-                        }
-                        rem = 0.0f;
-                    }
-                }
-            }
-            break;
-
-        case SimEntityKind::EnvFogController:
-            if (ent.fogLerpStartTime >= 0.0 && ent.fogLerpDuration > 1e-4f) {
-                const float t = std::clamp(static_cast<float>((m_simTime - ent.fogLerpStartTime) / ent.fogLerpDuration), 0.0f, 1.0f);
-                ent.fogStart = glm::mix(ent.fogFromStartDist, ent.fogLerpStartDist, t);
-                ent.fogEnd = glm::mix(ent.fogFromEndDist, ent.fogLerpEndDist, t);
-                ent.fogMaxDensity = glm::mix(ent.fogFromMaxDensity, ent.fogLerpMaxDensity, t);
-                ent.fogColor = glm::mix(ent.fogFromColor, ent.fogLerpColor, t);
-                ent.fogColor2 = glm::mix(ent.fogFromColor2, ent.fogLerpColor2, t);
-                if (t >= 1.0f) ent.fogLerpStartTime = -1.0;
-            }
-            break;
-
-        default:
-            break;
-        }
-    }
-
-    // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick.
+    // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick
     DrainReadyEvents(processed);
 
-    // 4. Resolve parent->child transform hierarchy, sync EnTT transforms, evaluate light styles, and update snapshots
+    // 4. Resolve parent->child hierarchy, lightstyles, and snapshots directly from SimRegistry
     ResolveHierarchy();
-    SyncEcsTransforms();
     RunLightStyleSystem();
     UpdateCameraSnapshot();
-    if (m_activeFogId != kInvalidEntityId && m_activeFogId < m_entities.size()) {
-        const SimEntityState& f = m_entities[m_activeFogId];
-        m_fog = FogSnapshot{
-            true, f.fogEnabled, f.fogBlend, f.fogRadial,
-            f.fogColor, f.fogColor2, f.fogDir,
-            f.fogStart, f.fogEnd, f.fogMaxDensity, f.fogFarZ
-        };
-    }
-    if (m_activeTonemapId != kInvalidEntityId && m_activeTonemapId < m_entities.size()) {
-        const SimEntityState& t = m_entities[m_activeTonemapId];
-        m_tonemap = TonemapSnapshot{
-            true, t.autoExposureMin, t.autoExposureMax, t.tonemapRate, t.bloomScale
-        };
-    }
+    UpdateFogSnapshot();
+    UpdateTonemapSnapshot();
 }
 
 void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
@@ -1374,31 +1426,33 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
     outSnapshot.fog = m_fog;
     outSnapshot.tonemap = m_tonemap;
 
-    outSnapshot.transforms.resize(m_renderTrackedIds.size());
-    for (size_t i = 0; i < m_renderTrackedIds.size(); ++i) {
-        const SimEntityState& ent = m_entities[m_renderTrackedIds[i]];
-        EntityRenderTransform& dst = outSnapshot.transforms[i];
-        dst.entityId = ent.id;
-        dst.prevPos = ent.prevWorldOrigin;
-        dst.currPos = ent.worldOrigin;
-        dst.prevRot = ent.prevWorldRot;
-        dst.currRot = ent.currWorldRot;
-        dst.visible = ent.alive && ent.visible;
-        dst.bodyGroup = ent.bodyGroup;
+    outSnapshot.transforms.clear();
+    auto trView = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const RenderTrackedTag>();
+    for (auto [h, id, wt, vis] : trView.each()) {
+        EntityRenderTransform dst{};
+        dst.entityId = id.value;
+        dst.prevPos = wt.prevPos;
+        dst.currPos = wt.pos;
+        dst.prevRot = wt.prevRot;
+        dst.currRot = wt.rot;
+        dst.visible = vis.alive && vis.visible;
+        dst.bodyGroup = vis.bodyGroup;
+        outSnapshot.transforms.push_back(dst);
     }
 
-    outSnapshot.sprites.resize(m_spriteIds.size());
-    for (size_t i = 0; i < m_spriteIds.size(); ++i) {
-        const SimEntityState& ent = m_entities[m_spriteIds[i]];
-        SpriteSnapshot& dst = outSnapshot.sprites[i];
-        dst.entityId = ent.id;
-        dst.prevPos = ent.prevWorldOrigin;
-        dst.currPos = ent.worldOrigin;
-        dst.color = ent.spriteColor;
-        dst.alpha = ent.spriteAlpha;
-        dst.scale = ent.spriteScale;
-        dst.visible = ent.alive && ent.visible && ent.spriteRenderMode != 10 && ent.spriteAlpha > 0.0f && ent.spriteScale > 0.0f;
-        dst.renderMode = ent.spriteRenderMode;
+    outSnapshot.sprites.clear();
+    auto spView = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const SpriteComponent>();
+    for (auto [h, id, wt, vis, sp] : spView.each()) {
+        SpriteSnapshot dst{};
+        dst.entityId = id.value;
+        dst.prevPos = wt.prevPos;
+        dst.currPos = wt.pos;
+        dst.color = sp.color;
+        dst.alpha = sp.alpha;
+        dst.scale = sp.scale;
+        dst.visible = vis.alive && vis.visible && sp.renderMode != 10 && sp.alpha > 0.0f && sp.scale > 0.0f;
+        dst.renderMode = sp.renderMode;
+        outSnapshot.sprites.push_back(dst);
     }
 
     outSnapshot.lights.clear();
@@ -1432,33 +1486,8 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
     }
 }
 
-void SimWorld::SyncEcsTransforms() {
-    for (const auto& ent : m_entities) {
-        const auto hIt = m_entityHandles.find(ent.id);
-        if (hIt == m_entityHandles.end()) continue;
-        const entt::entity handle = hIt->second;
-        if (auto* lt = m_registry.try_get<ecs::LocalTransform>(handle)) {
-            lt->origin = ent.origin;
-            lt->angles = ent.angles;
-            lt->localQuat = ent.localQuat;
-            lt->useLocalQuat = ent.useLocalQuat;
-        }
-        if (auto* wt = m_registry.try_get<ecs::WorldTransform>(handle)) {
-            wt->pos = ent.worldOrigin;
-            wt->angles = ent.worldAngles;
-            wt->rot = ent.currWorldRot;
-        }
-        if (auto* vis = m_registry.try_get<ecs::Visibility>(handle)) {
-            vis->alive = ent.alive;
-            vis->enabled = ent.enabled;
-            vis->visible = ent.visible;
-            vis->bodyGroup = ent.bodyGroup;
-        }
-    }
-}
-
 void SimWorld::RunLightStyleSystem() {
-    auto view = m_registry.view<ecs::LightComponent, ecs::LightStyle>();
+    auto view = m_registry.view<const ecs::LightComponent, ecs::LightStyle>();
     for (auto [handle, lc, ls] : view.each()) {
         if (const auto* orbit = m_registry.try_get<ecs::StressOrbitComponent>(handle); orbit && orbit->flicker) {
             const float wave = 0.65f + 0.35f * std::sin(static_cast<float>(m_simTime) * 6.5f + orbit->phase * 3.0f);
@@ -1500,7 +1529,6 @@ void SimWorld::SpawnStressLights(uint32_t count, const glm::vec3& center) {
         const float radius = 90.0f + ring * 85.0f;
         const float height = 16.0f + static_cast<float>((i / 8u) % 5u) * 32.0f;
 
-        // Golden-ratio hue distribution for colorful stress testing
         const float h = std::fmod(fi * 0.6180339887f, 1.0f) * 6.0f;
         const float f = h - std::floor(h);
         glm::vec3 col(1.0f);
@@ -1531,6 +1559,7 @@ void SimWorld::SpawnStressLights(uint32_t count, const glm::vec3& center) {
         m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), initRot, true });
         m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, initRot, initRot, glm::mat4(1.0f) });
         m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, false, 0u });
+        m_registry.emplace<HierarchyVisit>(e);
 
         ecs::LightComponent lc{};
         lc.kind = (i % 5u == 0u) ? ecs::LightKind::Spot : ecs::LightKind::Point;
@@ -1546,7 +1575,7 @@ void SimWorld::SpawnStressLights(uint32_t count, const glm::vec3& center) {
         lc.flags = ecs::kLightFlagEnabled | ecs::kLightFlagDynamic;
         lc.on = true;
         m_registry.emplace<ecs::LightComponent>(e, lc);
-        m_registry.emplace<ecs::LightStyle>(e, ecs::LightStyle{ 0, {}, 1.0f });
+        m_registry.emplace<ecs::LightStyle>(e, ecs::LightStyle{ 0, {}, 1.0f, lc.intensity });
         m_entityHandles[id] = e;
     }
 }
@@ -1572,7 +1601,9 @@ void SimWorld::SpawnStressEntities(uint32_t count, const glm::vec3& center) {
         const glm::quat initRot = QAngleToQuat(DirectionToQAngle(initTangent));
         m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), initRot, true });
         m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, initRot, initRot, glm::mat4(1.0f) });
-        m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, false, 0u });
+        m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, true, 0u });
+        m_registry.emplace<RenderTrackedTag>(e);
+        m_registry.emplace<HierarchyVisit>(e);
         m_entityHandles[id] = e;
     }
 }

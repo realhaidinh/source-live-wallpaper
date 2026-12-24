@@ -115,24 +115,24 @@ TEST_CASE("SimWorld logic entities: auto, relay, counter, case, timer, template"
     slw::sim::SimWorld world;
     world.Load(*listRes);
 
-    const uint32_t dynId = world.FindFirstEntityByTarget("dyn");
-    const uint32_t spId = world.FindFirstEntityByTarget("spawned_prop");
-    const uint32_t cntId = world.FindFirstEntityByTarget("cnt");
-    REQUIRE(dynId != slw::sim::kInvalidEntityId);
+    const entt::entity dyn = world.FindFirstHandleByTarget("dyn");
+    const entt::entity sp = world.FindFirstHandleByTarget("spawned_prop");
+    const entt::entity cnt = world.FindFirstHandleByTarget("cnt");
+    REQUIRE((dyn != entt::null));
     // Load() drains t=0 OnMapSpawn events immediately: r1 -> cnt(+5 -> bodygroup=2) & cs(alpha -> dyn Enable)
-    CHECK(world.Entities()[dynId].visible);
-    CHECK(world.Entities()[dynId].bodyGroup == 2u);
-    CHECK(!world.Entities()[spId].visible);
+    CHECK(world.Registry().get<slw::ecs::Visibility>(dyn).visible);
+    CHECK(world.Registry().get<slw::ecs::Visibility>(dyn).bodyGroup == 2u);
+    CHECK(!world.Registry().get<slw::ecs::Visibility>(sp).visible);
 
     // Ticks 1..2 advance to t=0.10 (ForceSpawn)
     world.Step();
     world.Step();
-    CHECK(world.Entities()[spId].visible);
+    CHECK(world.Registry().get<slw::ecs::Visibility>(sp).visible);
 
     // Ticks 3..4 advance to t=0.20 (logic_timer fires OnTimer -> drains Subtract 1 on same tick)
     world.Step();
     world.Step();
-    CHECK(world.Entities()[cntId].counterValue == doctest::Approx(4.0f));
+    CHECK(world.Registry().get<slw::sim::MathCounterComponent>(cnt).value == doctest::Approx(4.0f));
 }
 
 TEST_CASE("SimWorld rigid motion: func_door, func_rotating, func_tracktrain, parenting, camera") {
@@ -203,10 +203,10 @@ TEST_CASE("SimWorld rigid motion: func_door, func_rotating, func_tracktrain, par
     slw::sim::SimWorld world;
     world.Load(*listRes, bounds);
 
-    const uint32_t doorId = world.FindFirstEntityByTarget("door1");
-    const uint32_t rotId = world.FindFirstEntityByTarget("rot1");
-    const uint32_t childId = world.FindFirstEntityByTarget("child_prop");
-    const uint32_t trainId = world.FindFirstEntityByTarget("train1");
+    const entt::entity door = world.FindFirstHandleByTarget("door1");
+    const entt::entity rot = world.FindFirstHandleByTarget("rot1");
+    const entt::entity child = world.FindFirstHandleByTarget("child_prop");
+    const entt::entity train = world.FindFirstHandleByTarget("train1");
 
     // Step 1.0 second (20 ticks at 20 Hz):
     // - train1 moves from (0,100,0) -> (100,100,0) in 0.5s, fires pt2 OnPass -> opens door1 (travel = 110-10 = 100 in 0.5s)
@@ -216,11 +216,11 @@ TEST_CASE("SimWorld rigid motion: func_door, func_rotating, func_tracktrain, par
         world.Step();
     }
 
-    CHECK(world.Entities()[trainId].worldOrigin.x == doctest::Approx(100.0f).epsilon(0.5));
-    CHECK(world.Entities()[doorId].worldOrigin.x == doctest::Approx(100.0f).epsilon(0.5));
-    CHECK(world.Entities()[rotId].worldAngles.y == doctest::Approx(99.0f).epsilon(1.0));
+    CHECK(world.Registry().get<slw::ecs::WorldTransform>(train).pos.x == doctest::Approx(100.0f).epsilon(0.5));
+    CHECK(world.Registry().get<slw::ecs::WorldTransform>(door).pos.x == doctest::Approx(100.0f).epsilon(0.5));
+    CHECK(world.Registry().get<slw::ecs::WorldTransform>(rot).angles.y == doctest::Approx(99.0f).epsilon(1.0));
     // Child rotated 99 deg around (100,0,0) from offset (10,0,0)
-    CHECK(world.Entities()[childId].worldOrigin.y > 9.0f);
+    CHECK(world.Registry().get<slw::ecs::WorldTransform>(child).pos.y > 9.0f);
 
     slw::sim::SimSnapshot snap{};
     world.WriteSnapshot(snap);
@@ -331,23 +331,23 @@ TEST_CASE("M6 regressions: door Toggle, start-open parent, tracktrain reverse/te
         };
         slw::sim::SimWorld w;
         w.Load(*listRes, bounds);
-        const uint32_t dTog = w.FindFirstEntityByTarget("d_tog");
-        const uint32_t dOpen = w.FindFirstEntityByTarget("d_open");
-        const uint32_t dChild = w.FindFirstEntityByTarget("d_child");
+        const entt::entity dTog = w.FindFirstHandleByTarget("d_tog");
+        const entt::entity dOpen = w.FindFirstHandleByTarget("d_open");
+        const entt::entity dChild = w.FindFirstHandleByTarget("d_child");
 
         // Start-open door starts at x=100; child stays at world x=50 (offset -50)
-        CHECK(w.Entities()[dOpen].worldOrigin.x == doctest::Approx(100.0f));
-        CHECK(w.Entities()[dChild].worldOrigin.x == doctest::Approx(50.0f));
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(dOpen).pos.x == doctest::Approx(100.0f));
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(dChild).pos.x == doctest::Approx(50.0f));
 
         // Toggle d_tog opens it while keeping it visible
         w.DispatchInput("d_tog", "Toggle");
         for (int i = 0; i < 12; ++i) w.Step();
-        CHECK(w.Entities()[dTog].visible);
-        CHECK(w.Entities()[dTog].worldOrigin.x == doctest::Approx(100.0f).epsilon(0.5));
+        CHECK(w.Registry().get<slw::ecs::Visibility>(dTog).visible);
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(dTog).pos.x == doctest::Approx(100.0f).epsilon(0.5));
         w.DispatchInput("d_tog", "Toggle");
         for (int i = 0; i < 12; ++i) w.Step();
-        CHECK(w.Entities()[dTog].visible);
-        CHECK(w.Entities()[dTog].worldOrigin.x == doctest::Approx(0.0f).epsilon(0.5));
+        CHECK(w.Registry().get<slw::ecs::Visibility>(dTog).visible);
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(dTog).pos.x == doctest::Approx(0.0f).epsilon(0.5));
     }
 
     // 2. func_tracktrain initial snap, reverse travel, and TeleportToPathTrack without lerp smear
@@ -376,22 +376,22 @@ TEST_CASE("M6 regressions: door Toggle, start-open parent, tracktrain reverse/te
         REQUIRE(listRes.has_value());
         slw::sim::SimWorld w;
         w.Load(*listRes);
-        const uint32_t trId = w.FindFirstEntityByTarget("tr");
+        const entt::entity tr = w.FindFirstHandleByTarget("tr");
         // Snapped to p1 at spawn
-        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(10.0f));
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(tr).pos.x == doctest::Approx(10.0f));
         for (int i = 0; i < 11; ++i) w.Step();
-        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(110.0f).epsilon(0.5));
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(tr).pos.x == doctest::Approx(110.0f).epsilon(0.5));
 
         // Reverse back to p1
         w.DispatchInput("tr", "StartBackward");
         for (int i = 0; i < 11; ++i) w.Step();
-        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(10.0f).epsilon(0.5));
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(tr).pos.x == doctest::Approx(10.0f).epsilon(0.5));
 
-        // Teleport snaps both prevWorldOrigin and worldOrigin
+        // Teleport snaps both prevPos and pos
         w.DispatchInput("tr", "TeleportToPathTrack", "p2");
         w.Step();
-        CHECK(w.Entities()[trId].worldOrigin.x == doctest::Approx(110.0f));
-        CHECK(w.Entities()[trId].prevWorldOrigin.x == doctest::Approx(110.0f));
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(tr).pos.x == doctest::Approx(110.0f));
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(tr).prevPos.x == doctest::Approx(110.0f));
     }
 
     // 3. Multi-level parenting + roll preservation on ClearParent + Kill active camera/zoom
@@ -442,13 +442,13 @@ TEST_CASE("M6 regressions: door Toggle, start-open parent, tracktrain reverse/te
 
         // Step 0.5 s (10 ticks) so parent 'a' rolls 30 deg around X -> propagates through 'b' to 'c'
         for (int i = 0; i < 10; ++i) w.Step();
-        const uint32_t cId = w.FindFirstEntityByTarget("c");
-        CHECK(w.Entities()[cId].worldAngles.z == doctest::Approx(30.0f).epsilon(0.5));
+        const entt::entity c = w.FindFirstHandleByTarget("c");
+        CHECK(w.Registry().get<slw::ecs::WorldTransform>(c).angles.z == doctest::Approx(30.0f).epsilon(0.5));
         w.DispatchInput("c", "ClearParent");
         w.DispatchInput("cam", "Kill");
         w.DispatchInput("zm", "Kill");
         w.Step();
-        CHECK(w.Entities()[cId].angles.z == doctest::Approx(30.0f).epsilon(0.5));
+        CHECK(w.Registry().get<slw::ecs::LocalTransform>(c).angles.z == doctest::Approx(30.0f).epsilon(0.5));
         slw::sim::SimSnapshot snap1{};
         w.WriteSnapshot(snap1);
         CHECK(!snap1.camera.active);
@@ -494,14 +494,14 @@ TEST_CASE("M6 regressions: door Toggle, start-open parent, tracktrain reverse/te
         w.Load(*listRes);
         w.DispatchInput("mc", "SetValueNoFire", "5");
         w.Step();
-        CHECK(!w.Entities()[w.FindFirstEntityByTarget("target_hit")].visible);
+        CHECK(!w.Registry().get<slw::ecs::Visibility>(w.FindFirstHandleByTarget("target_hit")).visible);
         w.DispatchInput("mc", "GetValue");
         w.Step();
-        CHECK(w.Entities()[w.FindFirstEntityByTarget("target_hit")].visible);
+        CHECK(w.Registry().get<slw::ecs::Visibility>(w.FindFirstHandleByTarget("target_hit")).visible);
         w.DispatchInput("mc", "Subtract", "10");
         w.Step();
-        CHECK(w.Entities()[w.FindFirstEntityByTarget("target_min")].visible);
-        CHECK(w.Entities()[w.FindFirstEntityByTarget("target_def")].visible);
+        CHECK(w.Registry().get<slw::ecs::Visibility>(w.FindFirstHandleByTarget("target_min")).visible);
+        CHECK(w.Registry().get<slw::ecs::Visibility>(w.FindFirstHandleByTarget("target_def")).visible);
     }
 
     // 5. LerpQAngle wraparound & ActiveSubModelForBodyGroup
@@ -622,11 +622,20 @@ TEST_CASE("M7 SimWorld: env_fog_controller, env_tonemap_controller, and env_spri
     world.Step(); // drains inputs & t=0.05 (wait: StartFogTransition captures fogFromEnd=4096, startTime=0.05)
     world.Step(); // t=0.10 -> elapsed=0.05 -> t=0.25
     world.Step(); // t=0.15 -> elapsed=0.10 -> t=0.50
+    const uint32_t spr1Id = world.FindFirstEntityByTarget("spr1");
+    auto findSprite = [&](uint32_t eid) -> const slw::sim::SpriteSnapshot* {
+        for (const auto& s : snap.sprites) {
+            if (s.entityId == eid) return &s;
+        }
+        return nullptr;
+    };
     world.WriteSnapshot(snap);
     CHECK(snap.fog.end == doctest::Approx(2560.0f).epsilon(1.0)); // exact linear midpoint (4096 + 1024) / 2
-    CHECK(!snap.sprites[0].visible);
-    CHECK(snap.sprites[0].scale == doctest::Approx(0.25f));
-    CHECK(snap.sprites[0].color.g == doctest::Approx(1.0f));
+    const auto* spr1Mid = findSprite(spr1Id);
+    REQUIRE(spr1Mid != nullptr);
+    CHECK(!spr1Mid->visible);
+    CHECK(spr1Mid->scale == doctest::Approx(0.25f));
+    CHECK(spr1Mid->color.g == doctest::Approx(1.0f));
 
     for (int i = 0; i < 4; ++i) world.Step();
     world.WriteSnapshot(snap);
@@ -732,6 +741,7 @@ TEST_CASE("Clustered ECS SimWorld: dynamic light I/O, flicker styles, and stress
     for (const auto& l : snap.lights) {
         if (l.entityId == 0) {
             CHECK((l.flags & slw::ecs::kLightFlagEnabled) != 0u);
+            CHECK(l.prevIntensity == doctest::Approx(0.0f));
             CHECK(l.currIntensity == doctest::Approx(25.0f / 12.0f).epsilon(0.01));
             CHECK(l.linearColor.g == doctest::Approx(1.0f));
             CHECK(l.linearColor.r == doctest::Approx(0.0f));
@@ -745,6 +755,7 @@ TEST_CASE("Clustered ECS SimWorld: dynamic light I/O, flicker styles, and stress
     world.Step();
     world.WriteSnapshot(snap);
     CHECK(snap.lights.size() == 1026);
+    CHECK(snap.transforms.size() >= 1000);
     size_t movedCount = 0;
     for (const auto& l : snap.lights) {
         CHECK(std::isfinite(l.currPos.x));

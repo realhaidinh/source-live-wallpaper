@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 namespace slw::renderer {
@@ -103,28 +104,96 @@ struct ClusterCullPushConstants {
 };
 static_assert(sizeof(ClusterCullPushConstants) == 80);
 
-// EnTT RenderRegistry components
+// Pure EnTT RenderRegistry components (own all culling & draw metadata directly)
 struct RenderWorldBatchComponent {
-    uint32_t batchIndex = 0u;
+    uint32_t firstIndex = 0u;
+    uint32_t indexCount = 0u;
+    uint32_t materialIndex = 0u;
+    uint32_t envCubemapBindless = rhi::kInvalidBindlessIndex;
+    scene::RenderPassKind passKind = scene::RenderPassKind::Opaque;
+    bool isDisplacement = false;
+    bool isWater = false;
+    bool isHorizontalWater = false;
+    float waterPlaneZ = 0.0f;
+    float waterApproxArea = 0.0f;
 };
 
 struct RenderPropBatchComponent {
-    uint32_t propBatchIndex = 0u;
+    uint32_t firstIndex = 0u;
+    uint32_t indexCount = 0u;
+    uint32_t materialIndex = 0u;
+    uint32_t lightEntryIndex = 0u;
+    scene::RenderPassKind passKind = scene::RenderPassKind::Opaque;
+    bool useVhv = false;
+    uint32_t bodyPartIndex = scene::kInvalidIndex;
+    uint32_t subModelIndex = 0u;
+    uint32_t bodyPartBase = 1u;
+    uint32_t bodyPartModelCount = 1u;
 };
 
 struct RenderSpriteComponent {
-    uint32_t spriteIndex = 0u;
+    uint32_t materialIndex = 0u;
+    float baseWidth = 1.0f;
+    float baseHeight = 1.0f;
+    float hdrColorScale = 1.0f;
+    glm::vec3 defaultPos{ 0.0f };
+    glm::vec3 defaultColor{ 1.0f };
+    float defaultAlpha = 1.0f;
+    float defaultScale = 1.0f;
+    bool defaultVisible = true;
+    int32_t defaultRenderMode = 5;
+    glm::vec3 activePos{ 0.0f };
+    glm::vec3 activeColor{ 1.0f };
+    float activeAlpha = 1.0f;
+    float activeScale = 1.0f;
+    bool activeVisible = true;
+    int32_t activeRenderMode = 5;
+    bool dirty = false;
+};
+
+struct RenderLightComponent {
+    GpuLightDataGpu gpu{};
+    bool startsOn = true;
+    bool isDirectional = false;
+};
+
+struct StaticLightTag {};
+struct DynamicLightTag {};
+
+struct DynamicEntityStateComponent {
+    uint32_t entityId = scene::kInvalidIndex;
+    glm::mat4 defaultModel{ 1.0f };
+    glm::vec3 defaultPos{ 0.0f };
+    glm::vec4 defaultQuat{ 0.0f, 0.0f, 0.0f, 1.0f };
+    bool defaultVisible = true;
+    uint32_t defaultBodyGroup = 0u;
+    glm::mat4 activeModel{ 1.0f };
+    glm::vec3 activePos{ 0.0f };
+    glm::vec4 activeQuat{ 0.0f, 0.0f, 0.0f, 1.0f };
+    bool activeVisible = true;
+    uint32_t activeBodyGroup = 0u;
+    bool dirty = false;
+};
+
+struct DynamicEntityLinkComponent {
+    entt::entity stateEntity = entt::null;
 };
 
 struct CullBoundsComponent {
     glm::vec3 boundsMin{ 0.0f };
     glm::vec3 boundsMax{ 0.0f };
+    glm::vec3 sortCenter{ 0.0f };
     int32_t cluster = -1;
     bool is3DSkybox = false;
 };
 
-struct DynamicEntityLinkComponent {
-    uint32_t entityId = scene::kInvalidIndex;
+struct EntityBatchLists {
+    std::vector<entt::entity> sky3DOpaque;
+    std::vector<entt::entity> sky3DAlphaTest;
+    std::vector<entt::entity> sky3DTranslucent;
+    std::vector<entt::entity> worldOpaque;
+    std::vector<entt::entity> worldAlphaTest;
+    std::vector<entt::entity> worldTranslucent;
 };
 
 inline uint32_t PackHalf2(float a, float b) noexcept {
@@ -265,34 +334,6 @@ struct PropLightingEntryGpu {
 };
 static_assert(sizeof(PropLightingEntryGpu) == 96);
 
-struct PropCullMeta {
-    uint32_t firstIndex = 0;
-    uint32_t indexCount = 0;
-    uint32_t materialIndex = 0;
-    scene::RenderPassKind passKind = scene::RenderPassKind::Opaque;
-    int32_t cluster = -1;
-    bool is3DSkybox = false;
-    bool useVhv = false;
-    uint32_t entityId = scene::kInvalidIndex;
-    uint32_t bodyPartIndex = scene::kInvalidIndex;
-    uint32_t subModelIndex = 0;
-    uint32_t bodyPartBase = 1;
-    uint32_t bodyPartModelCount = 1;
-    glm::vec3 boundsMin{ 0.0f };
-    glm::vec3 boundsMax{ 0.0f };
-    glm::vec3 sortCenter{ 0.0f };
-};
-
-struct DynamicEntityGpuState {
-    glm::mat4 modelMatrix{ 1.0f };
-    glm::vec3 modelPos{ 0.0f };
-    glm::vec4 modelQuat{ 0.0f, 0.0f, 0.0f, 1.0f }; // Precomputed (x, y, z, w) for prop push constants
-    bool visible = true;
-    uint32_t bodyGroup = 0;
-    bool present = false;
-    bool dirty = false;
-};
-
 void TransformAabb(
     const glm::mat4& m,
     const glm::vec3& localMin,
@@ -310,9 +351,15 @@ void TransformAabb(
     outMax = worldCenter + worldExt;
 }
 
+struct SortDrawKey {
+    float distSq = 0.0f;
+    uint32_t noCull = 0u;
+    entt::entity entity = entt::null;
+};
+
 struct TranslucentDrawItem {
     float distSq = 0.0f;
-    uint32_t index = 0;
+    entt::entity entity = entt::null;
     bool isProp = false;
 };
 
@@ -332,15 +379,6 @@ struct TonemapPushConstants {
     float _pad1 = 0.0f;
 };
 static_assert(sizeof(TonemapPushConstants) == 16);
-
-struct GpuSpriteState {
-    glm::vec3 worldPos{ 0.0f };
-    glm::vec3 color{ 1.0f };
-    float alpha = 1.0f;
-    float scale = 1.0f;
-    bool visible = true;
-    int32_t renderMode = 5;
-};
 
 rhi::TextureFormat MapGpuFormat(formats::GpuTextureFormat fmt, bool isSrgb) noexcept {
     switch (fmt) {
@@ -508,15 +546,10 @@ struct WorldRenderer::Impl {
     std::vector<GpuMaterial> gpuMaterials;
     std::vector<CpuWaterMaterial> cpuWaterMaterials;
     std::vector<WaterMaterialGpu> scratchWaterMatsGpu;
-    std::vector<uint32_t> batchCubemapBindless;
-    std::vector<PropCullMeta> propCullMeta;
-    std::vector<DynamicEntityGpuState> dynamicEntityDefaults;
-    std::vector<DynamicEntityGpuState> dynamicEntityActive;
-    std::vector<uint32_t> dirtyDynamicEntities;
-    std::vector<scene::SpriteInstanceMeta> sprites;
-    std::vector<GpuSpriteState> spriteActiveStates;
-    std::vector<uint32_t> spriteEntityToSlot;
-    std::vector<uint32_t> dirtySprites;
+    std::unordered_map<uint32_t, entt::entity> dynamicEntityMap;
+    std::vector<entt::entity> dirtyDynamicEntities;
+    std::unordered_map<uint32_t, entt::entity> spriteEntityMap;
+    std::vector<entt::entity> dirtySprites;
     std::array<uint32_t, 6> skyFaceBindless{};
     std::array<bool, 6> skyFacePresent{};
     std::array<uint32_t, 6> skyFaceHdrMode{};
@@ -525,28 +558,29 @@ struct WorldRenderer::Impl {
     bool skyIsComplete = false;
 
     // Reusable per-frame scratch buffers (zero steady-state heap allocations)
-    scene::VisibleBatchLists scratchVis;
-    std::vector<uint32_t> scratchSky3DWater;
-    std::vector<uint32_t> scratchWorldWater;
-    std::vector<uint32_t> scratchSky3DSprites;
-    std::vector<uint32_t> scratchWorldSprites;
-    std::vector<uint32_t> scratchSky3DPropOpaque;
-    std::vector<uint32_t> scratchSky3DPropAlphaTest;
-    std::vector<uint32_t> scratchSky3DPropTranslucent;
-    std::vector<uint32_t> scratchWorldPropOpaque;
-    std::vector<uint32_t> scratchWorldPropAlphaTest;
-    std::vector<uint32_t> scratchWorldPropTranslucent;
-    std::vector<uint32_t> scratchReflWorldOpaque;
-    std::vector<uint32_t> scratchReflWorldAlphaTest;
-    std::vector<uint32_t> scratchReflPropOpaque;
-    std::vector<uint32_t> scratchReflPropAlphaTest;
-    std::vector<uint32_t> scratchReflSky3DOpaque;
-    std::vector<uint32_t> scratchReflSky3DAlphaTest;
-    std::vector<uint32_t> scratchReflSky3DPropOpaque;
-    std::vector<uint32_t> scratchReflSky3DPropAlphaTest;
+    EntityBatchLists scratchVis;
+    std::vector<entt::entity> scratchSky3DWater;
+    std::vector<entt::entity> scratchWorldWater;
+    std::vector<entt::entity> scratchSky3DSprites;
+    std::vector<entt::entity> scratchWorldSprites;
+    std::vector<entt::entity> scratchSky3DPropOpaque;
+    std::vector<entt::entity> scratchSky3DPropAlphaTest;
+    std::vector<entt::entity> scratchSky3DPropTranslucent;
+    std::vector<entt::entity> scratchWorldPropOpaque;
+    std::vector<entt::entity> scratchWorldPropAlphaTest;
+    std::vector<entt::entity> scratchWorldPropTranslucent;
+    std::vector<entt::entity> scratchReflWorldOpaque;
+    std::vector<entt::entity> scratchReflWorldAlphaTest;
+    std::vector<entt::entity> scratchReflPropOpaque;
+    std::vector<entt::entity> scratchReflPropAlphaTest;
+    std::vector<entt::entity> scratchReflSky3DOpaque;
+    std::vector<entt::entity> scratchReflSky3DAlphaTest;
+    std::vector<entt::entity> scratchReflSky3DPropOpaque;
+    std::vector<entt::entity> scratchReflSky3DPropAlphaTest;
     std::vector<TranslucentDrawItem> scratchTranslucentItems;
+    std::vector<SortDrawKey> scratchSortKeys;
 
-    // Lightweight scene copy for CPU PVS + frustum culling
+    // Lightweight BSP visibility data (no duplicated batch/prop/sprite/light arrays)
     scene::WorldScene cullScene;
 
     VoidResult EnsureWaterTargets() {
@@ -661,14 +695,9 @@ struct WorldRenderer::Impl {
         }
         cpuWaterMaterials.clear();
         scratchWaterMatsGpu.clear();
-        propCullMeta.clear();
-        dynamicEntityDefaults.clear();
-        dynamicEntityActive.clear();
+        dynamicEntityMap.clear();
         dirtyDynamicEntities.clear();
-        batchCubemapBindless.clear();
-        sprites.clear();
-        spriteActiveStates.clear();
-        spriteEntityToSlot.clear();
+        spriteEntityMap.clear();
         dirtySprites.clear();
         DestroyWaterTargets();
         sceneHasWater = false;
@@ -712,6 +741,7 @@ struct WorldRenderer::Impl {
         scratchReflSky3DPropOpaque.clear();
         scratchReflSky3DPropAlphaTest.clear();
         scratchTranslucentItems.clear();
+        scratchSortKeys.clear();
     }
 
     void DestroyPipelines() {
@@ -750,7 +780,7 @@ struct WorldRenderer::Impl {
 
     void DrawBatchList(
         VkCommandBuffer cmd,
-        std::vector<uint32_t>& batchIndices,
+        std::vector<entt::entity>& batchEntities,
         const glm::mat4& viewProj,
         const glm::vec3& sortRefPos,
         scene::RenderPassKind passKind,
@@ -760,42 +790,48 @@ struct WorldRenderer::Impl {
         uint32_t& ioPushBytes,
         bool useReflPipes = false) {
 
-        if (batchIndices.empty()) return;
+        if (batchEntities.empty()) return;
 
         // Sort opaque/alpha-test front-to-back to maximize hardware early-Z rejection on 4x MSAA iGPU.
         // Group by pipeline variant (CullBack vs NoCull) first to keep pipeline binds minimal.
         if (passKind != scene::RenderPassKind::Translucent) {
-            auto worldSortCenter = [&](uint32_t idx) -> glm::vec3 {
-                const scene::DrawBatch& b = cullScene.batches[idx];
-                if (b.entityId != scene::kInvalidIndex &&
-                    b.entityId < dynamicEntityActive.size() &&
-                    dynamicEntityActive[b.entityId].present) {
-                    return glm::vec3(dynamicEntityActive[b.entityId].modelMatrix * glm::vec4(b.sortCenter, 1.0f));
+            // Precompute sort keys once (avoids O(N log N) EnTT sparse-set lookups inside std::sort).
+            scratchSortKeys.clear();
+            scratchSortKeys.reserve(batchEntities.size());
+            const auto& cbPool = renderRegistry.storage<CullBoundsComponent>();
+            const auto& wbPool = renderRegistry.storage<RenderWorldBatchComponent>();
+            const auto& linkPool = renderRegistry.storage<DynamicEntityLinkComponent>();
+            const auto& stPool = renderRegistry.storage<DynamicEntityStateComponent>();
+            for (entt::entity e : batchEntities) {
+                const auto& cb = cbPool.get(e);
+                const uint32_t matIdx = wbPool.get(e).materialIndex;
+                const bool noCull = camera.debugNoCull || (matIdx < gpuMaterials.size() && gpuMaterials[matIdx].noCull);
+                glm::vec3 sc = cb.sortCenter;
+                if (linkPool.contains(e)) {
+                    const entt::entity stEnt = linkPool.get(e).stateEntity;
+                    if (stEnt != entt::null && stPool.contains(stEnt)) {
+                        sc = glm::vec3(stPool.get(stEnt).activeModel * glm::vec4(sc, 1.0f));
+                    }
                 }
-                return b.sortCenter;
-            };
-            std::sort(batchIndices.begin(), batchIndices.end(), [&](uint32_t a, uint32_t b) {
-                const uint32_t matA = cullScene.batches[a].materialIndex;
-                const uint32_t matB = cullScene.batches[b].materialIndex;
-                const bool aNoCull = camera.debugNoCull ||
-                    (matA < gpuMaterials.size() && gpuMaterials[matA].noCull);
-                const bool bNoCull = camera.debugNoCull ||
-                    (matB < gpuMaterials.size() && gpuMaterials[matB].noCull);
-                if (aNoCull != bNoCull) return aNoCull < bNoCull;
-                const glm::vec3 da = worldSortCenter(a) - sortRefPos;
-                const glm::vec3 db = worldSortCenter(b) - sortRefPos;
-                const float daSq = glm::dot(da, da);
-                const float dbSq = glm::dot(db, db);
-                if (daSq != dbSq) return daSq < dbSq;
-                return a < b;
+                const glm::vec3 d = sc - sortRefPos;
+                scratchSortKeys.push_back(SortDrawKey{ glm::dot(d, d), noCull ? 1u : 0u, e });
+            }
+            std::sort(scratchSortKeys.begin(), scratchSortKeys.end(), [](const SortDrawKey& a, const SortDrawKey& b) {
+                if (a.noCull != b.noCull) return a.noCull < b.noCull;
+                if (a.distSq != b.distSq) return a.distSq < b.distSq;
+                return entt::to_integral(a.entity) < entt::to_integral(b.entity);
             });
+            for (size_t i = 0; i < scratchSortKeys.size(); ++i) {
+                batchEntities[i] = scratchSortKeys[i].entity;
+            }
         }
 
         VkPipeline activePipe = VK_NULL_HANDLE;
         const VkPipelineLayout layout = rhi->SharedPipelineLayout();
 
-        for (uint32_t bIdx : batchIndices) {
-            const scene::DrawBatch& batch = cullScene.batches[bIdx];
+        for (entt::entity e : batchEntities) {
+            const auto& batch = renderRegistry.get<RenderWorldBatchComponent>(e);
+            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
             if (batch.indexCount == 0 || batch.materialIndex >= gpuMaterials.size()) continue;
             const GpuMaterial& mat = gpuMaterials[batch.materialIndex];
 
@@ -818,27 +854,25 @@ struct WorldRenderer::Impl {
             }
 
             WorldPushConstants pc{};
-            const glm::mat4 mvp = (batch.entityId != scene::kInvalidIndex &&
-                                   batch.entityId < dynamicEntityActive.size() &&
-                                   dynamicEntityActive[batch.entityId].present)
-                                      ? (viewProj * dynamicEntityActive[batch.entityId].modelMatrix)
-                                      : viewProj;
+            glm::mat4 mvp = viewProj;
+            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->stateEntity != entt::null) {
+                mvp = viewProj * renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel;
+            }
             pc.viewProj = mvp;
             pc.baseTexIndex = mat.baseTexBindless;
             pc.baseTex2Index = mat.baseTex2Bindless;
             pc.lightmapTexIndex = camera.debugNoLightmap ? whiteFallbackBindless : lightmapBindless;
             pc.flags = mat.baseFlags;
-            if (batch.is3DSkybox) pc.flags |= kMatFlagSky3D;
+            if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
             if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
-            if (batch.isDisplacement) {
-                pc.flags |= kMatFlagDisplacement;
-            }
+            if (batch.isDisplacement) pc.flags |= kMatFlagDisplacement;
             pc.tintAndAlpha = mat.tintAndAlpha;
             pc.alphaTestRef = mat.alphaTestRef;
             pc.bumpTexIndex = mat.bumpTexBindless;
             uint32_t envCubeIdx = mat.envCubemapBindless;
-            if (bIdx < batchCubemapBindless.size() && batchCubemapBindless[bIdx] != rhi::kInvalidBindlessIndex) {
-                envCubeIdx = batchCubemapBindless[bIdx];
+            if (batch.envCubemapBindless != rhi::kInvalidBindlessIndex) {
+                envCubeIdx = batch.envCubemapBindless;
                 pc.flags |= kMatFlagHasEnvMap;
             }
             pc.packedEnvIndices = (envCubeIdx & 0xFFFFu) | ((mat.envMaskBindless & 0xFFFFu) << 16u);
@@ -860,7 +894,7 @@ struct WorldRenderer::Impl {
 
     void DrawPropBatchList(
         VkCommandBuffer cmd,
-        std::vector<uint32_t>& batchIndices,
+        std::vector<entt::entity>& batchEntities,
         const glm::mat4& viewProj,
         const glm::vec3& sortRefPos,
         scene::RenderPassKind passKind,
@@ -870,40 +904,46 @@ struct WorldRenderer::Impl {
         uint32_t& ioPushBytes,
         bool useReflPipes = false) {
 
-        if (batchIndices.empty()) return;
+        if (batchEntities.empty()) return;
 
         if (passKind != scene::RenderPassKind::Translucent) {
-            auto propSortCenter = [&](uint32_t idx) -> glm::vec3 {
-                const PropCullMeta& pb = propCullMeta[idx];
-                if (pb.entityId != scene::kInvalidIndex &&
-                    pb.entityId < dynamicEntityActive.size() &&
-                    dynamicEntityActive[pb.entityId].present) {
-                    return glm::vec3(dynamicEntityActive[pb.entityId].modelMatrix * glm::vec4(pb.sortCenter, 1.0f));
+            // Precompute sort keys once (avoids O(N log N) EnTT sparse-set lookups inside std::sort).
+            scratchSortKeys.clear();
+            scratchSortKeys.reserve(batchEntities.size());
+            const auto& cbPool = renderRegistry.storage<CullBoundsComponent>();
+            const auto& pbPool = renderRegistry.storage<RenderPropBatchComponent>();
+            const auto& linkPool = renderRegistry.storage<DynamicEntityLinkComponent>();
+            const auto& stPool = renderRegistry.storage<DynamicEntityStateComponent>();
+            for (entt::entity e : batchEntities) {
+                const auto& cb = cbPool.get(e);
+                const uint32_t matIdx = pbPool.get(e).materialIndex;
+                const bool noCull = camera.debugNoCull || (matIdx < gpuMaterials.size() && gpuMaterials[matIdx].noCull);
+                glm::vec3 sc = cb.sortCenter;
+                if (linkPool.contains(e)) {
+                    const entt::entity stEnt = linkPool.get(e).stateEntity;
+                    if (stEnt != entt::null && stPool.contains(stEnt)) {
+                        sc = glm::vec3(stPool.get(stEnt).activeModel * glm::vec4(sc, 1.0f));
+                    }
                 }
-                return pb.sortCenter;
-            };
-            std::sort(batchIndices.begin(), batchIndices.end(), [&](uint32_t a, uint32_t b) {
-                const uint32_t matA = propCullMeta[a].materialIndex;
-                const uint32_t matB = propCullMeta[b].materialIndex;
-                const bool aNoCull = camera.debugNoCull ||
-                    (matA < gpuMaterials.size() && gpuMaterials[matA].noCull);
-                const bool bNoCull = camera.debugNoCull ||
-                    (matB < gpuMaterials.size() && gpuMaterials[matB].noCull);
-                if (aNoCull != bNoCull) return aNoCull < bNoCull;
-                const glm::vec3 da = propSortCenter(a) - sortRefPos;
-                const glm::vec3 db = propSortCenter(b) - sortRefPos;
-                const float daSq = glm::dot(da, da);
-                const float dbSq = glm::dot(db, db);
-                if (daSq != dbSq) return daSq < dbSq;
-                return a < b;
+                const glm::vec3 d = sc - sortRefPos;
+                scratchSortKeys.push_back(SortDrawKey{ glm::dot(d, d), noCull ? 1u : 0u, e });
+            }
+            std::sort(scratchSortKeys.begin(), scratchSortKeys.end(), [](const SortDrawKey& a, const SortDrawKey& b) {
+                if (a.noCull != b.noCull) return a.noCull < b.noCull;
+                if (a.distSq != b.distSq) return a.distSq < b.distSq;
+                return entt::to_integral(a.entity) < entt::to_integral(b.entity);
             });
+            for (size_t i = 0; i < scratchSortKeys.size(); ++i) {
+                batchEntities[i] = scratchSortKeys[i].entity;
+            }
         }
 
         VkPipeline activePipe = VK_NULL_HANDLE;
         const VkPipelineLayout layout = rhi->SharedPipelineLayout();
 
-        for (uint32_t pbIdx : batchIndices) {
-            const PropCullMeta& pb = propCullMeta[pbIdx];
+        for (entt::entity e : batchEntities) {
+            const auto& pb = renderRegistry.get<RenderPropBatchComponent>(e);
+            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
             if (pb.indexCount == 0 || pb.materialIndex >= gpuMaterials.size()) continue;
             const GpuMaterial& mat = gpuMaterials[pb.materialIndex];
 
@@ -927,22 +967,21 @@ struct WorldRenderer::Impl {
 
             PropPushConstants pc{};
             pc.viewProj = viewProj;
-            if (pb.entityId != scene::kInvalidIndex &&
-                pb.entityId < dynamicEntityActive.size() &&
-                dynamicEntityActive[pb.entityId].present) {
-                const auto& st = dynamicEntityActive[pb.entityId];
-                pc.modelPos = st.modelPos;
-                pc.modelQuat = st.modelQuat;
+            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->stateEntity != entt::null) {
+                const auto& st = renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
+                pc.modelPos = st.activePos;
+                pc.modelQuat = st.activeQuat;
             }
             pc.baseTexIndex = mat.baseTexBindless;
             pc.flags = mat.baseFlags;
-            if (pb.is3DSkybox) pc.flags |= kMatFlagSky3D;
+            if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
             if (camera.debugNoLightmap) {
                 pc.flags |= kMatFlagUnlit;
             } else if (pb.useVhv) {
                 pc.flags |= kMatFlagPropVhv;
             }
-            pc.lightEntryIndex = pbIdx;
+            pc.lightEntryIndex = pb.lightEntryIndex;
             pc.lightCount = 0u;
             pc.tintAndAlpha = mat.tintAndAlpha;
             pc.alphaTestRef = mat.alphaTestRef;
@@ -960,8 +999,8 @@ struct WorldRenderer::Impl {
 
     void DrawTranslucentInterleaved(
         VkCommandBuffer cmd,
-        const std::vector<uint32_t>& worldList,
-        const std::vector<uint32_t>& propList,
+        const std::vector<entt::entity>& worldList,
+        const std::vector<entt::entity>& propList,
         VkBuffer worldVb,
         VkBuffer worldIb,
         VkBuffer propVb,
@@ -978,29 +1017,21 @@ struct WorldRenderer::Impl {
         const bool canWorld = (worldVb != VK_NULL_HANDLE && worldIb != VK_NULL_HANDLE);
         const bool canProp = (propVb != VK_NULL_HANDLE && propIb != VK_NULL_HANDLE);
         items.reserve((canWorld ? worldList.size() : 0u) + (canProp ? propList.size() : 0u));
-        if (canWorld) {
-            for (uint32_t idx : worldList) {
-                const auto& b = cullScene.batches[idx];
-                glm::vec3 sc = b.sortCenter;
-                if (b.entityId != scene::kInvalidIndex && b.entityId < dynamicEntityActive.size() &&
-                    dynamicEntityActive[b.entityId].present) {
-                    sc = glm::vec3(dynamicEntityActive[b.entityId].modelMatrix * glm::vec4(sc, 1.0f));
-                }
-                const glm::vec3 d = sc - refPos;
-                items.push_back(TranslucentDrawItem{ glm::dot(d, d), idx, false });
+        auto pushSortItem = [&](entt::entity e, bool isProp) {
+            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
+            glm::vec3 sc = cb.sortCenter;
+            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->stateEntity != entt::null) {
+                sc = glm::vec3(renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel * glm::vec4(sc, 1.0f));
             }
+            const glm::vec3 d = sc - refPos;
+            items.push_back(TranslucentDrawItem{ glm::dot(d, d), e, isProp });
+        };
+        if (canWorld) {
+            for (entt::entity e : worldList) pushSortItem(e, false);
         }
         if (canProp) {
-            for (uint32_t idx : propList) {
-                const auto& pb = propCullMeta[idx];
-                glm::vec3 sc = pb.sortCenter;
-                if (pb.entityId != scene::kInvalidIndex && pb.entityId < dynamicEntityActive.size() &&
-                    dynamicEntityActive[pb.entityId].present) {
-                    sc = glm::vec3(dynamicEntityActive[pb.entityId].modelMatrix * glm::vec4(sc, 1.0f));
-                }
-                const glm::vec3 d = sc - refPos;
-                items.push_back(TranslucentDrawItem{ glm::dot(d, d), idx, true });
-            }
+            for (entt::entity e : propList) pushSortItem(e, true);
         }
         if (items.empty()) return;
 
@@ -1014,8 +1045,9 @@ struct WorldRenderer::Impl {
         const VkDeviceSize vbOffset = 0;
 
         for (const auto& item : items) {
+            const auto& cb = renderRegistry.get<CullBoundsComponent>(item.entity);
             if (!item.isProp) {
-                const scene::DrawBatch& batch = cullScene.batches[item.index];
+                const auto& batch = renderRegistry.get<RenderWorldBatchComponent>(item.entity);
                 if (batch.indexCount == 0 || batch.materialIndex >= gpuMaterials.size()) continue;
                 const GpuMaterial& mat = gpuMaterials[batch.materialIndex];
                 if (activeGeo != 0) {
@@ -1031,25 +1063,25 @@ struct WorldRenderer::Impl {
                     ioPipeBinds += 1u;
                 }
                 WorldPushConstants pc{};
-                const glm::mat4 mvp = (batch.entityId != scene::kInvalidIndex &&
-                                       batch.entityId < dynamicEntityActive.size() &&
-                                       dynamicEntityActive[batch.entityId].present)
-                                          ? (viewProj * dynamicEntityActive[batch.entityId].modelMatrix)
-                                          : viewProj;
+                glm::mat4 mvp = viewProj;
+                if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(item.entity);
+                    link && link->stateEntity != entt::null) {
+                    mvp = viewProj * renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel;
+                }
                 pc.viewProj = mvp;
                 pc.baseTexIndex = mat.baseTexBindless;
                 pc.baseTex2Index = mat.baseTex2Bindless;
                 pc.lightmapTexIndex = camera.debugNoLightmap ? whiteFallbackBindless : lightmapBindless;
                 pc.flags = mat.baseFlags;
-                if (batch.is3DSkybox) pc.flags |= kMatFlagSky3D;
+                if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
                 if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
                 if (batch.isDisplacement) pc.flags |= kMatFlagDisplacement;
                 pc.tintAndAlpha = mat.tintAndAlpha;
                 pc.alphaTestRef = mat.alphaTestRef;
                 pc.bumpTexIndex = mat.bumpTexBindless;
                 uint32_t envCubeIdx = mat.envCubemapBindless;
-                if (item.index < batchCubemapBindless.size() && batchCubemapBindless[item.index] != rhi::kInvalidBindlessIndex) {
-                    envCubeIdx = batchCubemapBindless[item.index];
+                if (batch.envCubemapBindless != rhi::kInvalidBindlessIndex) {
+                    envCubeIdx = batch.envCubemapBindless;
                     pc.flags |= kMatFlagHasEnvMap;
                 }
                 pc.packedEnvIndices = (envCubeIdx & 0xFFFFu) | ((mat.envMaskBindless & 0xFFFFu) << 16u);
@@ -1062,7 +1094,7 @@ struct WorldRenderer::Impl {
                 ioPushBytes += static_cast<uint32_t>(sizeof(pc));
                 vkCmdDrawIndexed(cmd, batch.indexCount, 1, batch.firstIndex, 0, 0);
             } else {
-                const PropCullMeta& pb = propCullMeta[item.index];
+                const auto& pb = renderRegistry.get<RenderPropBatchComponent>(item.entity);
                 if (pb.indexCount == 0 || pb.materialIndex >= gpuMaterials.size()) continue;
                 const GpuMaterial& mat = gpuMaterials[pb.materialIndex];
                 if (activeGeo != 1) {
@@ -1079,19 +1111,18 @@ struct WorldRenderer::Impl {
                 }
                 PropPushConstants pc{};
                 pc.viewProj = viewProj;
-                if (pb.entityId != scene::kInvalidIndex &&
-                    pb.entityId < dynamicEntityActive.size() &&
-                    dynamicEntityActive[pb.entityId].present) {
-                    const auto& st = dynamicEntityActive[pb.entityId];
-                    pc.modelPos = st.modelPos;
-                    pc.modelQuat = st.modelQuat;
+                if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(item.entity);
+                    link && link->stateEntity != entt::null) {
+                    const auto& st = renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
+                    pc.modelPos = st.activePos;
+                    pc.modelQuat = st.activeQuat;
                 }
                 pc.baseTexIndex = mat.baseTexBindless;
                 pc.flags = mat.baseFlags;
-                if (pb.is3DSkybox) pc.flags |= kMatFlagSky3D;
+                if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
                 if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
                 else if (pb.useVhv) pc.flags |= kMatFlagPropVhv;
-                pc.lightEntryIndex = item.index;
+                pc.lightEntryIndex = pb.lightEntryIndex;
                 pc.lightCount = 0u;
                 pc.tintAndAlpha = mat.tintAndAlpha;
                 pc.alphaTestRef = mat.alphaTestRef;
@@ -1106,7 +1137,7 @@ struct WorldRenderer::Impl {
 
     void DrawWaterList(
         VkCommandBuffer cmd,
-        std::vector<uint32_t>& waterList,
+        std::vector<entt::entity>& waterList,
         VkBuffer worldVb,
         VkBuffer worldIb,
         const glm::mat4& viewProj,
@@ -1123,15 +1154,14 @@ struct WorldRenderer::Impl {
             return;
         }
         if (!depthOnly && waterList.size() > 1u) {
-            // Sort back-to-front so overlapping water planes composite deterministically with closer water on top.
-            std::sort(waterList.begin(), waterList.end(), [&](uint32_t a, uint32_t b) {
-                auto centerOf = [&](uint32_t idx) -> glm::vec3 {
-                    const auto& bt = cullScene.batches[idx];
-                    if (bt.entityId != scene::kInvalidIndex && bt.entityId < dynamicEntityActive.size() &&
-                        dynamicEntityActive[bt.entityId].present) {
-                        return glm::vec3(dynamicEntityActive[bt.entityId].modelMatrix * glm::vec4(bt.sortCenter, 1.0f));
+            std::sort(waterList.begin(), waterList.end(), [&](entt::entity a, entt::entity b) {
+                auto centerOf = [&](entt::entity e) -> glm::vec3 {
+                    const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
+                    if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
+                        link && link->stateEntity != entt::null) {
+                        return glm::vec3(renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel * glm::vec4(cb.sortCenter, 1.0f));
                     }
-                    return bt.sortCenter;
+                    return cb.sortCenter;
                 };
                 const glm::vec3 da = centerOf(a) - sortRefPos;
                 const glm::vec3 db = centerOf(b) - sortRefPos;
@@ -1145,8 +1175,9 @@ struct WorldRenderer::Impl {
         ioPipeBinds += 1u;
 
         const VkPipelineLayout layout = rhi->SharedPipelineLayout();
-        for (uint32_t bIdx : waterList) {
-            const scene::DrawBatch& batch = cullScene.batches[bIdx];
+        for (entt::entity e : waterList) {
+            const auto& batch = renderRegistry.get<RenderWorldBatchComponent>(e);
+            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
             if (batch.indexCount == 0 || batch.materialIndex >= gpuMaterials.size()) continue;
             const GpuMaterial& mat = gpuMaterials[batch.materialIndex];
 
@@ -1154,21 +1185,20 @@ struct WorldRenderer::Impl {
             pc.viewProj = viewProj;
             glm::vec3 modelPos(0.0f);
             glm::vec4 modelQuat(0.0f, 0.0f, 0.0f, 1.0f);
-            if (batch.entityId != scene::kInvalidIndex &&
-                batch.entityId < dynamicEntityActive.size() &&
-                dynamicEntityActive[batch.entityId].present) {
-                const auto& st = dynamicEntityActive[batch.entityId];
-                modelPos = st.modelPos;
-                modelQuat = st.modelQuat;
+            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->stateEntity != entt::null) {
+                const auto& st = renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
+                modelPos = st.activePos;
+                modelQuat = st.activeQuat;
             }
             uint32_t envCubeIdx = mat.envCubemapBindless;
             uint32_t drawFlags = (mat.baseFlags & kMatFlagHasEnvMap);
-            if (bIdx < batchCubemapBindless.size() && batchCubemapBindless[bIdx] != rhi::kInvalidBindlessIndex) {
-                envCubeIdx = batchCubemapBindless[bIdx];
+            if (batch.envCubemapBindless != rhi::kInvalidBindlessIndex) {
+                envCubeIdx = batch.envCubemapBindless;
                 drawFlags |= kMatFlagHasEnvMap;
             }
-            if (batch.is3DSkybox) drawFlags |= kMatFlagSky3D;
-            if (hasDepthTex && !batch.is3DSkybox) drawFlags |= kMatFlagHasDepthTex;
+            if (cb.is3DSkybox) drawFlags |= kMatFlagSky3D;
+            if (hasDepthTex && !cb.is3DSkybox) drawFlags |= kMatFlagHasDepthTex;
 
             pc.modelPos = modelPos;
             pc.waterMatIndex = mat.waterMatIndex;
@@ -1190,7 +1220,7 @@ struct WorldRenderer::Impl {
 
     void DrawSpriteList(
         VkCommandBuffer cmd,
-        std::vector<uint32_t>& spriteIndices,
+        std::vector<entt::entity>& spriteEntities,
         const glm::mat4& viewProj,
         const glm::vec3& camPos,
         const glm::vec3& camRight,
@@ -1199,23 +1229,22 @@ struct WorldRenderer::Impl {
         uint32_t& ioPipeBinds,
         uint32_t& ioPushBytes) {
 
-        if (spriteIndices.empty()) return;
-        std::sort(spriteIndices.begin(), spriteIndices.end(), [&](uint32_t a, uint32_t b) {
-            const glm::vec3 da = spriteActiveStates[a].worldPos - camPos;
-            const glm::vec3 db = spriteActiveStates[b].worldPos - camPos;
+        if (spriteEntities.empty()) return;
+        std::sort(spriteEntities.begin(), spriteEntities.end(), [&](entt::entity a, entt::entity b) {
+            const glm::vec3 da = renderRegistry.get<RenderSpriteComponent>(a).activePos - camPos;
+            const glm::vec3 db = renderRegistry.get<RenderSpriteComponent>(b).activePos - camPos;
             return glm::dot(da, da) > glm::dot(db, db);
         });
 
         VkPipeline activePipe = VK_NULL_HANDLE;
         const VkPipelineLayout layout = rhi->SharedPipelineLayout();
-        for (uint32_t sIdx : spriteIndices) {
-            const scene::SpriteInstanceMeta& meta = sprites[sIdx];
-            const GpuSpriteState& st = spriteActiveStates[sIdx];
-            if (!st.visible || meta.materialIndex >= gpuMaterials.size()) continue;
-            const GpuMaterial& mat = gpuMaterials[meta.materialIndex];
+        for (entt::entity e : spriteEntities) {
+            const auto& sp = renderRegistry.get<RenderSpriteComponent>(e);
+            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
+            if (!sp.activeVisible || sp.materialIndex >= gpuMaterials.size()) continue;
+            const GpuMaterial& mat = gpuMaterials[sp.materialIndex];
 
-            // Source rendermode 3 (Glow), 5 (Additive), 9 (WorldSpaceGlow) use additive blending.
-            const bool isAdditive = mat.additive || st.renderMode == 3 || st.renderMode == 5 || st.renderMode == 9;
+            const bool isAdditive = mat.additive || sp.activeRenderMode == 3 || sp.activeRenderMode == 5 || sp.activeRenderMode == 9;
             const VkPipeline desired = isAdditive ? vkSpriteAdditivePipe : vkSpriteAlphaPipe;
             if (desired == VK_NULL_HANDLE) continue;
             if (desired != activePipe) {
@@ -1224,20 +1253,20 @@ struct WorldRenderer::Impl {
                 ioPipeBinds += 1u;
             }
 
-            const float halfW = 0.5f * meta.baseWidth * st.scale;
-            const float halfH = 0.5f * meta.baseHeight * st.scale;
-            const glm::vec3 linColor = SrgbToLinearColor(st.color) * meta.hdrColorScale;
+            const float halfW = 0.5f * sp.baseWidth * sp.activeScale;
+            const float halfH = 0.5f * sp.baseHeight * sp.activeScale;
+            const glm::vec3 linColor = SrgbToLinearColor(sp.activeColor) * sp.hdrColorScale;
 
             SpritePushConstants pc{};
             pc.viewProj = viewProj;
-            pc.centerAndScale = glm::vec4(st.worldPos, halfW);
+            pc.centerAndScale = glm::vec4(sp.activePos, halfW);
             pc.camRightAndHeight = glm::vec4(camRight, halfH);
-            const uint32_t packedFlags = (isAdditive ? 1u : 0u) | (meta.is3DSkybox ? 2u : 0u);
+            const uint32_t packedFlags = (isAdditive ? 1u : 0u) | (cb.is3DSkybox ? 2u : 0u);
             const uint32_t packed = (mat.baseTexBindless & 0xFFFFu) | (packedFlags << 16u);
             float packedAsFloat = 0.0f;
             std::memcpy(&packedAsFloat, &packed, sizeof(float));
             pc.camUpAndTexFlags = glm::vec4(camUp, packedAsFloat);
-            pc.tintAndAlpha = glm::vec4(linColor, st.alpha);
+            pc.tintAndAlpha = glm::vec4(linColor, sp.activeAlpha);
 
             vkCmdPushConstants(
                 cmd, layout,
@@ -2182,45 +2211,23 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         }
     }
 
-    // 7. Copy lightweight culling metadata (avoid duplicating heavy pixel buffers or prop lighting arrays!)
+    // 7. Populate pure EnTT RenderRegistry (zero duplicated batch/prop/sprite/light arrays in cullScene)
     m_impl->cullScene.mapName = scene.mapName;
     m_impl->cullScene.usingHdr = scene.usingHdr;
-    m_impl->cullScene.batches = scene.batches;
-    m_impl->batchCubemapBindless.assign(scene.batches.size(), rhi::kInvalidBindlessIndex);
-    for (size_t i = 0; i < scene.batches.size(); ++i) {
-        const uint32_t tIdx = scene.batches[i].envMapCubemapIdx;
-        if (tIdx != scene::kInvalidIndex && tIdx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[tIdx].IsValid() && scene.textures[tIdx].isCubemap) {
-            m_impl->batchCubemapBindless[i] = texBindless[tIdx];
-        }
-    }
-    m_impl->propCullMeta.clear();
-    m_impl->propCullMeta.reserve(scene.propBatches.size());
-    for (const scene::PropBatch& pb : scene.propBatches) {
-        PropCullMeta pm{};
-        pm.firstIndex = pb.firstIndex;
-        pm.indexCount = pb.indexCount;
-        pm.materialIndex = pb.materialIndex;
-        pm.passKind = pb.passKind;
-        pm.cluster = pb.cluster;
-        pm.is3DSkybox = pb.is3DSkybox;
-        pm.useVhv = pb.useVhv;
-        pm.entityId = pb.entityId;
-        pm.bodyPartIndex = pb.bodyPartIndex;
-        pm.subModelIndex = pb.subModelIndex;
-        pm.bodyPartBase = pb.bodyPartBase;
-        pm.bodyPartModelCount = pb.bodyPartModelCount;
-        pm.boundsMin = pb.boundsMin;
-        pm.boundsMax = pb.boundsMax;
-        pm.sortCenter = pb.sortCenter;
-        m_impl->propCullMeta.push_back(pm);
-    }
-    uint32_t maxEntId = 0;
-    for (const auto& de : scene.dynamicEntities) {
-        if (de.entityId == scene::kInvalidIndex) continue;
-        maxEntId = std::max(maxEntId, de.entityId + 1u);
-    }
-    m_impl->dynamicEntityDefaults.assign(maxEntId, DynamicEntityGpuState{});
+    m_impl->cullScene.skybox3D = scene.skybox3D;
+    m_impl->cullScene.fogController = scene.fogController;
+    m_impl->cullScene.sunLight = scene.sunLight;
+    m_impl->cullScene.hasWater = scene.hasWater;
+    m_impl->cullScene.bspPlanes = scene.bspPlanes;
+    m_impl->cullScene.bspNodes = scene.bspNodes;
+    m_impl->cullScene.leafClusters = scene.leafClusters;
+    m_impl->cullScene.worldHeadNode = scene.worldHeadNode;
+    m_impl->cullScene.visibility = scene.visibility;
+
+    m_impl->renderRegistry.clear();
+    m_impl->dynamicEntityMap.clear();
+    m_impl->dirtyDynamicEntities.clear();
+    m_impl->dirtyDynamicEntities.reserve(scene.dynamicEntities.size());
     for (const auto& de : scene.dynamicEntities) {
         if (de.entityId == scene::kInvalidIndex) continue;
         const math::BasisVectors b = math::QAngleToBasis(de.initialAngles);
@@ -2229,19 +2236,134 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         m[1] = glm::vec4(b.left, 0.0f);
         m[2] = glm::vec4(b.up, 0.0f);
         m[3] = glm::vec4(de.initialOrigin, 1.0f);
-        DynamicEntityGpuState st{};
-        st.modelMatrix = m;
         const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(m)));
-        st.modelPos = de.initialOrigin;
-        st.modelQuat = glm::vec4(q.x, q.y, q.z, q.w);
-        st.visible = de.initialVisible;
-        st.bodyGroup = de.initialBodyGroup;
-        st.present = true;
-        m_impl->dynamicEntityDefaults[de.entityId] = st;
+        const glm::vec4 qv(q.x, q.y, q.z, q.w);
+
+        const entt::entity stateEnt = m_impl->renderRegistry.create();
+        DynamicEntityStateComponent st{};
+        st.entityId = de.entityId;
+        st.defaultModel = m;
+        st.defaultPos = de.initialOrigin;
+        st.defaultQuat = qv;
+        st.defaultVisible = de.initialVisible;
+        st.defaultBodyGroup = de.initialBodyGroup;
+        st.activeModel = m;
+        st.activePos = de.initialOrigin;
+        st.activeQuat = qv;
+        st.activeVisible = de.initialVisible;
+        st.activeBodyGroup = de.initialBodyGroup;
+        m_impl->renderRegistry.emplace<DynamicEntityStateComponent>(stateEnt, st);
+        m_impl->dynamicEntityMap[de.entityId] = stateEnt;
     }
-    m_impl->dynamicEntityActive = m_impl->dynamicEntityDefaults;
-    m_impl->dirtyDynamicEntities.clear();
-    m_impl->dirtyDynamicEntities.reserve(scene.dynamicEntities.size());
+
+    for (const scene::DrawBatch& b : scene.batches) {
+        const entt::entity e = m_impl->renderRegistry.create();
+        RenderWorldBatchComponent wb{};
+        wb.firstIndex = b.firstIndex;
+        wb.indexCount = b.indexCount;
+        wb.materialIndex = b.materialIndex;
+        wb.passKind = b.passKind;
+        wb.isDisplacement = b.isDisplacement;
+        wb.isWater = b.isWater;
+        wb.isHorizontalWater = b.isHorizontalWater;
+        wb.waterPlaneZ = b.waterPlaneZ;
+        wb.waterApproxArea = b.waterApproxArea;
+        const uint32_t tIdx = b.envMapCubemapIdx;
+        if (tIdx != scene::kInvalidIndex && tIdx < m_impl->sceneTextures.size() &&
+            m_impl->sceneTextures[tIdx].IsValid() && scene.textures[tIdx].isCubemap) {
+            wb.envCubemapBindless = texBindless[tIdx];
+        }
+        m_impl->renderRegistry.emplace<RenderWorldBatchComponent>(e, wb);
+        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{
+            b.boundsMin, b.boundsMax, b.sortCenter, b.cluster, b.is3DSkybox });
+        if (b.entityId != scene::kInvalidIndex) {
+            const auto it = m_impl->dynamicEntityMap.find(b.entityId);
+            if (it != m_impl->dynamicEntityMap.end()) {
+                m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, it->second);
+            }
+        }
+    }
+
+    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.propBatches.size()); ++i) {
+        const scene::PropBatch& pb = scene.propBatches[i];
+        const entt::entity e = m_impl->renderRegistry.create();
+        RenderPropBatchComponent pc{};
+        pc.firstIndex = pb.firstIndex;
+        pc.indexCount = pb.indexCount;
+        pc.materialIndex = pb.materialIndex;
+        pc.lightEntryIndex = i;
+        pc.passKind = pb.passKind;
+        pc.useVhv = pb.useVhv;
+        pc.bodyPartIndex = pb.bodyPartIndex;
+        pc.subModelIndex = pb.subModelIndex;
+        pc.bodyPartBase = pb.bodyPartBase;
+        pc.bodyPartModelCount = pb.bodyPartModelCount;
+        m_impl->renderRegistry.emplace<RenderPropBatchComponent>(e, pc);
+        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{
+            pb.boundsMin, pb.boundsMax, pb.sortCenter, pb.cluster, pb.is3DSkybox });
+        if (pb.entityId != scene::kInvalidIndex) {
+            const auto it = m_impl->dynamicEntityMap.find(pb.entityId);
+            if (it != m_impl->dynamicEntityMap.end()) {
+                m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, it->second);
+            }
+        }
+    }
+
+    m_impl->spriteEntityMap.clear();
+    m_impl->dirtySprites.clear();
+    m_impl->dirtySprites.reserve(scene.sprites.size());
+    for (const auto& s : scene.sprites) {
+        const entt::entity e = m_impl->renderRegistry.create();
+        RenderSpriteComponent sc{};
+        sc.materialIndex = s.materialIndex;
+        sc.baseWidth = s.baseWidth;
+        sc.baseHeight = s.baseHeight;
+        sc.hdrColorScale = s.hdrColorScale;
+        sc.defaultPos = s.origin;
+        sc.defaultColor = s.color;
+        sc.defaultAlpha = s.alpha;
+        sc.defaultScale = s.scale;
+        sc.defaultVisible = s.initialVisible;
+        sc.defaultRenderMode = s.renderMode;
+        sc.activePos = s.origin;
+        sc.activeColor = s.color;
+        sc.activeAlpha = s.alpha;
+        sc.activeScale = s.scale;
+        sc.activeVisible = s.initialVisible;
+        sc.activeRenderMode = s.renderMode;
+        m_impl->renderRegistry.emplace<RenderSpriteComponent>(e, sc);
+        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{
+            s.origin, s.origin, s.origin, s.cluster, s.is3DSkybox });
+        if (s.entityId != scene::kInvalidIndex) {
+            m_impl->spriteEntityMap[s.entityId] = e;
+        }
+    }
+
+    auto emplaceSceneLight = [&](const scene::SceneLight& sl, bool isStatic) {
+        const entt::entity e = m_impl->renderRegistry.create();
+        RenderLightComponent rl{};
+        rl.startsOn = sl.startsOn;
+        rl.isDirectional = (sl.kind == ecs::LightKind::Directional);
+        rl.gpu.position = rl.isDirectional ? sl.dir : sl.origin;
+        rl.gpu.radius = rl.isDirectional ? 0.0f : sl.radius;
+        rl.gpu.color = sl.linearColor * sl.intensity;
+        rl.gpu.type = static_cast<uint32_t>(sl.kind);
+        rl.gpu.spotDir = sl.dir;
+        rl.gpu.flags = sl.flags;
+        rl.gpu.constantAttn = sl.constantAttn;
+        rl.gpu.linearAttn = sl.linearAttn;
+        rl.gpu.quadraticAttn = sl.quadraticAttn;
+        rl.gpu.packedSpotDots = PackHalf2(sl.stopDot, sl.stopDot2);
+        m_impl->renderRegistry.emplace<RenderLightComponent>(e, rl);
+        if (isStatic) {
+            m_impl->renderRegistry.emplace<StaticLightTag>(e);
+        } else {
+            m_impl->renderRegistry.emplace<DynamicLightTag>(e);
+        }
+    };
+    for (const auto& sl : scene.staticLights) emplaceSceneLight(sl, true);
+    for (const auto& dl : scene.dynamicLights) emplaceSceneLight(dl, false);
+
     m_impl->skyIsComplete = true;
     for (bool present : m_impl->skyFacePresent) {
         if (!present) {
@@ -2249,12 +2371,6 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
             break;
         }
     }
-    m_impl->cullScene.skybox3D = scene.skybox3D;
-    m_impl->cullScene.fogController = scene.fogController;
-    m_impl->cullScene.sunLight = scene.sunLight;
-    m_impl->cullScene.staticLights = scene.staticLights;
-    m_impl->cullScene.dynamicLights = scene.dynamicLights;
-    m_impl->cullScene.hasWater = scene.hasWater;
     m_impl->sceneHasWater = scene.hasWater;
     if (m_impl->sceneHasWater) {
         if (auto rr = m_impl->EnsureWaterTargets(); !rr) {
@@ -2262,60 +2378,7 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
             return rr;
         }
     }
-    m_impl->sprites = scene.sprites;
-    m_impl->spriteActiveStates.resize(scene.sprites.size());
-    uint32_t maxSpriteEnt = 0;
-    for (const auto& s : scene.sprites) {
-        if (s.entityId != scene::kInvalidIndex) {
-            maxSpriteEnt = std::max(maxSpriteEnt, s.entityId + 1u);
-        }
-    }
-    m_impl->spriteEntityToSlot.assign(maxSpriteEnt, scene::kInvalidIndex);
-    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.sprites.size()); ++i) {
-        const auto& s = scene.sprites[i];
-        m_impl->spriteActiveStates[i] = GpuSpriteState{
-            s.origin, s.color, s.alpha, s.scale, s.initialVisible, s.renderMode
-        };
-        if (s.entityId != scene::kInvalidIndex) {
-            m_impl->spriteEntityToSlot[s.entityId] = i;
-        }
-    }
-    m_impl->dirtySprites.clear();
-    m_impl->dirtySprites.reserve(scene.sprites.size());
     m_impl->exposureNeedsReset = true;
-    m_impl->cullScene.bspPlanes = scene.bspPlanes;
-    m_impl->cullScene.bspNodes = scene.bspNodes;
-    m_impl->cullScene.leafClusters = scene.leafClusters;
-    m_impl->cullScene.worldHeadNode = scene.worldHeadNode;
-    m_impl->cullScene.visibility = scene.visibility;
-
-    // Populate EnTT RenderRegistry for ECS-driven culling & visibility queries
-    m_impl->renderRegistry.clear();
-    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.batches.size()); ++i) {
-        const scene::DrawBatch& b = scene.batches[i];
-        const entt::entity e = m_impl->renderRegistry.create();
-        m_impl->renderRegistry.emplace<RenderWorldBatchComponent>(e, i);
-        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{ b.boundsMin, b.boundsMax, b.cluster, b.is3DSkybox });
-        if (b.entityId != scene::kInvalidIndex) {
-            m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, b.entityId);
-        }
-    }
-    for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->propCullMeta.size()); ++i) {
-        const PropCullMeta& pb = m_impl->propCullMeta[i];
-        const entt::entity e = m_impl->renderRegistry.create();
-        m_impl->renderRegistry.emplace<RenderPropBatchComponent>(e, i);
-        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{ pb.boundsMin, pb.boundsMax, pb.cluster, pb.is3DSkybox });
-        if (pb.entityId != scene::kInvalidIndex) {
-            m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, pb.entityId);
-        }
-    }
-    for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->sprites.size()); ++i) {
-        const scene::SpriteInstanceMeta& s = m_impl->sprites[i];
-        const entt::entity e = m_impl->renderRegistry.create();
-        m_impl->renderRegistry.emplace<RenderSpriteComponent>(e, i);
-        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{ s.origin, s.origin, s.cluster, s.is3DSkybox });
-    }
-
     m_impl->hasScene = true;
     m_initialCamera = scene.initialCamera;
 
@@ -2434,152 +2497,160 @@ VoidResult WorldRenderer::RecordFrame(
         const int32_t camCluster = camera.debugNoPvs ? -1 : cs.FindClusterForPoint(camera.origin);
         const bool usePvs = !camera.debugNoPvs && camCluster >= 0 && !cs.visibility.IsEmpty();
 
-        // Collect static world batches via EnTT RenderRegistry (zero heap allocations per frame).
+        // Collect static world batches via pure EnTT RenderRegistry (zero heap allocations per frame).
         auto staticWorldView = m_impl->renderRegistry.view<const RenderWorldBatchComponent, const CullBoundsComponent>(
             entt::exclude<DynamicEntityLinkComponent>);
-        for (auto [ent, wb, cb] : staticWorldView.each()) {
-            const uint32_t i = wb.batchIndex;
-            const scene::DrawBatch& b = cs.batches[i];
+        for (auto [ent, b, cb] : staticWorldView.each()) {
             if (b.indexCount == 0) continue;
             if (cb.is3DSkybox) {
                 if (!cs.skybox3D.has_value() || camera.debugNoSky3D) continue;
                 if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(cb.boundsMin, cb.boundsMax)) continue;
-                if (b.isWater) sky3DWater.push_back(i);
-                else if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(i);
-                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(i);
-                else vis.sky3DTranslucent.push_back(i);
+                if (b.isWater) sky3DWater.push_back(ent);
+                else if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(ent);
+                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(ent);
+                else vis.sky3DTranslucent.push_back(ent);
                 continue;
             }
             if (usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
             if (!worldFrustum.IntersectsAabb(cb.boundsMin, cb.boundsMax)) continue;
-            if (b.isWater) worldWater.push_back(i);
-            else if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(i);
-            else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(i);
-            else vis.worldTranslucent.push_back(i);
+            if (b.isWater) worldWater.push_back(ent);
+            else if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(ent);
+            else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(ent);
+            else vis.worldTranslucent.push_back(ent);
         }
 
-        // Restore only previously modified dynamic entity slots, then apply current SimWorld snapshot.
-        for (uint32_t id : m_impl->dirtyDynamicEntities) {
-            m_impl->dynamicEntityActive[id] = m_impl->dynamicEntityDefaults[id];
+        // Restore only previously modified dynamic entity components, then apply current SimWorld snapshot.
+        for (entt::entity stateEnt : m_impl->dirtyDynamicEntities) {
+            auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(stateEnt);
+            st.activeModel = st.defaultModel;
+            st.activePos = st.defaultPos;
+            st.activeQuat = st.defaultQuat;
+            st.activeVisible = st.defaultVisible;
+            st.activeBodyGroup = st.defaultBodyGroup;
+            st.dirty = false;
         }
         m_impl->dirtyDynamicEntities.clear();
         for (const auto& dt : dynamicTransforms) {
-            if (dt.entityId >= m_impl->dynamicEntityActive.size()) continue;
-            auto& st = m_impl->dynamicEntityActive[dt.entityId];
-            if (!st.present) continue;
-            st.modelMatrix = dt.modelMatrix;
-            st.visible = dt.visible;
-            st.bodyGroup = dt.bodyGroup;
+            const auto it = m_impl->dynamicEntityMap.find(dt.entityId);
+            if (it == m_impl->dynamicEntityMap.end()) continue;
+            const entt::entity stateEnt = it->second;
+            auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(stateEnt);
+            st.activeModel = dt.modelMatrix;
+            st.activeVisible = dt.visible;
+            st.activeBodyGroup = dt.bodyGroup;
             if (dt.visible) {
                 const glm::quat q = glm::quat_cast(glm::mat3(dt.modelMatrix));
                 const float qLen2 = glm::dot(q, q);
                 const glm::quat qNorm = (qLen2 > 1e-12f) ? (q * (1.0f / std::sqrt(qLen2))) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-                st.modelPos = glm::vec3(dt.modelMatrix[3]);
-                st.modelQuat = glm::vec4(qNorm.x, qNorm.y, qNorm.z, qNorm.w);
+                st.activePos = glm::vec3(dt.modelMatrix[3]);
+                st.activeQuat = glm::vec4(qNorm.x, qNorm.y, qNorm.z, qNorm.w);
             }
             if (!st.dirty) {
                 st.dirty = true;
-                m_impl->dirtyDynamicEntities.push_back(dt.entityId);
+                m_impl->dirtyDynamicEntities.push_back(stateEnt);
             }
         }
 
-        // Collect visible dynamic brush entity batches via EnTT RenderRegistry (world-space AABB culling)
+        // Collect visible dynamic brush entity batches via pure EnTT RenderRegistry (world-space AABB culling)
         auto dynWorldView = m_impl->renderRegistry.view<
             const RenderWorldBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
-        for (auto [ent, wb, cb, link] : dynWorldView.each()) {
-            const uint32_t bIdx = wb.batchIndex;
-            const scene::DrawBatch& b = cs.batches[bIdx];
-            if (b.indexCount == 0 || link.entityId >= m_impl->dynamicEntityActive.size()) continue;
-            const auto& st = m_impl->dynamicEntityActive[link.entityId];
-            if (!st.present || !st.visible) continue;
+        for (auto [ent, b, cb, link] : dynWorldView.each()) {
+            if (b.indexCount == 0 || link.stateEntity == entt::null) continue;
+            const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link.stateEntity);
+            if (!st.activeVisible) continue;
             glm::vec3 wMin{}, wMax{};
-            TransformAabb(st.modelMatrix, cb.boundsMin, cb.boundsMax, wMin, wMax);
+            TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, wMin, wMax);
             if (cb.is3DSkybox) {
                 if (camera.debugNoSky3D) continue;
                 if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(wMin, wMax)) continue;
-                if (b.isWater) sky3DWater.push_back(bIdx);
-                else if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(bIdx);
-                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(bIdx);
-                else vis.sky3DTranslucent.push_back(bIdx);
+                if (b.isWater) sky3DWater.push_back(ent);
+                else if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(ent);
+                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(ent);
+                else vis.sky3DTranslucent.push_back(ent);
             } else {
                 if (!worldFrustum.IntersectsAabb(wMin, wMax)) continue;
-                if (b.isWater) worldWater.push_back(bIdx);
-                else if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(bIdx);
-                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(bIdx);
-                else vis.worldTranslucent.push_back(bIdx);
+                if (b.isWater) worldWater.push_back(ent);
+                else if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(ent);
+                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(ent);
+                else vis.worldTranslucent.push_back(ent);
             }
         }
 
-        // Collect visible static and dynamic prop batches via EnTT RenderRegistry (PVS + frustum + SetBodyGroup)
+        // Collect visible static and dynamic prop batches via pure EnTT RenderRegistry (PVS + frustum + SetBodyGroup)
         auto propView = m_impl->renderRegistry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, pbc, cb] : propView.each()) {
-            const uint32_t i = pbc.propBatchIndex;
-            const PropCullMeta& pb = m_impl->propCullMeta[i];
+        for (auto [ent, pb, cb] : propView.each()) {
             if (pb.indexCount == 0) continue;
             glm::vec3 bMin = cb.boundsMin;
             glm::vec3 bMax = cb.boundsMax;
-            const bool isDynamic = (pb.entityId != scene::kInvalidIndex);
+            const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(ent);
+            const bool isDynamic = (link && link->stateEntity != entt::null);
             if (isDynamic) {
-                if (pb.entityId >= m_impl->dynamicEntityActive.size()) continue;
-                const auto& st = m_impl->dynamicEntityActive[pb.entityId];
-                if (!st.present || !st.visible) continue;
+                const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
+                if (!st.activeVisible) continue;
                 if (pb.bodyPartIndex != scene::kInvalidIndex && pb.bodyPartModelCount > 1u && pb.bodyPartBase > 0u) {
-                    const uint32_t activeSub = (st.bodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
+                    const uint32_t activeSub = (st.activeBodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
                     if (activeSub != pb.subModelIndex) continue;
                 }
-                TransformAabb(st.modelMatrix, cb.boundsMin, cb.boundsMax, bMin, bMax);
+                TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, bMin, bMax);
             }
             if (cb.is3DSkybox) {
                 if (camera.debugNoSky3D) continue;
                 if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(bMin, bMax)) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) sky3DPropOpaque.push_back(i);
-                else if (pb.passKind == scene::RenderPassKind::AlphaTest) sky3DPropAlphaTest.push_back(i);
-                else sky3DPropTranslucent.push_back(i);
+                if (pb.passKind == scene::RenderPassKind::Opaque) sky3DPropOpaque.push_back(ent);
+                else if (pb.passKind == scene::RenderPassKind::AlphaTest) sky3DPropAlphaTest.push_back(ent);
+                else sky3DPropTranslucent.push_back(ent);
             } else {
                 if (!isDynamic && usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
                 if (!worldFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) worldPropOpaque.push_back(i);
-                else if (pb.passKind == scene::RenderPassKind::AlphaTest) worldPropAlphaTest.push_back(i);
-                else worldPropTranslucent.push_back(i);
+                if (pb.passKind == scene::RenderPassKind::Opaque) worldPropOpaque.push_back(ent);
+                else if (pb.passKind == scene::RenderPassKind::AlphaTest) worldPropAlphaTest.push_back(ent);
+                else worldPropTranslucent.push_back(ent);
             }
         }
 
-        // Update dynamic env_sprite states and collect visible sprites via EnTT RenderRegistry
-        for (uint32_t sIdx : m_impl->dirtySprites) {
-            const auto& meta = m_impl->sprites[sIdx];
-            m_impl->spriteActiveStates[sIdx] = GpuSpriteState{
-                meta.origin, meta.color, meta.alpha, meta.scale, meta.initialVisible, meta.renderMode
-            };
+        // Update dynamic env_sprite states and collect visible sprites via pure EnTT RenderRegistry
+        for (entt::entity spEnt : m_impl->dirtySprites) {
+            auto& sc = m_impl->renderRegistry.get<RenderSpriteComponent>(spEnt);
+            sc.activePos = sc.defaultPos;
+            sc.activeColor = sc.defaultColor;
+            sc.activeAlpha = sc.defaultAlpha;
+            sc.activeScale = sc.defaultScale;
+            sc.activeVisible = sc.defaultVisible;
+            sc.activeRenderMode = sc.defaultRenderMode;
+            sc.dirty = false;
         }
         m_impl->dirtySprites.clear();
         if (atmosphere && !atmosphere->sprites.empty()) {
             for (const auto& ds : atmosphere->sprites) {
-                if (ds.entityId >= m_impl->spriteEntityToSlot.size()) continue;
-                const uint32_t slot = m_impl->spriteEntityToSlot[ds.entityId];
-                if (slot == scene::kInvalidIndex || slot >= m_impl->spriteActiveStates.size()) continue;
-                m_impl->spriteActiveStates[slot] = GpuSpriteState{
-                    ds.worldPos, ds.color, ds.alpha, ds.scale, ds.visible, ds.renderMode
-                };
-                m_impl->dirtySprites.push_back(slot);
+                const auto it = m_impl->spriteEntityMap.find(ds.entityId);
+                if (it == m_impl->spriteEntityMap.end()) continue;
+                auto& sc = m_impl->renderRegistry.get<RenderSpriteComponent>(it->second);
+                sc.activePos = ds.worldPos;
+                sc.activeColor = ds.color;
+                sc.activeAlpha = ds.alpha;
+                sc.activeScale = ds.scale;
+                sc.activeVisible = ds.visible;
+                sc.activeRenderMode = ds.renderMode;
+                if (!sc.dirty) {
+                    sc.dirty = true;
+                    m_impl->dirtySprites.push_back(it->second);
+                }
             }
         }
         auto spriteView = m_impl->renderRegistry.view<const RenderSpriteComponent, const CullBoundsComponent>();
         for (auto [ent, sc, cb] : spriteView.each()) {
-            const uint32_t i = sc.spriteIndex;
-            const auto& meta = m_impl->sprites[i];
-            const auto& st = m_impl->spriteActiveStates[i];
-            if (!st.visible || st.alpha <= 1e-4f || st.scale <= 1e-4f) continue;
-            const float rad = 0.5f * std::max(meta.baseWidth, meta.baseHeight) * st.scale;
-            const glm::vec3 sMin = st.worldPos - glm::vec3(rad);
-            const glm::vec3 sMax = st.worldPos + glm::vec3(rad);
+            if (!sc.activeVisible || sc.activeAlpha <= 1e-4f || sc.activeScale <= 1e-4f) continue;
+            const float rad = 0.5f * std::max(sc.baseWidth, sc.baseHeight) * sc.activeScale;
+            const glm::vec3 sMin = sc.activePos - glm::vec3(rad);
+            const glm::vec3 sMax = sc.activePos + glm::vec3(rad);
             if (cb.is3DSkybox) {
                 if (camera.debugNoSky3D) continue;
                 if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(sMin, sMax)) continue;
-                sky3DSprites.push_back(i);
+                sky3DSprites.push_back(ent);
             } else {
                 if (usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
                 if (!worldFrustum.IntersectsAabb(sMin, sMax)) continue;
-                worldSprites.push_back(i);
+                worldSprites.push_back(ent);
             }
         }
     }
@@ -2612,15 +2683,13 @@ VoidResult WorldRenderer::RecordFrame(
         m_impl->vkReflWorldCullBackPipe != VK_NULL_HANDLE && m_impl->vkReflWorldNoCullPipe != VK_NULL_HANDLE &&
         m_impl->vkReflPropCullBackPipe != VK_NULL_HANDLE && m_impl->vkReflPropNoCullPipe != VK_NULL_HANDLE &&
         m_impl->vkReflSkyboxPipe != VK_NULL_HANDLE) {
-        const auto& cs = m_impl->cullScene;
-        for (uint32_t bIdx : worldWater) {
-            const scene::DrawBatch& b = cs.batches[bIdx];
+        for (entt::entity e : worldWater) {
+            const auto& b = m_impl->renderRegistry.get<RenderWorldBatchComponent>(e);
             if (!b.isHorizontalWater || b.waterApproxArea <= bestWaterArea) continue;
             float planeZ = b.waterPlaneZ;
-            if (b.entityId != scene::kInvalidIndex &&
-                b.entityId < m_impl->dynamicEntityActive.size() &&
-                m_impl->dynamicEntityActive[b.entityId].present) {
-                planeZ += m_impl->dynamicEntityActive[b.entityId].modelPos.z;
+            if (const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->stateEntity != entt::null) {
+                planeZ += m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activePos.z;
             }
             if (planeZ < camera.origin.z - 1.0f) {
                 bestWaterArea = b.waterApproxArea;
@@ -2675,59 +2744,59 @@ VoidResult WorldRenderer::RecordFrame(
             reflSky3DFrustum = scene::FrustumPlanes::FromViewProjVulkanZO(reflSky3DViewProj);
         }
 
-        // Cull world batches for reflection pass (PVS + frustum + reaches above dominantPlaneZ)
-        for (uint32_t i = 0; i < static_cast<uint32_t>(cs.batches.size()); ++i) {
-            const scene::DrawBatch& b = cs.batches[i];
+        // Cull world batches for reflection pass via pure EnTT RenderRegistry (PVS + frustum + above dominantPlaneZ)
+        auto reflWorldView = m_impl->renderRegistry.view<const RenderWorldBatchComponent, const CullBoundsComponent>();
+        for (auto [ent, b, cb] : reflWorldView.each()) {
             if (b.indexCount == 0 || b.isWater || b.passKind == scene::RenderPassKind::Translucent) continue;
-            glm::vec3 bMin = b.boundsMin;
-            glm::vec3 bMax = b.boundsMax;
-            const bool isDynamic = (b.entityId != scene::kInvalidIndex);
+            glm::vec3 bMin = cb.boundsMin;
+            glm::vec3 bMax = cb.boundsMax;
+            const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(ent);
+            const bool isDynamic = (link && link->stateEntity != entt::null);
             if (isDynamic) {
-                if (b.entityId >= m_impl->dynamicEntityActive.size()) continue;
-                const auto& st = m_impl->dynamicEntityActive[b.entityId];
-                if (!st.present || !st.visible) continue;
-                TransformAabb(st.modelMatrix, b.boundsMin, b.boundsMax, bMin, bMax);
+                const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
+                if (!st.activeVisible) continue;
+                TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, bMin, bMax);
             }
-            if (b.is3DSkybox) {
+            if (cb.is3DSkybox) {
                 if (!hasSky3D || !reflSky3DFrustum.IntersectsAabb(bMin, bMax)) continue;
                 if (bMax.z < reflSkyPlaneZ - 2.0f) continue;
-                if (b.passKind == scene::RenderPassKind::Opaque) reflSky3DOpaque.push_back(i);
-                else reflSky3DAlphaTest.push_back(i);
+                if (b.passKind == scene::RenderPassKind::Opaque) reflSky3DOpaque.push_back(ent);
+                else reflSky3DAlphaTest.push_back(ent);
             } else {
                 if (bMax.z < dominantPlaneZ - 2.0f) continue;
-                if (!isDynamic && useReflPvs && b.cluster >= 0 && !cs.visibility.IsClusterVisible(reflCluster, b.cluster)) continue;
+                if (!isDynamic && useReflPvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(reflCluster, cb.cluster)) continue;
                 if (!reflFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (b.passKind == scene::RenderPassKind::Opaque) reflWorldOpaque.push_back(i);
-                else reflWorldAlphaTest.push_back(i);
+                if (b.passKind == scene::RenderPassKind::Opaque) reflWorldOpaque.push_back(ent);
+                else reflWorldAlphaTest.push_back(ent);
             }
         }
-        for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->propCullMeta.size()); ++i) {
-            const PropCullMeta& pb = m_impl->propCullMeta[i];
+        auto reflPropView = m_impl->renderRegistry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
+        for (auto [ent, pb, cb] : reflPropView.each()) {
             if (pb.indexCount == 0 || pb.passKind == scene::RenderPassKind::Translucent) continue;
-            glm::vec3 bMin = pb.boundsMin;
-            glm::vec3 bMax = pb.boundsMax;
-            const bool isDynamic = (pb.entityId != scene::kInvalidIndex);
+            glm::vec3 bMin = cb.boundsMin;
+            glm::vec3 bMax = cb.boundsMax;
+            const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(ent);
+            const bool isDynamic = (link && link->stateEntity != entt::null);
             if (isDynamic) {
-                if (pb.entityId >= m_impl->dynamicEntityActive.size()) continue;
-                const auto& st = m_impl->dynamicEntityActive[pb.entityId];
-                if (!st.present || !st.visible) continue;
+                const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
+                if (!st.activeVisible) continue;
                 if (pb.bodyPartIndex != scene::kInvalidIndex && pb.bodyPartModelCount > 1u && pb.bodyPartBase > 0u) {
-                    const uint32_t activeSub = (st.bodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
+                    const uint32_t activeSub = (st.activeBodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
                     if (activeSub != pb.subModelIndex) continue;
                 }
-                TransformAabb(st.modelMatrix, pb.boundsMin, pb.boundsMax, bMin, bMax);
+                TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, bMin, bMax);
             }
-            if (pb.is3DSkybox) {
+            if (cb.is3DSkybox) {
                 if (!hasSky3D || !reflSky3DFrustum.IntersectsAabb(bMin, bMax)) continue;
                 if (bMax.z < reflSkyPlaneZ - 2.0f) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) reflSky3DPropOpaque.push_back(i);
-                else reflSky3DPropAlphaTest.push_back(i);
+                if (pb.passKind == scene::RenderPassKind::Opaque) reflSky3DPropOpaque.push_back(ent);
+                else reflSky3DPropAlphaTest.push_back(ent);
             } else {
                 if (bMax.z < dominantPlaneZ - 2.0f) continue;
-                if (!isDynamic && useReflPvs && pb.cluster >= 0 && !cs.visibility.IsClusterVisible(reflCluster, pb.cluster)) continue;
+                if (!isDynamic && useReflPvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(reflCluster, cb.cluster)) continue;
                 if (!reflFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) reflPropOpaque.push_back(i);
-                else reflPropAlphaTest.push_back(i);
+                if (pb.passKind == scene::RenderPassKind::Opaque) reflPropOpaque.push_back(ent);
+                else reflPropAlphaTest.push_back(ent);
             }
         }
     }
@@ -2778,19 +2847,27 @@ VoidResult WorldRenderer::RecordFrame(
                           dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2, isNonBaked);
             }
         } else {
-            for (const auto& dl : m_impl->cullScene.dynamicLights) {
-                if (!dl.startsOn) continue;
-                const bool isNonBaked = (dl.flags & ecs::kLightFlagBakedInLightmap) == 0u;
-                pushLight(dl.origin, dl.dir, dl.linearColor, dl.intensity, dl.radius,
-                          static_cast<uint8_t>(dl.kind), dl.flags,
-                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2, isNonBaked);
+            auto dynLightView = m_impl->renderRegistry.view<const RenderLightComponent, const DynamicLightTag>();
+            for (auto [ent, rl] : dynLightView.each()) {
+                if (!rl.startsOn || (rl.gpu.flags & ecs::kLightFlagEnabled) == 0u) continue;
+                if (rl.isDirectional) {
+                    if (dirLights.size() < kMaxDirectionalLights) dirLights.push_back(rl.gpu);
+                } else if (gpuLights.size() < kMaxGpuLights) {
+                    gpuLights.push_back(rl.gpu);
+                    if ((rl.gpu.flags & ecs::kLightFlagBakedInLightmap) == 0u) {
+                        nonBakedPointSpotCount += 1u;
+                    }
+                }
             }
         }
-        for (const auto& sl : m_impl->cullScene.staticLights) {
-            if (!sl.startsOn) continue;
-            pushLight(sl.origin, sl.dir, sl.linearColor, sl.intensity, sl.radius,
-                      static_cast<uint8_t>(sl.kind), sl.flags,
-                      sl.constantAttn, sl.linearAttn, sl.quadraticAttn, sl.stopDot, sl.stopDot2, false);
+        auto staticLightView = m_impl->renderRegistry.view<const RenderLightComponent, const StaticLightTag>();
+        for (auto [ent, rl] : staticLightView.each()) {
+            if (!rl.startsOn || (rl.gpu.flags & ecs::kLightFlagEnabled) == 0u) continue;
+            if (rl.isDirectional) {
+                if (dirLights.size() < kMaxDirectionalLights) dirLights.push_back(rl.gpu);
+            } else if (gpuLights.size() < kMaxGpuLights) {
+                gpuLights.push_back(rl.gpu);
+            }
         }
     }
     const uint32_t maxNonDir = kMaxGpuLights - static_cast<uint32_t>(dirLights.size());
