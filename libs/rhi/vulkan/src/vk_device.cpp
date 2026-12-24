@@ -158,8 +158,9 @@ VkFormat ToVkFormat(TextureFormat fmt) noexcept {
     case TextureFormat::Rgba8Srgb:    return VK_FORMAT_R8G8B8A8_SRGB;
     case TextureFormat::Bgra8Unorm:   return VK_FORMAT_B8G8R8A8_UNORM;
     case TextureFormat::Bgra8Srgb:    return VK_FORMAT_B8G8R8A8_SRGB;
-    case TextureFormat::Rg8Snorm:     return VK_FORMAT_R8G8_SNORM;
-    case TextureFormat::Rgba16Float:  return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case TextureFormat::Rg8Snorm:       return VK_FORMAT_R8G8_SNORM;
+    case TextureFormat::B10G11R11Float: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+    case TextureFormat::Rgba16Float:    return VK_FORMAT_R16G16B16A16_SFLOAT;
     case TextureFormat::Bc1RgbUnorm:  return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
     case TextureFormat::Bc1RgbSrgb:   return VK_FORMAT_BC1_RGB_SRGB_BLOCK;
     case TextureFormat::Bc1RgbaUnorm: return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
@@ -225,9 +226,49 @@ struct VkDeviceContext::Impl {
     std::array<FrameSync, kFramesInFlight> frames{};
     uint32_t currentFrameSlot = 0;
 
-    // Immediate upload pool
+    // Immediate upload pool + reusable staging buffer (trimmed after scene load)
     VkCommandPool uploadCmdPool = VK_NULL_HANDLE;
     VkFence uploadFence = VK_NULL_HANDLE;
+    VkBuffer stagingBuf = VK_NULL_HANDLE;
+    VmaAllocation stagingAlloc = VK_NULL_HANDLE;
+    void* stagingMapped = nullptr;
+    uint64_t stagingSizeBytes = 0;
+
+    void ReleaseStaging() noexcept {
+        if (allocator != VK_NULL_HANDLE && stagingBuf != VK_NULL_HANDLE) {
+            vmaDestroyBuffer(allocator, stagingBuf, stagingAlloc);
+        }
+        stagingBuf = VK_NULL_HANDLE;
+        stagingAlloc = VK_NULL_HANDLE;
+        stagingMapped = nullptr;
+        stagingSizeBytes = 0;
+    }
+
+    bool EnsureStagingCapacity(uint64_t minBytes) {
+        if (stagingBuf != VK_NULL_HANDLE && stagingSizeBytes >= minBytes && stagingMapped != nullptr) {
+            return true;
+        }
+        ReleaseStaging();
+        const uint64_t allocBytes = std::max<uint64_t>(minBytes, 4ull * 1024ull * 1024ull);
+        VkBufferCreateInfo stgInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+        stgInfo.size = allocBytes;
+        stgInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+        VmaAllocationCreateInfo stgAllocInfo{};
+        stgAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+        stgAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                             VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+        VmaAllocationInfo stgOut{};
+        if (vmaCreateBuffer(allocator, &stgInfo, &stgAllocInfo, &stagingBuf, &stagingAlloc, &stgOut) != VK_SUCCESS ||
+            stgOut.pMappedData == nullptr) {
+            ReleaseStaging();
+            return false;
+        }
+        stagingMapped = stgOut.pMappedData;
+        stagingSizeBytes = allocBytes;
+        return true;
+    }
 
     // Bindless descriptor set (Set 0) + shared pipeline layout
     VkDescriptorSetLayout bindlessSetLayout = VK_NULL_HANDLE;
@@ -641,6 +682,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     vmaInfo.device = m_impl->device;
     vmaInfo.instance = m_impl->instance;
     vmaInfo.pVulkanFunctions = &vmaFuncs;
+    vmaInfo.preferredLargeHeapBlockSize = 32ull * 1024ull * 1024ull; // Avoid 256 MiB default slab bloat
 
     res = vmaCreateAllocator(&vmaInfo, &m_impl->allocator);
     if (res != VK_SUCCESS) {
@@ -880,6 +922,8 @@ void VkDeviceContext::Shutdown() {
         if (f.imageAvailable != VK_NULL_HANDLE) vkDestroySemaphore(m_impl->device, f.imageAvailable, nullptr);
         if (f.cmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(m_impl->device, f.cmdPool, nullptr);
     }
+
+    m_impl->ReleaseStaging();
 
     if (m_impl->uploadFence != VK_NULL_HANDLE) vkDestroyFence(m_impl->device, m_impl->uploadFence, nullptr);
     if (m_impl->uploadCmdPool != VK_NULL_HANDLE) vkDestroyCommandPool(m_impl->device, m_impl->uploadCmdPool, nullptr);
@@ -1235,32 +1279,19 @@ Result<BufferHandle> VkDeviceContext::CreateBuffer(
             std::memcpy(vmaOut.pMappedData, initialData.data(), copyBytes);
             vmaFlushAllocation(m_impl->allocator, vmaAlloc, 0, copyBytes);
         } else {
-            // One-shot staging upload
-            VkBufferCreateInfo stgInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-            stgInfo.size = copyBytes;
-            stgInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-            VmaAllocationCreateInfo stgAllocInfo{};
-            stgAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-            stgAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
-
-            VkBuffer stgBuf = VK_NULL_HANDLE;
-            VmaAllocation stgAlloc = VK_NULL_HANDLE;
-            VmaAllocationInfo stgOut{};
-            if (vmaCreateBuffer(m_impl->allocator, &stgInfo, &stgAllocInfo, &stgBuf, &stgAlloc, &stgOut) != VK_SUCCESS) {
+            // Reuse scratch staging buffer across uploads (trimmed after scene load)
+            if (!m_impl->EnsureStagingCapacity(copyBytes)) {
                 vmaDestroyBuffer(m_impl->allocator, vkBuf, vmaAlloc);
                 return MakeError(ErrorCode::RhiError, "Failed to allocate staging buffer");
             }
-            std::memcpy(stgOut.pMappedData, initialData.data(), copyBytes);
-            vmaFlushAllocation(m_impl->allocator, stgAlloc, 0, copyBytes);
+            std::memcpy(m_impl->stagingMapped, initialData.data(), copyBytes);
+            vmaFlushAllocation(m_impl->allocator, m_impl->stagingAlloc, 0, copyBytes);
 
             auto upRes = m_impl->SubmitImmediate([&](VkCommandBuffer cmd) {
                 VkBufferCopy region{};
                 region.size = copyBytes;
-                vkCmdCopyBuffer(cmd, stgBuf, vkBuf, 1, &region);
+                vkCmdCopyBuffer(cmd, m_impl->stagingBuf, vkBuf, 1, &region);
             });
-            vmaDestroyBuffer(m_impl->allocator, stgBuf, stgAlloc);
             if (!upRes) {
                 vmaDestroyBuffer(m_impl->allocator, vkBuf, vmaAlloc);
                 return std::unexpected(upRes.error());
@@ -1351,19 +1382,7 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
         }
 
         if (totalBytes > 0) {
-            VkBufferCreateInfo stgInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
-            stgInfo.size = totalBytes;
-            stgInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-            VmaAllocationCreateInfo stgAllocInfo{};
-            stgAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-            stgAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                 VMA_ALLOCATION_CREATE_MAPPED_BIT;
-
-            VkBuffer stgBuf = VK_NULL_HANDLE;
-            VmaAllocation stgAlloc = VK_NULL_HANDLE;
-            VmaAllocationInfo stgOut{};
-            if (vmaCreateBuffer(m_impl->allocator, &stgInfo, &stgAllocInfo, &stgBuf, &stgAlloc, &stgOut) != VK_SUCCESS) {
+            if (!m_impl->EnsureStagingCapacity(totalBytes)) {
                 vkDestroyImageView(m_impl->device, vkView, nullptr);
                 vmaDestroyImage(m_impl->allocator, vkImg, vmaAlloc);
                 return MakeError(ErrorCode::RhiError, "Failed to allocate texture staging buffer");
@@ -1372,7 +1391,7 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
             std::vector<VkBufferImageCopy> copies;
             copies.reserve(uploads.size());
             uint64_t offset = 0;
-            auto* dstPtr = static_cast<std::byte*>(stgOut.pMappedData);
+            auto* dstPtr = static_cast<std::byte*>(m_impl->stagingMapped);
 
             for (const auto& u : uploads) {
                 offset = (offset + 15ull) & ~15ull;
@@ -1389,7 +1408,7 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
 
                 offset += u.data.size();
             }
-            vmaFlushAllocation(m_impl->allocator, stgAlloc, 0, totalBytes);
+            vmaFlushAllocation(m_impl->allocator, m_impl->stagingAlloc, 0, totalBytes);
 
             auto upRes = m_impl->SubmitImmediate([&](VkCommandBuffer cmd) {
                 CmdTransitionImage(
@@ -1400,7 +1419,7 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
                     0, imgInfo.mipLevels, 0, imgInfo.arrayLayers);
 
                 vkCmdCopyBufferToImage(
-                    cmd, stgBuf, vkImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    cmd, m_impl->stagingBuf, vkImg, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     static_cast<uint32_t>(copies.size()), copies.data());
 
                 CmdTransitionImage(
@@ -1410,7 +1429,6 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                     0, imgInfo.mipLevels, 0, imgInfo.arrayLayers);
             });
-            vmaDestroyBuffer(m_impl->allocator, stgBuf, stgAlloc);
             if (!upRes) {
                 vkDestroyImageView(m_impl->device, vkView, nullptr);
                 vmaDestroyImage(m_impl->allocator, vkImg, vmaAlloc);
@@ -1688,6 +1706,26 @@ VkFormat VkDeviceContext::SwapchainVkFormat() const noexcept { return m_impl->sw
 TextureFormat VkDeviceContext::SwapchainFormat() const noexcept { return m_impl->swapchainFormat; }
 uint32_t VkDeviceContext::SwapchainWidth() const noexcept { return m_impl->swapchainExtent.width; }
 uint32_t VkDeviceContext::SwapchainHeight() const noexcept { return m_impl->swapchainExtent.height; }
+
+bool VkDeviceContext::SupportsFormatAsHdrColorTarget(TextureFormat format) const noexcept {
+    if (!m_impl || m_impl->physicalDevice == VK_NULL_HANDLE) return false;
+    const VkFormat vkFmt = ToVkFormat(format);
+    if (vkFmt == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(m_impl->physicalDevice, vkFmt, &props);
+    constexpr VkFormatFeatureFlags kRequired =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (props.optimalTilingFeatures & kRequired) == kRequired;
+}
+
+void VkDeviceContext::TrimUploadStaging() {
+    if (m_impl) {
+        m_impl->ReleaseStaging();
+    }
+}
 
 void VkDeviceContext::CmdTransitionImage(
     VkCommandBuffer cmd,

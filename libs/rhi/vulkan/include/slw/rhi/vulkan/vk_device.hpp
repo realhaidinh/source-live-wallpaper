@@ -19,7 +19,7 @@ using HWND = HWND__*;
 namespace slw::rhi::vk {
 
 inline constexpr uint32_t kFramesInFlight = 2;
-inline constexpr uint32_t kMaxBindlessTextures = 4096;
+inline constexpr uint32_t kMaxBindlessTextures = 2048;
 inline constexpr uint32_t kMaxPushConstantBytes = 128;
 
 // Standalone loader check (used by M1 daemon scaffold).
@@ -117,6 +117,8 @@ public:
     [[nodiscard]] TextureFormat SwapchainFormat() const noexcept;
     [[nodiscard]] uint32_t SwapchainWidth() const noexcept;
     [[nodiscard]] uint32_t SwapchainHeight() const noexcept;
+    [[nodiscard]] bool SupportsFormatAsHdrColorTarget(TextureFormat format) const noexcept;
+    void TrimUploadStaging();
 
     // Convenience command helpers
     static void CmdTransitionImage(

@@ -67,7 +67,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
   - **Release 30 FPS:** `29.8/30 FPS`, `0.65 ms` avg CPU frame time (`9.41 ms` max), `100.7 ms` map load, `422.1 MB` active RAM (`367.3 MB` after release), `0` errors.
   - **Release 60 FPS:** `48.4/60 FPS` (FIFO VSync quantizes `16.66 ms` budget onto 100 Hz VBlanks → ~50 Hz; uncapped FIFO ran at `100.6 FPS`), `420.6 MB` active RAM, `0` errors.
   - **Auto-pause (occluded):** `0` frames rendered, `12.2 MB` RAM, clean exit & wallpaper restore.
-  - _(Known SLO gap tracked for v0.2 optimization: active working-set RAM is `420–450 MB` on unified-memory iGPU vs Spec §11's `< 400 MB` target.)_
+  - _(Optimized post-M6: `B10G11R11F` HDR targets, `32 MiB` VMA block cap, reusable/trimmed staging buffer, `FinalizeAndReleasePixels()`, early `rawBsp`/CPU buffer release, and `kMaxBindlessTextures = 2048` reduced Release `1080p` `4x MSAA` active RAM on `AMD Radeon 780M` iGPU from `422.0 MB` → **`250.8–307.6 MB`** steady, Peak `476–512 MB` → **`294.5–381.8 MB`**, post-release `364.8 MB` → **`193.1–251.0 MB`**, WDDM committed `379.0 MB` → **`202.7–234.8 MB`**; `0` validation/sync errors.)_
 
 **v0.1 Definition of Done**
 

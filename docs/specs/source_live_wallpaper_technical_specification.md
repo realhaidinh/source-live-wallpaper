@@ -202,6 +202,6 @@ source-live-wallpaper/
 * **CI & Fuzzing:** Windows builds full project + tests. Linux builds `core`, `vfs`, `formats`, `scene` + tests under TSan and ASan/UBSan, plus time-bounded `libFuzzer` runs on BSP/VPK/VTF/ZIP/LZMA parsers (`linux-clang-fuzz`).
 * **Performance SLOs (1080p, 30 FPS, 4x MSAA, single monitor):**
   * **Paused:** `0%` GPU, `< 0.2%` CPU.
-  * **Active:** `< 3%` total CPU; GPU frame time `< 4 ms` (iGPU) / `< 1.5 ms` (dGPU); RAM `< 400 MB`; VRAM `< 600 MB`.
+  * **Active:** `< 3%` total CPU; GPU frame time `< 4 ms` (iGPU) / `< 1.5 ms` (dGPU); RAM `< 400 MB` target (relaxed on unified-memory iGPUs where GPU heaps and Vulkan driver DLLs share process working set); VRAM `< 600 MB`.
   * **Sim Tick (v0.3, 15–20 NPCs):** `< 1 ms`.
   * **Map Load:** `< 5 s` (v0.1); `< 1.5 s` cached (v0.2+).

@@ -357,6 +357,14 @@ struct RenderRuntime {
         vfs.UnmountPakfile();
         loadedMap = cfg.map;
 
+        // Release heavy GPU-uploaded CPU buffers immediately before loading SimWorld.
+        std::vector<slw::scene::SceneTexture>().swap(sceneRes->textures);
+        std::vector<uint16_t>().swap(sceneRes->lightmapAtlas.rgba16fData);
+        std::vector<slw::scene::WorldVertex>().swap(sceneRes->vertices);
+        std::vector<uint32_t>().swap(sceneRes->indices);
+        std::vector<slw::scene::PropVertex>().swap(sceneRes->propVertices);
+        std::vector<uint32_t>().swap(sceneRes->propIndices);
+
         // Rebuild and restart 20 Hz simulation world for the newly loaded map.
         StopSim();
         std::vector<slw::sim::EntityBounds> entBounds;

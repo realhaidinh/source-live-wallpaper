@@ -350,4 +350,54 @@ LightmapAtlas LightmapAtlasPacker::Finalize() const {
     return atlas;
 }
 
+LightmapAtlas LightmapAtlasPacker::FinalizeAndReleasePixels() {
+    LightmapAtlas atlas{};
+    atlas.width = m_width;
+    atlas.height = m_height;
+    atlas.packedFaceCount = static_cast<uint32_t>(m_entries.size());
+    atlas.rgba16fData.assign(static_cast<size_t>(m_width) * static_cast<size_t>(m_height) * 4u, 0u);
+
+    auto writePixel = [&](uint32_t x, uint32_t y, uint16_t r, uint16_t g, uint16_t b, uint16_t a) {
+        const size_t dst = (static_cast<size_t>(y) * m_width + x) * 4u;
+        atlas.rgba16fData[dst + 0u] = r;
+        atlas.rgba16fData[dst + 1u] = g;
+        atlas.rgba16fData[dst + 2u] = b;
+        atlas.rgba16fData[dst + 3u] = a;
+    };
+
+    const uint16_t oneHalf = FloatToHalf(1.0f);
+    for (uint32_t y = 0; y < 3u; ++y) {
+        for (uint32_t x = 0; x < 3u; ++x) {
+            writePixel(x, y, oneHalf, oneHalf, oneHalf, oneHalf);
+        }
+    }
+    atlas.defaultU = 1.5f / static_cast<float>(m_width);
+    atlas.defaultV = 1.5f / static_cast<float>(m_height);
+
+    for (auto& e : m_entries) {
+        if (e.rgba16f.empty()) continue;
+        const size_t blockElems = static_cast<size_t>(e.w) * static_cast<size_t>(e.h) * 4u;
+        const uint32_t blockStride = e.w + 2u;
+
+        for (uint32_t b = 0; b < e.blockCount; ++b) {
+            const uint32_t originX = e.x + b * blockStride;
+            const size_t srcBase = static_cast<size_t>(b) * blockElems;
+
+            for (int32_t dy = -1; dy <= static_cast<int32_t>(e.h); ++dy) {
+                const uint32_t sy = static_cast<uint32_t>(std::clamp(dy, 0, static_cast<int32_t>(e.h) - 1));
+                const uint32_t dstY = static_cast<uint32_t>(static_cast<int32_t>(e.y) + dy);
+                for (int32_t dx = -1; dx <= static_cast<int32_t>(e.w); ++dx) {
+                    const uint32_t sx = static_cast<uint32_t>(std::clamp(dx, 0, static_cast<int32_t>(e.w) - 1));
+                    const uint32_t dstX = static_cast<uint32_t>(static_cast<int32_t>(originX) + dx);
+                    const uint16_t* px = &e.rgba16f[srcBase + (static_cast<size_t>(sy) * e.w + sx) * 4u];
+                    writePixel(dstX, dstY, px[0], px[1], px[2], px[3]);
+                }
+            }
+        }
+        std::vector<uint16_t>().swap(e.rgba16f);
+    }
+
+    return atlas;
+}
+
 } // namespace slw::scene

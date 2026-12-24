@@ -15,6 +15,7 @@ enum class TextureFormat : uint8_t {
     Bgra8Unorm,
     Bgra8Srgb,
     Rg8Snorm,
+    B10G11R11Float,
     Rgba16Float,
     Bc1RgbUnorm,
     Bc1RgbSrgb,

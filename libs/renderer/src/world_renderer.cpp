@@ -192,6 +192,7 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle dummyPropLightBuffer{};
 
     // Offscreen HDR 4x MSAA + 1x resolve + 4x depth targets
+    rhi::TextureFormat hdrFormat = rhi::TextureFormat::Rgba16Float;
     uint32_t targetWidth = 0;
     uint32_t targetHeight = 0;
     rhi::TextureHandle hdrMsaaTex{};
@@ -589,6 +590,14 @@ VoidResult WorldRenderer::Initialize(
     Shutdown();
     m_impl->rhi = &rhi;
 
+    // Prefer packed B10G11R11_UFLOAT_PACK32 (4 B/sample vs 8 B/sample for RGBA16F) when supported;
+    // halves HDR 4x MSAA + resolve target memory (~39.6 MiB saved at 1080p).
+    if (rhi.SupportsFormatAsHdrColorTarget(rhi::TextureFormat::B10G11R11Float)) {
+        m_impl->hdrFormat = rhi::TextureFormat::B10G11R11Float;
+    } else {
+        m_impl->hdrFormat = rhi::TextureFormat::Rgba16Float;
+    }
+
     // 1. Create 1x1 white fallback texture (linear RGBA8)
     {
         const std::array<uint8_t, 4> whitePx = { 255, 255, 255, 255 };
@@ -676,7 +685,7 @@ VoidResult WorldRenderer::Initialize(
         d.fragmentSpirv = *worldPs;
         d.vertexBindings = worldBindings;
         d.vertexAttributes = worldAttrs;
-        d.colorFormat = rhi::TextureFormat::Rgba16Float;
+        d.colorFormat = m_impl->hdrFormat;
         d.depthFormat = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
         d.cullMode = cull;
@@ -695,7 +704,7 @@ VoidResult WorldRenderer::Initialize(
         d.fragmentSpirv = *propPs;
         d.vertexBindings = propBindings;
         d.vertexAttributes = propAttrs;
-        d.colorFormat = rhi::TextureFormat::Rgba16Float;
+        d.colorFormat = m_impl->hdrFormat;
         d.depthFormat = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
         d.cullMode = cull;
@@ -733,7 +742,7 @@ VoidResult WorldRenderer::Initialize(
         rhi::GraphicsPipelineDesc d{};
         d.vertexSpirv = *skyVs;
         d.fragmentSpirv = *skyPs;
-        d.colorFormat = rhi::TextureFormat::Rgba16Float;
+        d.colorFormat = m_impl->hdrFormat;
         d.depthFormat = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
         d.cullMode = rhi::CullMode::None;
@@ -762,7 +771,8 @@ VoidResult WorldRenderer::Initialize(
         }
     }
 
-    log::Info("WorldRenderer initialized (HDR RGBA16F, 4x MSAA, alpha-to-coverage)");
+    log::Info("WorldRenderer initialized (HDR {}, 4x MSAA, alpha-to-coverage)",
+              m_impl->hdrFormat == rhi::TextureFormat::B10G11R11Float ? "B10G11R11F" : "RGBA16F");
     return {};
 }
 
@@ -800,7 +810,7 @@ VoidResult WorldRenderer::ResizeTargets(uint32_t width, uint32_t height) {
         rhi::TextureDesc td{};
         td.width = width;
         td.height = height;
-        td.format = rhi::TextureFormat::Rgba16Float;
+        td.format = m_impl->hdrFormat;
         td.samples = rhi::SampleCount::Count4;
         td.usage = rhi::kTextureUsageColorAttachment;
         td.registerBindless = false;
@@ -814,7 +824,7 @@ VoidResult WorldRenderer::ResizeTargets(uint32_t width, uint32_t height) {
         rhi::TextureDesc td{};
         td.width = width;
         td.height = height;
-        td.format = rhi::TextureFormat::Rgba16Float;
+        td.format = m_impl->hdrFormat;
         td.samples = rhi::SampleCount::Count1;
         td.usage = rhi::kTextureUsageColorAttachment | rhi::kTextureUsageSampled;
         td.registerBindless = true;
@@ -860,6 +870,7 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
     m_stats = {};
 
     auto failCleanup = [&]() {
+        m_impl->rhi->TrimUploadStaging();
         m_impl->DestroySceneResources();
         m_initialCamera.reset();
         m_stats = {};
@@ -1202,6 +1213,7 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
     m_impl->hasScene = true;
     m_initialCamera = scene.initialCamera;
 
+    m_impl->rhi->TrimUploadStaging();
     m_stats.totalBatches = static_cast<uint32_t>(scene.batches.size() + scene.propBatches.size());
     m_stats.uploadedTextures = uploadedCount;
     log::Info("Uploaded scene '{}' to GPU: {} textures, {} materials, {} world batches, {} prop batches ({} vhv, {} bumped faces), lightmap={}x{}",

@@ -64,6 +64,10 @@ public:
     // Finalizes and returns the packed atlas.
     [[nodiscard]] LightmapAtlas Finalize() const;
 
+    // Finalizes the atlas and releases per-entry pixel buffers immediately after copy to reduce
+    // transient peak RAM. FinalRect() remains valid after this call.
+    [[nodiscard]] LightmapAtlas FinalizeAndReleasePixels();
+
     [[nodiscard]] uint32_t Width() const noexcept { return m_width; }
     [[nodiscard]] uint32_t Height() const noexcept { return m_height; }
 

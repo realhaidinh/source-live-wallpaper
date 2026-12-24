@@ -723,7 +723,7 @@ Result<WorldScene> BuildWorldScene(
     }
 
     // 3. Finalize lightmap atlas and normalize all deferred lightmap UVs using final atlas dimensions
-    scene.lightmapAtlas = ctx.lmPacker.Finalize();
+    scene.lightmapAtlas = ctx.lmPacker.FinalizeAndReleasePixels();
     const float invAtlasW = 1.0f / static_cast<float>(scene.lightmapAtlas.width);
     const float invAtlasH = 1.0f / static_cast<float>(scene.lightmapAtlas.height);
 
@@ -854,6 +854,8 @@ Result<WorldScene> BuildWorldScene(
 
     // 5. Build M5 static props (sprp v6, .mdl/.vvd/.dx90.vtx, Ambient Cubes + WorldLights + .vhv)
     if (!bsp.staticProps.empty() && !bsp.staticPropDict.empty()) {
+        uint32_t totalMissingVhvProps = 0;
+        uint32_t totalMissingVhvVerts = 0;
         std::vector<std::optional<formats::ParsedStaticModel>> modelCache(bsp.staticPropDict.size());
         std::vector<bool> modelTried(bsp.staticPropDict.size(), false);
 
@@ -970,10 +972,16 @@ Result<WorldScene> BuildWorldScene(
                 scene.propBatches.push_back(pb);
             }
             if (missingVhvVerts > 0u) {
-                log::Warn("Static prop {} ('{}') had {} vertices missing from .vhv; defaulted to white",
-                          sp.sprpIndex, bsp.staticPropDict[sp.propType], missingVhvVerts);
+                totalMissingVhvProps += 1u;
+                totalMissingVhvVerts += missingVhvVerts;
+                log::Debug("Static prop {} ('{}') had {} vertices missing from .vhv; defaulted to white",
+                           sp.sprpIndex, bsp.staticPropDict[sp.propType], missingVhvVerts);
             }
             scene.staticPropCount += 1u;
+        }
+        if (totalMissingVhvProps > 0u) {
+            log::Warn("Static props: {} props ({} vertices) missing from .vhv; defaulted to white",
+                      totalMissingVhvProps, totalMissingVhvVerts);
         }
     }
 
@@ -1165,6 +1173,9 @@ Result<WorldScene> LoadWorldSceneFromVfs(
     } else {
         vfs.UnmountPakfile();
     }
+
+    // Release raw BSP bytes before building textures, lightmaps, and props.
+    std::vector<std::byte>().swap(rawBsp->data);
 
     return BuildWorldScene(*bspRes, vfs, mapNameOrPath, options);
 }
