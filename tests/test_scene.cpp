@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "slw/core/math.hpp"
+#include "slw/formats/mdl.hpp"
 #include "slw/scene/lightmap_atlas.hpp"
 #include "slw/scene/scene_builder.hpp"
 #include "slw/scene/scene_ir.hpp"
@@ -11,6 +12,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -343,12 +345,22 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
         CHECK(res->skybox3D.has_value());
         CHECK(res->skybox2D.IsComplete());
         CHECK(res->lightmapAtlas.packedFaceCount > 500);
+        CHECK(res->staticPropCount > 50);
+        CHECK(!res->propVertices.empty());
+        CHECK(!res->propIndices.empty());
+        CHECK(!res->propBatches.empty());
 
         size_t sky3DBatchCount = 0;
         for (const auto& b : res->batches) {
             if (b.is3DSkybox) ++sky3DBatchCount;
         }
         CHECK(sky3DBatchCount > 0);
+
+        size_t sky3DPropCount = 0;
+        for (const auto& pb : res->propBatches) {
+            if (pb.is3DSkybox) ++sky3DPropCount;
+        }
+        CHECK(sky3DPropCount > 0);
     }
 
     // 3. background02 (91 displacements + WorldVertexTransition + 3D skybox)
@@ -356,9 +368,329 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
         auto res = slw::scene::LoadWorldSceneFromVfs(vfs, "background02");
         REQUIRE(res.has_value());
         CHECK(res->displacementCount == 91);
+        CHECK(res->staticPropCount > 50);
         CHECK(res->skybox3D.has_value());
         CHECK(res->skybox2D.IsComplete());
     }
 
+    // 4. background06 & background07 (.vhv per-vertex-lit static props)
+    {
+        auto res6 = slw::scene::LoadWorldSceneFromVfs(vfs, "background06");
+        REQUIRE(res6.has_value());
+        CHECK(res6->staticPropCount > 100);
+        CHECK(res6->staticPropVhvCount > 0);
+
+        auto res7 = slw::scene::LoadWorldSceneFromVfs(vfs, "background07");
+        REQUIRE(res7.has_value());
+        CHECK(res7->staticPropCount > 100);
+        CHECK(res7->staticPropVhvCount > 0);
+    }
+
     vfs.UnmountPakfile();
+}
+
+TEST_CASE("AddBumpedLightmap packs 4 side-by-side blocks with clamped borders") {
+    slw::scene::LightmapAtlasPacker packer(64, 512);
+    const std::vector<slw::formats::ColorRGBExp32> flat(4 * 4, { 128, 128, 128, 0 });
+    const std::vector<slw::formats::ColorRGBExp32> b1(4 * 4, { 255, 0, 0, 1 }); // linear R ~ 2
+    const std::vector<slw::formats::ColorRGBExp32> b2(4 * 4, { 0, 255, 0, 1 }); // linear G ~ 2
+    const std::vector<slw::formats::ColorRGBExp32> b3(4 * 4, { 0, 0, 255, 1 }); // linear B ~ 2
+
+    auto id = packer.AddBumpedLightmap(4, 4, flat, b1, b2, b3);
+    REQUIRE(id.has_value());
+
+    const auto atlas = packer.Finalize();
+    const auto r = packer.FinalRect(*id);
+    CHECK(r.w == 4);
+    CHECK(r.h == 4);
+
+    // Offset +1*(w+2) should sample b1 (red), +2*(w+2) b2 (green), +3*(w+2) b3 (blue)
+    const uint32_t stride = 4u + 2u;
+    auto sampleR = [&](uint32_t x, uint32_t y) {
+        return slw::scene::HalfToFloat(atlas.rgba16fData[(static_cast<size_t>(y) * atlas.width + x) * 4u + 0u]);
+    };
+    auto sampleG = [&](uint32_t x, uint32_t y) {
+        return slw::scene::HalfToFloat(atlas.rgba16fData[(static_cast<size_t>(y) * atlas.width + x) * 4u + 1u]);
+    };
+    auto sampleB = [&](uint32_t x, uint32_t y) {
+        return slw::scene::HalfToFloat(atlas.rgba16fData[(static_cast<size_t>(y) * atlas.width + x) * 4u + 2u]);
+    };
+    CHECK(sampleR(r.x + stride * 1u, r.y) > 1.5f);
+    CHECK(sampleG(r.x + stride * 2u, r.y) > 1.5f);
+    CHECK(sampleB(r.x + stride * 3u, r.y) > 1.5f);
+    // Border clamp on b1 left border (x - 1)
+    CHECK(sampleR(r.x + stride * 1u - 1u, r.y) > 1.5f);
+}
+
+TEST_CASE("ParseVhv decodes valid v2 BGRA8888 colors and rejects truncated input") {
+    auto writeU32 = [](std::vector<std::byte>& buf, size_t off, uint32_t v) {
+        std::memcpy(buf.data() + off, &v, sizeof(v));
+    };
+
+    // Valid synthetic VHV v2: 40-byte header + 28-byte mesh header + 2 BGRA8888 vertices
+    std::vector<std::byte> buf(40 + 28 + 8, std::byte{ 0 });
+    writeU32(buf, 0, 2u);          // version
+    writeU32(buf, 4, 0x12345678u); // checksum
+    writeU32(buf, 8, 0x04u);       // vertexFlags (compressed/BGRA8888)
+    writeU32(buf, 12, 4u);         // vertexSize
+    writeU32(buf, 16, 2u);         // totalVerts
+    writeU32(buf, 20, 1u);         // numMeshes
+    // MeshHeader_t at offset 40: lod=0, numVerts=2, offset=68
+    writeU32(buf, 40 + 0, 0u);
+    writeU32(buf, 40 + 4, 2u);
+    writeU32(buf, 40 + 8, 68u);
+    // Vertex 0: B=0, G=128, R=255, A=255
+    buf[68 + 0] = std::byte{ 0 };
+    buf[68 + 1] = std::byte{ 128 };
+    buf[68 + 2] = std::byte{ 255 };
+    buf[68 + 3] = std::byte{ 255 };
+    // Vertex 1: B=255, G=0, R=0, A=255
+    buf[72 + 0] = std::byte{ 255 };
+    buf[72 + 1] = std::byte{ 0 };
+    buf[72 + 2] = std::byte{ 0 };
+    buf[72 + 3] = std::byte{ 255 };
+
+    auto res = slw::formats::ParseVhv(buf);
+    REQUIRE(res.has_value());
+    CHECK(res->version == 2);
+    CHECK(res->checksum == 0x12345678);
+    REQUIRE(res->meshColors.size() == 1);
+    REQUIRE(res->meshColors[0].size() == 2);
+    constexpr float kOverbright = 4.5947934f;
+    CHECK(res->meshColors[0][0].r == doctest::Approx(1.0f * kOverbright).epsilon(0.005));
+    CHECK(res->meshColors[0][0].g == doctest::Approx(std::pow(128.0f / 255.0f, 2.2f) * kOverbright).epsilon(0.005));
+    CHECK(res->meshColors[0][0].b == doctest::Approx(0.0f));
+    CHECK(res->meshColors[0][1].b == doctest::Approx(1.0f * kOverbright).epsilon(0.005));
+
+    // Truncated input must fail cleanly
+    auto bad = slw::formats::ParseVhv(std::span<const std::byte>(buf.data(), 20));
+    CHECK(!bad.has_value());
+
+    // Invalid vertex flags
+    auto badFlags = buf;
+    writeU32(badFlags, 8, 0x00u);
+    CHECK(!slw::formats::ParseVhv(badFlags).has_value());
+
+    // Invalid vertex size
+    auto badSize = buf;
+    writeU32(badSize, 12, 8u);
+    CHECK(!slw::formats::ParseVhv(badSize).has_value());
+
+    // OOB mesh color offset
+    auto badOff = buf;
+    writeU32(badOff, 40 + 8, 9999u);
+    CHECK(!slw::formats::ParseVhv(badOff).has_value());
+
+    // Non-zero LOD mesh should be skipped
+    auto nonZeroLod = buf;
+    writeU32(nonZeroLod, 40 + 0, 1u);
+    auto nzRes = slw::formats::ParseVhv(nonZeroLod);
+    REQUIRE(nzRes.has_value());
+    CHECK(nzRes->meshColors.empty());
+}
+
+TEST_CASE("ParseStaticModel checks offsets, tristrip/trilist, VVD fixups, and OOB verts") {
+    auto putI32 = [](std::vector<std::byte>& b, size_t off, int32_t v) {
+        std::memcpy(b.data() + off, &v, 4);
+    };
+    auto putI16 = [](std::vector<std::byte>& b, size_t off, int16_t v) {
+        std::memcpy(b.data() + off, &v, 2);
+    };
+    auto putF32 = [](std::vector<std::byte>& b, size_t off, float v) {
+        std::memcpy(b.data() + off, &v, 4);
+    };
+
+    const int32_t kChk = 0x55AA1234;
+
+    auto makeTriad = [&](int16_t numBones, uint8_t stripFlags, bool isStrip, uint16_t badVertId, int32_t vvdChecksum, bool withFixup, bool overflowFixup) {
+        // Minimal MDL v44
+        const size_t mdlTexOff = 256;
+        const size_t mdlTexNameOff = 320;
+        const size_t mdlBpOff = 352;
+        const size_t mdlModelOff = 368;
+        const size_t mdlMeshOff = 520;
+        const size_t mdlSkinOff = 640;
+        std::vector<std::byte> mdl(660, std::byte{ 0 });
+        std::memcpy(mdl.data(), "IDST", 4);
+        putI32(mdl, 4, 44);
+        putI32(mdl, 8, kChk);
+        putI32(mdl, 152, 0x00000042); // studiohdr_t::flags at offset 152
+        putI32(mdl, 156, 7);          // numbones at offset 156 (must NOT be read as flags)
+        putI32(mdl, 204, 2);          // numtextures
+        putI32(mdl, 208, static_cast<int32_t>(mdlTexOff));
+        putI32(mdl, 220, 1);          // numskinref
+        putI32(mdl, 224, 2);          // numskinfamilies
+        putI32(mdl, 228, static_cast<int32_t>(mdlSkinOff));
+        putI32(mdl, 232, 1);          // numbodyparts
+        putI32(mdl, 236, static_cast<int32_t>(mdlBpOff));
+        // texture 0 -> "tex0", texture 1 -> "tex1"
+        putI32(mdl, mdlTexOff + 0, static_cast<int32_t>(mdlTexNameOff - mdlTexOff));
+        putI32(mdl, mdlTexOff + 64, static_cast<int32_t>(mdlTexNameOff + 8 - (mdlTexOff + 64)));
+        std::memcpy(mdl.data() + mdlTexNameOff, "tex0", 4);
+        std::memcpy(mdl.data() + mdlTexNameOff + 8, "tex1", 4);
+        // skin table: family 0 -> tex 0, family 1 -> tex 1
+        putI16(mdl, mdlSkinOff + 0, 0);
+        putI16(mdl, mdlSkinOff + 2, 1);
+        // bodypart 0
+        putI32(mdl, mdlBpOff + 4, 1);
+        putI32(mdl, mdlBpOff + 12, static_cast<int32_t>(mdlModelOff - mdlBpOff));
+        // model 0
+        putI32(mdl, mdlModelOff + 72, 1);
+        putI32(mdl, mdlModelOff + 76, static_cast<int32_t>(mdlMeshOff - mdlModelOff));
+        putI32(mdl, mdlModelOff + 84, 0);
+        // mesh 0
+        putI32(mdl, mdlMeshOff + 0, 0); // skinRefIndex = 0
+        putI32(mdl, mdlMeshOff + 12, 0);
+
+        // Minimal VVD v4 with 4 vertices (quad corners)
+        const int32_t numVerts = 4;
+        const size_t fixupStart = 64;
+        const int32_t numFixups = overflowFixup ? 2 : (withFixup ? 1 : 0);
+        const size_t vertStart = 64 + static_cast<size_t>(numFixups) * 12;
+        std::vector<std::byte> vvd(vertStart + static_cast<size_t>(numVerts) * 48, std::byte{ 0 });
+        std::memcpy(vvd.data(), "IDSV", 4);
+        putI32(vvd, 4, 4);
+        putI32(vvd, 8, vvdChecksum);
+        putI32(vvd, 16, numVerts);
+        putI32(vvd, 48, numFixups);
+        putI32(vvd, 52, static_cast<int32_t>(fixupStart));
+        putI32(vvd, 56, static_cast<int32_t>(vertStart));
+        if (withFixup || overflowFixup) {
+            putI32(vvd, fixupStart + 0, 0);
+            putI32(vvd, fixupStart + 4, 0);
+            putI32(vvd, fixupStart + 8, numVerts);
+            if (overflowFixup) {
+                // Second fixup pushes cumulative count beyond numVerts!
+                putI32(vvd, fixupStart + 12 + 0, 0);
+                putI32(vvd, fixupStart + 12 + 4, 0);
+                putI32(vvd, fixupStart + 12 + 8, 1);
+            }
+        }
+        const float pos[4][3] = { {0,0,0}, {1,0,0}, {0,1,0}, {1,1,0} };
+        for (int i = 0; i < 4; ++i) {
+            const size_t vo = vertStart + static_cast<size_t>(i) * 48;
+            putF32(vvd, vo + 16, pos[i][0]);
+            putF32(vvd, vo + 20, pos[i][1]);
+            putF32(vvd, vo + 24, pos[i][2]);
+            putF32(vvd, vo + 28, 0.0f);
+            putF32(vvd, vo + 32, 0.0f);
+            putF32(vvd, vo + 36, 1.0f);
+        }
+
+        // Minimal VTX v7 hierarchy
+        const int32_t numIdx = isStrip ? 4 : 3;
+        const size_t bpOff = 36;
+        const size_t modelOff = bpOff + 8;
+        const size_t lodOff = modelOff + 8;
+        const size_t meshOff = lodOff + 12;
+        const size_t sgOff = meshOff + 9;
+        const size_t vertsOff = sgOff + 25;
+        const size_t idxOff = vertsOff + 4 * 9;
+        const size_t stripOff = idxOff + static_cast<size_t>(numIdx) * 2;
+        std::vector<std::byte> vtx(stripOff + 27, std::byte{ 0 });
+        putI32(vtx, 0, 7);
+        putI32(vtx, 16, kChk);
+        putI32(vtx, 28, 1);
+        putI32(vtx, 32, static_cast<int32_t>(bpOff));
+        putI32(vtx, bpOff + 0, 1);
+        putI32(vtx, bpOff + 4, static_cast<int32_t>(modelOff - bpOff));
+        putI32(vtx, modelOff + 0, 1);
+        putI32(vtx, modelOff + 4, static_cast<int32_t>(lodOff - modelOff));
+        putI32(vtx, lodOff + 0, 1);
+        putI32(vtx, lodOff + 4, static_cast<int32_t>(meshOff - lodOff));
+        putI32(vtx, meshOff + 0, 1);
+        putI32(vtx, meshOff + 4, static_cast<int32_t>(sgOff - meshOff));
+        putI32(vtx, sgOff + 0, 4);
+        putI32(vtx, sgOff + 4, static_cast<int32_t>(vertsOff - sgOff));
+        putI32(vtx, sgOff + 8, numIdx);
+        putI32(vtx, sgOff + 12, static_cast<int32_t>(idxOff - sgOff));
+        putI32(vtx, sgOff + 16, 1);
+        putI32(vtx, sgOff + 20, static_cast<int32_t>(stripOff - sgOff));
+        for (uint16_t vi = 0; vi < 4; ++vi) {
+            const uint16_t origId = (vi == 3 && badVertId != 0) ? badVertId : vi;
+            putI16(vtx, vertsOff + vi * 9 + 4, static_cast<int16_t>(origId));
+        }
+        if (isStrip) {
+            putI16(vtx, idxOff + 0, 0);
+            putI16(vtx, idxOff + 2, 1);
+            putI16(vtx, idxOff + 4, 2);
+            putI16(vtx, idxOff + 6, 3);
+        } else {
+            putI16(vtx, idxOff + 0, 0);
+            putI16(vtx, idxOff + 2, 1);
+            putI16(vtx, idxOff + 4, 2);
+        }
+        putI32(vtx, stripOff + 0, numIdx);
+        putI32(vtx, stripOff + 4, 0);
+        putI16(vtx, stripOff + 16, numBones); // numBones at 16..17
+        vtx[stripOff + 18] = static_cast<std::byte>(stripFlags); // flags at 18
+
+        return slw::formats::ParseStaticModel("synthetic.mdl", mdl, vvd, vtx);
+    };
+
+    // 1. TRISTRIP with numBones=1 (would have broken at old offset 16)
+    auto sRes = makeTriad(1, 0x02u, true, 0, kChk, true, false);
+    REQUIRE(sRes.has_value());
+    CHECK(sRes->flags == 0x00000042u); // studiohdr_t::flags at offset 152
+    CHECK(sRes->ResolveTextureIndex(0, 0) == 0);
+    CHECK(sRes->ResolveTextureIndex(1, 0) == 1);
+    REQUIRE(sRes->meshes.size() == 1);
+    CHECK(sRes->meshes[0].indices.size() == 6); // 2 triangles from 4-vert strip
+
+    // 2. TRILIST with numBones=2 (bit 1 set in numBones must NOT trigger tristrip!)
+    auto lRes = makeTriad(2, 0x01u, false, 0, kChk, false, false);
+    REQUIRE(lRes.has_value());
+    REQUIRE(lRes->meshes.size() == 1);
+    CHECK(lRes->meshes[0].indices.size() == 3);
+
+    // 3. Checksum mismatch rejected
+    CHECK(!makeTriad(1, 0x01u, false, 0, 0x11111111, false, false).has_value());
+
+    // 4. Cumulative VVD fixup overflow rejected
+    CHECK(!makeTriad(1, 0x02u, true, 0, kChk, true, true).has_value());
+
+    // 5. Out-of-range VVD vertex skips triangle instead of emitting origin vertex
+    auto badVertRes = makeTriad(1, 0x02u, true, 999, kChk, false, false);
+    REQUIRE(badVertRes.has_value());
+    REQUIRE(badVertRes->meshes.size() == 1);
+    CHECK(badVertRes->meshes[0].indices.size() == 3); // Only tri (0,1,2) kept; tri with vert 3 dropped
+}
+
+TEST_CASE("LightmapAtlasPacker grows height at max width and fails atomically") {
+    slw::scene::LightmapAtlasPacker packer(64, 128);
+    const std::vector<slw::formats::ColorRGBExp32> block(40 * 40, { 255, 255, 255, 0 });
+    auto r0 = packer.AddLightmap(40, 40, block);
+    REQUIRE(r0.has_value());
+    auto r1 = packer.AddLightmap(40, 40, block);
+    REQUIRE(r1.has_value());
+    // Atlas should have grown width to 128 and height to 64, then grow height to 128 for more entries.
+    auto r2 = packer.AddLightmap(40, 40, block);
+    REQUIRE(r2.has_value());
+    CHECK(packer.Width() == 128);
+    CHECK(packer.Height() == 128);
+
+    // Oversized bumped lightmap (4 * (40 + 2) = 168 > 128) must fail without corrupting prior state
+    auto bad = packer.AddBumpedLightmap(40, 40, block, block, block, block);
+    CHECK(!bad.has_value());
+    const auto atlas = packer.Finalize();
+    CHECK(atlas.width == 128);
+    CHECK(atlas.height == 128);
+    CHECK(atlas.packedFaceCount == 3);
+}
+
+TEST_CASE("SampleAmbientCube decodes CompressedLightCube without /255 scale") {
+    slw::formats::BspFile bsp{};
+    slw::formats::BspLeaf leaf{};
+    leaf.cluster = 0;
+    leaf.mins = glm::vec3(-64.0f);
+    leaf.maxs = glm::vec3(64.0f);
+    leaf.hasEmbeddedAmbient = true;
+    for (size_t f = 0; f < 6; ++f) {
+        leaf.embeddedAmbientCube[f] = { 128, 64, 0, -10 }; // 128 * 2^-10 = 0.125, 64 * 2^-10 = 0.0625
+    }
+    bsp.leafs.push_back(leaf);
+    const auto cube = bsp.SampleAmbientCube(glm::vec3(0.0f));
+    CHECK(cube[0].r == doctest::Approx(0.125f));
+    CHECK(cube[0].g == doctest::Approx(0.0625f));
+    CHECK(cube[0].b == doctest::Approx(0.0f));
 }

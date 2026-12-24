@@ -4,20 +4,34 @@
 // Shared bindless descriptor set (Set 0) matching VkDeviceContext:
 //   binding 0: 3 static samplers (0 = LinearWrapAniso, 1 = LinearClamp, 2 = PointClamp)
 //   binding 1: unbounded runtime array of sampled 2D textures
+//   binding 2: global per-prop lighting structured buffer (M5)
+struct PropLightingEntry
+{
+    float4 ambientCube[6];    // +X, -X, +Y, -Y, +Z, -Z linear HDR RGB
+    float4 lightPosType[4];   // xyz = pos (or dir-to-light for type 3), w = type (0=none,1=point,2=spot,3=dir)
+    float4 lightColorConst[4];// rgb = linear HDR intensity, w = constant attenuation
+    float4 lightLinQuadStop[4];// x = linearAttn, y = quadraticAttn, z = stopDot, w = stopDot2
+    float4 lightSpotDirRad[4];// xyz = normalized spot direction (from light), w = radius (0=infinite)
+};
+
 [[vk::binding(0, 0)]] SamplerState g_samplers[3];
 [[vk::binding(1, 0)]] Texture2D g_textures[];
+[[vk::binding(2, 0)]] StructuredBuffer<PropLightingEntry> g_propLights;
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
 static const uint SLW_SAMPLER_POINT_CLAMP       = 2u;
 
-// Material / draw flags for WorldPushConstants.flags
+// Material / draw flags
 static const uint SLW_MAT_UNLIT        = 1u << 0u;
 static const uint SLW_MAT_DISPLACEMENT = 1u << 1u;
 static const uint SLW_MAT_ALPHA_TEST   = 1u << 2u;
 static const uint SLW_MAT_HAS_BASE2    = 1u << 3u;
 static const uint SLW_MAT_TRANSLUCENT  = 1u << 4u;
 static const uint SLW_MAT_SELF_ILLUM   = 1u << 5u;
+static const uint SLW_MAT_HAS_BUMP     = 1u << 6u;
+static const uint SLW_MAT_PROP_VHV     = 1u << 7u;
+static const uint SLW_MAT_BUMP_SNORM   = 1u << 8u;
 
 // 112 bytes (<= 128 byte push constant budget)
 struct WorldPushConstants
@@ -29,9 +43,24 @@ struct WorldPushConstants
     uint flags;
     float4 tintAndAlpha;
     float alphaTestRef;
-    float _pad0;
+    uint bumpTexIndex;
     float _pad1;
     float _pad2;
+};
+
+// 112 bytes (<= 128 byte push constant budget)
+struct PropPushConstants
+{
+    float4x4 viewProj;
+    uint baseTexIndex;
+    uint flags;
+    uint lightEntryIndex;
+    uint lightCount;
+    float4 tintAndAlpha;
+    float alphaTestRef;
+    float _pad1;
+    float _pad2;
+    float _pad3;
 };
 
 // 80 bytes (<= 128 byte push constant budget)

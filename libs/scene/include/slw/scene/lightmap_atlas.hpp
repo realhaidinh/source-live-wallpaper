@@ -49,6 +49,16 @@ public:
         uint32_t h,
         std::span<const formats::ColorRGBExp32> flatSamples);
 
+    // Allocates 4 side-by-side w x h blocks ([flat][b1][b2][b3]), each with its own 1-px clamped
+    // border, so bumped lightmap normal mapping (HL2 RNM) can step horizontally by (w + 2) / atlasW.
+    [[nodiscard]] Result<uint32_t> AddBumpedLightmap(
+        uint32_t w,
+        uint32_t h,
+        std::span<const formats::ColorRGBExp32> flatSamples,
+        std::span<const formats::ColorRGBExp32> bump1Samples,
+        std::span<const formats::ColorRGBExp32> bump2Samples,
+        std::span<const formats::ColorRGBExp32> bump3Samples);
+
     [[nodiscard]] LightmapRect FinalRect(uint32_t entryIndex) const noexcept;
 
     // Finalizes and returns the packed atlas.
@@ -59,11 +69,12 @@ public:
 
 private:
     struct PendingEntry {
-        uint32_t x = 0;
-        uint32_t y = 0;
-        uint32_t w = 0;
-        uint32_t h = 0;
-        std::vector<uint16_t> rgba16f; // w * h * 4
+        uint32_t x = 0; // Inner rect X of block 0 (excluding 1-px border)
+        uint32_t y = 0; // Inner rect Y of block 0 (excluding 1-px border)
+        uint32_t w = 0; // Width of a single sub-block
+        uint32_t h = 0; // Height of a single sub-block
+        uint32_t blockCount = 1; // 1 for flat lightmap, 4 for bumped RNM ([flat][b1][b2][b3])
+        std::vector<uint16_t> rgba16f; // blockCount * w * h * 4
     };
 
     bool TryPlace(uint32_t paddedW, uint32_t paddedH, uint32_t& outPaddedX, uint32_t& outPaddedY) noexcept;

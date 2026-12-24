@@ -1,6 +1,7 @@
 add_library(slw_formats STATIC
     src/entity.cpp
     src/bsp.cpp
+    src/mdl.cpp
     src/keyvalues.cpp
     src/vmt.cpp
     src/vtf.cpp

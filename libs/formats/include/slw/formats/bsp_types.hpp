@@ -218,4 +218,70 @@ struct BspDispVert {
     float alpha = 0.0f;
 };
 
+// Static prop flags inside GameLump 'sprp'.
+enum StaticPropFlags : uint8_t {
+    kStaticPropFlagFades                  = 0x01u,
+    kStaticPropFlagUseLightingOrigin      = 0x02u,
+    kStaticPropFlagNoDraw                 = 0x04u,
+    kStaticPropFlagIgnoreNormals          = 0x08u,
+    kStaticPropFlagNoShadow               = 0x10u,
+    kStaticPropFlagNoPerVertexLighting    = 0x40u,
+    kStaticPropFlagNoSelfShadowing        = 0x80u,
+};
+
+struct BspStaticProp {
+    uint32_t sprpIndex = 0;   // Original index inside GameLump 'sprp' (used for sp_hdr_<id>.vhv lookup)
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 angles{ 0.0f }; // Source QAngle (pitch, yaw, roll) degrees
+    uint16_t propType = 0;    // Index into BspFile::staticPropDict
+    uint16_t firstLeaf = 0;
+    uint16_t leafCount = 0;
+    uint8_t solid = 0;
+    uint8_t flags = 0;
+    int32_t skin = 0;
+    float fadeMinDist = 0.0f;
+    float fadeMaxDist = 0.0f;
+    glm::vec3 lightingOrigin{ 0.0f };
+    float forcedFadeScale = 1.0f;
+    bool hasLightingOrigin = false;
+};
+
+enum class WorldLightType : int32_t {
+    Surface    = 0,
+    Point      = 1,
+    Spotlight  = 2,
+    Skylight   = 3,
+    QuakeLight = 4,
+    SkyAmbient = 5,
+};
+
+struct BspWorldLight {
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 intensity{ 0.0f };
+    glm::vec3 normal{ 0.0f };
+    int32_t cluster = -1;
+    WorldLightType type = WorldLightType::Point;
+    int32_t style = 0;
+    float stopDot = 0.0f;
+    float stopDot2 = 0.0f;
+    float exponent = 0.0f;
+    float radius = 0.0f;
+    float constantAttn = 0.0f;
+    float linearAttn = 0.0f;
+    float quadraticAttn = 0.0f;
+    int32_t flags = 0;
+};
+
+struct BspLeafAmbientIndex {
+    uint16_t sampleCount = 0;
+    uint16_t firstSample = 0;
+};
+
+struct BspAmbientSample {
+    std::array<ColorRGBExp32, 6> cube{}; // +X, -X, +Y, -Y, +Z, -Z
+    uint8_t x = 0;
+    uint8_t y = 0;
+    uint8_t z = 0;
+};
+
 } // namespace slw::formats

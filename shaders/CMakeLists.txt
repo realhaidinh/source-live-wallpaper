@@ -34,6 +34,22 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME prop_vs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/skybox.hlsl"
     STAGE vs
     ENTRY VSMain

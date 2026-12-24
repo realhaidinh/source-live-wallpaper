@@ -21,6 +21,9 @@ constexpr uint32_t kMatFlagAlphaTest    = 1u << 2u;
 constexpr uint32_t kMatFlagHasBase2     = 1u << 3u;
 constexpr uint32_t kMatFlagTranslucent  = 1u << 4u;
 constexpr uint32_t kMatFlagSelfIllum    = 1u << 5u;
+constexpr uint32_t kMatFlagHasBump      = 1u << 6u;
+constexpr uint32_t kMatFlagPropVhv      = 1u << 7u;
+constexpr uint32_t kMatFlagBumpSnorm    = 1u << 8u;
 
 struct WorldPushConstants {
     glm::mat4 viewProj{ 1.0f };
@@ -30,11 +33,54 @@ struct WorldPushConstants {
     uint32_t flags = 0;
     glm::vec4 tintAndAlpha{ 1.0f, 1.0f, 1.0f, 1.0f };
     float alphaTestRef = 0.5f;
-    float _pad0 = 0.0f;
+    uint32_t bumpTexIndex = 0;
     float _pad1 = 0.0f;
     float _pad2 = 0.0f;
 };
 static_assert(sizeof(WorldPushConstants) == 112);
+
+struct PropPushConstants {
+    glm::mat4 viewProj{ 1.0f };
+    uint32_t baseTexIndex = 0;
+    uint32_t flags = 0;
+    uint32_t lightEntryIndex = 0;
+    uint32_t lightCount = 0;
+    glm::vec4 tintAndAlpha{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float alphaTestRef = 0.5f;
+    float _pad1 = 0.0f;
+    float _pad2 = 0.0f;
+    float _pad3 = 0.0f;
+};
+static_assert(sizeof(PropPushConstants) == 112);
+
+struct PropLightingEntryGpu {
+    glm::vec4 ambientCube[6]{};
+    glm::vec4 lightPosType[4]{};
+    glm::vec4 lightColorConst[4]{};
+    glm::vec4 lightLinQuadStop[4]{};
+    glm::vec4 lightSpotDirRad[4]{};
+};
+static_assert(sizeof(PropLightingEntryGpu) == 352);
+
+struct PropCullMeta {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    uint32_t materialIndex = 0;
+    scene::RenderPassKind passKind = scene::RenderPassKind::Opaque;
+    int32_t cluster = -1;
+    bool is3DSkybox = false;
+    bool useVhv = false;
+    uint32_t lightCount = 0;
+    glm::vec3 boundsMin{ 0.0f };
+    glm::vec3 boundsMax{ 0.0f };
+    glm::vec3 sortCenter{ 0.0f };
+};
+
+struct TranslucentDrawItem {
+    float distSq = 0.0f;
+    uint32_t index = 0;
+    bool isProp = false;
+};
 
 struct SkyPushConstants {
     glm::mat4 viewProj{ 1.0f };
@@ -80,6 +126,7 @@ rhi::TextureFormat MapGpuFormat(formats::GpuTextureFormat fmt, bool isSrgb) noex
 struct GpuMaterial {
     uint32_t baseTexBindless = 0;
     uint32_t baseTex2Bindless = 0;
+    uint32_t bumpTexBindless = 0;
     uint32_t baseFlags = 0;
     glm::vec4 tintAndAlpha{ 1.0f };
     float alphaTestRef = 0.5f;
@@ -101,11 +148,18 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle worldAlphaTestNoCullPipe{};
     rhi::PipelineHandle worldTranslucentPipe{};
     rhi::PipelineHandle worldAdditivePipe{};
+    rhi::PipelineHandle propOpaqueCullBackPipe{};
+    rhi::PipelineHandle propOpaqueNoCullPipe{};
+    rhi::PipelineHandle propAlphaTestCullBackPipe{};
+    rhi::PipelineHandle propAlphaTestNoCullPipe{};
+    rhi::PipelineHandle propTranslucentPipe{};
+    rhi::PipelineHandle propAdditivePipe{};
     rhi::PipelineHandle tonemapPipe{};
 
-    // Fallback 1x1 white linear texture
+    // Fallback 1x1 white linear texture + persistent 1-entry dummy prop light SSBO
     rhi::TextureHandle whiteFallbackTex{};
     uint32_t whiteFallbackBindless = 0;
+    rhi::BufferHandle dummyPropLightBuffer{};
 
     // Offscreen HDR 4x MSAA + 1x resolve + 4x depth targets
     uint32_t targetWidth = 0;
@@ -123,10 +177,14 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle vertexBuffer{};
     rhi::BufferHandle indexBuffer{};
     uint32_t indexCount = 0;
+    rhi::BufferHandle propVertexBuffer{};
+    rhi::BufferHandle propIndexBuffer{};
+    rhi::BufferHandle propLightBuffer{};
     rhi::TextureHandle lightmapTex{};
     uint32_t lightmapBindless = 0;
     std::vector<rhi::TextureHandle> sceneTextures;
     std::vector<GpuMaterial> gpuMaterials;
+    std::vector<PropCullMeta> propCullMeta;
     std::array<uint32_t, 6> skyFaceBindless{};
     std::array<bool, 6> skyFacePresent{};
     std::array<uint32_t, 6> skyFaceHdrMode{};
@@ -159,6 +217,13 @@ struct WorldRenderer::Impl {
         if (lightmapTex.IsValid()) { rhi->DestroyTexture(lightmapTex); lightmapTex = {}; }
         if (vertexBuffer.IsValid()) { rhi->DestroyBuffer(vertexBuffer); vertexBuffer = {}; }
         if (indexBuffer.IsValid()) { rhi->DestroyBuffer(indexBuffer); indexBuffer = {}; }
+        if (propVertexBuffer.IsValid()) { rhi->DestroyBuffer(propVertexBuffer); propVertexBuffer = {}; }
+        if (propIndexBuffer.IsValid()) { rhi->DestroyBuffer(propIndexBuffer); propIndexBuffer = {}; }
+        if (propLightBuffer.IsValid()) { rhi->DestroyBuffer(propLightBuffer); propLightBuffer = {}; }
+        if (dummyPropLightBuffer.IsValid()) {
+            rhi->BindGlobalStorageBuffer(dummyPropLightBuffer);
+        }
+        propCullMeta.clear();
         gpuMaterials.clear();
         skyFaceBindless.fill(whiteFallbackBindless);
         skyFacePresent.fill(false);
@@ -183,12 +248,18 @@ struct WorldRenderer::Impl {
         kill(worldAlphaTestNoCullPipe);
         kill(worldTranslucentPipe);
         kill(worldAdditivePipe);
+        kill(propOpaqueCullBackPipe);
+        kill(propOpaqueNoCullPipe);
+        kill(propAlphaTestCullBackPipe);
+        kill(propAlphaTestNoCullPipe);
+        kill(propTranslucentPipe);
+        kill(propAdditivePipe);
         kill(tonemapPipe);
     }
 
     void DrawBatchList(
         VkCommandBuffer cmd,
-        std::vector<uint32_t> batchIndices,
+        std::vector<uint32_t>& batchIndices,
         const glm::mat4& viewProj,
         scene::RenderPassKind passKind,
         const CameraParams& camera,
@@ -247,6 +318,7 @@ struct WorldRenderer::Impl {
             }
             pc.tintAndAlpha = mat.tintAndAlpha;
             pc.alphaTestRef = mat.alphaTestRef;
+            pc.bumpTexIndex = mat.bumpTexBindless;
 
             vkCmdPushConstants(
                 cmd, layout,
@@ -254,6 +326,180 @@ struct WorldRenderer::Impl {
                 0, sizeof(pc), &pc);
 
             vkCmdDrawIndexed(cmd, batch.indexCount, 1, batch.firstIndex, 0, 0);
+            ioDrawCalls += 1u;
+        }
+    }
+
+    void DrawPropBatchList(
+        VkCommandBuffer cmd,
+        std::vector<uint32_t>& batchIndices,
+        const glm::mat4& viewProj,
+        scene::RenderPassKind passKind,
+        const CameraParams& camera,
+        uint32_t& ioDrawCalls) {
+
+        if (batchIndices.empty()) return;
+
+        if (passKind != scene::RenderPassKind::Translucent) {
+            std::stable_sort(batchIndices.begin(), batchIndices.end(), [&](uint32_t a, uint32_t b) {
+                const bool aNoCull = camera.debugNoCull ||
+                    (propCullMeta[a].materialIndex < gpuMaterials.size() &&
+                     gpuMaterials[propCullMeta[a].materialIndex].noCull);
+                const bool bNoCull = camera.debugNoCull ||
+                    (propCullMeta[b].materialIndex < gpuMaterials.size() &&
+                     gpuMaterials[propCullMeta[b].materialIndex].noCull);
+                return aNoCull < bNoCull;
+            });
+        }
+
+        VkPipeline activePipe = VK_NULL_HANDLE;
+        const VkPipelineLayout layout = rhi->SharedPipelineLayout();
+
+        for (uint32_t pbIdx : batchIndices) {
+            const PropCullMeta& pb = propCullMeta[pbIdx];
+            if (pb.indexCount == 0 || pb.materialIndex >= gpuMaterials.size()) continue;
+            const GpuMaterial& mat = gpuMaterials[pb.materialIndex];
+
+            const bool forceNoCull = mat.noCull || camera.debugNoCull;
+            rhi::PipelineHandle desiredHandle{};
+            if (passKind == scene::RenderPassKind::Opaque) {
+                desiredHandle = forceNoCull ? propOpaqueNoCullPipe : propOpaqueCullBackPipe;
+            } else if (passKind == scene::RenderPassKind::AlphaTest) {
+                desiredHandle = forceNoCull ? propAlphaTestNoCullPipe : propAlphaTestCullBackPipe;
+            } else {
+                desiredHandle = mat.additive ? propAdditivePipe : propTranslucentPipe;
+            }
+
+            const VkPipeline desiredPipe = rhi->GetVkPipeline(desiredHandle);
+            if (desiredPipe == VK_NULL_HANDLE) continue;
+            if (desiredPipe != activePipe) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desiredPipe);
+                activePipe = desiredPipe;
+            }
+
+            PropPushConstants pc{};
+            pc.viewProj = viewProj;
+            pc.baseTexIndex = mat.baseTexBindless;
+            pc.flags = mat.baseFlags;
+            if (camera.debugNoLightmap) {
+                pc.flags |= kMatFlagUnlit;
+            } else if (pb.useVhv) {
+                pc.flags |= kMatFlagPropVhv;
+            }
+            pc.lightEntryIndex = pbIdx;
+            pc.lightCount = std::min<uint32_t>(pb.lightCount, 4u);
+            pc.tintAndAlpha = mat.tintAndAlpha;
+            pc.alphaTestRef = mat.alphaTestRef;
+
+            vkCmdPushConstants(
+                cmd, layout,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(pc), &pc);
+
+            vkCmdDrawIndexed(cmd, pb.indexCount, 1, pb.firstIndex, 0, 0);
+            ioDrawCalls += 1u;
+        }
+    }
+
+    void DrawTranslucentInterleaved(
+        VkCommandBuffer cmd,
+        const std::vector<uint32_t>& worldList,
+        const std::vector<uint32_t>& propList,
+        VkBuffer worldVb,
+        VkBuffer worldIb,
+        VkBuffer propVb,
+        VkBuffer propIb,
+        const glm::vec3& refPos,
+        const glm::mat4& viewProj,
+        const CameraParams& camera,
+        uint32_t& ioDrawCalls) {
+
+        std::vector<TranslucentDrawItem> items;
+        const bool canWorld = (worldVb != VK_NULL_HANDLE && worldIb != VK_NULL_HANDLE);
+        const bool canProp = (propVb != VK_NULL_HANDLE && propIb != VK_NULL_HANDLE);
+        items.reserve((canWorld ? worldList.size() : 0u) + (canProp ? propList.size() : 0u));
+        if (canWorld) {
+            for (uint32_t idx : worldList) {
+                const glm::vec3 d = cullScene.batches[idx].sortCenter - refPos;
+                items.push_back(TranslucentDrawItem{ glm::dot(d, d), idx, false });
+            }
+        }
+        if (canProp) {
+            for (uint32_t idx : propList) {
+                const glm::vec3 d = propCullMeta[idx].sortCenter - refPos;
+                items.push_back(TranslucentDrawItem{ glm::dot(d, d), idx, true });
+            }
+        }
+        if (items.empty()) return;
+
+        std::sort(items.begin(), items.end(), [](const TranslucentDrawItem& a, const TranslucentDrawItem& b) {
+            return a.distSq > b.distSq;
+        });
+
+        int activeGeo = -1; // 0=world, 1=prop
+        VkPipeline activePipe = VK_NULL_HANDLE;
+        const VkPipelineLayout layout = rhi->SharedPipelineLayout();
+        const VkDeviceSize vbOffset = 0;
+
+        for (const auto& item : items) {
+            if (!item.isProp) {
+                const scene::DrawBatch& batch = cullScene.batches[item.index];
+                if (batch.indexCount == 0 || batch.materialIndex >= gpuMaterials.size()) continue;
+                const GpuMaterial& mat = gpuMaterials[batch.materialIndex];
+                if (activeGeo != 0) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &worldVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cmd, worldIb, 0, VK_INDEX_TYPE_UINT32);
+                    activeGeo = 0;
+                }
+                const VkPipeline pipe = rhi->GetVkPipeline(mat.additive ? worldAdditivePipe : worldTranslucentPipe);
+                if (pipe == VK_NULL_HANDLE) continue;
+                if (pipe != activePipe) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                    activePipe = pipe;
+                }
+                WorldPushConstants pc{};
+                pc.viewProj = viewProj;
+                pc.baseTexIndex = mat.baseTexBindless;
+                pc.baseTex2Index = mat.baseTex2Bindless;
+                pc.lightmapTexIndex = camera.debugNoLightmap ? whiteFallbackBindless : lightmapBindless;
+                pc.flags = mat.baseFlags;
+                if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
+                if (batch.isDisplacement) pc.flags |= kMatFlagDisplacement;
+                pc.tintAndAlpha = mat.tintAndAlpha;
+                pc.alphaTestRef = mat.alphaTestRef;
+                pc.bumpTexIndex = mat.bumpTexBindless;
+                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, sizeof(pc), &pc);
+                vkCmdDrawIndexed(cmd, batch.indexCount, 1, batch.firstIndex, 0, 0);
+            } else {
+                const PropCullMeta& pb = propCullMeta[item.index];
+                if (pb.indexCount == 0 || pb.materialIndex >= gpuMaterials.size()) continue;
+                const GpuMaterial& mat = gpuMaterials[pb.materialIndex];
+                if (activeGeo != 1) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &propVb, &vbOffset);
+                    vkCmdBindIndexBuffer(cmd, propIb, 0, VK_INDEX_TYPE_UINT32);
+                    activeGeo = 1;
+                }
+                const VkPipeline pipe = rhi->GetVkPipeline(mat.additive ? propAdditivePipe : propTranslucentPipe);
+                if (pipe == VK_NULL_HANDLE) continue;
+                if (pipe != activePipe) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                    activePipe = pipe;
+                }
+                PropPushConstants pc{};
+                pc.viewProj = viewProj;
+                pc.baseTexIndex = mat.baseTexBindless;
+                pc.flags = mat.baseFlags;
+                if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
+                else if (pb.useVhv) pc.flags |= kMatFlagPropVhv;
+                pc.lightEntryIndex = item.index;
+                pc.lightCount = std::min<uint32_t>(pb.lightCount, 4u);
+                pc.tintAndAlpha = mat.tintAndAlpha;
+                pc.alphaTestRef = mat.alphaTestRef;
+                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, sizeof(pc), &pc);
+                vkCmdDrawIndexed(cmd, pb.indexCount, 1, pb.firstIndex, 0, 0);
+            }
             ioDrawCalls += 1u;
         }
     }
@@ -297,29 +543,57 @@ VoidResult WorldRenderer::Initialize(
         m_impl->skyFaceBindless.fill(m_impl->whiteFallbackBindless);
     }
 
+    // 1b. Persistent 1-entry dummy prop light storage buffer so Set 0 binding 2 is never dangling.
+    {
+        const PropLightingEntryGpu dummy{};
+        rhi::BufferDesc dDesc{};
+        dDesc.sizeBytes = sizeof(PropLightingEntryGpu);
+        dDesc.usage = rhi::kBufferUsageStorage;
+        dDesc.hostVisible = false;
+        auto dRes = rhi.CreateBuffer(dDesc, std::as_bytes(std::span<const PropLightingEntryGpu>(&dummy, 1)));
+        if (!dRes) { Shutdown(); return std::unexpected(dRes.error()); }
+        m_impl->dummyPropLightBuffer = *dRes;
+        rhi.BindGlobalStorageBuffer(m_impl->dummyPropLightBuffer);
+    }
+
     // 2. Load compiled SPIR-V shaders
     auto worldVs = rhi::vk::LoadSpirvFile(shaderDir / "world_vs.spv");
     auto worldPs = rhi::vk::LoadSpirvFile(shaderDir / "world_ps.spv");
+    auto propVs = rhi::vk::LoadSpirvFile(shaderDir / "prop_vs.spv");
+    auto propPs = rhi::vk::LoadSpirvFile(shaderDir / "prop_ps.spv");
     auto skyVs = rhi::vk::LoadSpirvFile(shaderDir / "skybox_vs.spv");
     auto skyPs = rhi::vk::LoadSpirvFile(shaderDir / "skybox_ps.spv");
     auto toneVs = rhi::vk::LoadSpirvFile(shaderDir / "tonemap_vs.spv");
     auto tonePs = rhi::vk::LoadSpirvFile(shaderDir / "tonemap_ps.spv");
 
-    if (!worldVs || !worldPs || !skyVs || !skyPs || !toneVs || !tonePs) {
+    if (!worldVs || !worldPs || !propVs || !propPs || !skyVs || !skyPs || !toneVs || !tonePs) {
         Shutdown();
         return MakeError(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shaderDir.string());
     }
 
-    // 3. Vertex layout matching slw::scene::WorldVertex (44 bytes)
+    // 3. Vertex layout matching slw::scene::WorldVertex (64 bytes)
     const std::vector<rhi::VertexBindingDesc> worldBindings = {
         { 0, static_cast<uint32_t>(sizeof(scene::WorldVertex)) }
     };
     const std::vector<rhi::VertexAttributeDesc> worldAttrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, position)),   rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, normal)),     rhi::VertexFormat::Float3 },
-        { 2, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, baseUv)),     rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, lightmapUv)), rhi::VertexFormat::Float2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, blendAlpha)), rhi::VertexFormat::Float1 },
+        { 0, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, position)),      rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, normal)),        rhi::VertexFormat::Float3 },
+        { 2, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, baseUv)),        rhi::VertexFormat::Float2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, lightmapUv)),    rhi::VertexFormat::Float2 },
+        { 4, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, blendAlpha)),    rhi::VertexFormat::Float1 },
+        { 5, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, tangent)),       rhi::VertexFormat::Float4 },
+        { 6, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, bumpLmStrideU)), rhi::VertexFormat::Float1 },
+    };
+
+    // Prop vertex layout matching slw::scene::PropVertex (44 bytes)
+    const std::vector<rhi::VertexBindingDesc> propBindings = {
+        { 0, static_cast<uint32_t>(sizeof(scene::PropVertex)) }
+    };
+    const std::vector<rhi::VertexAttributeDesc> propAttrs = {
+        { 0, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, position)),    rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, normal)),      rhi::VertexFormat::Float3 },
+        { 2, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, uv)),          rhi::VertexFormat::Float2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, vertexColor)), rhi::VertexFormat::Float3 },
     };
 
     auto makeWorldPipe = [&](rhi::CullMode cull, bool depthWrite, rhi::BlendMode blend, bool a2c) -> Result<rhi::PipelineHandle> {
@@ -328,6 +602,25 @@ VoidResult WorldRenderer::Initialize(
         d.fragmentSpirv = *worldPs;
         d.vertexBindings = worldBindings;
         d.vertexAttributes = worldAttrs;
+        d.colorFormat = rhi::TextureFormat::Rgba16Float;
+        d.depthFormat = rhi::TextureFormat::D32Float;
+        d.samples = rhi::SampleCount::Count4;
+        d.cullMode = cull;
+        d.frontFaceCCW = true;
+        d.depthTestEnable = true;
+        d.depthWriteEnable = depthWrite;
+        d.depthCompare = rhi::DepthCompare::LessEqual;
+        d.blendMode = blend;
+        d.alphaToCoverage = a2c;
+        return rhi.CreateGraphicsPipeline(d);
+    };
+
+    auto makePropPipe = [&](rhi::CullMode cull, bool depthWrite, rhi::BlendMode blend, bool a2c) -> Result<rhi::PipelineHandle> {
+        rhi::GraphicsPipelineDesc d{};
+        d.vertexSpirv = *propVs;
+        d.fragmentSpirv = *propPs;
+        d.vertexBindings = propBindings;
+        d.vertexAttributes = propAttrs;
         d.colorFormat = rhi::TextureFormat::Rgba16Float;
         d.depthFormat = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
@@ -353,6 +646,13 @@ VoidResult WorldRenderer::Initialize(
     if (auto r = assignPipe(m_impl->worldAlphaTestNoCullPipe, makeWorldPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
     if (auto r = assignPipe(m_impl->worldTranslucentPipe, makeWorldPipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false)); !r) { Shutdown(); return r; }
     if (auto r = assignPipe(m_impl->worldAdditivePipe, makeWorldPipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false)); !r) { Shutdown(); return r; }
+
+    if (auto r = assignPipe(m_impl->propOpaqueCullBackPipe, makePropPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
+    if (auto r = assignPipe(m_impl->propOpaqueNoCullPipe, makePropPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
+    if (auto r = assignPipe(m_impl->propAlphaTestCullBackPipe, makePropPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
+    if (auto r = assignPipe(m_impl->propAlphaTestNoCullPipe, makePropPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
+    if (auto r = assignPipe(m_impl->propTranslucentPipe, makePropPipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false)); !r) { Shutdown(); return r; }
+    if (auto r = assignPipe(m_impl->propAdditivePipe, makePropPipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false)); !r) { Shutdown(); return r; }
 
     // 4. 2D Skybox pipeline (4x MSAA HDR, no depth)
     {
@@ -398,6 +698,10 @@ void WorldRenderer::Shutdown() {
     m_impl->DestroySceneResources();
     m_impl->DestroyTargets();
     m_impl->DestroyPipelines();
+    if (m_impl->dummyPropLightBuffer.IsValid()) {
+        m_impl->rhi->DestroyBuffer(m_impl->dummyPropLightBuffer);
+        m_impl->dummyPropLightBuffer = {};
+    }
     if (m_impl->whiteFallbackTex.IsValid()) {
         m_impl->rhi->DestroyTexture(m_impl->whiteFallbackTex);
         m_impl->whiteFallbackTex = {};
@@ -514,6 +818,62 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         m_impl->indexCount = static_cast<uint32_t>(scene.indices.size());
     }
 
+    // 2b. Upload static prop vertex/index buffers and lighting storage buffer (Set 0, binding 2)
+    if (!scene.propVertices.empty()) {
+        rhi::BufferDesc pvbDesc{};
+        pvbDesc.sizeBytes = static_cast<uint64_t>(scene.propVertices.size()) * sizeof(scene::PropVertex);
+        pvbDesc.usage = rhi::kBufferUsageVertex;
+        pvbDesc.hostVisible = false;
+        auto pvbRes = m_impl->rhi->CreateBuffer(
+            pvbDesc,
+            std::as_bytes(std::span<const scene::PropVertex>(scene.propVertices)));
+        if (!pvbRes) { failCleanup(); return std::unexpected(pvbRes.error()); }
+        m_impl->propVertexBuffer = *pvbRes;
+    }
+
+    if (!scene.propIndices.empty()) {
+        rhi::BufferDesc pibDesc{};
+        pibDesc.sizeBytes = static_cast<uint64_t>(scene.propIndices.size()) * sizeof(uint32_t);
+        pibDesc.usage = rhi::kBufferUsageIndex;
+        pibDesc.hostVisible = false;
+        auto pibRes = m_impl->rhi->CreateBuffer(
+            pibDesc,
+            std::as_bytes(std::span<const uint32_t>(scene.propIndices)));
+        if (!pibRes) { failCleanup(); return std::unexpected(pibRes.error()); }
+        m_impl->propIndexBuffer = *pibRes;
+    }
+
+    if (scene.propBatches.empty()) {
+        m_impl->rhi->BindGlobalStorageBuffer(m_impl->dummyPropLightBuffer);
+    } else {
+        std::vector<PropLightingEntryGpu> lightEntries;
+        lightEntries.reserve(scene.propBatches.size());
+        for (const scene::PropBatch& pb : scene.propBatches) {
+            PropLightingEntryGpu entry{};
+            for (size_t c = 0; c < 6; ++c) {
+                entry.ambientCube[c] = glm::vec4(pb.ambientCube[c], 0.0f);
+            }
+            const uint32_t nLights = std::min<uint32_t>(pb.lightCount, 4u);
+            for (uint32_t l = 0; l < nLights; ++l) {
+                entry.lightPosType[l] = pb.lights[l].posAndType;
+                entry.lightColorConst[l] = pb.lights[l].colorAndConst;
+                entry.lightLinQuadStop[l] = pb.lights[l].linQuadStop;
+                entry.lightSpotDirRad[l] = pb.lights[l].spotDirRadius;
+            }
+            lightEntries.push_back(entry);
+        }
+        rhi::BufferDesc plbDesc{};
+        plbDesc.sizeBytes = static_cast<uint64_t>(lightEntries.size()) * sizeof(PropLightingEntryGpu);
+        plbDesc.usage = rhi::kBufferUsageStorage;
+        plbDesc.hostVisible = false;
+        auto plbRes = m_impl->rhi->CreateBuffer(
+            plbDesc,
+            std::as_bytes(std::span<const PropLightingEntryGpu>(lightEntries)));
+        if (!plbRes) { failCleanup(); return std::unexpected(plbRes.error()); }
+        m_impl->propLightBuffer = *plbRes;
+        m_impl->rhi->BindGlobalStorageBuffer(m_impl->propLightBuffer);
+    }
+
     // 3. Upload HDR RGBA16F lightmap atlas
     if (scene.lightmapAtlas.width > 0 && scene.lightmapAtlas.height > 0 &&
         !scene.lightmapAtlas.rgba16fData.empty()) {
@@ -622,6 +982,19 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
             gm.baseTex2Bindless = gm.baseTexBindless;
         }
 
+        if (m.bumpTextureIdx != scene::kInvalidIndex &&
+            m.bumpTextureIdx < m_impl->sceneTextures.size() &&
+            m_impl->sceneTextures[m.bumpTextureIdx].IsValid()) {
+            gm.bumpTexBindless = texBindless[m.bumpTextureIdx];
+            gm.baseFlags |= kMatFlagHasBump;
+            const auto bFmt = scene.textures[m.bumpTextureIdx].texture.gpuFormat;
+            if (bFmt == formats::GpuTextureFormat::Rg8Snorm || bFmt == formats::GpuTextureFormat::Bc5) {
+                gm.baseFlags |= kMatFlagBumpSnorm;
+            }
+        } else {
+            gm.bumpTexBindless = m_impl->whiteFallbackBindless;
+        }
+
         if (m.shader == formats::ShaderKind::UnlitGeneric ||
             m.shader == formats::ShaderKind::UnlitTwoTexture ||
             m.shader == formats::ShaderKind::Sky ||
@@ -692,10 +1065,27 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         }
     }
 
-    // 7. Copy lightweight culling metadata (avoid duplicating heavy pixel buffers!)
+    // 7. Copy lightweight culling metadata (avoid duplicating heavy pixel buffers or prop lighting arrays!)
     m_impl->cullScene.mapName = scene.mapName;
     m_impl->cullScene.usingHdr = scene.usingHdr;
     m_impl->cullScene.batches = scene.batches;
+    m_impl->propCullMeta.clear();
+    m_impl->propCullMeta.reserve(scene.propBatches.size());
+    for (const scene::PropBatch& pb : scene.propBatches) {
+        PropCullMeta pm{};
+        pm.firstIndex = pb.firstIndex;
+        pm.indexCount = pb.indexCount;
+        pm.materialIndex = pb.materialIndex;
+        pm.passKind = pb.passKind;
+        pm.cluster = pb.cluster;
+        pm.is3DSkybox = pb.is3DSkybox;
+        pm.useVhv = pb.useVhv;
+        pm.lightCount = pb.lightCount;
+        pm.boundsMin = pb.boundsMin;
+        pm.boundsMax = pb.boundsMax;
+        pm.sortCenter = pb.sortCenter;
+        m_impl->propCullMeta.push_back(pm);
+    }
     m_impl->cullScene.skybox3D = scene.skybox3D;
     m_impl->cullScene.bspPlanes = scene.bspPlanes;
     m_impl->cullScene.bspNodes = scene.bspNodes;
@@ -705,11 +1095,13 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
     m_impl->hasScene = true;
     m_initialCamera = scene.initialCamera;
 
-    m_stats.totalBatches = static_cast<uint32_t>(scene.batches.size());
+    m_stats.totalBatches = static_cast<uint32_t>(scene.batches.size() + scene.propBatches.size());
     m_stats.uploadedTextures = uploadedCount;
-    log::Info("Uploaded scene '{}' to GPU: {} textures, {} materials, {} batches, lightmap={}x{}",
+    log::Info("Uploaded scene '{}' to GPU: {} textures, {} materials, {} world batches, {} prop batches ({} vhv, {} bumped faces), lightmap={}x{}",
               scene.mapName, uploadedCount, m_impl->gpuMaterials.size(),
-              scene.batches.size(), scene.lightmapAtlas.width, scene.lightmapAtlas.height);
+              scene.batches.size(), scene.propBatches.size(),
+              scene.staticPropVhvCount, scene.bumpedLightmapFaceCount,
+              scene.lightmapAtlas.width, scene.lightmapAtlas.height);
     return {};
 }
 
@@ -775,6 +1167,8 @@ VoidResult WorldRenderer::RecordFrame(
 
     const scene::FrustumPlanes worldFrustum = scene::FrustumPlanes::FromViewProjVulkanZO(worldViewProj);
     scene::VisibleBatchLists vis{};
+    std::vector<uint32_t> sky3DPropOpaque, sky3DPropAlphaTest, sky3DPropTranslucent;
+    std::vector<uint32_t> worldPropOpaque, worldPropAlphaTest, worldPropTranslucent;
     if (m_impl->hasScene) {
         if (camera.debugNoPvs) {
             // Bypass PVS visibility check only; keep frustum culling and translucent sorting intact.
@@ -784,6 +1178,28 @@ VoidResult WorldRenderer::RecordFrame(
             m_impl->cullScene.visibility = std::move(savedVis);
         } else {
             vis = m_impl->cullScene.CollectVisibleBatches(camera.origin, worldFrustum, sky3DFrustumPtr);
+        }
+
+        // Collect visible static prop batches (PVS + frustum culling)
+        const auto& cs = m_impl->cullScene;
+        const int32_t camCluster = camera.debugNoPvs ? -1 : cs.FindClusterForPoint(camera.origin);
+        const bool usePvs = !camera.debugNoPvs && camCluster >= 0 && !cs.visibility.IsEmpty();
+        for (uint32_t i = 0; i < static_cast<uint32_t>(m_impl->propCullMeta.size()); ++i) {
+            const PropCullMeta& pb = m_impl->propCullMeta[i];
+            if (pb.indexCount == 0) continue;
+            if (pb.is3DSkybox) {
+                if (camera.debugNoSky3D) continue;
+                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(pb.boundsMin, pb.boundsMax)) continue;
+                if (pb.passKind == scene::RenderPassKind::Opaque) sky3DPropOpaque.push_back(i);
+                else if (pb.passKind == scene::RenderPassKind::AlphaTest) sky3DPropAlphaTest.push_back(i);
+                else sky3DPropTranslucent.push_back(i);
+            } else {
+                if (usePvs && pb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, pb.cluster)) continue;
+                if (!worldFrustum.IntersectsAabb(pb.boundsMin, pb.boundsMax)) continue;
+                if (pb.passKind == scene::RenderPassKind::Opaque) worldPropOpaque.push_back(i);
+                else if (pb.passKind == scene::RenderPassKind::AlphaTest) worldPropAlphaTest.push_back(i);
+                else worldPropTranslucent.push_back(i);
+            }
         }
     }
 
@@ -824,6 +1240,8 @@ VoidResult WorldRenderer::RecordFrame(
     const VkPipelineLayout layout = rhi->SharedPipelineLayout();
     const VkBuffer vb = rhi->GetVkBuffer(m_impl->vertexBuffer);
     const VkBuffer ib = rhi->GetVkBuffer(m_impl->indexBuffer);
+    const VkBuffer pvb = rhi->GetVkBuffer(m_impl->propVertexBuffer);
+    const VkBuffer pib = rhi->GetVkBuffer(m_impl->propIndexBuffer);
 
     // -----------------------------------------------------------------------
     // Pass 1: 2D Skybox + 3D Skybox into 4x MSAA HDR target
@@ -873,15 +1291,35 @@ VoidResult WorldRenderer::RecordFrame(
         }
 
         // 3D Skybox geometry (if present)
-        if (!camera.debugNoSky3D && m_impl->hasScene && vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE &&
-            (!vis.sky3DOpaque.empty() || !vis.sky3DAlphaTest.empty() || !vis.sky3DTranslucent.empty())) {
-            const VkDeviceSize vbOffset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
-            vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+        if (!camera.debugNoSky3D && m_impl->hasScene) {
+            if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE &&
+                (!vis.sky3DOpaque.empty() || !vis.sky3DAlphaTest.empty())) {
+                const VkDeviceSize vbOffset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
+                vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
 
-            m_impl->DrawBatchList(cmd, vis.sky3DOpaque, sky3DViewProj, scene::RenderPassKind::Opaque, camera, drawCalls);
-            m_impl->DrawBatchList(cmd, vis.sky3DAlphaTest, sky3DViewProj, scene::RenderPassKind::AlphaTest, camera, drawCalls);
-            m_impl->DrawBatchList(cmd, vis.sky3DTranslucent, sky3DViewProj, scene::RenderPassKind::Translucent, camera, drawCalls);
+                m_impl->DrawBatchList(cmd, vis.sky3DOpaque, sky3DViewProj, scene::RenderPassKind::Opaque, camera, drawCalls);
+                m_impl->DrawBatchList(cmd, vis.sky3DAlphaTest, sky3DViewProj, scene::RenderPassKind::AlphaTest, camera, drawCalls);
+            }
+            if (pvb != VK_NULL_HANDLE && pib != VK_NULL_HANDLE &&
+                (!sky3DPropOpaque.empty() || !sky3DPropAlphaTest.empty())) {
+                const VkDeviceSize vbOffset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &pvb, &vbOffset);
+                vkCmdBindIndexBuffer(cmd, pib, 0, VK_INDEX_TYPE_UINT32);
+
+                m_impl->DrawPropBatchList(cmd, sky3DPropOpaque, sky3DViewProj, scene::RenderPassKind::Opaque, camera, drawCalls);
+                m_impl->DrawPropBatchList(cmd, sky3DPropAlphaTest, sky3DViewProj, scene::RenderPassKind::AlphaTest, camera, drawCalls);
+            }
+            if (!vis.sky3DTranslucent.empty() || !sky3DPropTranslucent.empty()) {
+                glm::vec3 skyRef = camera.origin;
+                if (m_impl->cullScene.skybox3D.has_value()) {
+                    const float safeScale = (m_impl->cullScene.skybox3D->scale > 1e-3f) ? m_impl->cullScene.skybox3D->scale : 16.0f;
+                    skyRef = m_impl->cullScene.skybox3D->origin + (camera.origin / safeScale);
+                }
+                m_impl->DrawTranslucentInterleaved(
+                    cmd, vis.sky3DTranslucent, sky3DPropTranslucent,
+                    vb, ib, pvb, pib, skyRef, sky3DViewProj, camera, drawCalls);
+            }
         }
 
         vkCmdEndRendering(cmd);
@@ -949,14 +1387,29 @@ VoidResult WorldRenderer::RecordFrame(
         rhi::vk::VkDeviceContext::CmdSetNegativeYViewportAndScissor(cmd, target.width, target.height);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindlessSet, 0, nullptr);
 
-        if (m_impl->hasScene && vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE) {
-            const VkDeviceSize vbOffset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
-            vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+        if (m_impl->hasScene) {
+            if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE) {
+                const VkDeviceSize vbOffset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
+                vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
 
-            m_impl->DrawBatchList(cmd, vis.worldOpaque, worldViewProj, scene::RenderPassKind::Opaque, camera, drawCalls);
-            m_impl->DrawBatchList(cmd, vis.worldAlphaTest, worldViewProj, scene::RenderPassKind::AlphaTest, camera, drawCalls);
-            m_impl->DrawBatchList(cmd, vis.worldTranslucent, worldViewProj, scene::RenderPassKind::Translucent, camera, drawCalls);
+                m_impl->DrawBatchList(cmd, vis.worldOpaque, worldViewProj, scene::RenderPassKind::Opaque, camera, drawCalls);
+                m_impl->DrawBatchList(cmd, vis.worldAlphaTest, worldViewProj, scene::RenderPassKind::AlphaTest, camera, drawCalls);
+            }
+            if (pvb != VK_NULL_HANDLE && pib != VK_NULL_HANDLE &&
+                (!worldPropOpaque.empty() || !worldPropAlphaTest.empty())) {
+                const VkDeviceSize vbOffset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &pvb, &vbOffset);
+                vkCmdBindIndexBuffer(cmd, pib, 0, VK_INDEX_TYPE_UINT32);
+
+                m_impl->DrawPropBatchList(cmd, worldPropOpaque, worldViewProj, scene::RenderPassKind::Opaque, camera, drawCalls);
+                m_impl->DrawPropBatchList(cmd, worldPropAlphaTest, worldViewProj, scene::RenderPassKind::AlphaTest, camera, drawCalls);
+            }
+            if (!vis.worldTranslucent.empty() || !worldPropTranslucent.empty()) {
+                m_impl->DrawTranslucentInterleaved(
+                    cmd, vis.worldTranslucent, worldPropTranslucent,
+                    vb, ib, pvb, pib, camera.origin, worldViewProj, camera, drawCalls);
+            }
         }
 
         vkCmdEndRendering(cmd);
@@ -1018,7 +1471,11 @@ VoidResult WorldRenderer::RecordFrame(
     m_stats.visibleWorldAlphaTest = static_cast<uint32_t>(vis.worldAlphaTest.size());
     m_stats.visibleWorldTranslucent = static_cast<uint32_t>(vis.worldTranslucent.size());
     m_stats.visibleSky3D = static_cast<uint32_t>(
-        vis.sky3DOpaque.size() + vis.sky3DAlphaTest.size() + vis.sky3DTranslucent.size());
+        vis.sky3DOpaque.size() + vis.sky3DAlphaTest.size() + vis.sky3DTranslucent.size() +
+        sky3DPropOpaque.size() + sky3DPropAlphaTest.size() + sky3DPropTranslucent.size());
+    m_stats.visibleProps = static_cast<uint32_t>(
+        worldPropOpaque.size() + worldPropAlphaTest.size() + worldPropTranslucent.size() +
+        sky3DPropOpaque.size() + sky3DPropAlphaTest.size() + sky3DPropTranslucent.size());
     m_stats.drawCalls = drawCalls;
     return {};
 }

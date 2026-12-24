@@ -112,6 +112,7 @@ public:
 
     [[nodiscard]] VkPipelineLayout SharedPipelineLayout() const noexcept;
     [[nodiscard]] VkDescriptorSet BindlessDescriptorSet() const noexcept;
+    void BindGlobalStorageBuffer(BufferHandle handle);
     [[nodiscard]] VkFormat SwapchainVkFormat() const noexcept;
     [[nodiscard]] TextureFormat SwapchainFormat() const noexcept;
     [[nodiscard]] uint32_t SwapchainWidth() const noexcept;

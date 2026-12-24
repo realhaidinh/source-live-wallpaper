@@ -1,4 +1,5 @@
 #include "slw/formats/bsp.hpp"
+#include "slw/core/log.hpp"
 #include "slw/vfs/lzma.hpp"
 
 #include <glm/geometric.hpp>
@@ -253,6 +254,62 @@ int32_t BspFile::FindLeafForPoint(const glm::vec3& point) const noexcept {
         return -1;
     }
     return leafIdx;
+}
+
+std::array<glm::vec3, 6> BspFile::SampleAmbientCube(const glm::vec3& point) const noexcept {
+    static constexpr float kFallback = 0.06f;
+    std::array<glm::vec3, 6> out{};
+    out.fill(glm::vec3(kFallback));
+
+    const int32_t leafIdx = FindLeafForPoint(point);
+    if (leafIdx < 0 || static_cast<size_t>(leafIdx) >= leafs.size()) {
+        return out;
+    }
+
+    const BspLeaf& leaf = leafs[static_cast<size_t>(leafIdx)];
+    if (static_cast<size_t>(leafIdx) < leafAmbientIndex.size() && !leafAmbientSamples.empty()) {
+        const BspLeafAmbientIndex idx = leafAmbientIndex[static_cast<size_t>(leafIdx)];
+        if (idx.sampleCount > 0 &&
+            static_cast<size_t>(idx.firstSample) + idx.sampleCount <= leafAmbientSamples.size()) {
+            const glm::vec3 span = glm::max(leaf.maxs - leaf.mins, glm::vec3(1.0f));
+            const glm::vec3 localNorm = glm::clamp((point - leaf.mins) / span, glm::vec3(0.0f), glm::vec3(1.0f));
+
+            uint32_t bestIdx = idx.firstSample;
+            float bestDistSq = 1e30f;
+            for (uint32_t s = 0; s < idx.sampleCount; ++s) {
+                const BspAmbientSample& smp = leafAmbientSamples[static_cast<size_t>(idx.firstSample) + s];
+                const glm::vec3 sp(
+                    static_cast<float>(smp.x) / 255.0f,
+                    static_cast<float>(smp.y) / 255.0f,
+                    static_cast<float>(smp.z) / 255.0f);
+                const glm::vec3 d = sp - localNorm;
+                const float dSq = glm::dot(d, d);
+                if (dSq < bestDistSq) {
+                    bestDistSq = dSq;
+                    bestIdx = static_cast<uint32_t>(idx.firstSample) + s;
+                }
+            }
+
+            const BspAmbientSample& chosen = leafAmbientSamples[bestIdx];
+            for (size_t face = 0; face < 6; ++face) {
+                // Source CompressedLightCube stores ColorRGBExp32 without the /255 lightmap scale
+                // (raw mantissa * 2^exponent yields linear HDR irradiance).
+                const ColorRGBExp32& c = chosen.cube[face];
+                const float scale = std::ldexp(1.0f, static_cast<int>(c.exponent));
+                out[face] = glm::max(glm::vec3(c.r, c.g, c.b) * scale, glm::vec3(0.0f));
+            }
+            return out;
+        }
+    }
+
+    if (leaf.hasEmbeddedAmbient) {
+        for (size_t face = 0; face < 6; ++face) {
+            const ColorRGBExp32& c = leaf.embeddedAmbientCube[face];
+            const float scale = std::ldexp(1.0f, static_cast<int>(c.exponent));
+            out[face] = glm::max(glm::vec3(c.r, c.g, c.b) * scale, glm::vec3(0.0f));
+        }
+    }
+    return out;
 }
 
 std::string_view BspFile::GetFaceMaterialName(const BspFace& face) const noexcept {
@@ -731,6 +788,234 @@ Result<BspFile> ParseBsp(std::span<const std::byte> bspBytes, const BspParseOpti
                 ReadLE<float>(lump->bytes, base + 8));
             bsp.dispVerts[i].dist  = ReadLE<float>(lump->bytes, base + 12);
             bsp.dispVerts[i].alpha = ReadLE<float>(lump->bytes, base + 16);
+        }
+    }
+
+    // 16. WorldLights (Lump 54 HDR / Lump 15 LDR, stride = 88 bytes)
+    {
+        constexpr size_t kDiskWorldLightSize = 88;
+        const bool useHdrWl = bsp.usingHdr && hdr.lumps[static_cast<size_t>(BspLump::WorldLightsHdr)].fileLength > 0;
+        const BspLump wlLumpId = useHdrWl ? BspLump::WorldLightsHdr : BspLump::WorldLights;
+        if (hdr.lumps[static_cast<size_t>(wlLumpId)].fileLength > 0) {
+            auto lump = ExtractLumpData(bspBytes, hdr, wlLumpId, options.maxLumpBytes);
+            if (!lump) {
+                log::Warn("Failed to extract WorldLights lump {}: {}",
+                          static_cast<uint32_t>(wlLumpId), lump.error().message);
+            } else if ((lump->bytes.size() % kDiskWorldLightSize) != 0) {
+                log::Warn("WorldLights lump {} byte length {} is not a multiple of {}",
+                          static_cast<uint32_t>(wlLumpId), lump->bytes.size(), kDiskWorldLightSize);
+            } else {
+                const size_t count = lump->bytes.size() / kDiskWorldLightSize;
+                bsp.worldLights.resize(count);
+                for (size_t i = 0; i < count; ++i) {
+                    const size_t base = i * kDiskWorldLightSize;
+                    BspWorldLight& wl = bsp.worldLights[i];
+                    wl.origin = glm::vec3(
+                        ReadLE<float>(lump->bytes, base + 0),
+                        ReadLE<float>(lump->bytes, base + 4),
+                        ReadLE<float>(lump->bytes, base + 8));
+                    wl.intensity = glm::vec3(
+                        ReadLE<float>(lump->bytes, base + 12),
+                        ReadLE<float>(lump->bytes, base + 16),
+                        ReadLE<float>(lump->bytes, base + 20));
+                    wl.normal = glm::vec3(
+                        ReadLE<float>(lump->bytes, base + 24),
+                        ReadLE<float>(lump->bytes, base + 28),
+                        ReadLE<float>(lump->bytes, base + 32));
+                    wl.cluster       = ReadLE<int32_t>(lump->bytes, base + 36);
+                    wl.type          = static_cast<WorldLightType>(ReadLE<int32_t>(lump->bytes, base + 40));
+                    wl.style         = ReadLE<int32_t>(lump->bytes, base + 44);
+                    wl.stopDot       = ReadLE<float>(lump->bytes, base + 48);
+                    wl.stopDot2      = ReadLE<float>(lump->bytes, base + 52);
+                    wl.exponent      = ReadLE<float>(lump->bytes, base + 56);
+                    wl.radius        = ReadLE<float>(lump->bytes, base + 60);
+                    wl.constantAttn  = ReadLE<float>(lump->bytes, base + 64);
+                    wl.linearAttn    = ReadLE<float>(lump->bytes, base + 68);
+                    wl.quadraticAttn = ReadLE<float>(lump->bytes, base + 72);
+                    wl.flags         = ReadLE<int32_t>(lump->bytes, base + 76);
+                }
+            }
+        }
+    }
+
+    // 17. LeafAmbientIndex + LeafAmbientLighting (Lumps 51+55 HDR / 52+56 LDR)
+    {
+        constexpr size_t kDiskAmbientIndexSize = 4;
+        constexpr size_t kDiskAmbientSampleSize = 28;
+        const bool useHdrAmb = bsp.usingHdr &&
+            hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientIndexHdr)].fileLength > 0 &&
+            hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientLightingHdr)].fileLength > 0;
+        const BspLump idxId = useHdrAmb ? BspLump::LeafAmbientIndexHdr : BspLump::LeafAmbientIndex;
+        const BspLump litId = useHdrAmb ? BspLump::LeafAmbientLightingHdr : BspLump::LeafAmbientLighting;
+
+        if (hdr.lumps[static_cast<size_t>(idxId)].fileLength > 0 &&
+            hdr.lumps[static_cast<size_t>(litId)].fileLength > 0) {
+            auto idxLump = ExtractLumpData(bspBytes, hdr, idxId, options.maxLumpBytes);
+            auto litLump = ExtractLumpData(bspBytes, hdr, litId, options.maxLumpBytes);
+            if (!idxLump || !litLump) {
+                log::Warn("Failed to extract LeafAmbient lumps ({}/{})",
+                          static_cast<uint32_t>(idxId), static_cast<uint32_t>(litId));
+            } else if ((idxLump->bytes.size() % kDiskAmbientIndexSize) != 0 ||
+                       (litLump->bytes.size() % kDiskAmbientSampleSize) != 0) {
+                log::Warn("LeafAmbient lump size mismatch (idx={}, lit={})",
+                          idxLump->bytes.size(), litLump->bytes.size());
+            } else {
+                const size_t idxCount = idxLump->bytes.size() / kDiskAmbientIndexSize;
+                bsp.leafAmbientIndex.resize(idxCount);
+                for (size_t i = 0; i < idxCount; ++i) {
+                    const size_t base = i * kDiskAmbientIndexSize;
+                    bsp.leafAmbientIndex[i].sampleCount = ReadLE<uint16_t>(idxLump->bytes, base + 0);
+                    bsp.leafAmbientIndex[i].firstSample = ReadLE<uint16_t>(idxLump->bytes, base + 2);
+                }
+                const size_t smpCount = litLump->bytes.size() / kDiskAmbientSampleSize;
+                bsp.leafAmbientSamples.resize(smpCount);
+                for (size_t i = 0; i < smpCount; ++i) {
+                    const size_t base = i * kDiskAmbientSampleSize;
+                    BspAmbientSample& smp = bsp.leafAmbientSamples[i];
+                    for (size_t f = 0; f < 6; ++f) {
+                        const size_t fb = base + f * 4u;
+                        smp.cube[f].r        = std::to_integer<uint8_t>(litLump->bytes[fb + 0]);
+                        smp.cube[f].g        = std::to_integer<uint8_t>(litLump->bytes[fb + 1]);
+                        smp.cube[f].b        = std::to_integer<uint8_t>(litLump->bytes[fb + 2]);
+                        smp.cube[f].exponent = static_cast<int8_t>(std::to_integer<uint8_t>(litLump->bytes[fb + 3]));
+                    }
+                    smp.x = std::to_integer<uint8_t>(litLump->bytes[base + 24]);
+                    smp.y = std::to_integer<uint8_t>(litLump->bytes[base + 25]);
+                    smp.z = std::to_integer<uint8_t>(litLump->bytes[base + 26]);
+                }
+            }
+        }
+    }
+
+    // 18. GameLump 'sprp' static props (Lump 35; supports v4/v5/v6/v7-v10)
+    {
+        const BspLumpEntry& glEntry = hdr.lumps[static_cast<size_t>(BspLump::GameLump)];
+        if (glEntry.fileOffset >= 0 && glEntry.fileLength >= 4 &&
+            static_cast<size_t>(glEntry.fileOffset) <= bspBytes.size() &&
+            static_cast<size_t>(glEntry.fileLength) <= bspBytes.size() - static_cast<size_t>(glEntry.fileOffset)) {
+            const std::span<const std::byte> glSpan =
+                bspBytes.subspan(static_cast<size_t>(glEntry.fileOffset), static_cast<size_t>(glEntry.fileLength));
+            const int32_t glCount = ReadLE<int32_t>(glSpan, 0);
+            if (glCount >= 0 && 4ull + static_cast<uint64_t>(glCount) * 16ull <= glSpan.size()) {
+                for (int32_t g = 0; g < glCount; ++g) {
+                    const size_t go = 4u + static_cast<size_t>(g) * 16u;
+                    const uint32_t id = ReadLE<uint32_t>(glSpan, go + 0); // 'sprp' LE = 0x73707270
+                    const uint16_t flags = ReadLE<uint16_t>(glSpan, go + 4);
+                    const uint16_t ver = ReadLE<uint16_t>(glSpan, go + 6);
+                    const int32_t fileOff = ReadLE<int32_t>(glSpan, go + 8);
+                    const int32_t fileLen = ReadLE<int32_t>(glSpan, go + 12);
+                    if (id != 0x73707270u) continue;
+                    if (fileOff < 0 || fileLen <= 0 ||
+                        static_cast<size_t>(fileOff) > bspBytes.size() ||
+                        static_cast<size_t>(fileLen) > bspBytes.size() - static_cast<size_t>(fileOff)) {
+                        break;
+                    }
+
+                    std::vector<std::byte> decomp;
+                    std::span<const std::byte> sprp{};
+                    if ((flags & 0x01u) != 0u) {
+                        // Some VBSP compilers store uncompressed length in fileLen for LZMA GameLumps.
+                        size_t maxSpan = bspBytes.size() - static_cast<size_t>(fileOff);
+                        for (int32_t g2 = 0; g2 < glCount; ++g2) {
+                            const int32_t otherOff = ReadLE<int32_t>(glSpan, 4u + static_cast<size_t>(g2) * 16u + 8u);
+                            if (otherOff > fileOff && static_cast<size_t>(otherOff - fileOff) < maxSpan) {
+                                maxSpan = static_cast<size_t>(otherOff - fileOff);
+                            }
+                        }
+                        auto rawLz = bspBytes.subspan(static_cast<size_t>(fileOff), maxSpan);
+                        auto lz = vfs::DecompressSourceLzmaLump(rawLz, options.maxLumpBytes);
+                        if (!lz) {
+                            log::Warn("Failed to decompress LZMA 'sprp' GameLump: {}", lz.error().message);
+                            break;
+                        }
+                        decomp = std::move(*lz);
+                        sprp = decomp;
+                    } else {
+                        sprp = bspBytes.subspan(static_cast<size_t>(fileOff), static_cast<size_t>(fileLen));
+                    }
+
+                    if (sprp.size() < 4) break;
+                    size_t cur = 0;
+                    const int32_t dictCount = ReadLE<int32_t>(sprp, cur); cur += 4;
+                    if (dictCount < 0 || cur + 4ull > sprp.size() ||
+                        static_cast<size_t>(dictCount) > (sprp.size() - cur - 4u) / 128u) {
+                        break;
+                    }
+                    bsp.staticPropDict.reserve(static_cast<size_t>(dictCount));
+                    for (int32_t d = 0; d < dictCount; ++d) {
+                        const char* p = reinterpret_cast<const char*>(sprp.data() + cur);
+                        const size_t n = strnlen(p, 128);
+                        bsp.staticPropDict.emplace_back(p, n);
+                        cur += 128;
+                    }
+
+                    const int32_t leafCount = ReadLE<int32_t>(sprp, cur); cur += 4;
+                    if (leafCount < 0 || cur + 4ull > sprp.size() ||
+                        static_cast<size_t>(leafCount) > (sprp.size() - cur - 4u) / 2u) {
+                        break;
+                    }
+                    cur += static_cast<size_t>(leafCount) * 2u;
+
+                    const int32_t propCount = ReadLE<int32_t>(sprp, cur); cur += 4;
+                    if (propCount <= 0) break;
+
+                    const size_t rem = sprp.size() - cur;
+                    size_t stride = 0;
+                    switch (ver) {
+                    case 4: stride = 56u; break;
+                    case 5: stride = 60u; break;
+                    case 6: stride = 64u; break;
+                    case 7:
+                    case 8: stride = 68u; break;
+                    case 9: stride = 72u; break;
+                    case 10: stride = 76u; break;
+                    default:
+                        if ((rem % static_cast<size_t>(propCount)) == 0) {
+                            stride = rem / static_cast<size_t>(propCount);
+                        }
+                        break;
+                    }
+                    if (stride < 56u || static_cast<size_t>(propCount) > rem / stride) {
+                        log::Warn("Unsupported/truncated 'sprp' v{} prop array (count={}, rem={})", ver, propCount, rem);
+                        break;
+                    }
+
+                    bsp.staticProps.reserve(static_cast<size_t>(propCount));
+                    for (int32_t p = 0; p < propCount; ++p) {
+                        const size_t po = cur + static_cast<size_t>(p) * stride;
+                        BspStaticProp sp{};
+                        sp.sprpIndex = static_cast<uint32_t>(p);
+                        sp.origin = glm::vec3(
+                            ReadLE<float>(sprp, po + 0),
+                            ReadLE<float>(sprp, po + 4),
+                            ReadLE<float>(sprp, po + 8));
+                        sp.angles = glm::vec3(
+                            ReadLE<float>(sprp, po + 12),
+                            ReadLE<float>(sprp, po + 16),
+                            ReadLE<float>(sprp, po + 20));
+                        sp.propType    = ReadLE<uint16_t>(sprp, po + 24);
+                        sp.firstLeaf   = ReadLE<uint16_t>(sprp, po + 26);
+                        sp.leafCount   = ReadLE<uint16_t>(sprp, po + 28);
+                        sp.solid       = std::to_integer<uint8_t>(sprp[po + 30]);
+                        sp.flags       = std::to_integer<uint8_t>(sprp[po + 31]);
+                        sp.skin        = ReadLE<int32_t>(sprp, po + 32);
+                        sp.fadeMinDist = ReadLE<float>(sprp, po + 36);
+                        sp.fadeMaxDist = ReadLE<float>(sprp, po + 40);
+                        sp.lightingOrigin = glm::vec3(
+                            ReadLE<float>(sprp, po + 44),
+                            ReadLE<float>(sprp, po + 48),
+                            ReadLE<float>(sprp, po + 52));
+                        sp.hasLightingOrigin = (sp.flags & kStaticPropFlagUseLightingOrigin) != 0u;
+                        if (ver >= 5 && stride >= 60u) {
+                            sp.forcedFadeScale = ReadLE<float>(sprp, po + 56);
+                        }
+                        if (sp.propType < bsp.staticPropDict.size()) {
+                            bsp.staticProps.push_back(sp);
+                        }
+                    }
+                    break;
+                }
+            }
         }
     }
 

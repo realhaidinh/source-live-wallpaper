@@ -45,6 +45,7 @@ struct RendererStats {
     uint32_t visibleWorldAlphaTest = 0;
     uint32_t visibleWorldTranslucent = 0;
     uint32_t visibleSky3D = 0;
+    uint32_t visibleProps = 0;
     uint32_t drawCalls = 0;
     uint32_t uploadedTextures = 0;
 };

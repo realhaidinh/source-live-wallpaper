@@ -22,7 +22,7 @@ namespace slw::scene {
 
 inline constexpr uint32_t kInvalidIndex = UINT32_MAX;
 
-// Interleaved world/displacement/brush vertex.
+// Interleaved world/displacement/brush vertex (64 bytes, 16-byte aligned).
 // Winding convention: standard mathematical CCW when viewed from the front face
 // (dot(cross(p1 - p0, p2 - p0), normal) > 0) in Source right-handed Z-up world space.
 struct WorldVertex {
@@ -30,13 +30,47 @@ struct WorldVertex {
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
     glm::vec2 baseUv{ 0.0f };
     glm::vec2 lightmapUv{ 0.0f };
-    float blendAlpha = 0.0f; // Displacement texture blend factor [0, 1] for WorldVertexTransition
+    float blendAlpha = 0.0f;            // Displacement texture blend factor [0, 1] for WorldVertexTransition
+    glm::vec4 tangent{ 1.0f, 0.0f, 0.0f, 1.0f }; // Reserved for M7 world-space normal mapping (xyz=S, w=sign)
+    float bumpLmStrideU = 0.0f;         // > 0 for bumped RNM lightmap (step between [flat][b1][b2][b3])
+};
+
+// Interleaved static prop vertex (44 bytes).
+struct PropVertex {
+    glm::vec3 position{ 0.0f };
+    glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
+    glm::vec2 uv{ 0.0f };
+    glm::vec3 vertexColor{ 1.0f }; // Linearized .vhv per-vertex lighting color (1,1,1 when unused)
+};
+
+// Up to 4 strongest static WorldLights baked per prop instance.
+struct PropLocalLight {
+    glm::vec4 posAndType{ 0.0f };     // xyz = position (or direction to light for type 3), w = type (0=none,1=point,2=spot,3=dir)
+    glm::vec4 colorAndConst{ 0.0f };  // rgb = linear HDR intensity, w = constant attenuation
+    glm::vec4 linQuadStop{ 0.0f };    // x = linearAttn, y = quadraticAttn, z = stopDot, w = stopDot2
+    glm::vec4 spotDirRadius{ 0.0f };  // xyz = normalized spot direction (from light), w = radius (0=infinite)
 };
 
 enum class RenderPassKind : uint8_t {
     Opaque      = 0,
     AlphaTest   = 1,
     Translucent = 2,
+};
+
+struct PropBatch {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    uint32_t materialIndex = 0;
+    RenderPassKind passKind = RenderPassKind::Opaque;
+    int32_t cluster = -1;
+    bool is3DSkybox = false;
+    bool useVhv = false;
+    glm::vec3 boundsMin{ 0.0f };
+    glm::vec3 boundsMax{ 0.0f };
+    glm::vec3 sortCenter{ 0.0f };
+    std::array<glm::vec3, 6> ambientCube{}; // +X, -X, +Y, -Y, +Z, -Z linear HDR
+    uint32_t lightCount = 0;
+    std::array<PropLocalLight, 4> lights{};
 };
 
 struct SceneTexture {
@@ -136,6 +170,9 @@ struct WorldScene {
     std::vector<WorldVertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<DrawBatch> batches;
+    std::vector<PropVertex> propVertices;
+    std::vector<uint32_t> propIndices;
+    std::vector<PropBatch> propBatches;
     std::vector<SceneMaterial> materials;
     std::vector<SceneTexture> textures;
     LightmapAtlas lightmapAtlas;
@@ -157,6 +194,9 @@ struct WorldScene {
     uint32_t staticBrushEntityCount = 0;
     uint32_t skippedDisabledBrushCount = 0;
     uint32_t skippedToolFaceCount = 0;
+    uint32_t staticPropCount = 0;
+    uint32_t staticPropVhvCount = 0;
+    uint32_t bumpedLightmapFaceCount = 0;
 
     // Traverses the stored BSP tree to find the cluster containing worldPoint (-1 if outside).
     [[nodiscard]] int32_t FindClusterForPoint(const glm::vec3& worldPoint) const noexcept;

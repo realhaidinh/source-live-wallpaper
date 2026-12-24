@@ -1,6 +1,7 @@
 #include "slw/scene/scene_builder.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
+#include "slw/formats/mdl.hpp"
 
 #include <glm/geometric.hpp>
 
@@ -208,9 +209,10 @@ struct BuilderContext {
         uint32_t entryIndex = 0;
         uint32_t w = 0;
         uint32_t h = 0;
+        bool isBumped = false;
     };
 
-    std::optional<PackedLmRef> PackFaceLightmap(const formats::BspFace& face, uint32_t texInfoFlags) {
+    std::optional<PackedLmRef> PackFaceLightmap(const formats::BspFace& face, uint32_t texInfoFlags, bool wantBumped) {
         if (!face.HasLightmap() || (texInfoFlags & formats::kSurfNoLight) != 0u) {
             return std::nullopt;
         }
@@ -234,14 +236,27 @@ struct BuilderContext {
             return std::nullopt;
         }
 
-        // First block of lmW * lmH samples is always the flat (non-directional) lightmap for style 0.
         std::span<const formats::ColorRGBExp32> flatSpan(bsp.lighting.data() + sampleStart, texelCount);
+        if (isBumped && wantBumped) {
+            std::span<const formats::ColorRGBExp32> b1(bsp.lighting.data() + sampleStart + texelCount * 1u, texelCount);
+            std::span<const formats::ColorRGBExp32> b2(bsp.lighting.data() + sampleStart + texelCount * 2u, texelCount);
+            std::span<const formats::ColorRGBExp32> b3(bsp.lighting.data() + sampleStart + texelCount * 3u, texelCount);
+            auto idxRes = lmPacker.AddBumpedLightmap(
+                static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), flatSpan, b1, b2, b3);
+            if (idxRes) {
+                scene.bumpedLightmapFaceCount += 1u;
+                return PackedLmRef{ *idxRes, static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), true };
+            }
+            // Fall back to flat block if 4x width didn't fit.
+            log::Warn("Bumped lightmap ({}x{}) fallback to flat: {}", lmW, lmH, idxRes.error().message);
+        }
+
         auto idxRes = lmPacker.AddLightmap(static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), flatSpan);
         if (!idxRes) {
             log::Warn("Failed to pack lightmap ({}x{}): {}", lmW, lmH, idxRes.error().message);
             return std::nullopt;
         }
-        return PackedLmRef{ *idxRes, static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH) };
+        return PackedLmRef{ *idxRes, static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), false };
     }
 
     void AppendTriangle(
@@ -280,6 +295,7 @@ struct BuilderContext {
         uint32_t firstVertex = 0;
         uint32_t vertexCount = 0;
         std::optional<uint32_t> lmEntryIndex; // empty -> default white texel
+        bool isBumped = false;
         std::vector<glm::vec2> localLuxelCoords; // [0..w-1, 0..h-1] per vertex
     };
     std::vector<DeferredLmUvFixup> lmFixups;
@@ -338,8 +354,28 @@ struct BuilderContext {
         }
         const glm::vec3 worldNormal = hasBrushTransform ? glm::normalize(brushRot * faceNormal) : faceNormal;
 
-        const auto lmRect = PackFaceLightmap(face, ti.flags);
+        const bool hasBumpMat = scene.materials[matIdx].bumpTextureIdx != kInvalidIndex;
+        const auto lmRect = PackFaceLightmap(face, ti.flags, hasBumpMat);
         const RenderPassKind passKind = scene.materials[matIdx].passKind;
+
+        // Compute orthonormal world-space tangent basis along textureVecs[0] (S) and [1] (T).
+        glm::vec3 rawS = hasBrushTransform
+                             ? (brushRot * glm::vec3(ti.textureVecs[0]))
+                             : glm::vec3(ti.textureVecs[0]);
+        glm::vec3 rawT = hasBrushTransform
+                             ? (brushRot * glm::vec3(ti.textureVecs[1]))
+                             : glm::vec3(ti.textureVecs[1]);
+        glm::vec3 tanVec = rawS - worldNormal * glm::dot(rawS, worldNormal);
+        const float tanLen = glm::length(tanVec);
+        if (tanLen > 1e-6f) {
+            tanVec /= tanLen;
+        } else {
+            tanVec = (std::abs(worldNormal.z) < 0.9f)
+                         ? glm::normalize(glm::cross(glm::vec3(0.0f, 0.0f, 1.0f), worldNormal))
+                         : glm::vec3(1.0f, 0.0f, 0.0f);
+        }
+        const float bitanSign = (glm::dot(glm::cross(worldNormal, tanVec), rawT) < 0.0f) ? -1.0f : 1.0f;
+        const glm::vec4 worldTangent(tanVec, bitanSign);
 
         auto computeBaseUv = [&](const glm::vec3& localPos) -> glm::vec2 {
             const float u = (glm::dot(localPos, glm::vec3(ti.textureVecs[0])) + ti.textureVecs[0].w) / texW;
@@ -381,6 +417,7 @@ struct BuilderContext {
                 fixup.firstVertex = firstVertex;
                 fixup.vertexCount = vertCount;
                 fixup.lmEntryIndex = lmRect ? std::optional<uint32_t>(lmRect->entryIndex) : std::nullopt;
+                fixup.isBumped = lmRect.has_value() && lmRect->isBumped;
                 fixup.localLuxelCoords.resize(vertCount);
 
                 const float invSteps = 1.0f / static_cast<float>(dim - 1u);
@@ -404,6 +441,7 @@ struct BuilderContext {
                         WorldVertex& v = scene.vertices[firstVertex + localIdx];
                         v.position = hasBrushTransform ? (brushRot * dispPos + brushOrigin) : dispPos;
                         v.normal = worldNormal;
+                        v.tangent = worldTangent;
                         v.baseUv = computeBaseUv(basePos);
                         v.blendAlpha = std::clamp(dv.alpha / 255.0f, 0.0f, 1.0f);
 
@@ -477,6 +515,7 @@ struct BuilderContext {
         fixup.firstVertex = firstVertex;
         fixup.vertexCount = static_cast<uint32_t>(polyPos.size());
         fixup.lmEntryIndex = lmRect ? std::optional<uint32_t>(lmRect->entryIndex) : std::nullopt;
+        fixup.isBumped = lmRect.has_value() && lmRect->isBumped;
         fixup.localLuxelCoords.resize(polyPos.size());
 
         const float maxLu = lmRect ? static_cast<float>(lmRect->w - 1u) : 0.0f;
@@ -487,6 +526,7 @@ struct BuilderContext {
             WorldVertex& v = scene.vertices[firstVertex + static_cast<uint32_t>(i)];
             v.position = hasBrushTransform ? (brushRot * localPos + brushOrigin) : localPos;
             v.normal = worldNormal;
+            v.tangent = worldTangent;
             v.baseUv = computeBaseUv(localPos);
             v.blendAlpha = 0.0f;
 
@@ -680,8 +720,12 @@ Result<WorldScene> BuildWorldScene(
                 v.lightmapUv = glm::vec2(
                     (static_cast<float>(finalRect->x) + luxel.x + 0.5f) * invAtlasW,
                     (static_cast<float>(finalRect->y) + luxel.y + 0.5f) * invAtlasH);
+                v.bumpLmStrideU = fix.isBumped
+                                      ? (static_cast<float>(finalRect->w + 2u) * invAtlasW)
+                                      : 0.0f;
             } else {
                 v.lightmapUv = glm::vec2(scene.lightmapAtlas.defaultU, scene.lightmapAtlas.defaultV);
+                v.bumpLmStrideU = 0.0f;
             }
         }
     }
@@ -709,11 +753,217 @@ Result<WorldScene> BuildWorldScene(
         scene.batches.push_back(batch);
     }
 
-    log::Info("Built WorldScene '{}': verts={}, tris={}, batches={}, mats={}, textures={}, lightmap={}x{} ({} faces)",
+    // 5. Build M5 static props (sprp v6, .mdl/.vvd/.dx90.vtx, Ambient Cubes + WorldLights + .vhv)
+    if (!bsp.staticProps.empty() && !bsp.staticPropDict.empty()) {
+        std::vector<std::optional<formats::ParsedStaticModel>> modelCache(bsp.staticPropDict.size());
+        std::vector<bool> modelTried(bsp.staticPropDict.size(), false);
+
+        auto getModel = [&](uint16_t propType) -> const formats::ParsedStaticModel* {
+            if (propType >= modelCache.size()) return nullptr;
+            if (!modelTried[propType]) {
+                modelTried[propType] = true;
+                auto loaded = formats::LoadStaticModelFromVfs(vfs, bsp.staticPropDict[propType]);
+                if (loaded) {
+                    modelCache[propType] = std::move(*loaded);
+                } else {
+                    log::Warn("Failed to load static prop model '{}': {}",
+                              bsp.staticPropDict[propType], loaded.error().message);
+                }
+            }
+            return modelCache[propType].has_value() ? &(*modelCache[propType]) : nullptr;
+        };
+
+        auto selectLocalLights = [&](const glm::vec3& samplePos, int32_t propCluster, uint32_t& outCount) -> std::array<PropLocalLight, 4> {
+            std::array<float, 4> bestScores{ -1.0f, -1.0f, -1.0f, -1.0f };
+            std::array<PropLocalLight, 4> bestLights{};
+            uint32_t count = 0;
+
+            auto consider = [&](float score, const PropLocalLight& pl) {
+                uint32_t insertAt = count;
+                if (count == 4u) {
+                    if (score <= bestScores[3]) return;
+                    insertAt = 3u;
+                } else {
+                    count += 1u;
+                }
+                while (insertAt > 0u && score > bestScores[insertAt - 1u]) {
+                    bestScores[insertAt] = bestScores[insertAt - 1u];
+                    bestLights[insertAt] = bestLights[insertAt - 1u];
+                    insertAt -= 1u;
+                }
+                bestScores[insertAt] = score;
+                bestLights[insertAt] = pl;
+            };
+
+            const bool usePvs = propCluster >= 0 && !bsp.visibility.IsEmpty();
+
+            for (const auto& wl : bsp.worldLights) {
+                if (wl.type == formats::WorldLightType::SkyAmbient) continue;
+                if (wl.style != 0) continue; // Ignore switchable/animated light styles for static props
+                if (usePvs && wl.cluster >= 0 && !bsp.visibility.IsClusterVisible(propCluster, wl.cluster)) {
+                    continue;
+                }
+                const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
+                if (lum <= 1e-4f) continue;
+
+                PropLocalLight pl{};
+                float score = lum;
+                if (wl.type == formats::WorldLightType::Skylight) {
+                    const glm::vec3 toLight = -wl.normal;
+                    const float len = glm::length(toLight);
+                    if (len < 1e-4f) continue;
+                    pl.posAndType = glm::vec4(toLight / len, 3.0f);
+                    pl.colorAndConst = glm::vec4(wl.intensity, 0.0f);
+                } else {
+                    const glm::vec3 d = wl.origin - samplePos;
+                    const float distSq = glm::dot(d, d);
+                    const float dist = std::sqrt(distSq);
+                    if (wl.radius > 0.0f && dist > wl.radius) {
+                        continue;
+                    }
+                    const float denom = wl.constantAttn + wl.linearAttn * dist + wl.quadraticAttn * distSq;
+                    const float atten = (denom > 1e-4f) ? (1.0f / denom) : (1.0f / std::max(distSq, 1.0f));
+                    float typeCode = 1.0f;
+                    glm::vec3 spotDir(0.0f);
+                    if (wl.type == formats::WorldLightType::Spotlight && dist > 1e-4f) {
+                        const float nLen = glm::length(wl.normal);
+                        if (nLen > 1e-4f) {
+                            spotDir = wl.normal / nLen;
+                            const glm::vec3 fromLight = -d / dist;
+                            const float coneCos = glm::dot(fromLight, spotDir);
+                            if (coneCos <= wl.stopDot2) {
+                                continue;
+                            }
+                            typeCode = 2.0f;
+                        }
+                    }
+                    score = lum * atten;
+                    if (score <= 1e-4f) continue;
+                    pl.posAndType = glm::vec4(wl.origin, typeCode);
+                    pl.colorAndConst = glm::vec4(wl.intensity, wl.constantAttn);
+                    pl.linQuadStop = glm::vec4(wl.linearAttn, wl.quadraticAttn, wl.stopDot, wl.stopDot2);
+                    pl.spotDirRadius = glm::vec4(spotDir, std::max(wl.radius, 0.0f));
+                }
+                consider(score, pl);
+            }
+
+            outCount = count;
+            return bestLights;
+        };
+
+        for (size_t propIdx = 0; propIdx < bsp.staticProps.size(); ++propIdx) {
+            const formats::BspStaticProp& sp = bsp.staticProps[propIdx];
+            if ((sp.flags & formats::kStaticPropFlagNoDraw) != 0u) continue;
+
+            const formats::ParsedStaticModel* model = getModel(sp.propType);
+            if (!model || model->meshes.empty()) continue;
+
+            // Optional per-vertex lighting (.vhv) for background06 / background07 (uses original 'sprp' index)
+            std::optional<formats::VhvFile> vhv;
+            if ((sp.flags & formats::kStaticPropFlagNoPerVertexLighting) == 0u) {
+                const std::string vhvName = (bsp.usingHdr ? "sp_hdr_" : "sp_") + std::to_string(sp.sprpIndex) + ".vhv";
+                if (auto vhvBytes = vfs.ReadFile(vhvName)) {
+                    auto parsedVhv = formats::ParseVhv(vhvBytes->data);
+                    if (parsedVhv && parsedVhv->checksum == model->checksum) {
+                        vhv = std::move(*parsedVhv);
+                        scene.staticPropVhvCount += 1u;
+                    }
+                }
+            }
+
+            const math::BasisVectors basis = math::QAngleToBasis(sp.angles);
+            const glm::mat3 rot(basis.forward, basis.left, basis.up);
+
+            const glm::vec3 lightingPos = sp.hasLightingOrigin ? sp.lightingOrigin : sp.origin;
+            const int32_t propLeaf = bsp.FindLeafForPoint(lightingPos);
+            int32_t propCluster = -1;
+            if (propLeaf >= 0 && static_cast<size_t>(propLeaf) < bsp.leafs.size()) {
+                propCluster = bsp.leafs[static_cast<size_t>(propLeaf)].cluster;
+            }
+            const bool isSky3D = (skyCluster >= 0 && propCluster >= 0 &&
+                                  bsp.visibility.IsClusterVisible(skyCluster, propCluster));
+
+            const std::array<glm::vec3, 6> ambientCube = bsp.SampleAmbientCube(lightingPos);
+            uint32_t lightCount = 0;
+            const std::array<PropLocalLight, 4> lights = selectLocalLights(lightingPos, propCluster, lightCount);
+
+            uint32_t missingVhvVerts = 0;
+            for (const auto& mesh : model->meshes) {
+                if (mesh.vertices.empty() || mesh.indices.empty()) continue;
+
+                const int32_t texIdx = model->ResolveTextureIndex(sp.skin, mesh.skinRefIndex);
+                const std::string vmtPath = formats::ResolveModelMaterialVmtPath(vfs, *model, texIdx);
+                bool skipMat = false;
+                const uint32_t matIdx = ctx.GetOrLoadMaterial(vmtPath, 0u, skipMat);
+                if (skipMat || matIdx == kInvalidIndex) continue;
+
+                const uint32_t vBase = static_cast<uint32_t>(scene.propVertices.size());
+                const uint32_t iBase = static_cast<uint32_t>(scene.propIndices.size());
+
+                glm::vec3 bMin(std::numeric_limits<float>::max());
+                glm::vec3 bMax(std::numeric_limits<float>::lowest());
+
+                scene.propVertices.reserve(scene.propVertices.size() + mesh.vertices.size());
+                for (const auto& mv : mesh.vertices) {
+                    PropVertex pv{};
+                    pv.position = rot * mv.position + sp.origin;
+                    pv.normal = glm::normalize(rot * mv.normal);
+                    if (!std::isfinite(pv.normal.x)) pv.normal = glm::vec3(0.0f, 0.0f, 1.0f);
+                    pv.uv = mv.uv;
+                    pv.vertexColor = glm::vec3(1.0f);
+
+                    if (vhv.has_value()) {
+                        if (mv.vhvMeshIndex < vhv->meshColors.size() &&
+                            mv.vhvVertexIndex < vhv->meshColors[mv.vhvMeshIndex].size()) {
+                            pv.vertexColor = vhv->meshColors[mv.vhvMeshIndex][mv.vhvVertexIndex];
+                        } else {
+                            missingVhvVerts += 1u;
+                        }
+                    }
+
+                    bMin = glm::min(bMin, pv.position);
+                    bMax = glm::max(bMax, pv.position);
+                    scene.propVertices.push_back(pv);
+                }
+
+                scene.propIndices.reserve(scene.propIndices.size() + mesh.indices.size());
+                for (uint32_t idx : mesh.indices) {
+                    scene.propIndices.push_back(vBase + idx);
+                }
+
+                PropBatch pb{};
+                pb.firstIndex = iBase;
+                pb.indexCount = static_cast<uint32_t>(mesh.indices.size());
+                pb.materialIndex = matIdx;
+                pb.passKind = scene.materials[matIdx].passKind;
+                pb.cluster = propCluster;
+                pb.is3DSkybox = isSky3D;
+                pb.useVhv = vhv.has_value();
+                pb.boundsMin = bMin;
+                pb.boundsMax = bMax;
+                pb.sortCenter = 0.5f * (bMin + bMax);
+                pb.ambientCube = ambientCube;
+                pb.lightCount = lightCount;
+                pb.lights = lights;
+                scene.propBatches.push_back(pb);
+            }
+            if (missingVhvVerts > 0u) {
+                log::Warn("Static prop {} ('{}') had {} vertices missing from .vhv; defaulted to white",
+                          sp.sprpIndex, bsp.staticPropDict[sp.propType], missingVhvVerts);
+            }
+            scene.staticPropCount += 1u;
+        }
+    }
+
+    log::Info("Built WorldScene '{}': verts={}, tris={}, batches={}, bumpedFaces={}, props={} (vhv={}, batches={}), mats={}, textures={}, lightmap={}x{} ({} faces)",
               scene.mapName,
               scene.vertices.size(),
               scene.indices.size() / 3u,
               scene.batches.size(),
+              scene.bumpedLightmapFaceCount,
+              scene.staticPropCount,
+              scene.staticPropVhvCount,
+              scene.propBatches.size(),
               scene.materials.size(),
               scene.textures.size(),
               scene.lightmapAtlas.width,

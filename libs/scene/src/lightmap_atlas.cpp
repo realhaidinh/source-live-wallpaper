@@ -125,28 +125,58 @@ bool LightmapAtlasPacker::TryPlace(
 bool LightmapAtlasPacker::RepackWithLargerSize() {
     uint32_t nextW = m_width;
     uint32_t nextH = m_height;
-    if (nextW <= nextH) {
+    const bool canGrowW = (nextW * 2u <= m_maxDimension);
+    const bool canGrowH = (nextH * 2u <= m_maxDimension);
+    if (!canGrowW && !canGrowH) {
+        return false;
+    }
+    if (canGrowW && (!canGrowH || nextW <= nextH)) {
         nextW *= 2u;
     } else {
         nextH *= 2u;
     }
-    if (nextW > m_maxDimension || nextH > m_maxDimension) {
-        return false;
+
+    // Atomically compute new placements into temporaries; commit only if all entries fit.
+    uint32_t tempCursorX = 3;
+    uint32_t tempCursorY = 0;
+    uint32_t tempShelfH = 3;
+    std::vector<std::pair<uint32_t, uint32_t>> placed;
+    placed.reserve(m_entries.size());
+
+    for (const auto& entry : m_entries) {
+        const uint32_t paddedW = entry.blockCount * (entry.w + 2u);
+        const uint32_t paddedH = entry.h + 2u;
+        if (paddedW > nextW || paddedH > nextH) {
+            return false;
+        }
+        uint32_t px = 0, py = 0;
+        if (tempCursorX + paddedW <= nextW && tempCursorY + paddedH <= nextH) {
+            px = tempCursorX;
+            py = tempCursorY;
+            tempCursorX += paddedW;
+            tempShelfH = std::max(tempShelfH, paddedH);
+        } else {
+            const uint32_t nextY = tempCursorY + tempShelfH;
+            if (nextY + paddedH > nextH) {
+                return false;
+            }
+            px = 0;
+            py = nextY;
+            tempCursorX = paddedW;
+            tempCursorY = nextY;
+            tempShelfH = paddedH;
+        }
+        placed.emplace_back(px + 1u, py + 1u);
     }
 
     m_width = nextW;
     m_height = nextH;
-    m_cursorX = 3;
-    m_cursorY = 0;
-    m_shelfHeight = 3;
-
-    for (auto& entry : m_entries) {
-        uint32_t px = 0, py = 0;
-        if (!TryPlace(entry.w + 2u, entry.h + 2u, px, py)) {
-            return false;
-        }
-        entry.x = px + 1u;
-        entry.y = py + 1u;
+    m_cursorX = tempCursorX;
+    m_cursorY = tempCursorY;
+    m_shelfHeight = tempShelfH;
+    for (size_t i = 0; i < m_entries.size(); ++i) {
+        m_entries[i].x = placed[i].first;
+        m_entries[i].y = placed[i].second;
     }
     return true;
 }
@@ -188,6 +218,7 @@ Result<uint32_t> LightmapAtlasPacker::AddLightmap(
     entry.y = py + 1u;
     entry.w = w;
     entry.h = h;
+    entry.blockCount = 1u;
     entry.rgba16f.resize(expectedSamples * 4u);
 
     const uint16_t oneHalf = FloatToHalf(1.0f);
@@ -197,6 +228,65 @@ Result<uint32_t> LightmapAtlasPacker::AddLightmap(
         entry.rgba16f[i * 4u + 1u] = FloatToHalf(std::max(lin.g, 0.0f));
         entry.rgba16f[i * 4u + 2u] = FloatToHalf(std::max(lin.b, 0.0f));
         entry.rgba16f[i * 4u + 3u] = oneHalf;
+    }
+
+    const uint32_t idx = static_cast<uint32_t>(m_entries.size());
+    m_entries.push_back(std::move(entry));
+    return idx;
+}
+
+Result<uint32_t> LightmapAtlasPacker::AddBumpedLightmap(
+    uint32_t w,
+    uint32_t h,
+    std::span<const formats::ColorRGBExp32> flatSamples,
+    std::span<const formats::ColorRGBExp32> bump1Samples,
+    std::span<const formats::ColorRGBExp32> bump2Samples,
+    std::span<const formats::ColorRGBExp32> bump3Samples) {
+
+    if (w == 0 || h == 0) {
+        return MakeError(ErrorCode::InvalidFormat, "Bumped lightmap dimensions cannot be 0 ({}x{})", w, h);
+    }
+    const size_t blockSamples = static_cast<size_t>(w) * static_cast<size_t>(h);
+    if (flatSamples.size() < blockSamples || bump1Samples.size() < blockSamples ||
+        bump2Samples.size() < blockSamples || bump3Samples.size() < blockSamples) {
+        return MakeError(ErrorCode::OutOfBounds, "Bumped lightmap block smaller than {}x{}", w, h);
+    }
+
+    const uint32_t paddedW = 4u * (w + 2u);
+    const uint32_t paddedH = h + 2u;
+    uint32_t px = 0, py = 0;
+
+    while (!TryPlace(paddedW, paddedH, px, py)) {
+        if (!RepackWithLargerSize()) {
+            return MakeError(
+                ErrorCode::OutOfBounds,
+                "Lightmap atlas exceeded maximum dimension ({}x{})",
+                m_maxDimension,
+                m_maxDimension);
+        }
+    }
+
+    PendingEntry entry{};
+    entry.x = px + 1u;
+    entry.y = py + 1u;
+    entry.w = w;
+    entry.h = h;
+    entry.blockCount = 4u;
+    entry.rgba16f.resize(4u * blockSamples * 4u);
+
+    const std::span<const formats::ColorRGBExp32> blocks[4] = {
+        flatSamples, bump1Samples, bump2Samples, bump3Samples
+    };
+    const uint16_t oneHalf = FloatToHalf(1.0f);
+    for (size_t b = 0; b < 4u; ++b) {
+        const size_t dstBase = b * blockSamples * 4u;
+        for (size_t i = 0; i < blockSamples; ++i) {
+            const glm::vec3 lin = formats::ColorRGBExp32ToLinear(blocks[b][i]);
+            entry.rgba16f[dstBase + i * 4u + 0u] = FloatToHalf(std::max(lin.r, 0.0f));
+            entry.rgba16f[dstBase + i * 4u + 1u] = FloatToHalf(std::max(lin.g, 0.0f));
+            entry.rgba16f[dstBase + i * 4u + 2u] = FloatToHalf(std::max(lin.b, 0.0f));
+            entry.rgba16f[dstBase + i * 4u + 3u] = oneHalf;
+        }
     }
 
     const uint32_t idx = static_cast<uint32_t>(m_entries.size());
@@ -235,21 +325,24 @@ LightmapAtlas LightmapAtlasPacker::Finalize() const {
     atlas.defaultU = 1.5f / static_cast<float>(m_width);
     atlas.defaultV = 1.5f / static_cast<float>(m_height);
 
-    // Copy each entry + 1-texel clamped border on all 4 sides & 4 corners.
+    // Copy each entry (1 block for flat, 4 side-by-side blocks for bumped RNM) + 1-texel clamped borders.
     for (const auto& e : m_entries) {
-        auto sampleSrc = [&](uint32_t sx, uint32_t sy) -> const uint16_t* {
-            const size_t idx = (static_cast<size_t>(sy) * e.w + sx) * 4u;
-            return &e.rgba16f[idx];
-        };
+        const size_t blockElems = static_cast<size_t>(e.w) * static_cast<size_t>(e.h) * 4u;
+        const uint32_t blockStride = e.w + 2u;
 
-        for (int32_t dy = -1; dy <= static_cast<int32_t>(e.h); ++dy) {
-            const uint32_t sy = static_cast<uint32_t>(std::clamp(dy, 0, static_cast<int32_t>(e.h) - 1));
-            const uint32_t dstY = static_cast<uint32_t>(static_cast<int32_t>(e.y) + dy);
-            for (int32_t dx = -1; dx <= static_cast<int32_t>(e.w); ++dx) {
-                const uint32_t sx = static_cast<uint32_t>(std::clamp(dx, 0, static_cast<int32_t>(e.w) - 1));
-                const uint32_t dstX = static_cast<uint32_t>(static_cast<int32_t>(e.x) + dx);
-                const uint16_t* px = sampleSrc(sx, sy);
-                writePixel(dstX, dstY, px[0], px[1], px[2], px[3]);
+        for (uint32_t b = 0; b < e.blockCount; ++b) {
+            const uint32_t originX = e.x + b * blockStride;
+            const size_t srcBase = static_cast<size_t>(b) * blockElems;
+
+            for (int32_t dy = -1; dy <= static_cast<int32_t>(e.h); ++dy) {
+                const uint32_t sy = static_cast<uint32_t>(std::clamp(dy, 0, static_cast<int32_t>(e.h) - 1));
+                const uint32_t dstY = static_cast<uint32_t>(static_cast<int32_t>(e.y) + dy);
+                for (int32_t dx = -1; dx <= static_cast<int32_t>(e.w); ++dx) {
+                    const uint32_t sx = static_cast<uint32_t>(std::clamp(dx, 0, static_cast<int32_t>(e.w) - 1));
+                    const uint32_t dstX = static_cast<uint32_t>(static_cast<int32_t>(originX) + dx);
+                    const uint16_t* px = &e.rgba16f[srcBase + (static_cast<size_t>(sy) * e.w + sx) * 4u];
+                    writePixel(dstX, dstY, px[0], px[1], px[2], px[3]);
+                }
             }
         }
     }

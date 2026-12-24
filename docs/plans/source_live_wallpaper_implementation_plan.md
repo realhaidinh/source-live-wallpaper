@@ -6,7 +6,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 | :------------------------------ | :------------ | :---------------------------------------------------------------------- |
 | **P0: Spike & Survey**          | 2–3 weeks     | **COMPLETED** — Vulkan 1.3 confirmed; HL2 `background01..07` surveyed   |
 | **v0.1: Static Map on Desktop** | 10–14 weeks   | **M1–M4 DONE** (ready for 8-hr soak & Win11 24H2+ check)                |
-| **v0.2: Living Scene**          | 11–16 weeks   | Props, model lighting, Entity I/O, scripted camera, water/fog, `slw-ui` |
+| **v0.2: Living Scene**          | 11–16 weeks   | **M5 DONE**; M6–M8 remaining (Entity I/O, water/fog, `slw-ui`)          |
 | **v0.3: NPCs**                  | 16–24 weeks   | Skeletal animation, NPC navigation & ambient AI, mouse interaction      |
 
 **Remaining estimate (v0.1–v0.3, Windows):** ~37–54 weeks.
@@ -80,7 +80,14 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 
 ## v0.2: Living Scene
 
-- [ ] **M5. Props & Model Lighting (4–6 weeks):** `sprp` static props (v6), `.mdl`/`.vvd`/`.dx90.vtx`, `VertexLitGeneric`, **Ambient Cubes + WorldLights** (primary path for `background01..05`), `.vhv` (`sp_hdr_<id>.vhv` / `sp_<id>.vhv` for `background06..07`), bumped lightmap normal mapping.
+- [x] **M5. Props & Model Lighting (4–6 weeks) — COMPLETED:**
+  - `sprp` static props (v4–v6+, optional LZMA), `.mdl` (`IDST` v44–v49) / `.vvd` (`IDSV` v4 + fixups) / `.dx90.vtx` (v7 trilist/tristrip, CW→CCW) parser (`libs/formats/src/mdl.cpp`), and `.vhv` v2 (`sp_hdr_<id>.vhv` / `sp_<id>.vhv`, checksum-verified, BGRA8888 → linear with Source `OVERBRIGHT` `4.5947934f`).
+  - `VertexLitGeneric` prop shader (`shaders/prop.hlsl`) + global storage buffer (`Set 0 binding 2`, `PARTIALLY_BOUND`) + 6 prop pipelines (opaque/alpha-test/translucent/additive × CullBack/NoCull) in `libs/renderer/src/world_renderer.cpp` drawn in both 3D skybox and world passes with PVS + frustum culling.
+  - **Ambient Cubes + WorldLights** (primary path for `background01..05`): Lumps 54/15 `WorldLights` (spotlight cone filtering on CPU) + Lumps 51+55/52+56 `LeafAmbientIndex` & `LeafAmbientLighting` (`CompressedLightCube` decoded as `rgb * 2^exponent`).
+  - **Bumped lightmap normal mapping (HL2 RNM):** `AddBumpedLightmap` packing 4 side-by-side blocks (`[flat][b1][b2][b3]`) with 1-px clamped borders, 64-byte `WorldVertex` with tangent + `bumpLmStrideU`, and `kBumpBasis0/1/2` evaluation in `shaders/world.hlsl`.
+  - Unit & integration tests in `tests/test_scene.cpp` (`AddBumpedLightmap`, `ParseVhv`, and real HL2 checks on `background01`, `background02`, `background05`, `background06`, `background07`) passing 100% in Debug (`3.37 s`) and Release (`1.50 s`).
+  - Visually verified with Vulkan + Synchronization Validation ON (`0` validation/sync errors, `0` warnings) across all 5 maps: `background01` (`118` props, `170` prop batches, `528` bumped faces, Citadel + bridges + trees + benches), `background02` (`108` props, `687` bumped faces, water tower + crane + cattails + rocks), `background05` (`105` prop batches, `537` bumped faces), `background06` (`267` props / `265` `.vhv`, `607` bumped faces), and `background07` (`211` props / `203` `.vhv`, `1528` bumped faces).
+  - Release `slw-daemon` smoke test (`1920x1080`, 4x MSAA, `background01`, 30 FPS cap): `243.5 ms` load, `100` frames in `3.4 s`, `694` draw calls, `493.4 MB` active / `365.5 MB` post-release RAM on unified-memory iGPU (tracked for v0.2 optimization), `0` recoveries, clean exit & wallpaper restore. _(Deferred: `com_shield001a` `refract` shader & `Water` / `dev_combinemonitor` are M7; `prop_dynamic` animation is M9.)_
 - [ ] **M6. Entities & Simulation (3–4 weeks):** Fixed 20 Hz sim thread, triple buffer, Entity I/O min-heap, scripted camera, rigid motion (`func_brush`, `func_illusionary`, `func_door`, `func_tracktrain`, `func_rotating`, parenting), `prop_dynamic` (bind pose + `Enable`/`Disable` + `SetBodyGroup`), `logic_case`, `point_template`.
 - [ ] **M7. Atmosphere (2–3 weeks):** `Water` shader (`UV88` + refraction/cubemap), `UnlitTwoTexture`, `env_fog_controller`, `env_tonemap_controller`, `env_cubemap`, `env_sprite`.
 - [ ] **M8. Productization (2–3 weeks):** Disk cache (IR + `VkPipelineCache`), `slw-ui` + Named Pipe IPC, map selector, multi-monitor support, portable package.

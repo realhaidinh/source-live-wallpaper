@@ -64,6 +64,13 @@ struct BspFile {
     std::vector<BspDispVert> dispVerts;
     BspVisibility visibility;
 
+    // M5: Static props & model lighting (GameLump 'sprp', WorldLights, LeafAmbientCubes)
+    std::vector<std::string> staticPropDict;
+    std::vector<BspStaticProp> staticProps;
+    std::vector<BspWorldLight> worldLights;
+    std::vector<BspLeafAmbientIndex> leafAmbientIndex;
+    std::vector<BspAmbientSample> leafAmbientSamples;
+
     // Raw byte range of LUMP_PAKFILE (40) inside the original BSP buffer (if present).
     uint32_t pakfileOffset = 0;
     uint32_t pakfileLength = 0;
@@ -71,6 +78,9 @@ struct BspFile {
     // Traverses the BSP tree starting at models[0].headNode to find the leaf containing 'point'.
     // Returns -1 if the BSP has no leaves or tree is invalid/cyclic.
     [[nodiscard]] int32_t FindLeafForPoint(const glm::vec3& point) const noexcept;
+
+    // Samples the 6-sided linear HDR ambient cube (+X, -X, +Y, -Y, +Z, -Z) at 'point'.
+    [[nodiscard]] std::array<glm::vec3, 6> SampleAmbientCube(const glm::vec3& point) const noexcept;
 
     // Resolves material name for a face via texInfo -> texData -> texDataStrings (empty if invalid).
     [[nodiscard]] std::string_view GetFaceMaterialName(const BspFace& face) const noexcept;
