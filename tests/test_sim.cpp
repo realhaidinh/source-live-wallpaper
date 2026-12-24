@@ -549,3 +549,139 @@ TEST_CASE("SimThread rapid pause/unpause stress test (no lost wakeup)") {
     CHECK(tb.ReadBuffer().tickIndex > before);
     thread.Stop();
 }
+
+TEST_CASE("M7 SimWorld: env_fog_controller, env_tonemap_controller, and env_sprite I/O") {
+    const std::string entText = R"(
+{
+"classname" "logic_auto"
+"OnMapSpawn" "tm,SetAutoExposureMin,0.4,0,-1"
+"OnMapSpawn" "tm,SetAutoExposureMax,2.5,0,-1"
+"OnMapSpawn" "tm,SetTonemapRate,0.5,0,-1"
+"OnMapSpawn" "tm,SetBloomScale,1.2,0,-1"
+}
+{
+"classname" "env_fog_controller"
+"targetname" "fog1"
+"fogenable" "1"
+"fogstart" "256"
+"fogend" "4096"
+"fogcolor" "100 150 200"
+"foglerptime" "0.2"
+}
+{
+"classname" "env_tonemap_controller"
+"targetname" "tm"
+}
+{
+"classname" "env_sprite"
+"targetname" "spr1"
+"spawnflags" "1"
+"scale" "0.5"
+"renderamt" "200"
+"rendercolor" "255 128 0"
+"rendermode" "9"
+"origin" "1 2 3"
+}
+{
+"classname" "env_sprite"
+"spawnflags" "0"
+"scale" "1.0"
+"renderamt" "128"
+"rendercolor" "255 255 255"
+"rendermode" "5"
+"origin" "4 5 6"
+}
+)";
+    auto listRes = slw::formats::ParseEntityLump(entText);
+    REQUIRE(listRes.has_value());
+
+    slw::sim::SimWorld world;
+    world.Load(*listRes);
+
+    slw::sim::SimSnapshot snap{};
+    world.WriteSnapshot(snap);
+    CHECK(snap.tonemap.active);
+    CHECK(snap.tonemap.autoExposureMin == doctest::Approx(0.4f));
+    CHECK(snap.tonemap.autoExposureMax == doctest::Approx(2.5f));
+    CHECK(snap.tonemap.tonemapRate == doctest::Approx(0.5f));
+    CHECK(snap.tonemap.bloomScale == doctest::Approx(1.2f));
+    CHECK(snap.fog.active);
+    CHECK(snap.fog.enabled);
+    CHECK(snap.fog.start == doctest::Approx(256.0f));
+    CHECK(snap.fog.end == doctest::Approx(4096.0f));
+    REQUIRE(snap.sprites.size() == 2);
+    CHECK(snap.sprites[0].visible);
+    CHECK(snap.sprites[1].visible); // Unnamed sprite starts visible even with spawnflags=0
+
+    // Fog lerp intermediate linearity check (duration = 0.2s = 4 ticks -> tick 2 must be exact midpoint)
+    world.DispatchInput("fog1", "SetEndDistLerpTo", "1024");
+    world.DispatchInput("fog1", "StartFogTransition");
+    world.DispatchInput("spr1", "HideSprite");
+    world.DispatchInput("spr1", "SetScale", "0.25");
+    world.DispatchInput("spr1", "Color", "0 255 128");
+    world.Step(); // drains inputs & t=0.05 (wait: StartFogTransition captures fogFromEnd=4096, startTime=0.05)
+    world.Step(); // t=0.10 -> elapsed=0.05 -> t=0.25
+    world.Step(); // t=0.15 -> elapsed=0.10 -> t=0.50
+    world.WriteSnapshot(snap);
+    CHECK(snap.fog.end == doctest::Approx(2560.0f).epsilon(1.0)); // exact linear midpoint (4096 + 1024) / 2
+    CHECK(!snap.sprites[0].visible);
+    CHECK(snap.sprites[0].scale == doctest::Approx(0.25f));
+    CHECK(snap.sprites[0].color.g == doctest::Approx(1.0f));
+
+    for (int i = 0; i < 4; ++i) world.Step();
+    world.WriteSnapshot(snap);
+    CHECK(snap.fog.end == doctest::Approx(1024.0f).epsilon(1.0));
+
+    // Immediate Set* and TurnOff preserve active=true even when fogend <= fogstart
+    world.DispatchInput("fog1", "SetStartDist", "500");
+    world.DispatchInput("fog1", "SetEndDist", "400");
+    world.DispatchInput("fog1", "SetColor", "300 -10 128");
+    world.DispatchInput("fog1", "TurnOff");
+    world.DispatchInput("spr1", "ShowSprite");
+    world.Step();
+    world.WriteSnapshot(snap);
+    CHECK(snap.fog.active);
+    CHECK(!snap.fog.enabled);
+    CHECK(snap.fog.start == doctest::Approx(500.0f));
+    CHECK(snap.fog.end == doctest::Approx(400.0f));
+    CHECK(snap.fog.color.r == doctest::Approx(1.0f));
+    CHECK(snap.fog.color.g == doctest::Approx(0.0f));
+    CHECK(snap.sprites[0].visible);
+}
+
+TEST_CASE("M7 SimWorld: SF_FOG_MASTER selects master env_fog_controller and zero-duration lerp") {
+    const std::string entText = R"(
+{
+"classname" "env_fog_controller"
+"targetname" "secondary"
+"fogenable" "1"
+"fogstart" "100"
+"fogend" "200"
+"spawnflags" "0"
+}
+{
+"classname" "env_fog_controller"
+"targetname" "master"
+"fogenable" "1"
+"fogstart" "300"
+"fogend" "900"
+"foglerptime" "0"
+"spawnflags" "1"
+}
+)";
+    auto listRes = slw::formats::ParseEntityLump(entText);
+    REQUIRE(listRes.has_value());
+    slw::sim::SimWorld world;
+    world.Load(*listRes);
+    slw::sim::SimSnapshot snap{};
+    world.WriteSnapshot(snap);
+    CHECK(snap.fog.active);
+    CHECK(snap.fog.start == doctest::Approx(300.0f));
+    CHECK(snap.fog.end == doctest::Approx(900.0f));
+
+    world.DispatchInput("master", "SetEndDistLerpTo", "1200");
+    world.DispatchInput("master", "StartFogTransition");
+    world.Step();
+    world.WriteSnapshot(snap);
+    CHECK(snap.fog.end == doctest::Approx(1200.0f));
+}

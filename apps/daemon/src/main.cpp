@@ -271,7 +271,10 @@ struct RenderRuntime {
     slw::sim::TripleBuffer<slw::sim::SimSnapshot> simTriple;
     slw::sim::SimThread simThread;
     std::vector<slw::renderer::DynamicDrawTransform> dynamicTransforms;
+    std::vector<slw::renderer::DynamicSpriteState> dynamicSprites;
     std::chrono::steady_clock::time_point lastSimAcquireTime{};
+    std::chrono::steady_clock::time_point animStartTime = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point lastFrameTime = std::chrono::steady_clock::now();
     DaemonSharedState* sharedState = nullptr;
     bool gpuReady = false;
     uint32_t retryCount = 0;
@@ -376,6 +379,9 @@ struct RenderRuntime {
         }
         simWorld.Load(sceneRes->entities, entBounds);
         dynamicTransforms.clear();
+        dynamicSprites.clear();
+        animStartTime = std::chrono::steady_clock::now();
+        lastFrameTime = animStartTime;
         StartSim();
 
         const float ms = std::chrono::duration<float, std::milli>(
@@ -656,6 +662,51 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             };
         }
 
+        rt.dynamicSprites.resize(snap.sprites.size());
+        for (size_t i = 0; i < snap.sprites.size(); ++i) {
+            const auto& sp = snap.sprites[i];
+            rt.dynamicSprites[i] = slw::renderer::DynamicSpriteState{
+                sp.entityId,
+                glm::mix(sp.prevPos, sp.currPos, simAlpha),
+                sp.color,
+                sp.alpha,
+                sp.scale,
+                sp.visible,
+                sp.renderMode
+            };
+        }
+
+        const float frameDtSec = std::clamp(
+            std::chrono::duration<float>(simNow - rt.lastFrameTime).count(), 0.0f, 0.25f);
+        rt.lastFrameTime = simNow;
+        const float animTimeSec = std::chrono::duration<float>(simNow - rt.animStartTime).count();
+
+        slw::renderer::AtmosphereParams atmo{};
+        atmo.timeSeconds = animTimeSec;
+        atmo.deltaTimeSeconds = frameDtSec;
+        if (snap.fog.active) {
+            atmo.hasFogOverride = true;
+            atmo.fog.enabled = snap.fog.enabled;
+            atmo.fog.blend = snap.fog.blend;
+            atmo.fog.radial = snap.fog.radial;
+            atmo.fog.color = snap.fog.color;
+            atmo.fog.color2 = snap.fog.color2;
+            atmo.fog.dir = snap.fog.dir;
+            atmo.fog.start = snap.fog.start;
+            atmo.fog.end = snap.fog.end;
+            atmo.fog.maxDensity = snap.fog.maxDensity;
+            atmo.fog.farZ = snap.fog.farZ;
+        }
+        if (snap.tonemap.active) {
+            atmo.tonemap.autoExposure = true;
+            atmo.tonemap.autoExposureMin = snap.tonemap.autoExposureMin;
+            atmo.tonemap.autoExposureMax = snap.tonemap.autoExposureMax;
+            atmo.tonemap.tonemapRate = snap.tonemap.tonemapRate;
+            atmo.tonemap.bloomScale = snap.tonemap.bloomScale;
+            atmo.tonemap.keyValue = 0.22f;
+        }
+        atmo.sprites = rt.dynamicSprites;
+
         slw::renderer::CameraParams frameCam = rt.camera;
         if (!cfgCopy.cameraOverride.has_value() && snap.camera.active) {
             frameCam.origin = glm::mix(snap.camera.prevOrigin, snap.camera.currOrigin, simAlpha);
@@ -663,7 +714,7 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             frameCam.fov43 = glm::mix(snap.camera.prevFov43, snap.camera.currFov43, simAlpha);
         }
 
-        if (auto rec = rt.renderer.RecordFrame(frame.cmd, rtv, frameCam, cfgCopy.exposure, rt.dynamicTransforms); !rec) {
+        if (auto rec = rt.renderer.RecordFrame(frame.cmd, rtv, frameCam, cfgCopy.exposure, rt.dynamicTransforms, nullptr, &atmo); !rec) {
             // Recreate GPU state so the unsignaled fence / acquired imageAvailable semaphore is cleaned safely.
             slw::log::Error("RecordFrame failed: {}", rec.error().message);
             scheduleRecovery(slw::Error{ slw::ErrorCode::DeviceLost, rec.error().message });

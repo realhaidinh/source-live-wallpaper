@@ -18,6 +18,7 @@ struct VSOutput
     float3 worldNormal : TEXCOORD1;
     float2 uv          : TEXCOORD2;
     float3 vertexColor : COLOR0;
+    float  viewDepth   : TEXCOORD3;
 };
 
 float3 RotateByQuat(float3 v, float4 q)
@@ -36,6 +37,7 @@ VSOutput VSMain(VSInput input)
     o.worldNormal = wn;
     o.uv = input.uv;
     o.vertexColor = input.vertexColor;
+    o.viewDepth = o.position.w;
     return o;
 }
 
@@ -51,6 +53,14 @@ float3 EvalAmbientCube(float3 n, PropLightingEntry entry)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
+    if (g_frame.planarReflParams.w > 0.5f && (g_pc.flags & SLW_MAT_SKY3D) == 0u)
+    {
+        if (dot(g_frame.clipPlane.xyz, input.worldPos) + g_frame.clipPlane.w < 0.0f)
+        {
+            discard;
+        }
+    }
+
     float4 albedo = g_textures[g_pc.baseTexIndex].Sample(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
 
@@ -59,6 +69,10 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     if ((g_pc.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
+        if (g_frame.planarReflParams.w > 0.5f && outAlpha < g_pc.alphaTestRef)
+        {
+            discard;
+        }
         float fw = max(fwidth(outAlpha), 1e-4f);
         outAlpha = saturate((outAlpha - g_pc.alphaTestRef) / fw + 0.5f);
     }
@@ -139,5 +153,6 @@ float4 PSMain(VSOutput input) : SV_Target0
         }
     }
 
+    finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, g_pc.flags);
     return float4(finalRgb, outAlpha);
 }

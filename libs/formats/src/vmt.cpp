@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <unordered_set>
 
 namespace slw::formats {
@@ -98,8 +99,10 @@ VmtMaterial BuildMaterialFromKv(
     if (auto s = root.FindString("$basetexture")) {
         mat.baseTexture = NormalizeTextureVtfPath(*s);
     }
-    if (auto s = root.FindString("$basetexture2")) {
+    if (auto s = root.FindString("$texture2")) {
         mat.baseTexture2 = NormalizeTextureVtfPath(*s);
+    } else if (auto s2 = root.FindString("$basetexture2")) {
+        mat.baseTexture2 = NormalizeTextureVtfPath(*s2);
     }
     if (auto s = root.FindString("$hdrcompressedtexture")) {
         mat.hdrCompressedTexture = NormalizeTextureVtfPath(*s);
@@ -107,10 +110,13 @@ VmtMaterial BuildMaterialFromKv(
         mat.hdrCompressedTexture = NormalizeTextureVtfPath(*s2);
     }
 
+    if (auto s = root.FindString("$normalmap")) {
+        mat.normalMap = NormalizeTextureVtfPath(*s);
+    }
     if (auto s = root.FindString("$bumpmap")) {
         mat.bumpMap = NormalizeTextureVtfPath(*s);
-    } else if (auto s2 = root.FindString("$normalmap")) {
-        mat.bumpMap = NormalizeTextureVtfPath(*s2);
+    } else if (!mat.normalMap.empty()) {
+        mat.bumpMap = mat.normalMap;
     }
     if (auto s = root.FindString("$bumpmap2")) {
         mat.bumpMap2 = NormalizeTextureVtfPath(*s);
@@ -137,12 +143,72 @@ VmtMaterial BuildMaterialFromKv(
     mat.noDraw = root.FindBool("%compilenodraw").value_or(false) ||
                  root.FindBool("%compiletrigger").value_or(false) ||
                  root.FindBool("%compileskip").value_or(false);
+    mat.mod2x = root.FindBool("$mod2x").value_or(false);
+    mat.noSrgb = root.FindBool("$nosrgb").value_or(false);
+    mat.baseAlphaEnvMapMask = root.FindBool("$basealphaenvmapmask").value_or(false);
+    mat.normalMapAlphaEnvMapMask = root.FindBool("$normalmapalphaenvmapmask").value_or(false);
     mat.alpha = std::clamp(root.FindFloat("$alpha").value_or(1.0f), 0.0f, 1.0f);
 
     if (auto c = root.FindColorOrVec3("$color")) {
         mat.color = *c;
     } else if (auto c2 = root.FindColorOrVec3("$color2")) {
         mat.color = *c2;
+    }
+    if (auto et = root.FindColorOrVec3("$envmaptint")) {
+        mat.envMapTint = *et;
+    }
+
+    // Water parameters (M7)
+    mat.isWaterAbove = root.FindInt("$abovewater").value_or(1) != 0;
+    mat.waterFogEnable = root.FindBool("$fogenable").value_or(true);
+    mat.waterRefractAmount = std::clamp(root.FindFloat("$refractamount").value_or(0.5f), 0.0f, 4.0f);
+    mat.waterReflectAmount = std::clamp(root.FindFloat("$reflectamount").value_or(0.5f), 0.0f, 4.0f);
+    mat.waterFogStart = root.FindFloat("$fogstart").value_or(0.0f);
+    mat.waterFogEnd = std::max(mat.waterFogStart + 1.0f, root.FindFloat("$fogend").value_or(256.0f));
+    if (auto sfc = root.FindColorOrVec3("srgb?$fogcolor")) {
+        mat.waterFogColor = *sfc;
+    } else if (auto fc = root.FindColorOrVec3("$fogcolor")) {
+        mat.waterFogColor = *fc;
+    }
+    if (auto rt = root.FindColorOrVec3("$refracttint")) {
+        mat.waterRefractTint = *rt;
+    }
+    if (auto rft = root.FindColorOrVec3("$reflecttint")) {
+        mat.waterReflectTint = *rft;
+    }
+    if (auto s1 = root.FindColorOrVec3("$scroll1")) {
+        mat.waterScroll1 = glm::vec2(s1->x, s1->y);
+        mat.hasWaterScroll = true;
+    }
+    if (auto s2 = root.FindColorOrVec3("$scroll2")) {
+        mat.waterScroll2 = glm::vec2(s2->x, s2->y);
+        mat.hasWaterScroll = true;
+    }
+
+    // Parse TextureScroll proxies for animated UV scrolling (UnlitTwoTexture, Water)
+    if (const KvNode* proxies = root.FindChild("Proxies"); proxies && proxies->isSection) {
+        for (const auto& p : proxies->children) {
+            if (!p.isSection || !EqualsIgnoreCase(p.key, "TextureScroll")) continue;
+            const auto varOpt = p.FindString("texturescrollvar");
+            if (!varOpt) continue;
+            const float rate = p.FindFloat("texturescrollrate").value_or(0.0f);
+            const float angleDeg = p.FindFloat("texturescrollangle").value_or(0.0f);
+            const float rad = angleDeg * (3.14159265358979323846f / 180.0f);
+            const glm::vec2 vel(std::cos(rad) * rate, std::sin(rad) * rate);
+            const std::string varLower = ToLowerAscii(TrimAscii(*varOpt));
+            if (varLower == "$basetexturetransform") {
+                mat.baseTexScroll = vel;
+            } else if (varLower == "$texture2transform") {
+                mat.tex2Scroll = vel;
+            } else if (varLower == "$bumptransform") {
+                mat.bumpTexScroll = vel;
+                if (!mat.hasWaterScroll) {
+                    mat.waterScroll1 = vel;
+                    mat.waterScroll2 = glm::vec2(-vel.y * 0.7f, vel.x * 0.55f);
+                    mat.hasWaterScroll = true;
+                }
+            }
+        }
     }
 
     mat.resolvedKv = std::move(root);

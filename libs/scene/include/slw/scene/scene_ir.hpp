@@ -81,6 +81,7 @@ struct PropBatch {
 struct SceneTexture {
     std::string vtfPath;
     bool isSrgb = true; // True for albedo/skybox (non-HDR); false for normal/bump/mask/UV88/RGBA16F
+    bool isCubemap = false;
     bool decoded = false;
     vfs::MountSourceId sourceId = 0;
     formats::VtfTexture texture;
@@ -95,6 +96,9 @@ struct SceneMaterial {
     uint32_t baseTextureIdx = kInvalidIndex;
     uint32_t baseTexture2Idx = kInvalidIndex;
     uint32_t bumpTextureIdx = kInvalidIndex;
+    uint32_t normalTextureIdx = kInvalidIndex;
+    uint32_t envMapCubemapIdx = kInvalidIndex;
+    uint32_t envMapMaskIdx = kInvalidIndex;
 
     bool alphaTest = false;
     float alphaTestReference = 0.5f;
@@ -102,8 +106,32 @@ struct SceneMaterial {
     bool additive = false;
     bool noCull = false;
     bool selfIllum = false;
+    bool mod2x = false;
+    bool noSrgb = false;
+    bool baseAlphaEnvMapMask = false;
+    bool normalMapAlphaEnvMapMask = false;
+    bool wantsNearestCubemap = false; // True when VMT specified "$envmap" "env_cubemap"
     float alpha = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 envMapTint{ 1.0f, 1.0f, 1.0f };
+
+    // Water parameters (M7)
+    bool isWaterAbove = true;
+    bool waterFogEnable = true;
+    float waterRefractAmount = 0.5f;
+    float waterReflectAmount = 0.5f;
+    float waterFogStart = 0.0f;
+    float waterFogEnd = 256.0f;
+    glm::vec3 waterFogColor{ 0.08f, 0.14f, 0.18f };
+    glm::vec3 waterRefractTint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 waterReflectTint{ 1.0f, 1.0f, 1.0f };
+    glm::vec2 waterScroll1{ 0.0f, 0.0f };
+    glm::vec2 waterScroll2{ 0.0f, 0.0f };
+
+    // TextureScroll proxy velocities (UV/s)
+    glm::vec2 baseTexScroll{ 0.0f, 0.0f };
+    glm::vec2 tex2Scroll{ 0.0f, 0.0f };
+    glm::vec2 bumpTexScroll{ 0.0f, 0.0f };
 
     std::vector<vfs::MountSourceId> sourceIds;
 };
@@ -116,10 +144,31 @@ struct DrawBatch {
     int32_t cluster = -1; // BSP visibility cluster (-1 = always visible, bypass PVS)
     bool is3DSkybox = false;
     bool isDisplacement = false;
+    bool isWater = false;
     uint32_t entityId = kInvalidIndex; // kInvalidIndex = static world; else index into entities[]
+    uint32_t envMapCubemapIdx = kInvalidIndex; // Per-batch resolved env_cubemap texture index (M7)
+    bool isHorizontalWater = false;            // True for above-water horizontal planes (planar reflection candidate)
+    float waterPlaneZ = 0.0f;
+    float waterApproxArea = 0.0f;
     glm::vec3 boundsMin{ 0.0f };
     glm::vec3 boundsMax{ 0.0f };
     glm::vec3 sortCenter{ 0.0f }; // Used for back-to-front sorting of Translucent batches
+};
+
+struct SpriteInstanceMeta {
+    uint32_t entityId = kInvalidIndex;
+    uint32_t materialIndex = kInvalidIndex;
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 color{ 1.0f }; // sRGB 0..1
+    float alpha = 1.0f;
+    float scale = 1.0f;
+    float hdrColorScale = 1.0f;
+    float baseWidth = 64.0f;
+    float baseHeight = 64.0f;
+    int32_t renderMode = 5;
+    bool initialVisible = true;
+    bool is3DSkybox = false;
+    int32_t cluster = -1;
 };
 
 struct DynamicEntityMeta {
@@ -181,6 +230,12 @@ struct VisibleBatchLists {
     std::vector<uint32_t> worldTranslucent; // Sorted back-to-front relative to cameraPos
 };
 
+struct SunLightInfo {
+    glm::vec3 dirToSun{ 0.0f, 0.0f, 1.0f }; // Normalized direction toward the sun
+    glm::vec3 linearColor{ 1.0f, 0.96f, 0.9f };
+    float intensity = 0.0f;
+};
+
 struct WorldScene {
     std::string mapName;
     bool usingHdr = false;
@@ -197,7 +252,12 @@ struct WorldScene {
 
     Skybox2D skybox2D;
     std::optional<formats::SkyCameraInfo> skybox3D;
+    std::optional<formats::FogControllerInfo> fogController;
     std::optional<formats::ResolvedCamera> initialCamera;
+    std::vector<glm::vec3> cubemapOrigins;
+    std::vector<SpriteInstanceMeta> sprites;
+    std::optional<SunLightInfo> sunLight;
+    bool hasWater = false;
 
     // M6 simulation metadata (consumed by slw::sim::SimWorld)
     formats::EntityList entities;
@@ -221,6 +281,9 @@ struct WorldScene {
     uint32_t staticPropVhvCount = 0;
     uint32_t dynamicPropCount = 0;
     uint32_t bumpedLightmapFaceCount = 0;
+    uint32_t cubemapCount = 0;
+    uint32_t waterBatchCount = 0;
+    uint32_t spriteCount = 0;
 
     // Traverses the stored BSP tree to find the cluster containing worldPoint (-1 if outside).
     [[nodiscard]] int32_t FindClusterForPoint(const glm::vec3& worldPoint) const noexcept;

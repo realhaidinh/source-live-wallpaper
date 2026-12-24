@@ -65,9 +65,27 @@ struct SkyCameraInfo {
     glm::vec3 origin{ 0.0f };
     float scale = 16.0f;
     bool fogEnabled = false;
+    bool fogBlend = false;
+    bool fogRadial = false;
     glm::vec3 fogColor{ 1.0f };
+    glm::vec3 fogColor2{ 1.0f };
+    glm::vec3 fogDir{ 1.0f, 0.0f, 0.0f };
     float fogStart = 0.0f;
     float fogEnd = 0.0f;
+    float fogMaxDensity = 1.0f;
+};
+
+struct FogControllerInfo {
+    bool enabled = false;
+    bool blend = false;
+    bool radial = false;
+    glm::vec3 color{ 0.7f, 0.75f, 0.8f };
+    glm::vec3 color2{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 dir{ 1.0f, 0.0f, 0.0f };
+    float start = 512.0f;
+    float end = 20000.0f;
+    float maxDensity = 1.0f;
+    float farZ = -1.0f;
 };
 
 struct StaticBrushEntity {
@@ -93,6 +111,12 @@ struct StaticBrushEntity {
 
 // Extracts 3D skybox parameters from sky_camera if present.
 [[nodiscard]] std::optional<SkyCameraInfo> ExtractSkyCamera(const EntityList& list) noexcept;
+
+// Extracts initial world fog parameters from env_fog_controller if present.
+[[nodiscard]] std::optional<FogControllerInfo> ExtractFogController(const EntityList& list) noexcept;
+
+// Extracts all env_cubemap world origins in declaration order.
+[[nodiscard]] std::vector<glm::vec3> ExtractEnvCubemaps(const EntityList& list);
 
 // Extracts brush entities referencing LUMP_MODELS (*1..*N).
 // Excludes non-rendered volume classes (trigger_*, func_areaportal*, func_occluder, func_clip*).

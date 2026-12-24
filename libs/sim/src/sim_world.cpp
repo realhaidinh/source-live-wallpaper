@@ -122,6 +122,9 @@ SimEntityKind ClassifyEntity(std::string_view cls) noexcept {
     if (EqualsCI(cls, "point_viewcontrol")) return SimEntityKind::PointViewcontrol;
     if (EqualsCI(cls, "info_target")) return SimEntityKind::InfoTarget;
     if (EqualsCI(cls, "env_zoom")) return SimEntityKind::EnvZoom;
+    if (EqualsCI(cls, "env_fog_controller")) return SimEntityKind::EnvFogController;
+    if (EqualsCI(cls, "env_tonemap_controller")) return SimEntityKind::EnvTonemapController;
+    if (EqualsCI(cls, "env_sprite")) return SimEntityKind::EnvSprite;
     if (EqualsCI(cls, "path_track") || EqualsCI(cls, "path_corner")) return SimEntityKind::PathTrack;
     if (EqualsCI(cls, "func_brush")) return SimEntityKind::FuncBrush;
     if (EqualsCI(cls, "func_illusionary")) return SimEntityKind::FuncIllusionary;
@@ -196,14 +199,19 @@ glm::mat4 InterpolateTransformMatrix(const EntityRenderTransform& t, float alpha
 void SimWorld::Clear() {
     m_entities.clear();
     m_renderTrackedIds.clear();
+    m_spriteIds.clear();
     m_targetIndex.clear();
     m_ioQueue.Clear();
     m_prevSimTime = 0.0;
     m_simTime = 0.0;
     m_tickIndex = 0;
     m_camera = {};
+    m_fog = {};
+    m_tonemap = {};
     m_activeCamId = kInvalidEntityId;
     m_activeZoomId = kInvalidEntityId;
+    m_activeFogId = kInvalidEntityId;
+    m_activeTonemapId = kInvalidEntityId;
     m_defaultFov43 = 75.0f;
 }
 
@@ -369,6 +377,69 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
             st.zoomFov43 = (fov > 1.0f && fov < 170.0f) ? fov : 75.0f;
             break;
         }
+        case SimEntityKind::EnvFogController: {
+            st.fogEnabled = src.FindInt("fogenable").value_or(0) != 0;
+            st.fogBlend = src.FindInt("fogblend").value_or(0) != 0;
+            st.fogRadial = src.FindInt("fogradial").value_or(0) != 0;
+            if (auto col = src.FindVec3("fogcolor_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
+                st.fogColor = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            } else if (auto col2 = src.FindVec3("fogcolor")) {
+                st.fogColor = glm::clamp((*col2) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            }
+            if (auto col = src.FindVec3("fogcolor2_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
+                st.fogColor2 = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            } else if (auto col2 = src.FindVec3("fogcolor2")) {
+                st.fogColor2 = glm::clamp((*col2) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            }
+            if (auto d = src.FindVec3("fogdir")) {
+                const float len = glm::length(*d);
+                if (len > 1e-4f) st.fogDir = (*d) / len;
+            }
+            st.fogStart = src.FindFloat("fogstart").value_or(512.0f);
+            st.fogEnd = src.FindFloat("fogend").value_or(20000.0f);
+            st.fogMaxDensity = std::clamp(src.FindFloat("fogmaxdensity").value_or(1.0f), 0.0f, 1.0f);
+            st.fogFarZ = src.FindFloat("farz").value_or(-1.0f);
+            st.fogLerpStartDist = st.fogStart;
+            st.fogLerpEndDist = st.fogEnd;
+            st.fogLerpMaxDensity = st.fogMaxDensity;
+            st.fogLerpColor = st.fogColor;
+            st.fogLerpColor2 = st.fogColor2;
+            st.fogFromStartDist = st.fogStart;
+            st.fogFromEndDist = st.fogEnd;
+            st.fogFromMaxDensity = st.fogMaxDensity;
+            st.fogFromColor = st.fogColor;
+            st.fogFromColor2 = st.fogColor2;
+            st.fogLerpDuration = std::max(0.0f, src.FindFloat("foglerptime").value_or(0.0f));
+            const bool isMaster = (spawnFlags & 1) != 0;
+            if (m_activeFogId == kInvalidEntityId || isMaster) {
+                m_activeFogId = st.id;
+            }
+            break;
+        }
+        case SimEntityKind::EnvTonemapController: {
+            st.autoExposureMin = 0.5f;
+            st.autoExposureMax = 2.0f;
+            st.tonemapRate = 1.0f;
+            st.bloomScale = 1.0f;
+            if (m_activeTonemapId == kInvalidEntityId) {
+                m_activeTonemapId = st.id;
+            }
+            break;
+        }
+        case SimEntityKind::EnvSprite: {
+            if (auto col = src.FindVec3("rendercolor")) {
+                st.spriteColor = glm::clamp((*col) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            }
+            st.spriteAlpha = std::clamp(static_cast<float>(src.FindInt("renderamt").value_or(255)) / 255.0f, 0.0f, 1.0f);
+            st.spriteScale = std::max(0.01f, src.FindFloat("scale").value_or(1.0f));
+            st.spriteRenderMode = src.FindInt("rendermode").value_or(5);
+            // In Source CSprite::Spawn, unnamed sprites start ON even when spawnflags=0 (e.g. background05 glow06).
+            const bool startOn = (spawnFlags & 1) != 0;
+            st.visible = (st.targetName.empty() || startOn) && st.spriteRenderMode != 10 && st.spriteAlpha > 0.0f;
+            st.enabled = st.visible;
+            m_spriteIds.push_back(st.id);
+            break;
+        }
         default:
             break;
         }
@@ -469,6 +540,22 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
     m_camera.prevOrigin = m_camera.currOrigin;
     m_camera.prevAngles = m_camera.currAngles;
     m_camera.prevFov43 = m_camera.currFov43;
+
+    // Sync initial fog and tonemap snapshots after t=0 logic_auto OnMapSpawn drained.
+    if (m_activeFogId != kInvalidEntityId && m_activeFogId < m_entities.size()) {
+        const SimEntityState& f = m_entities[m_activeFogId];
+        m_fog = FogSnapshot{
+            true, f.fogEnabled, f.fogBlend, f.fogRadial,
+            f.fogColor, f.fogColor2, f.fogDir,
+            f.fogStart, f.fogEnd, f.fogMaxDensity, f.fogFarZ
+        };
+    }
+    if (m_activeTonemapId != kInvalidEntityId && m_activeTonemapId < m_entities.size()) {
+        const SimEntityState& t = m_entities[m_activeTonemapId];
+        m_tonemap = TonemapSnapshot{
+            true, t.autoExposureMin, t.autoExposureMax, t.tonemapRate, t.bloomScale
+        };
+    }
 }
 
 void SimWorld::AttachParent(SimEntityState& child, uint32_t parentId) {
@@ -737,6 +824,101 @@ void SimWorld::ApplyInput(SimEntityState& ent, const SimIoEvent& ev) {
             m_activeZoomId = ent.id;
         } else if (EqualsCI(ev.input, "UnZoom")) {
             if (m_activeZoomId == ent.id) m_activeZoomId = kInvalidEntityId;
+        }
+        break;
+
+    case SimEntityKind::EnvFogController:
+        if (EqualsCI(ev.input, "TurnOn")) {
+            ent.fogEnabled = true;
+            m_activeFogId = ent.id;
+        } else if (EqualsCI(ev.input, "TurnOff")) {
+            ent.fogEnabled = false;
+        } else if (EqualsCI(ev.input, "SetStartDist")) {
+            if (auto v = ParseFloat(ev.parameter)) { ent.fogStart = *v; ent.fogLerpStartDist = *v; ent.fogLerpStartTime = -1.0; }
+        } else if (EqualsCI(ev.input, "SetEndDist")) {
+            if (auto v = ParseFloat(ev.parameter)) { ent.fogEnd = *v; ent.fogLerpEndDist = *v; ent.fogLerpStartTime = -1.0; }
+        } else if (EqualsCI(ev.input, "SetColor")) {
+            if (auto c = ParseVec3(ev.parameter)) { ent.fogColor = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); ent.fogLerpColor = ent.fogColor; ent.fogLerpStartTime = -1.0; }
+        } else if (EqualsCI(ev.input, "SetColorSecondary")) {
+            if (auto c = ParseVec3(ev.parameter)) { ent.fogColor2 = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); ent.fogLerpColor2 = ent.fogColor2; ent.fogLerpStartTime = -1.0; }
+        } else if (EqualsCI(ev.input, "SetMaxDensity")) {
+            if (auto v = ParseFloat(ev.parameter)) { ent.fogMaxDensity = std::clamp(*v, 0.0f, 1.0f); ent.fogLerpMaxDensity = ent.fogMaxDensity; ent.fogLerpStartTime = -1.0; }
+        } else if (EqualsCI(ev.input, "SetFarZ")) {
+            if (auto v = ParseFloat(ev.parameter)) { ent.fogFarZ = *v; }
+        } else if (EqualsCI(ev.input, "SetStartDistLerpTo")) {
+            if (auto v = ParseFloat(ev.parameter)) { ent.fogLerpStartDist = *v; }
+        } else if (EqualsCI(ev.input, "SetEndDistLerpTo")) {
+            if (auto v = ParseFloat(ev.parameter)) { ent.fogLerpEndDist = *v; }
+        } else if (EqualsCI(ev.input, "SetColorLerpTo")) {
+            if (auto c = ParseVec3(ev.parameter)) { ent.fogLerpColor = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); }
+        } else if (EqualsCI(ev.input, "SetColorSecondaryLerpTo")) {
+            if (auto c = ParseVec3(ev.parameter)) { ent.fogLerpColor2 = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)); }
+        } else if (EqualsCI(ev.input, "SetMaxDensityLerpTo")) {
+            if (auto v = ParseFloat(ev.parameter)) { ent.fogLerpMaxDensity = std::clamp(*v, 0.0f, 1.0f); }
+        } else if (EqualsCI(ev.input, "StartFogTransition")) {
+            if (ent.fogLerpDuration > 1e-4f) {
+                ent.fogFromStartDist = ent.fogStart;
+                ent.fogFromEndDist = ent.fogEnd;
+                ent.fogFromMaxDensity = ent.fogMaxDensity;
+                ent.fogFromColor = ent.fogColor;
+                ent.fogFromColor2 = ent.fogColor2;
+                ent.fogLerpStartTime = m_simTime;
+            } else {
+                ent.fogStart = ent.fogLerpStartDist;
+                ent.fogEnd = ent.fogLerpEndDist;
+                ent.fogColor = ent.fogLerpColor;
+                ent.fogColor2 = ent.fogLerpColor2;
+                ent.fogMaxDensity = ent.fogLerpMaxDensity;
+                ent.fogLerpStartTime = -1.0;
+            }
+        }
+        break;
+
+    case SimEntityKind::EnvTonemapController:
+        if (EqualsCI(ev.input, "SetAutoExposureMin")) {
+            if (auto v = ParseFloat(ev.parameter); v && *v > 0.0f) { ent.autoExposureMin = std::clamp(*v, 0.01f, 32.0f); m_activeTonemapId = ent.id; }
+        } else if (EqualsCI(ev.input, "SetAutoExposureMax")) {
+            if (auto v = ParseFloat(ev.parameter); v && *v > 0.0f) { ent.autoExposureMax = std::clamp(*v, 0.01f, 32.0f); m_activeTonemapId = ent.id; }
+        } else if (EqualsCI(ev.input, "SetTonemapRate")) {
+            if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) { ent.tonemapRate = std::clamp(*v, 0.0f, 100.0f); m_activeTonemapId = ent.id; }
+        } else if (EqualsCI(ev.input, "SetBloomScale")) {
+            if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) { ent.bloomScale = std::clamp(*v, 0.0f, 16.0f); m_activeTonemapId = ent.id; }
+        } else if (EqualsCI(ev.input, "UseDefaultAutoExposure")) {
+            ent.autoExposureMin = 0.5f;
+            ent.autoExposureMax = 2.0f;
+            m_activeTonemapId = ent.id;
+        } else if (EqualsCI(ev.input, "UseDefaultBloomScale")) {
+            ent.bloomScale = 1.0f;
+            m_activeTonemapId = ent.id;
+        }
+        break;
+
+    case SimEntityKind::EnvSprite:
+        if (EqualsCI(ev.input, "ShowSprite")) {
+            ent.visible = true;
+            ent.enabled = true;
+        } else if (EqualsCI(ev.input, "HideSprite")) {
+            ent.visible = false;
+            ent.enabled = false;
+        } else if (EqualsCI(ev.input, "ToggleSprite")) {
+            ent.visible = !ent.visible;
+            ent.enabled = ent.visible;
+        } else if (EqualsCI(ev.input, "SetScale")) {
+            if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) {
+                ent.spriteScale = *v;
+            }
+        } else if (EqualsCI(ev.input, "Color")) {
+            if (auto c = ParseVec3(ev.parameter)) {
+                ent.spriteColor = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            }
+        } else if (EqualsCI(ev.input, "ColorRedValue")) {
+            if (auto v = ParseFloat(ev.parameter)) ent.spriteColor.r = std::clamp(*v / 255.0f, 0.0f, 1.0f);
+        } else if (EqualsCI(ev.input, "ColorGreenValue")) {
+            if (auto v = ParseFloat(ev.parameter)) ent.spriteColor.g = std::clamp(*v / 255.0f, 0.0f, 1.0f);
+        } else if (EqualsCI(ev.input, "ColorBlueValue")) {
+            if (auto v = ParseFloat(ev.parameter)) ent.spriteColor.b = std::clamp(*v / 255.0f, 0.0f, 1.0f);
+        } else if (EqualsCI(ev.input, "Alpha")) {
+            if (auto v = ParseFloat(ev.parameter)) ent.spriteAlpha = std::clamp(*v / 255.0f, 0.0f, 1.0f);
         }
         break;
 
@@ -1023,6 +1205,18 @@ void SimWorld::Step(double dt) {
             }
             break;
 
+        case SimEntityKind::EnvFogController:
+            if (ent.fogLerpStartTime >= 0.0 && ent.fogLerpDuration > 1e-4f) {
+                const float t = std::clamp(static_cast<float>((m_simTime - ent.fogLerpStartTime) / ent.fogLerpDuration), 0.0f, 1.0f);
+                ent.fogStart = glm::mix(ent.fogFromStartDist, ent.fogLerpStartDist, t);
+                ent.fogEnd = glm::mix(ent.fogFromEndDist, ent.fogLerpEndDist, t);
+                ent.fogMaxDensity = glm::mix(ent.fogFromMaxDensity, ent.fogLerpMaxDensity, t);
+                ent.fogColor = glm::mix(ent.fogFromColor, ent.fogLerpColor, t);
+                ent.fogColor2 = glm::mix(ent.fogFromColor2, ent.fogLerpColor2, t);
+                if (t >= 1.0f) ent.fogLerpStartTime = -1.0;
+            }
+            break;
+
         default:
             break;
         }
@@ -1031,9 +1225,23 @@ void SimWorld::Step(double dt) {
     // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick.
     DrainReadyEvents(processed);
 
-    // 4. Resolve parent->child transform hierarchy and update camera snapshot
+    // 4. Resolve parent->child transform hierarchy and update camera/fog/tonemap snapshots
     ResolveHierarchy();
     UpdateCameraSnapshot();
+    if (m_activeFogId != kInvalidEntityId && m_activeFogId < m_entities.size()) {
+        const SimEntityState& f = m_entities[m_activeFogId];
+        m_fog = FogSnapshot{
+            true, f.fogEnabled, f.fogBlend, f.fogRadial,
+            f.fogColor, f.fogColor2, f.fogDir,
+            f.fogStart, f.fogEnd, f.fogMaxDensity, f.fogFarZ
+        };
+    }
+    if (m_activeTonemapId != kInvalidEntityId && m_activeTonemapId < m_entities.size()) {
+        const SimEntityState& t = m_entities[m_activeTonemapId];
+        m_tonemap = TonemapSnapshot{
+            true, t.autoExposureMin, t.autoExposureMax, t.tonemapRate, t.bloomScale
+        };
+    }
 }
 
 void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
@@ -1041,6 +1249,8 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
     outSnapshot.simTime = m_simTime;
     outSnapshot.tickIndex = m_tickIndex;
     outSnapshot.camera = m_camera;
+    outSnapshot.fog = m_fog;
+    outSnapshot.tonemap = m_tonemap;
 
     outSnapshot.transforms.resize(m_renderTrackedIds.size());
     for (size_t i = 0; i < m_renderTrackedIds.size(); ++i) {
@@ -1053,6 +1263,20 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
         dst.currRot = ent.currWorldRot;
         dst.visible = ent.alive && ent.visible;
         dst.bodyGroup = ent.bodyGroup;
+    }
+
+    outSnapshot.sprites.resize(m_spriteIds.size());
+    for (size_t i = 0; i < m_spriteIds.size(); ++i) {
+        const SimEntityState& ent = m_entities[m_spriteIds[i]];
+        SpriteSnapshot& dst = outSnapshot.sprites[i];
+        dst.entityId = ent.id;
+        dst.prevPos = ent.prevWorldOrigin;
+        dst.currPos = ent.worldOrigin;
+        dst.color = ent.spriteColor;
+        dst.alpha = ent.spriteAlpha;
+        dst.scale = ent.spriteScale;
+        dst.visible = ent.alive && ent.visible && ent.spriteRenderMode != 10 && ent.spriteAlpha > 0.0f && ent.spriteScale > 0.0f;
+        dst.renderMode = ent.spriteRenderMode;
     }
 }
 

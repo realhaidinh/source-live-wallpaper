@@ -123,6 +123,7 @@ struct BufferSlot {
 struct TextureSlot {
     uint32_t generation = 0;
     bool alive = false;
+    bool isCubemap = false;
     VkImage image = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     VmaAllocation allocation = VK_NULL_HANDLE;
@@ -211,6 +212,7 @@ struct VkDeviceContext::Impl {
     VkDevice device = VK_NULL_HANDLE;
     float timestampPeriodNs = 0.0f;
     uint32_t timestampValidBits = 0;
+    bool supportsDepthResolveSampleZero = false;
     uint32_t graphicsQueueFamily = UINT32_MAX;
     VkQueue graphicsQueue = VK_NULL_HANDLE;
     VmaAllocator allocator = VK_NULL_HANDLE;
@@ -280,6 +282,8 @@ struct VkDeviceContext::Impl {
     std::array<VkSampler, 3> samplers{};
     std::vector<uint32_t> freeBindlessIndices;
     uint32_t nextBindlessIndex = 0;
+    std::vector<uint32_t> freeCubemapIndices;
+    uint32_t nextCubemapIndex = 0;
 
     // Resource pools
     std::vector<BufferSlot> buffers;
@@ -476,6 +480,18 @@ struct VkDeviceContext::Impl {
         }
         return nextBindlessIndex++;
     }
+
+    uint32_t AllocateCubemapIndex() {
+        if (!freeCubemapIndices.empty()) {
+            uint32_t idx = freeCubemapIndices.back();
+            freeCubemapIndices.pop_back();
+            return idx;
+        }
+        if (nextCubemapIndex >= kMaxBindlessCubemaps) {
+            return kInvalidBindlessIndex;
+        }
+        return nextCubemapIndex++;
+    }
 };
 
 VkDeviceContext::VkDeviceContext() : m_impl(std::make_unique<Impl>()) {}
@@ -632,12 +648,28 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     VkPhysicalDeviceProperties chosenProps{};
     vkGetPhysicalDeviceProperties(m_impl->physicalDevice, &chosenProps);
     m_impl->timestampPeriodNs = (m_impl->timestampValidBits > 0u) ? chosenProps.limits.timestampPeriod : 0.0f;
-    log::Info("Selected Vulkan 1.3 GPU: {}", chosenProps.deviceName);
+    {
+        VkPhysicalDeviceVulkan12Properties props12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
+        VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        props2.pNext = &props12;
+        vkGetPhysicalDeviceProperties2(m_impl->physicalDevice, &props2);
+        m_impl->supportsDepthResolveSampleZero =
+            (props12.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) != 0;
+    }
+    log::Info("Selected Vulkan 1.3 GPU: {} (depthResolve0={})",
+              chosenProps.deviceName, m_impl->supportsDepthResolveSampleZero ? "yes" : "no");
 
-    // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout
+    // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout,
+    // and shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard).
+    VkPhysicalDeviceVulkan13Features supported13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    VkPhysicalDeviceFeatures2 supported2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+    supported2.pNext = &supported13;
+    vkGetPhysicalDeviceFeatures2(m_impl->physicalDevice, &supported2);
+
     VkPhysicalDeviceVulkan13Features feat13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
     feat13.dynamicRendering = VK_TRUE;
     feat13.synchronization2 = VK_TRUE;
+    feat13.shaderDemoteToHelperInvocation = supported13.shaderDemoteToHelperInvocation;
 
     VkPhysicalDeviceVulkan12Features feat12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     feat12.pNext = &feat13;
@@ -760,56 +792,88 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
 
     // Create Bindless Descriptor Set Layout (Set 0):
     //   binding 0: 3 samplers
-    //   binding 1: kMaxBindlessTextures sampled images (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
-    //   binding 2: 1 global storage buffer (prop lighting table, PARTIALLY_BOUND; rebound only when idle)
+    //   binding 1: kMaxBindlessTextures sampled 2D images (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
+    //   binding 2: 1 global storage buffer (prop lighting table, PARTIALLY_BOUND)
+    //   binding 3: kMaxBindlessCubemaps sampled cube images (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
+    //   binding 4: 1 global uniform buffer (FrameGlobals: fog, time, camera, viewport, planar refl, sun, clip)
+    //   binding 5: 1 RW storage buffer (auto-exposure state float)
+    //   binding 6: 1 global storage buffer (water material parameters table, full fp32)
     {
-        VkDescriptorSetLayoutBinding bindings[3]{};
+        VkDescriptorSetLayoutBinding bindings[7]{};
+        constexpr VkShaderStageFlags kAllStages =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
         bindings[0].descriptorCount = static_cast<uint32_t>(m_impl->samplers.size());
-        bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+        bindings[0].stageFlags = kAllStages;
 
         bindings[1].binding = 1;
         bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         bindings[1].descriptorCount = kMaxBindlessTextures;
-        bindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+        bindings[1].stageFlags = kAllStages;
 
         bindings[2].binding = 2;
         bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[2].descriptorCount = 1;
         bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
 
-        VkDescriptorBindingFlags bindFlags[3] = {
+        bindings[3].binding = 3;
+        bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        bindings[3].descriptorCount = kMaxBindlessCubemaps;
+        bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+
+        bindings[4].binding = 4;
+        bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        bindings[4].descriptorCount = 1;
+        bindings[4].stageFlags = kAllStages;
+
+        bindings[5].binding = 5;
+        bindings[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[5].descriptorCount = 1;
+        bindings[5].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bindings[6].binding = 6;
+        bindings[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[6].descriptorCount = 1;
+        bindings[6].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+
+        VkDescriptorBindingFlags bindFlags[7] = {
             0,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
         };
 
         VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
         };
-        flagsInfo.bindingCount = 3;
+        flagsInfo.bindingCount = 7;
         flagsInfo.pBindingFlags = bindFlags;
 
         VkDescriptorSetLayoutCreateInfo dslInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         dslInfo.pNext = &flagsInfo;
         dslInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        dslInfo.bindingCount = 3;
+        dslInfo.bindingCount = 7;
         dslInfo.pBindings = bindings;
 
         if (vkCreateDescriptorSetLayout(m_impl->device, &dslInfo, nullptr, &m_impl->bindlessSetLayout) != VK_SUCCESS) {
             return MakeError(ErrorCode::RhiError, "Failed to create bindless descriptor set layout");
         }
 
-        VkDescriptorPoolSize poolSizes[3] = {
+        VkDescriptorPoolSize poolSizes[4] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxBindlessTextures },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 }
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxBindlessTextures + kMaxBindlessCubemaps },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 }
         };
         VkDescriptorPoolCreateInfo dpInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dpInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         dpInfo.maxSets = 1;
-        dpInfo.poolSizeCount = 3;
+        dpInfo.poolSizeCount = 4;
         dpInfo.pPoolSizes = poolSizes;
         if (vkCreateDescriptorPool(m_impl->device, &dpInfo, nullptr, &m_impl->bindlessPool) != VK_SUCCESS) {
             return MakeError(ErrorCode::RhiError, "Failed to create bindless descriptor pool");
@@ -840,7 +904,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     // Create shared pipeline layout: Set 0 (bindless) + 128-byte push constants
     {
         VkPushConstantRange pcRange{};
-        pcRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        pcRange.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
         pcRange.offset = 0;
         pcRange.size = kMaxPushConstantBytes;
 
@@ -1339,6 +1403,15 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
     }
 
     VkImageCreateInfo imgInfo{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
+    if (desc.isCubemap) {
+        if (desc.arrayLayers != 6u) {
+            return MakeError(ErrorCode::InvalidFormat, "Cubemap CreateTexture requires arrayLayers == 6");
+        }
+        if (desc.width == 0u || desc.width != desc.height) {
+            return MakeError(ErrorCode::InvalidFormat, "Cubemap CreateTexture requires non-zero square dimensions ({}x{})", desc.width, desc.height);
+        }
+        imgInfo.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    }
     imgInfo.imageType = VK_IMAGE_TYPE_2D;
     imgInfo.format = vkFmt;
     imgInfo.extent = { std::max(1u, desc.width), std::max(1u, desc.height), 1u };
@@ -1368,7 +1441,11 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
 
     VkImageViewCreateInfo viewInfo{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
     viewInfo.image = vkImg;
-    viewInfo.viewType = (desc.arrayLayers > 1) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    if (desc.isCubemap) {
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
+    } else {
+        viewInfo.viewType = (desc.arrayLayers > 1) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
+    }
     viewInfo.format = vkFmt;
     viewInfo.subresourceRange = { aspect, 0, imgInfo.mipLevels, 0, imgInfo.arrayLayers };
 
@@ -1443,13 +1520,24 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
 
     uint32_t bindlessIdx = kInvalidBindlessIndex;
     if (desc.registerBindless && (desc.usage & kTextureUsageSampled) != 0u && desc.samples == SampleCount::Count1) {
-        bindlessIdx = m_impl->AllocateBindlessIndex();
-        if (bindlessIdx == kInvalidBindlessIndex) {
-            vkDestroyImageView(m_impl->device, vkView, nullptr);
-            vmaDestroyImage(m_impl->allocator, vkImg, vmaAlloc);
-            return MakeError(ErrorCode::RhiError,
-                             "Bindless texture descriptor array exhausted (max={})",
-                             kMaxBindlessTextures);
+        if (desc.isCubemap) {
+            bindlessIdx = m_impl->AllocateCubemapIndex();
+            if (bindlessIdx == kInvalidBindlessIndex) {
+                vkDestroyImageView(m_impl->device, vkView, nullptr);
+                vmaDestroyImage(m_impl->allocator, vkImg, vmaAlloc);
+                return MakeError(ErrorCode::RhiError,
+                                 "Bindless cubemap descriptor array exhausted (max={})",
+                                 kMaxBindlessCubemaps);
+            }
+        } else {
+            bindlessIdx = m_impl->AllocateBindlessIndex();
+            if (bindlessIdx == kInvalidBindlessIndex) {
+                vkDestroyImageView(m_impl->device, vkView, nullptr);
+                vmaDestroyImage(m_impl->allocator, vkImg, vmaAlloc);
+                return MakeError(ErrorCode::RhiError,
+                                 "Bindless texture descriptor array exhausted (max={})",
+                                 kMaxBindlessTextures);
+            }
         }
         VkDescriptorImageInfo imgDesc{};
         imgDesc.imageView = vkView;
@@ -1457,7 +1545,7 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
 
         VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         write.dstSet = m_impl->bindlessSet;
-        write.dstBinding = 1;
+        write.dstBinding = desc.isCubemap ? 3u : 1u;
         write.dstArrayElement = bindlessIdx;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
@@ -1475,6 +1563,7 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
     TextureSlot& slot = m_impl->textures[idx];
     slot.generation += 1u;
     slot.alive = true;
+    slot.isCubemap = desc.isCubemap;
     slot.image = vkImg;
     slot.view = vkView;
     slot.allocation = vmaAlloc;
@@ -1493,9 +1582,14 @@ void VkDeviceContext::DestroyTexture(TextureHandle handle) {
     TextureSlot& slot = m_impl->textures[handle.index];
     if (!slot.alive || slot.generation != handle.generation) return;
     if (slot.bindlessIndex != kInvalidBindlessIndex) {
-        m_impl->freeBindlessIndices.push_back(slot.bindlessIndex);
+        if (slot.isCubemap) {
+            m_impl->freeCubemapIndices.push_back(slot.bindlessIndex);
+        } else {
+            m_impl->freeBindlessIndices.push_back(slot.bindlessIndex);
+        }
         slot.bindlessIndex = kInvalidBindlessIndex;
     }
+    slot.isCubemap = false;
     vkDestroyImageView(m_impl->device, slot.view, nullptr);
     vmaDestroyImage(m_impl->allocator, slot.image, slot.allocation);
     slot.view = VK_NULL_HANDLE;
@@ -1652,6 +1746,47 @@ Result<PipelineHandle> VkDeviceContext::CreateGraphicsPipeline(const GraphicsPip
     return PipelineHandle{ idx, slot.generation };
 }
 
+Result<PipelineHandle> VkDeviceContext::CreateComputePipeline(const ComputePipelineDesc& desc) {
+    if (desc.computeSpirv.empty()) {
+        return MakeError(ErrorCode::InvalidFormat, "CreateComputePipeline requires non-empty SPIR-V");
+    }
+
+    VkShaderModuleCreateInfo info{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    info.codeSize = desc.computeSpirv.size();
+    info.pCode = reinterpret_cast<const uint32_t*>(desc.computeSpirv.data());
+    VkShaderModule csMod = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(m_impl->device, &info, nullptr, &csMod) != VK_SUCCESS || csMod == VK_NULL_HANDLE) {
+        return MakeError(ErrorCode::RhiError, "vkCreateShaderModule (compute) failed");
+    }
+
+    VkComputePipelineCreateInfo cpInfo{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+    cpInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cpInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cpInfo.stage.module = csMod;
+    cpInfo.stage.pName = "CSMain";
+    cpInfo.layout = m_impl->sharedPipelineLayout;
+
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    const VkResult res = vkCreateComputePipelines(m_impl->device, VK_NULL_HANDLE, 1, &cpInfo, nullptr, &pipeline);
+    vkDestroyShaderModule(m_impl->device, csMod, nullptr);
+    if (res != VK_SUCCESS) {
+        return MakeError(ErrorCode::RhiError, "vkCreateComputePipelines failed (VkResult {})", static_cast<int>(res));
+    }
+
+    uint32_t idx = 0;
+    for (; idx < m_impl->pipelines.size(); ++idx) {
+        if (!m_impl->pipelines[idx].alive) break;
+    }
+    if (idx == m_impl->pipelines.size()) {
+        m_impl->pipelines.push_back(PipelineSlot{});
+    }
+    PipelineSlot& slot = m_impl->pipelines[idx];
+    slot.generation += 1u;
+    slot.alive = true;
+    slot.pipeline = pipeline;
+    return PipelineHandle{ idx, slot.generation };
+}
+
 void VkDeviceContext::DestroyPipeline(PipelineHandle handle) {
     if (!handle.IsValid() || handle.index >= m_impl->pipelines.size()) return;
     PipelineSlot& slot = m_impl->pipelines[handle.index];
@@ -1704,6 +1839,67 @@ void VkDeviceContext::BindGlobalStorageBuffer(BufferHandle handle) {
     write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     write.pBufferInfo = &bufInfo;
     vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+}
+
+void VkDeviceContext::BindGlobalUniformBuffer(BufferHandle handle) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindlessSet == VK_NULL_HANDLE) return;
+    const VkBuffer buf = GetVkBuffer(handle);
+    if (buf == VK_NULL_HANDLE) return;
+
+    VkDescriptorBufferInfo bufInfo{};
+    bufInfo.buffer = buf;
+    bufInfo.offset = 0;
+    bufInfo.range = VK_WHOLE_SIZE;
+
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindlessSet;
+    write.dstBinding = 4;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    write.pBufferInfo = &bufInfo;
+    vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+}
+
+void VkDeviceContext::BindGlobalExposureBuffer(BufferHandle handle) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindlessSet == VK_NULL_HANDLE) return;
+    const VkBuffer buf = GetVkBuffer(handle);
+    if (buf == VK_NULL_HANDLE) return;
+
+    VkDescriptorBufferInfo bufInfo{};
+    bufInfo.buffer = buf;
+    bufInfo.offset = 0;
+    bufInfo.range = VK_WHOLE_SIZE;
+
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindlessSet;
+    write.dstBinding = 5;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = &bufInfo;
+    vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+}
+
+void VkDeviceContext::BindGlobalWaterMaterialsBuffer(BufferHandle handle) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindlessSet == VK_NULL_HANDLE) return;
+    const VkBuffer buf = GetVkBuffer(handle);
+    if (buf == VK_NULL_HANDLE) return;
+
+    VkDescriptorBufferInfo bufInfo{};
+    bufInfo.buffer = buf;
+    bufInfo.offset = 0;
+    bufInfo.range = VK_WHOLE_SIZE;
+
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindlessSet;
+    write.dstBinding = 6;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = &bufInfo;
+    vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+}
+
+bool VkDeviceContext::SupportsDepthResolveSampleZero() const noexcept {
+    return m_impl && m_impl->supportsDepthResolveSampleZero;
 }
 
 VkFormat VkDeviceContext::SwapchainVkFormat() const noexcept { return m_impl->swapchainVkFormat; }

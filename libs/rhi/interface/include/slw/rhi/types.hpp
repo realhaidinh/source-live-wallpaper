@@ -99,6 +99,7 @@ struct TextureDesc {
     SampleCount samples = SampleCount::Count1;
     uint32_t usage = kTextureUsageSampled | kTextureUsageTransferDst;
     bool registerBindless = true;
+    bool isCubemap = false; // When true, arrayLayers must be 6
     std::string_view debugName;
 };
 
@@ -139,6 +140,11 @@ struct GraphicsPipelineDesc {
     DepthCompare depthCompare = DepthCompare::LessEqual;
     BlendMode blendMode = BlendMode::Opaque;
     bool alphaToCoverage = false;
+    std::string_view debugName;
+};
+
+struct ComputePipelineDesc {
+    std::span<const std::byte> computeSpirv;
     std::string_view debugName;
 };
 

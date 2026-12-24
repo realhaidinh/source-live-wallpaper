@@ -20,6 +20,7 @@ namespace slw::rhi::vk {
 
 inline constexpr uint32_t kFramesInFlight = 2;
 inline constexpr uint32_t kMaxBindlessTextures = 2048;
+inline constexpr uint32_t kMaxBindlessCubemaps = 128;
 inline constexpr uint32_t kMaxPushConstantBytes = 128;
 
 // Standalone loader check (used by M1 daemon scaffold).
@@ -90,6 +91,7 @@ public:
     void DestroyTexture(TextureHandle handle);
 
     [[nodiscard]] Result<PipelineHandle> CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
+    [[nodiscard]] Result<PipelineHandle> CreateComputePipeline(const ComputePipelineDesc& desc);
     void DestroyPipeline(PipelineHandle handle);
 
     // Accessors for M3.3 renderer command recording
@@ -113,11 +115,15 @@ public:
     [[nodiscard]] VkPipelineLayout SharedPipelineLayout() const noexcept;
     [[nodiscard]] VkDescriptorSet BindlessDescriptorSet() const noexcept;
     void BindGlobalStorageBuffer(BufferHandle handle);
+    void BindGlobalUniformBuffer(BufferHandle handle);
+    void BindGlobalExposureBuffer(BufferHandle handle);
+    void BindGlobalWaterMaterialsBuffer(BufferHandle handle);
     [[nodiscard]] VkFormat SwapchainVkFormat() const noexcept;
     [[nodiscard]] TextureFormat SwapchainFormat() const noexcept;
     [[nodiscard]] uint32_t SwapchainWidth() const noexcept;
     [[nodiscard]] uint32_t SwapchainHeight() const noexcept;
     [[nodiscard]] bool SupportsFormatAsHdrColorTarget(TextureFormat format) const noexcept;
+    [[nodiscard]] bool SupportsDepthResolveSampleZero() const noexcept;
     [[nodiscard]] VkDevice RawDevice() const noexcept;
     [[nodiscard]] float TimestampPeriodNs() const noexcept;
     [[nodiscard]] uint32_t TimestampValidBits() const noexcept;

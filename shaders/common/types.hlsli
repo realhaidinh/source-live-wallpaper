@@ -5,35 +5,149 @@
 //   binding 0: 3 static samplers (0 = LinearWrapAniso, 1 = LinearClamp, 2 = PointClamp)
 //   binding 1: unbounded runtime array of sampled 2D textures
 //   binding 2: global per-prop lighting structured buffer (M5)
+//   binding 3: unbounded runtime array of sampled cube textures (M7)
+//   binding 4: global FrameGlobals uniform buffer (M7: fog, time, camera, viewport, planar refl, sun, clip)
+//   binding 5: RW auto-exposure state float buffer (M7)
+//   binding 6: global per-material water parameter structured buffer (full fp32, Phase 1-3)
 struct PropLightingEntry
 {
-    float4 ambientCube[6];    // +X, -X, +Y, -Y, +Z, -Z linear HDR RGB
-    float4 lightPosType[4];   // xyz = pos (or dir-to-light for type 3), w = type (0=none,1=point,2=spot,3=dir)
-    float4 lightColorConst[4];// rgb = linear HDR intensity, w = constant attenuation
+    float4 ambientCube[6];     // +X, -X, +Y, -Y, +Z, -Z linear HDR RGB
+    float4 lightPosType[4];    // xyz = pos (or dir-to-light for type 3), w = type (0=none,1=point,2=spot,3=dir)
+    float4 lightColorConst[4]; // rgb = linear HDR intensity, w = constant attenuation
     float4 lightLinQuadStop[4];// x = linearAttn, y = quadraticAttn, z = stopDot, w = stopDot2
-    float4 lightSpotDirRad[4];// xyz = normalized spot direction (from light), w = radius (0=infinite)
+    float4 lightSpotDirRad[4]; // xyz = normalized spot direction (from light), w = radius (0=infinite)
+};
+
+struct WaterMaterialData
+{
+    float4 fogColorAndStart;      // rgb = linear water fog color, w = fogStart
+    float4 refractTintAndEnd;     // rgb = linear refract tint, w = fogEnd
+    float4 reflectTintAndReflAmt; // rgb = linear reflect tint, w = reflectAmount
+    float4 uvOffset0AndOffset1;   // xy = wrapped double-precision scroll1*t, zw = wrapped scroll2*t
+    uint   bumpTexIndex;          // $bumpmap (DuDv / bump) bindless index
+    uint   normalTexIndex;        // $normalmap bindless index
+    float  refractAmount;         // $refractamount
+    uint   flags;                 // SLW_MAT_HAS_BUMP | SLW_MAT_BUMP_SNORM | SLW_MAT_HAS_NORMAL | SLW_MAT_WATER_ABOVE | SLW_MAT_WATER_FOG
+};
+
+// 352 bytes (exact 16-byte aligned)
+struct FrameGlobalsData
+{
+    float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
+    float4   camForwardAndDt;      // xyz = normalized camera forward, w = frame dt (seconds)
+    float4   viewportAndSkyScale;  // xy = target width/height, z = sky_camera scale, w = unused
+    float4   skyCamPosAndFlags;    // xyz = 3D skybox camera pos, w = unused
+    float4   fogColorAndStart;     // rgb = linear fogColor, w = fogStart
+    float4   fogColor2AndEnd;      // rgb = linear fogColor2, w = fogEnd
+    float4   fogDirAndMaxDensity;  // xyz = fogDir, w = fogMaxDensity
+    float4   fogFlags;             // x = enable, y = blend, z = radial, w = farZ
+    float4   skyFogColorAndStart;  // rgb = linear sky fogColor, w = sky fogStart (world units)
+    float4   skyFogColor2AndEnd;   // rgb = linear sky fogColor2, w = sky fogEnd (world units)
+    float4   skyFogDirAndMaxDens;  // xyz = sky fogDir, w = sky fogMaxDensity
+    float4   skyFogFlags;          // x = enable, y = blend, z = radial, w = unused
+    float4   tonemapParams;        // x = autoExposureMin, y = autoExposureMax, z = tonemapRate, w = bloomScale
+    float4   planarReflParams;     // x = planeZ, y = enabled (0/1), z = asfloat(planarTexIdx), w = clipEnabled (0/1)
+    float4x4 planarReflViewProj;   // Mirrors world geometry across z = planeZ for exact UV projection
+    float4   sunDirAndIntensity;   // xyz = normalized dir TO sun, w = linear intensity (0 = disabled)
+    float4   sunColorAndRoughness; // rgb = normalized linear sun color, w = water GGX roughness
+    float4   clipPlane;            // xyz = outward normal, w = -dot(normal, planePoint)
+    float4   worldZRange;          // x = zNear, y = zFar, z = worldMaxDepth, w = sky3DScale
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[3];
 [[vk::binding(1, 0)]] Texture2D g_textures[];
 [[vk::binding(2, 0)]] StructuredBuffer<PropLightingEntry> g_propLights;
+[[vk::binding(3, 0)]] TextureCube g_cubemaps[];
+[[vk::binding(4, 0)]] ConstantBuffer<FrameGlobalsData> g_frame;
+#ifdef SLW_EXPOSURE_WRITE
+[[vk::binding(5, 0)]] RWStructuredBuffer<float> g_exposureRW;
+#else
+[[vk::binding(5, 0)]] StructuredBuffer<float> g_exposure;
+#endif
+[[vk::binding(6, 0)]] StructuredBuffer<WaterMaterialData> g_waterMats;
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
 static const uint SLW_SAMPLER_POINT_CLAMP       = 2u;
 
 // Material / draw flags
-static const uint SLW_MAT_UNLIT        = 1u << 0u;
-static const uint SLW_MAT_DISPLACEMENT = 1u << 1u;
-static const uint SLW_MAT_ALPHA_TEST   = 1u << 2u;
-static const uint SLW_MAT_HAS_BASE2    = 1u << 3u;
-static const uint SLW_MAT_TRANSLUCENT  = 1u << 4u;
-static const uint SLW_MAT_SELF_ILLUM   = 1u << 5u;
-static const uint SLW_MAT_HAS_BUMP     = 1u << 6u;
-static const uint SLW_MAT_PROP_VHV     = 1u << 7u;
-static const uint SLW_MAT_BUMP_SNORM   = 1u << 8u;
+static const uint SLW_MAT_UNLIT             = 1u << 0u;
+static const uint SLW_MAT_DISPLACEMENT      = 1u << 1u;
+static const uint SLW_MAT_ALPHA_TEST        = 1u << 2u;
+static const uint SLW_MAT_HAS_BASE2         = 1u << 3u;
+static const uint SLW_MAT_TRANSLUCENT       = 1u << 4u;
+static const uint SLW_MAT_SELF_ILLUM        = 1u << 5u;
+static const uint SLW_MAT_HAS_BUMP          = 1u << 6u;
+static const uint SLW_MAT_PROP_VHV          = 1u << 7u;
+static const uint SLW_MAT_BUMP_SNORM        = 1u << 8u;
+static const uint SLW_MAT_UNLIT_TWO_TEX     = 1u << 9u;
+static const uint SLW_MAT_MOD2X             = 1u << 10u;
+static const uint SLW_MAT_HAS_ENVMAP        = 1u << 11u;
+static const uint SLW_MAT_ENVMAP_MASK       = 1u << 12u;
+static const uint SLW_MAT_NORMAL_ALPHA_MASK = 1u << 13u;
+static const uint SLW_MAT_BASE_ALPHA_MASK   = 1u << 14u;
+static const uint SLW_MAT_ADDITIVE          = 1u << 15u;
+static const uint SLW_MAT_SKY3D             = 1u << 16u;
+static const uint SLW_MAT_WATER_ABOVE       = 1u << 17u;
+static const uint SLW_MAT_WATER_FOG         = 1u << 18u;
+static const uint SLW_MAT_HAS_NORMAL        = 1u << 19u;
+static const uint SLW_MAT_HAS_DEPTH_TEX     = 1u << 20u;
+static const uint SLW_MAT_NORMAL_SNORM      = 1u << 21u;
 
-// 112 bytes (<= 128 byte push constant budget)
+float2 UnpackHalf2(uint packed)
+{
+    return float2(f16tof32(packed & 0xFFFFu), f16tof32((packed >> 16u) & 0xFFFFu));
+}
+
+float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
+{
+    bool isSky3D = (flags & SLW_MAT_SKY3D) != 0u;
+    float enable = isSky3D ? g_frame.skyFogFlags.x : g_frame.fogFlags.x;
+    if (enable < 0.5f)
+    {
+        return color;
+    }
+
+    float3 camPos = isSky3D ? g_frame.skyCamPosAndFlags.xyz : g_frame.camPosAndTime.xyz;
+    float distScale = isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f;
+    float3 delta = samplePos - camPos;
+    float distLen = length(delta);
+
+    float radial = isSky3D ? g_frame.skyFogFlags.z : g_frame.fogFlags.z;
+    float eyeDist = (radial > 0.5f) ? distLen : max(0.0f, viewDepth);
+    eyeDist *= distScale;
+
+    float fogStart = isSky3D ? g_frame.skyFogColorAndStart.w : g_frame.fogColorAndStart.w;
+    float fogEnd   = isSky3D ? g_frame.skyFogColor2AndEnd.w : g_frame.fogColor2AndEnd.w;
+    float maxDens  = isSky3D ? g_frame.skyFogDirAndMaxDens.w : g_frame.fogDirAndMaxDensity.w;
+
+    float denom = max(fogEnd - fogStart, 1e-3f);
+    float fogFactor = saturate((eyeDist - fogStart) / denom) * saturate(maxDens);
+    if (fogFactor <= 1e-4f)
+    {
+        return color;
+    }
+
+    // Additive blends fade to black in fog rather than toward fog color (avoids bright glow in mist).
+    if ((flags & SLW_MAT_ADDITIVE) != 0u)
+    {
+        return color * (1.0f - fogFactor);
+    }
+
+    float3 fc = isSky3D ? g_frame.skyFogColorAndStart.rgb : g_frame.fogColorAndStart.rgb;
+    float blend = isSky3D ? g_frame.skyFogFlags.y : g_frame.fogFlags.y;
+    if (blend > 0.5f && distLen > 1e-4f)
+    {
+        float3 fc2 = isSky3D ? g_frame.skyFogColor2AndEnd.rgb : g_frame.fogColor2AndEnd.rgb;
+        float3 fDir = isSky3D ? g_frame.skyFogDirAndMaxDens.xyz : g_frame.fogDirAndMaxDensity.xyz;
+        float d = saturate(dot(delta / distLen, fDir) * 0.5f + 0.5f);
+        fc = lerp(fc2, fc, d);
+    }
+
+    return lerp(color, fc, fogFactor);
+}
+
+// 128 bytes (exact Vulkan minimum guaranteed push constant budget)
 struct WorldPushConstants
 {
     float4x4 viewProj;
@@ -44,8 +158,12 @@ struct WorldPushConstants
     float4 tintAndAlpha;
     float alphaTestRef;
     uint bumpTexIndex;
-    float _pad1;
-    float _pad2;
+    uint packedEnvIndices;   // low16 = cubemap bindless idx, high16 = envMapMask bindless idx
+    uint packedEnvTintRG;    // f16x2 (envTint.r, envTint.g)
+    uint packedEnvTintB_Pad; // low16 = envTint.b
+    uint packedBaseScroll;   // f16x2 (baseScroll.x, baseScroll.y)
+    uint packedTex2Scroll;   // f16x2 (tex2Scroll.x, tex2Scroll.y)
+    float _pad;
 };
 
 // 128 bytes (exact Vulkan minimum guaranteed push constant budget)
@@ -60,6 +178,29 @@ struct PropPushConstants
     float alphaTestRef;
     float3 modelPos;   // World translation for dynamic props (0 for static props)
     float4 modelQuat;  // Unit rotation quaternion (x,y,z,w) for dynamic props ((0,0,0,1) for static)
+};
+
+// 112 bytes (<= 128 byte budget; full fp32 indices & transforms, static params in g_waterMats[waterMatIndex])
+struct WaterPushConstants
+{
+    float4x4 viewProj;
+    float3   modelPos;        // bytes 64..75: dynamic brush entity translation (0 for static)
+    uint     waterMatIndex;   // bytes 76..79: index into g_waterMats[]
+    float4   modelQuat;       // bytes 80..95: full fp32 unit quaternion
+    uint     cubemapIndex;    // bytes 96..99: per-batch cubemap slot in g_cubemaps[]
+    uint     refractTexIndex; // bytes 100..103: 1x opaque scene color slot in g_textures[]
+    uint     depthTexIndex;   // bytes 104..107: 1x resolved D32 depth slot in g_textures[]
+    uint     drawFlags;       // bytes 108..111: SLW_MAT_HAS_ENVMAP | SLW_MAT_SKY3D | SLW_MAT_HAS_DEPTH_TEX
+};
+
+// 128 bytes (exact Vulkan minimum guaranteed push constant budget)
+struct SpritePushConstants
+{
+    float4x4 viewProj;
+    float4 centerAndScale;    // xyz = world center, w = half width
+    float4 camRightAndHeight; // xyz = camera right, w = half height
+    float4 camUpAndTexFlags;  // xyz = camera up, w = asfloat(baseTexIndex | (flagsBits << 16u))
+    float4 tintAndAlpha;      // rgb = linear color * hdrColorScale, a = alpha
 };
 
 // 80 bytes (<= 128 byte push constant budget)
@@ -77,8 +218,17 @@ struct TonemapPushConstants
 {
     uint hdrTextureIndex;
     float exposure;
-    uint mode; // 0 = sample bindless HDR texture, 1 = debug gradient
+    uint mode; // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
     float _pad1;
+};
+
+// 16 bytes
+struct ExposurePushConstants
+{
+    uint hdrTextureIndex;
+    uint reset; // 1 = snap immediately to target exposure
+    float keyValue;
+    float _pad;
 };
 
 #endif

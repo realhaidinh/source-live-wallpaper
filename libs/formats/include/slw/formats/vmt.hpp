@@ -4,6 +4,7 @@
 #include "slw/formats/keyvalues.hpp"
 #include "slw/vfs/vfs.hpp"
 
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 #include <cstdint>
@@ -42,6 +43,7 @@ struct VmtMaterial {
     std::string baseTexture2;
     std::string hdrCompressedTexture;
     std::string bumpMap;
+    std::string normalMap;
     std::string bumpMap2;
     std::string envMap;
     std::string envMapMask;
@@ -55,8 +57,32 @@ struct VmtMaterial {
     bool noCull = false;
     bool selfIllum = false;
     bool noDraw = false;
+    bool mod2x = false;
+    bool noSrgb = false;
+    bool baseAlphaEnvMapMask = false;
+    bool normalMapAlphaEnvMapMask = false;
     float alpha = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 envMapTint{ 1.0f, 1.0f, 1.0f };
+
+    // Water parameters (M7)
+    bool isWaterAbove = true;
+    bool waterFogEnable = true;
+    float waterRefractAmount = 0.5f;
+    float waterReflectAmount = 0.5f;
+    float waterFogStart = 0.0f;
+    float waterFogEnd = 256.0f;
+    glm::vec3 waterFogColor{ 0.08f, 0.14f, 0.18f };
+    glm::vec3 waterRefractTint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 waterReflectTint{ 1.0f, 1.0f, 1.0f };
+    glm::vec2 waterScroll1{ 0.0f, 0.0f };
+    glm::vec2 waterScroll2{ 0.0f, 0.0f };
+    bool hasWaterScroll = false;
+
+    // TextureScroll proxy velocities (UV units / second)
+    glm::vec2 baseTexScroll{ 0.0f, 0.0f };
+    glm::vec2 tex2Scroll{ 0.0f, 0.0f };
+    glm::vec2 bumpTexScroll{ 0.0f, 0.0f };
 
     // VFS mount sources consulted while loading/resolving this material (for cache invalidation on map swap).
     std::vector<vfs::MountSourceId> sourceIds;

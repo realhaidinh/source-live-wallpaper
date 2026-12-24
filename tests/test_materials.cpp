@@ -267,6 +267,143 @@ TEST_CASE("VTF v7.1 & v7.3 decoding: DXT1 mip reversal, BGR888/BGRA8888 conversi
     CHECK(!slw::formats::ParseVtf(truncated).has_value());
 }
 
+TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, TextureScroll proxies") {
+    const std::string waterVmt = R"(
+        "Water"
+        {
+            "$abovewater" "1"
+            "$bumpmap" "dev/water_dudv"
+            "$normalmap" "dev/water_normal"
+            "$refractamount" "0.75"
+            "$reflectamount" "0.4"
+            "$fogenable" "1"
+            "$fogcolor" "{10 20 30}"
+            "$fogstart" "4"
+            "$fogend" "250"
+            "Proxies"
+            {
+                "TextureScroll"
+                {
+                    "texturescrollvar" "$bumptransform"
+                    "texturescrollrate" "0.1"
+                    "texturescrollangle" "90"
+                }
+            }
+        }
+    )";
+    auto wm = slw::formats::ParseVmtRaw(waterVmt, "materials/test/water.vmt");
+    REQUIRE(wm.has_value());
+    CHECK(wm->shader == slw::formats::ShaderKind::Water);
+    CHECK(wm->isWaterAbove);
+    CHECK(wm->waterFogEnable);
+    CHECK(wm->bumpMap == "materials/dev/water_dudv.vtf");
+    CHECK(wm->normalMap == "materials/dev/water_normal.vtf");
+    CHECK(wm->waterRefractAmount == doctest::Approx(0.75f));
+    CHECK(wm->waterReflectAmount == doctest::Approx(0.4f));
+    CHECK(wm->waterFogStart == doctest::Approx(4.0f));
+    CHECK(wm->waterFogEnd == doctest::Approx(250.0f));
+    CHECK(wm->waterFogColor.r == doctest::Approx(10.0f / 255.0f).epsilon(0.01));
+    CHECK(wm->bumpTexScroll.x == doctest::Approx(0.0f).epsilon(0.001));
+    CHECK(wm->bumpTexScroll.y == doctest::Approx(0.1f).epsilon(0.001));
+
+    const std::string twoTexVmt = R"(
+        "UnlitTwoTexture"
+        {
+            "$basetexture" "effects/combinedisplay002a"
+            "$texture2" "models/props_combine/combinescanline"
+            "$mod2x" "1"
+            "Proxies"
+            {
+                "TextureScroll"
+                {
+                    "texturescrollvar" "$texture2transform"
+                    "texturescrollrate" "1.0"
+                    "texturescrollangle" "-90"
+                }
+            }
+        }
+    )";
+    auto tm = slw::formats::ParseVmtRaw(twoTexVmt, "materials/effects/display.vmt");
+    REQUIRE(tm.has_value());
+    CHECK(tm->shader == slw::formats::ShaderKind::UnlitTwoTexture);
+    CHECK(tm->baseTexture2 == "materials/models/props_combine/combinescanline.vtf");
+    CHECK(tm->mod2x);
+    CHECK(tm->tex2Scroll.y == doctest::Approx(-1.0f).epsilon(0.001));
+
+    const std::string envVmt = R"(
+        "LightmappedGeneric"
+        {
+            "$basetexture" "metal/panel01"
+            "$envmap" "env_cubemap"
+            "$envmaptint" "[0.5 0.75 1.0]"
+            "$envmapmask" "metal/panel01_mask"
+            "$basealphaenvmapmask" "1"
+            "$normalmapalphaenvmapmask" "1"
+            "$nosrgb" "1"
+            "Proxies"
+            {
+                "TextureScroll"
+                {
+                    "texturescrollvar" "$basetexturetransform"
+                    "texturescrollrate" "0.25"
+                    "texturescrollangle" "0"
+                }
+            }
+        }
+    )";
+    auto em = slw::formats::ParseVmtRaw(envVmt, "materials/metal/panel01.vmt");
+    REQUIRE(em.has_value());
+    CHECK(em->envMap == "env_cubemap");
+    CHECK(em->envMapTint.r == doctest::Approx(0.5f));
+    CHECK(em->envMapTint.g == doctest::Approx(0.75f));
+    CHECK(em->envMapTint.b == doctest::Approx(1.0f));
+    CHECK(em->envMapMask == "materials/metal/panel01_mask.vtf");
+    CHECK(em->baseAlphaEnvMapMask);
+    CHECK(em->normalMapAlphaEnvMapMask);
+    CHECK(em->noSrgb);
+    CHECK(em->baseTexScroll.x == doctest::Approx(0.25f).epsilon(0.001));
+    CHECK(em->baseTexScroll.y == doctest::Approx(0.0f).epsilon(0.001));
+
+    // Phase 1-3: srgb?$fogcolor preference, $scroll1/$scroll2 parsing, and zero default scroll on still water
+    const std::string srgbScrollWaterVmt = R"(
+        "Water"
+        {
+            "$abovewater" "1"
+            "$normalmap" "nature/water_coast01_normal"
+            "$fogenable" "1"
+            "$fogcolor" "{7 16 18}"
+            "srgb?$fogcolor" "{74 93 102}"
+            "$scroll1" "[.01 -.02 .05]"
+            "$scroll2" "[-.025 .025 .075]"
+        }
+    )";
+    auto swm = slw::formats::ParseVmtRaw(srgbScrollWaterVmt, "materials/nature/water_coast03.vmt");
+    REQUIRE(swm.has_value());
+    CHECK(swm->waterFogColor.r == doctest::Approx(74.0f / 255.0f).epsilon(0.005));
+    CHECK(swm->waterFogColor.g == doctest::Approx(93.0f / 255.0f).epsilon(0.005));
+    CHECK(swm->waterFogColor.b == doctest::Approx(102.0f / 255.0f).epsilon(0.005));
+    CHECK(swm->hasWaterScroll);
+    CHECK(swm->waterScroll1.x == doctest::Approx(0.01f).epsilon(0.0001));
+    CHECK(swm->waterScroll1.y == doctest::Approx(-0.02f).epsilon(0.0001));
+    CHECK(swm->waterScroll2.x == doctest::Approx(-0.025f).epsilon(0.0001));
+    CHECK(swm->waterScroll2.y == doctest::Approx(0.025f).epsilon(0.0001));
+
+    const std::string stillWaterVmt = R"(
+        "Water"
+        {
+            "$abovewater" "1"
+            "$normalmap" "dev/water_normal"
+        }
+    )";
+    auto stillWm = slw::formats::ParseVmtRaw(stillWaterVmt, "materials/test/still_water.vmt");
+    REQUIRE(stillWm.has_value());
+    CHECK(!stillWm->hasWaterScroll);
+    CHECK(stillWm->waterScroll1.x == doctest::Approx(0.0f));
+    CHECK(stillWm->waterScroll1.y == doctest::Approx(0.0f));
+    CHECK(stillWm->waterScroll2.x == doctest::Approx(0.0f));
+    CHECK(stillWm->waterScroll2.y == doctest::Approx(0.0f));
+}
+
 TEST_CASE("Optional real HL2 background05 & background01 full material + Patch + VTF decode check") {
     auto hl2Dir = slw::vfs::FindHl2GameDir();
     if (!hl2Dir) {

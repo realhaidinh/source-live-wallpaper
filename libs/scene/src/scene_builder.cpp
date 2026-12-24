@@ -125,6 +125,114 @@ struct BuilderContext {
         return idx;
     }
 
+    uint32_t GetOrLoadCubemap(std::string_view envMapName) {
+        if (envMapName.empty()) return kInvalidIndex;
+        std::string name(envMapName);
+        std::replace(name.begin(), name.end(), '\\', '/');
+        for (char& c : name) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        }
+        if (name == "env_cubemap") {
+            return kInvalidIndex; // Generic placeholder; caller may pick nearest entity cubemap
+        }
+        while (!name.empty() && name.front() == '/') name.erase(name.begin());
+        if (!name.starts_with("materials/")) name.insert(0, "materials/");
+        if (name.ends_with(".vtf")) name.resize(name.size() - 4);
+        if (name.ends_with(".hdr")) name.resize(name.size() - 4);
+
+        const std::string hdrPath = name + ".hdr.vtf";
+        const std::string ldrPath = name + ".vtf";
+        std::string chosenPath;
+        if (bsp.usingHdr && vfs.Exists(hdrPath)) {
+            chosenPath = hdrPath;
+        } else if (vfs.Exists(ldrPath)) {
+            chosenPath = ldrPath;
+        } else if (vfs.Exists(hdrPath)) {
+            chosenPath = hdrPath;
+        } else {
+            return kInvalidIndex;
+        }
+
+        const std::string cacheKey = "C:" + chosenPath;
+        if (auto it = textureCache.find(cacheKey); it != textureCache.end()) {
+            return it->second;
+        }
+
+        auto rawRes = vfs.ReadFile(chosenPath);
+        if (!rawRes) {
+            textureCache.emplace(cacheKey, kInvalidIndex);
+            return kInvalidIndex;
+        }
+
+        SceneTexture st{};
+        st.vtfPath = chosenPath;
+        st.sourceId = rawRes->sourceId;
+        st.isCubemap = true;
+
+        if (options.decodeTextures) {
+            auto parsed = formats::ParseVtf(rawRes->data);
+            if (!parsed || !parsed->header.IsCubemap() || parsed->slices.empty() ||
+                parsed->header.width == 0u || parsed->header.width != parsed->header.height ||
+                parsed->header.depth != 1u) {
+                textureCache.emplace(cacheKey, kInvalidIndex);
+                return kInvalidIndex;
+            }
+            st.isSrgb = !parsed->isHdrLinear &&
+                        parsed->gpuFormat != formats::GpuTextureFormat::Rg8Snorm &&
+                        parsed->gpuFormat != formats::GpuTextureFormat::Bc5;
+            st.decoded = true;
+            st.texture = std::move(*parsed);
+        } else {
+            auto hdr = formats::InspectVtfHeader(rawRes->data);
+            if (!hdr || !hdr->IsCubemap() || hdr->width == 0u || hdr->width != hdr->height || hdr->depth != 1u) {
+                textureCache.emplace(cacheKey, kInvalidIndex);
+                return kInvalidIndex;
+            }
+            st.texture.header = *hdr;
+            st.isSrgb = (hdr->highResFormat != formats::VtfImageFormat::Rgba16161616F);
+            st.decoded = false;
+        }
+
+        const uint32_t idx = static_cast<uint32_t>(scene.textures.size());
+        scene.textures.push_back(std::move(st));
+        textureCache.emplace(cacheKey, idx);
+        scene.cubemapCount += 1u;
+        return idx;
+    }
+
+    uint32_t FindNearestCubemap(const glm::vec3& pos) {
+        if (scene.cubemapOrigins.empty()) return kInvalidIndex;
+        std::string mapBase = scene.mapName;
+        if (auto slash = mapBase.find_last_of("/\\"); slash != std::string::npos) {
+            mapBase = mapBase.substr(slash + 1);
+        }
+        if (mapBase.ends_with(".bsp")) mapBase.resize(mapBase.size() - 4);
+        for (char& c : mapBase) {
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        }
+
+        // Sort closest candidates first (check up to 4 nearest until an existing VTF is found).
+        std::vector<std::pair<float, size_t>> cands;
+        cands.reserve(scene.cubemapOrigins.size());
+        for (size_t i = 0; i < scene.cubemapOrigins.size(); ++i) {
+            const glm::vec3 d = scene.cubemapOrigins[i] - pos;
+            cands.emplace_back(glm::dot(d, d), i);
+        }
+        const size_t checkN = std::min<size_t>(4u, cands.size());
+        std::partial_sort(cands.begin(), cands.begin() + static_cast<ptrdiff_t>(checkN), cands.end());
+        for (size_t k = 0; k < checkN; ++k) {
+            const glm::vec3& o = scene.cubemapOrigins[cands[k].second];
+            const int ix = static_cast<int>(std::lround(o.x));
+            const int iy = static_cast<int>(std::lround(o.y));
+            const int iz = static_cast<int>(std::lround(o.z));
+            const std::string envName = "maps/" + mapBase + "/c" +
+                                        std::to_string(ix) + "_" + std::to_string(iy) + "_" + std::to_string(iz);
+            const uint32_t idx = GetOrLoadCubemap(envName);
+            if (idx != kInvalidIndex) return idx;
+        }
+        return kInvalidIndex;
+    }
+
     uint32_t GetOrLoadMaterial(std::string_view rawMatName, uint32_t texInfoFlags, bool& outSkipFace) {
         outSkipFace = false;
         if (rawMatName.empty()) {
@@ -177,8 +285,27 @@ struct BuilderContext {
         sm.additive = vmt.additive;
         sm.noCull = vmt.noCull;
         sm.selfIllum = vmt.selfIllum;
+        sm.mod2x = vmt.mod2x;
+        sm.noSrgb = vmt.noSrgb;
+        sm.baseAlphaEnvMapMask = vmt.baseAlphaEnvMapMask;
+        sm.normalMapAlphaEnvMapMask = vmt.normalMapAlphaEnvMapMask;
         sm.alpha = vmt.alpha;
         sm.color = vmt.color;
+        sm.envMapTint = vmt.envMapTint;
+        sm.isWaterAbove = vmt.isWaterAbove;
+        sm.waterFogEnable = vmt.waterFogEnable;
+        sm.waterRefractAmount = vmt.waterRefractAmount;
+        sm.waterReflectAmount = vmt.waterReflectAmount;
+        sm.waterFogStart = vmt.waterFogStart;
+        sm.waterFogEnd = vmt.waterFogEnd;
+        sm.waterFogColor = vmt.waterFogColor;
+        sm.waterRefractTint = vmt.waterRefractTint;
+        sm.waterReflectTint = vmt.waterReflectTint;
+        sm.waterScroll1 = vmt.waterScroll1;
+        sm.waterScroll2 = vmt.waterScroll2;
+        sm.baseTexScroll = vmt.baseTexScroll;
+        sm.tex2Scroll = vmt.tex2Scroll;
+        sm.bumpTexScroll = vmt.bumpTexScroll;
         sm.sourceIds = vmt.sourceIds;
 
         const bool isTranslucent =
@@ -194,11 +321,25 @@ struct BuilderContext {
             sm.passKind = RenderPassKind::Opaque;
         }
 
+        const bool wantSrgbAlbedo = !vmt.noSrgb;
         const std::string& primaryTex =
             (!vmt.baseTexture.empty()) ? vmt.baseTexture : vmt.hdrCompressedTexture;
-        sm.baseTextureIdx = GetOrLoadTexture(primaryTex, true);
-        sm.baseTexture2Idx = GetOrLoadTexture(vmt.baseTexture2, true);
+        sm.baseTextureIdx = GetOrLoadTexture(primaryTex, wantSrgbAlbedo);
+        sm.baseTexture2Idx = GetOrLoadTexture(vmt.baseTexture2, wantSrgbAlbedo);
         sm.bumpTextureIdx = GetOrLoadTexture(vmt.bumpMap, false);
+        sm.normalTextureIdx = GetOrLoadTexture(vmt.normalMap, false);
+        sm.envMapMaskIdx = GetOrLoadTexture(vmt.envMapMask, false);
+        if (!vmt.envMap.empty()) {
+            std::string envLower = vmt.envMap;
+            for (char& c : envLower) {
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            }
+            if (envLower == "env_cubemap") {
+                sm.wantsNearestCubemap = true;
+            } else {
+                sm.envMapCubemapIdx = GetOrLoadCubemap(vmt.envMap);
+            }
+        }
 
         const uint32_t idx = static_cast<uint32_t>(scene.materials.size());
         scene.materials.push_back(std::move(sm));
@@ -621,6 +762,8 @@ Result<WorldScene> BuildWorldScene(
     scene.usingHdr = bsp.usingHdr;
     scene.initialCamera = formats::ResolveInitialCamera(bsp.entities);
     scene.skybox3D = formats::ExtractSkyCamera(bsp.entities);
+    scene.fogController = formats::ExtractFogController(bsp.entities);
+    scene.cubemapOrigins = formats::ExtractEnvCubemaps(bsp.entities);
     scene.entities = bsp.entities;
 
     // Copy BSP visibility tree data for runtime CPU PVS culling
@@ -762,6 +905,45 @@ Result<WorldScene> BuildWorldScene(
         batch.cluster = key.cluster;
         batch.is3DSkybox = key.is3DSkybox;
         batch.isDisplacement = key.isDisplacement;
+        batch.isWater = (key.materialIndex < scene.materials.size() &&
+                         scene.materials[key.materialIndex].shader == formats::ShaderKind::Water);
+        if (batch.isWater) {
+            scene.hasWater = true;
+            scene.waterBatchCount += 1u;
+            const auto& wMat = scene.materials[key.materialIndex];
+            if (wMat.isWaterAbove && acc.indices.size() >= 3u) {
+                double sumArea = 0.0;
+                double weightedZ = 0.0;
+                double weightedNz = 0.0;
+                for (size_t t = 0; t + 2u < acc.indices.size(); t += 3u) {
+                    const glm::vec3& p0 = scene.vertices[acc.indices[t + 0u]].position;
+                    const glm::vec3& p1 = scene.vertices[acc.indices[t + 1u]].position;
+                    const glm::vec3& p2 = scene.vertices[acc.indices[t + 2u]].position;
+                    const glm::vec3 crossV = glm::cross(p1 - p0, p2 - p0);
+                    const double area2 = static_cast<double>(glm::length(crossV));
+                    if (area2 > 1e-4) {
+                        const double area = 0.5 * area2;
+                        sumArea += area;
+                        weightedZ += area * ((p0.z + p1.z + p2.z) / 3.0);
+                        weightedNz += area * (static_cast<double>(crossV.z) / area2);
+                    }
+                }
+                if (sumArea > 1.0 && (weightedNz / sumArea) > 0.9) {
+                    batch.isHorizontalWater = true;
+                    batch.waterPlaneZ = static_cast<float>(weightedZ / sumArea);
+                    batch.waterApproxArea = static_cast<float>(sumArea);
+                }
+            }
+        }
+        if (key.materialIndex < scene.materials.size()) {
+            const auto& mat = scene.materials[key.materialIndex];
+            if (mat.envMapCubemapIdx != kInvalidIndex) {
+                batch.envMapCubemapIdx = mat.envMapCubemapIdx;
+            } else if (batch.isWater || mat.wantsNearestCubemap) {
+                const glm::vec3 center = 0.5f * (acc.boundsMin + acc.boundsMax);
+                batch.envMapCubemapIdx = ctx.FindNearestCubemap(center);
+            }
+        }
         batch.entityId = key.entityId;
         batch.boundsMin = acc.boundsMin;
         batch.boundsMax = acc.boundsMax;
@@ -771,6 +953,26 @@ Result<WorldScene> BuildWorldScene(
 
         scene.indices.insert(scene.indices.end(), acc.indices.begin(), acc.indices.end());
         scene.batches.push_back(batch);
+    }
+
+    // Extract strongest directional skylight as optional sun specular lobe for water (Phase 3).
+    {
+        float bestLum = 0.0f;
+        for (const auto& wl : bsp.worldLights) {
+            if (wl.type != formats::WorldLightType::Skylight) continue;
+            const glm::vec3 toSun = -wl.normal;
+            const float len = glm::length(toSun);
+            if (len < 1e-4f) continue;
+            const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
+            if (lum > bestLum) {
+                bestLum = lum;
+                SunLightInfo sun{};
+                sun.dirToSun = toSun / len;
+                sun.linearColor = (lum > 1e-4f) ? (wl.intensity / lum) : glm::vec3(1.0f);
+                sun.intensity = std::clamp(lum, 0.0f, 8.0f);
+                scene.sunLight = sun;
+            }
+        }
     }
 
     // Shared helper for selecting top-4 strongest PVS-visible static WorldLights (used by static & dynamic props).
@@ -1131,12 +1333,100 @@ Result<WorldScene> BuildWorldScene(
         }
     }
 
-    log::Info("Built WorldScene '{}': verts={}, tris={}, batches={}, bumpedFaces={}, props={} (vhv={}, batches={}), mats={}, textures={}, lightmap={}x{} ({} faces)",
+    // 7. Build M7 env_sprite billboard instances
+    {
+        auto eqCI = [](std::string_view a, std::string_view b) noexcept {
+            if (a.size() != b.size()) return false;
+            for (size_t k = 0; k < a.size(); ++k) {
+                const unsigned char ca = static_cast<unsigned char>(a[k]);
+                const unsigned char cb = static_cast<unsigned char>(b[k]);
+                const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
+                const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
+                if (la != lb) return false;
+            }
+            return true;
+        };
+
+        for (size_t entIdx = 0; entIdx < bsp.entities.entities.size(); ++entIdx) {
+            const formats::Entity& ent = bsp.entities.entities[entIdx];
+            if (!eqCI(ent.ClassName(), "env_sprite")) continue;
+
+            std::string modelStr(ent.Model());
+            if (modelStr.empty()) continue;
+            std::replace(modelStr.begin(), modelStr.end(), '\\', '/');
+            for (char& c : modelStr) {
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            }
+            if (modelStr.ends_with(".spr")) {
+                modelStr.resize(modelStr.size() - 4);
+                modelStr.append(".vmt");
+            }
+            if (!modelStr.starts_with("materials/")) {
+                modelStr.insert(0, "materials/");
+            }
+
+            bool skipMat = false;
+            const uint32_t matIdx = ctx.GetOrLoadMaterial(modelStr, 0u, skipMat);
+            if (skipMat || matIdx == kInvalidIndex) continue;
+
+            const auto& mat = scene.materials[matIdx];
+            float texW = 64.0f;
+            float texH = 64.0f;
+            if (mat.baseTextureIdx != kInvalidIndex && mat.baseTextureIdx < scene.textures.size()) {
+                const auto& hdr = scene.textures[mat.baseTextureIdx].texture.header;
+                if (hdr.width > 0) texW = static_cast<float>(hdr.width);
+                if (hdr.height > 0) texH = static_cast<float>(hdr.height);
+            }
+
+            const glm::vec3 origin = ent.Origin();
+            const int32_t leaf = bsp.FindLeafForPoint(origin);
+            int32_t cluster = -1;
+            if (leaf >= 0 && static_cast<size_t>(leaf) < bsp.leafs.size()) {
+                cluster = bsp.leafs[static_cast<size_t>(leaf)].cluster;
+            }
+            const bool isSky3D = (skyCluster >= 0 && cluster >= 0 &&
+                                  bsp.visibility.IsClusterVisible(skyCluster, cluster));
+
+            const std::string_view targetName = ent.TargetName();
+            const int32_t spawnFlags = ent.FindInt("spawnflags").value_or(0);
+            const int32_t renderMode = ent.FindInt("rendermode").value_or(5);
+            const float alpha = std::clamp(static_cast<float>(ent.FindInt("renderamt").value_or(255)) / 255.0f, 0.0f, 1.0f);
+            glm::vec3 col(1.0f);
+            if (auto c = ent.FindVec3("rendercolor")) {
+                col = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            }
+            const float scale = std::max(0.01f, ent.FindFloat("scale").value_or(1.0f));
+            const float hdrColorScale = std::max(0.0f, ent.FindFloat("HDRColorScale").value_or(1.0f));
+            const bool visible = (targetName.empty() || (spawnFlags & 1) != 0) && renderMode != 10 && alpha > 0.0f;
+
+            SpriteInstanceMeta sm{};
+            sm.entityId = static_cast<uint32_t>(entIdx);
+            sm.materialIndex = matIdx;
+            sm.origin = origin;
+            sm.color = col;
+            sm.alpha = alpha;
+            sm.scale = scale;
+            sm.hdrColorScale = hdrColorScale;
+            sm.baseWidth = texW;
+            sm.baseHeight = texH;
+            sm.renderMode = renderMode;
+            sm.initialVisible = visible;
+            sm.is3DSkybox = isSky3D;
+            sm.cluster = cluster;
+            scene.sprites.push_back(sm);
+            scene.spriteCount += 1u;
+        }
+    }
+
+    log::Info("Built WorldScene '{}': verts={}, tris={}, batches={}, bumpedFaces={}, waterBatches={}, cubemaps={}, sprites={}, props={} (vhv={}, batches={}), mats={}, textures={}, lightmap={}x{} ({} faces)",
               scene.mapName,
               scene.vertices.size(),
               scene.indices.size() / 3u,
               scene.batches.size(),
               scene.bumpedLightmapFaceCount,
+              scene.waterBatchCount,
+              scene.cubemapCount,
+              scene.spriteCount,
               scene.staticPropCount,
               scene.staticPropVhvCount,
               scene.propBatches.size(),

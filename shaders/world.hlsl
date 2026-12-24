@@ -17,10 +17,13 @@ struct VSInput
 struct VSOutput
 {
     float4 position      : SV_Position;
+    float3 worldPos      : TEXCOORD4;
+    float3 worldNormal   : TEXCOORD5;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
     float  blendAlpha    : TEXCOORD2;
     float  bumpLmStrideU : TEXCOORD3;
+    float  viewDepth     : TEXCOORD6;
 };
 
 // HL2 Radiosity Normal Mapping basis vectors in tangent space
@@ -32,17 +35,33 @@ VSOutput VSMain(VSInput input)
 {
     VSOutput o;
     o.position = mul(g_pc.viewProj, float4(input.position, 1.0f));
+    o.worldPos = input.position;
+    o.worldNormal = input.normal;
     o.baseUv = input.baseUv;
     o.lightmapUv = input.lightmapUv;
     o.blendAlpha = input.blendAlpha;
     o.bumpLmStrideU = input.bumpLmStrideU;
+    o.viewDepth = o.position.w;
     return o;
 }
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
+    if (g_frame.planarReflParams.w > 0.5f && (g_pc.flags & SLW_MAT_SKY3D) == 0u)
+    {
+        if (dot(g_frame.clipPlane.xyz, input.worldPos) + g_frame.clipPlane.w < 0.0f)
+        {
+            discard;
+        }
+    }
+
+    float t = g_frame.camPosAndTime.w;
+    float2 baseScroll = UnpackHalf2(g_pc.packedBaseScroll);
+    float2 tex2Scroll = UnpackHalf2(g_pc.packedTex2Scroll);
+    float2 uv1 = input.baseUv + baseScroll * t;
+
     float4 albedo = g_textures[g_pc.baseTexIndex].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv);
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1);
 
     if ((g_pc.flags & SLW_MAT_DISPLACEMENT) != 0u && (g_pc.flags & SLW_MAT_HAS_BASE2) != 0u)
     {
@@ -56,33 +75,47 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     if ((g_pc.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
+        if (g_frame.planarReflParams.w > 0.5f && outAlpha < g_pc.alphaTestRef)
+        {
+            discard;
+        }
         // Alpha-to-coverage with fwidth derivative sharpening (Spec v3.1 Section 7.3)
         float fw = max(fwidth(outAlpha), 1e-4f);
         outAlpha = saturate((outAlpha - g_pc.alphaTestRef) / fw + 0.5f);
     }
 
     float3 finalRgb;
-    if ((g_pc.flags & SLW_MAT_UNLIT) != 0u)
+    if ((g_pc.flags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (g_pc.flags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float2 uv2 = input.baseUv + tex2Scroll * t;
+        float4 tex2 = g_textures[g_pc.baseTex2Index].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv2);
+        float mult = ((g_pc.flags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
+        finalRgb = baseRgb * tex2.rgb * mult;
+        outAlpha *= tex2.a;
+    }
+    else if ((g_pc.flags & SLW_MAT_UNLIT) != 0u)
     {
         finalRgb = baseRgb;
     }
     else
     {
         float3 lm;
+        float bumpAlpha = 1.0f;
         if (input.bumpLmStrideU > 0.0f && (g_pc.flags & SLW_MAT_HAS_BUMP) != 0u)
         {
-            float3 rawSample = g_textures[g_pc.bumpTexIndex].Sample(
-                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv).xyz;
+            float4 rawSample = g_textures[g_pc.bumpTexIndex].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1);
+            bumpAlpha = rawSample.a;
             float3 nSample;
             if ((g_pc.flags & SLW_MAT_BUMP_SNORM) != 0u)
             {
-                // Two-channel SNORM normal maps (BC5/ATI2N, UV88) already sample in [-1, 1] with z == 0.
                 float2 xy = rawSample.xy;
                 nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
             }
             else
             {
-                nSample = rawSample * 2.0f - 1.0f;
+                nSample = rawSample.xyz * 2.0f - 1.0f;
             }
             float nLen = length(nSample);
             float3 tNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
@@ -119,7 +152,47 @@ float4 PSMain(VSOutput input) : SV_Target0
         {
             finalRgb = litRgb;
         }
+
+        // env_cubemap specular reflection (M7)
+        if ((g_pc.flags & SLW_MAT_HAS_ENVMAP) != 0u)
+        {
+            uint cubeIdx = g_pc.packedEnvIndices & 0xFFFFu;
+            uint maskIdx = (g_pc.packedEnvIndices >> 16u) & 0xFFFFu;
+            float2 envRG = UnpackHalf2(g_pc.packedEnvTintRG);
+            float envB = UnpackHalf2(g_pc.packedEnvTintB_Pad).x;
+            float3 envTint = float3(envRG.x, envRG.y, envB);
+
+            float mask = 1.0f;
+            if ((g_pc.flags & SLW_MAT_ENVMAP_MASK) != 0u)
+            {
+                mask = g_textures[maskIdx].Sample(
+                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1).r;
+            }
+            else if ((g_pc.flags & SLW_MAT_NORMAL_ALPHA_MASK) != 0u)
+            {
+                mask = bumpAlpha;
+                if ((g_pc.flags & SLW_MAT_HAS_BUMP) != 0u && input.bumpLmStrideU <= 0.0f)
+                {
+                    mask = g_textures[g_pc.bumpTexIndex].Sample(
+                        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1).a;
+                }
+            }
+            else if ((g_pc.flags & SLW_MAT_BASE_ALPHA_MASK) != 0u)
+            {
+                mask = 1.0f - albedo.a;
+            }
+
+            float3 camPos = ((g_pc.flags & SLW_MAT_SKY3D) != 0u)
+                ? g_frame.skyCamPosAndFlags.xyz
+                : g_frame.camPosAndTime.xyz;
+            float3 viewDir = normalize(input.worldPos - camPos);
+            float3 reflDir = reflect(viewDir, normalize(input.worldNormal));
+            float3 envRgb = g_cubemaps[NonUniformResourceIndex(cubeIdx)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], reflDir).rgb;
+            finalRgb += envRgb * envTint * mask * saturate(dot(lm, float3(0.3f, 0.59f, 0.11f)) * 2.0f + 0.15f);
+        }
     }
 
+    finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, g_pc.flags);
     return float4(finalRgb, outAlpha);
 }

@@ -694,3 +694,71 @@ TEST_CASE("SampleAmbientCube decodes CompressedLightCube without /255 scale") {
     CHECK(cube[0].g == doctest::Approx(0.0625f));
     CHECK(cube[0].b == doctest::Approx(0.0f));
 }
+
+TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
+    auto hl2Dir = slw::vfs::FindHl2GameDir();
+    if (!hl2Dir) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+
+    // background02: has water, cubemaps, and env_fog_controller
+    {
+        auto sRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background02");
+        REQUIRE(sRes.has_value());
+        CHECK(sRes->hasWater);
+        CHECK(sRes->waterBatchCount > 0);
+        CHECK(sRes->cubemapCount > 0);
+        CHECK(sRes->fogController.has_value());
+        CHECK(sRes->fogController->enabled);
+        for (const auto& tex : sRes->textures) {
+            if (!tex.isCubemap) continue;
+            CHECK(tex.texture.header.width > 0);
+            CHECK(tex.texture.header.width == tex.texture.header.height);
+            CHECK(tex.texture.header.depth == 1);
+            CHECK(tex.texture.header.faces >= 6);
+        }
+        bool sawWaterWithCube = false;
+        bool sawHorizWater = false;
+        for (const auto& b : sRes->batches) {
+            if (b.isWater && b.envMapCubemapIdx != slw::scene::kInvalidIndex) {
+                sawWaterWithCube = true;
+                CHECK(b.envMapCubemapIdx < sRes->textures.size());
+                CHECK(sRes->textures[b.envMapCubemapIdx].isCubemap);
+            }
+            if (b.isWater && b.isHorizontalWater && b.waterApproxArea > 1.0f) {
+                sawHorizWater = true;
+                CHECK(b.waterPlaneZ == doctest::Approx(-480.0f).epsilon(2.0));
+            }
+        }
+        CHECK(sawWaterWithCube);
+        CHECK(sawHorizWater);
+        if (sRes->sunLight.has_value()) {
+            CHECK(glm::length(sRes->sunLight->dirToSun) == doctest::Approx(1.0f).epsilon(0.01));
+            CHECK(sRes->sunLight->intensity > 0.0f);
+        }
+    }
+    // background04: has water, cubemaps, fog, and sprites
+    {
+        auto sRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background04");
+        REQUIRE(sRes.has_value());
+        CHECK(sRes->hasWater);
+        CHECK(sRes->waterBatchCount > 0);
+        CHECK(sRes->cubemapCount > 0);
+        CHECK(sRes->spriteCount > 0);
+        CHECK(sRes->fogController.has_value());
+        bool sawHorizWater = false;
+        for (const auto& b : sRes->batches) {
+            if (b.isWater && b.isHorizontalWater && b.waterApproxArea > 1.0f) {
+                sawHorizWater = true;
+            }
+        }
+        CHECK(sawHorizWater);
+    }
+    // background05: has env_sprite lights
+    {
+        auto sRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background05");
+        REQUIRE(sRes.has_value());
+        CHECK(sRes->spriteCount >= 5);
+    }
+}

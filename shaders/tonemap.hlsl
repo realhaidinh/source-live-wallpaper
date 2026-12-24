@@ -34,10 +34,15 @@ float3 AcesFilm(float3 x)
 float4 PSMain(VSOutput input) : SV_Target0
 {
     float3 hdr;
-    if (g_pc.mode == 0u)
+    float expMult = g_pc.exposure;
+    if (g_pc.mode == 0u || g_pc.mode == 2u)
     {
         hdr = g_textures[g_pc.hdrTextureIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv).rgb;
+        if (g_pc.mode == 2u)
+        {
+            expMult *= clamp(g_exposure[0], 0.05f, 16.0f);
+        }
     }
     else
     {
@@ -45,6 +50,6 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 
     // Swapchain format is B8G8R8A8_SRGB so hardware applies linear->sRGB encoding on write.
-    float3 mapped = AcesFilm(max(hdr, 0.0f) * g_pc.exposure);
+    float3 mapped = AcesFilm(max(hdr, 0.0f) * expMult);
     return float4(mapped, 1.0f);
 }

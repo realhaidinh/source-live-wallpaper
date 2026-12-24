@@ -499,9 +499,10 @@ int main(int argc, char** argv) {
         }
 
         const auto& st = renderer.LastStats();
-        slw::log::Info("Saved screenshot '{}' ({}x{}) | drawCalls={} (worldOpq={}, worldA2C={}, worldTrans={}, sky3D={})",
+        slw::log::Info("Saved screenshot '{}' ({}x{}) | drawCalls={} (worldOpq={}, worldA2C={}, worldTrans={}, water={}, sprites={}, sky3D={}, cubes={})",
                        opt.screenshotPath.string(), w, h, st.drawCalls,
-                       st.visibleWorldOpaque, st.visibleWorldAlphaTest, st.visibleWorldTranslucent, st.visibleSky3D);
+                       st.visibleWorldOpaque, st.visibleWorldAlphaTest, st.visibleWorldTranslucent,
+                       st.visibleWater, st.visibleSprites, st.visibleSky3D, st.uploadedCubemaps);
 
         renderer.Shutdown();
         rhi.Shutdown();
@@ -639,7 +640,8 @@ int main(int argc, char** argv) {
     }
 
     // Interactive render loop
-    auto prevTime = std::chrono::steady_clock::now();
+    const auto animStart = std::chrono::steady_clock::now();
+    auto prevTime = animStart;
     uint32_t frameCount = 0;
 
     while (state.running) {
@@ -712,7 +714,10 @@ int main(int argc, char** argv) {
         rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         rtv.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
-        if (auto rec = renderer.RecordFrame(frame.cmd, rtv, camera, exposure); !rec) {
+        slw::renderer::AtmosphereParams atmo{};
+        atmo.timeSeconds = std::chrono::duration<float>(now - animStart).count();
+        atmo.deltaTimeSeconds = dt;
+        if (auto rec = renderer.RecordFrame(frame.cmd, rtv, camera, exposure, {}, nullptr, &atmo); !rec) {
             slw::log::Error("RecordFrame failed: {}", rec.error().message);
             break;
         }

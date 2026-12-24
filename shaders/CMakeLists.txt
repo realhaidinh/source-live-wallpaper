@@ -64,6 +64,46 @@ slw_add_hlsl_shader(
     OUT_NAME skybox_ps
 )
 
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/water.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME water_vs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/water.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME water_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/sprite.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME sprite_vs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/sprite.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME sprite_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/exposure.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME exposure_cs
+)
+
 get_target_property(ALL_SPV slw_shaders SLW_COMPILED_SHADERS)
 add_custom_target(slw_shaders_build DEPENDS ${ALL_SPV})
 add_dependencies(slw_shaders slw_shaders_build)

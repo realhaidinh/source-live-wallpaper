@@ -29,6 +29,39 @@ struct CameraSnapshot {
     bool active = false;
 };
 
+struct FogSnapshot {
+    bool active = false;
+    bool enabled = false;
+    bool blend = false;
+    bool radial = false;
+    glm::vec3 color{ 0.7f, 0.75f, 0.8f };  // sRGB 0..1 from Hammer
+    glm::vec3 color2{ 1.0f, 1.0f, 1.0f };  // sRGB 0..1 secondary directional color
+    glm::vec3 dir{ 1.0f, 0.0f, 0.0f };
+    float start = 512.0f;
+    float end = 20000.0f;
+    float maxDensity = 1.0f;
+    float farZ = -1.0f;
+};
+
+struct TonemapSnapshot {
+    bool active = false;
+    float autoExposureMin = 0.5f;
+    float autoExposureMax = 2.0f;
+    float tonemapRate = 1.0f;
+    float bloomScale = 1.0f;
+};
+
+struct SpriteSnapshot {
+    uint32_t entityId = 0;
+    glm::vec3 prevPos{ 0.0f };
+    glm::vec3 currPos{ 0.0f };
+    glm::vec3 color{ 1.0f }; // sRGB 0..1
+    float alpha = 1.0f;
+    float scale = 1.0f;
+    bool visible = true;
+    int32_t renderMode = 5;
+};
+
 // Published from Sim thread -> Render thread via TripleBuffer<SimSnapshot>.
 struct SimSnapshot {
     double prevSimTime = 0.0;
@@ -36,7 +69,10 @@ struct SimSnapshot {
     double publishTime = 0.0; // Monotonic steady-clock seconds when Sim published this snapshot
     uint64_t tickIndex = 0;
     CameraSnapshot camera{};
+    FogSnapshot fog{};
+    TonemapSnapshot tonemap{};
     std::vector<EntityRenderTransform> transforms;
+    std::vector<SpriteSnapshot> sprites;
 };
 
 // Converts Source QAngle (pitch, yaw, roll degrees, Rz(yaw) * Ry(pitch) * Rx(roll)) to unit quaternion.

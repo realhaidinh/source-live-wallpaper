@@ -48,17 +48,62 @@ struct DynamicDrawTransform {
     uint32_t bodyGroup = 0;
 };
 
+struct DynamicSpriteState {
+    uint32_t entityId = 0;
+    glm::vec3 worldPos{ 0.0f };
+    glm::vec3 color{ 1.0f }; // sRGB 0..1
+    float alpha = 1.0f;
+    float scale = 1.0f;
+    bool visible = true;
+    int32_t renderMode = 5;
+};
+
+struct FogRenderState {
+    bool enabled = false;
+    bool blend = false;
+    bool radial = false;
+    glm::vec3 color{ 0.7f, 0.75f, 0.8f };  // sRGB 0..1
+    glm::vec3 color2{ 1.0f, 1.0f, 1.0f };  // sRGB 0..1
+    glm::vec3 dir{ 1.0f, 0.0f, 0.0f };
+    float start = 512.0f;
+    float end = 20000.0f;
+    float maxDensity = 1.0f;
+    float farZ = -1.0f;
+};
+
+struct TonemapRenderState {
+    bool autoExposure = false; // When true, TonemapPushConstants::exposure multiplies computed auto-exposure.
+    float autoExposureMin = 0.5f;
+    float autoExposureMax = 2.0f;
+    float tonemapRate = 1.0f;
+    float bloomScale = 1.0f;
+    float keyValue = 0.18f;
+    bool resetExposure = false;
+};
+
+struct AtmosphereParams {
+    float timeSeconds = 0.0f;
+    float deltaTimeSeconds = 0.0f;
+    bool hasFogOverride = false;
+    FogRenderState fog{};
+    TonemapRenderState tonemap{};
+    std::span<const DynamicSpriteState> sprites{};
+};
+
 struct RendererStats {
     uint32_t totalBatches = 0;
     uint32_t visibleWorldOpaque = 0;
     uint32_t visibleWorldAlphaTest = 0;
     uint32_t visibleWorldTranslucent = 0;
+    uint32_t visibleWater = 0;
+    uint32_t visibleSprites = 0;
     uint32_t visibleSky3D = 0;
     uint32_t visibleProps = 0;
     uint32_t drawCalls = 0;
     uint32_t pipelineBinds = 0;
     uint32_t pushConstantBytes = 0;
     uint32_t uploadedTextures = 0;
+    uint32_t uploadedCubemaps = 0;
     double cpuCullMs = 0.0;
     double cpuPass1Ms = 0.0;
     double cpuPass2Ms = 0.0;
@@ -108,7 +153,8 @@ public:
         const CameraParams& camera,
         float exposure,
         std::span<const DynamicDrawTransform> dynamicTransforms = {},
-        const FrameGpuQuery* gpuQuery = nullptr);
+        const FrameGpuQuery* gpuQuery = nullptr,
+        const AtmosphereParams* atmosphere = nullptr);
 
     [[nodiscard]] const RendererStats& LastStats() const noexcept { return m_stats; }
     [[nodiscard]] const std::optional<formats::ResolvedCamera>& InitialCamera() const noexcept {

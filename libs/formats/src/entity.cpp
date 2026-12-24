@@ -387,14 +387,71 @@ std::optional<SkyCameraInfo> ExtractSkyCamera(const EntityList& list) noexcept {
         sky.scale = ent.FindFloat("scale").value_or(16.0f);
         if (sky.scale <= 0.0f) sky.scale = 16.0f;
         sky.fogEnabled = ent.FindInt("fogenable").value_or(0) != 0;
-        if (auto col = ent.FindVec3("fogcolor")) {
+        sky.fogBlend = ent.FindInt("fogblend").value_or(0) != 0;
+        sky.fogRadial = ent.FindInt("fogradial").value_or(0) != 0;
+        if (auto col = ent.FindVec3("fogcolor_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
             sky.fogColor = (*col) / 255.0f;
+        } else if (auto col2 = ent.FindVec3("fogcolor")) {
+            sky.fogColor = (*col2) / 255.0f;
+        }
+        if (auto col = ent.FindVec3("fogcolor2_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
+            sky.fogColor2 = (*col) / 255.0f;
+        } else if (auto col2 = ent.FindVec3("fogcolor2")) {
+            sky.fogColor2 = (*col2) / 255.0f;
+        }
+        if (auto d = ent.FindVec3("fogdir")) {
+            const float len = glm::length(*d);
+            if (len > 1e-4f) sky.fogDir = (*d) / len;
         }
         sky.fogStart = ent.FindFloat("fogstart").value_or(0.0f);
         sky.fogEnd = ent.FindFloat("fogend").value_or(0.0f);
+        sky.fogMaxDensity = std::clamp(ent.FindFloat("fogmaxdensity").value_or(1.0f), 0.0f, 1.0f);
         return sky;
     }
     return std::nullopt;
+}
+
+std::optional<FogControllerInfo> ExtractFogController(const EntityList& list) noexcept {
+    for (const auto& ent : list.entities) {
+        if (!EqualsIgnoreCase(ent.ClassName(), "env_fog_controller")) {
+            continue;
+        }
+
+        FogControllerInfo fog{};
+        fog.enabled = ent.FindInt("fogenable").value_or(0) != 0;
+        fog.blend = ent.FindInt("fogblend").value_or(0) != 0;
+        fog.radial = ent.FindInt("fogradial").value_or(0) != 0;
+        if (auto col = ent.FindVec3("fogcolor_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
+            fog.color = (*col) / 255.0f;
+        } else if (auto col2 = ent.FindVec3("fogcolor")) {
+            fog.color = (*col2) / 255.0f;
+        }
+        if (auto col = ent.FindVec3("fogcolor2_hdr"); col && (col->x > 0.0f || col->y > 0.0f || col->z > 0.0f)) {
+            fog.color2 = (*col) / 255.0f;
+        } else if (auto col2 = ent.FindVec3("fogcolor2")) {
+            fog.color2 = (*col2) / 255.0f;
+        }
+        if (auto d = ent.FindVec3("fogdir")) {
+            const float len = glm::length(*d);
+            if (len > 1e-4f) fog.dir = (*d) / len;
+        }
+        fog.start = ent.FindFloat("fogstart").value_or(512.0f);
+        fog.end = ent.FindFloat("fogend").value_or(20000.0f);
+        fog.maxDensity = std::clamp(ent.FindFloat("fogmaxdensity").value_or(1.0f), 0.0f, 1.0f);
+        fog.farZ = ent.FindFloat("farz").value_or(-1.0f);
+        return fog;
+    }
+    return std::nullopt;
+}
+
+std::vector<glm::vec3> ExtractEnvCubemaps(const EntityList& list) {
+    std::vector<glm::vec3> out;
+    for (const auto& ent : list.entities) {
+        if (EqualsIgnoreCase(ent.ClassName(), "env_cubemap")) {
+            out.push_back(ent.Origin());
+        }
+    }
+    return out;
 }
 
 std::vector<StaticBrushEntity> CollectRenderableBrushEntities(const EntityList& list) {

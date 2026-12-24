@@ -35,6 +35,9 @@ enum class SimEntityKind : uint8_t {
     PointViewcontrol,
     InfoTarget,
     EnvZoom,
+    EnvFogController,
+    EnvTonemapController,
+    EnvSprite,
     PathTrack,
     FuncBrush,
     FuncIllusionary,
@@ -136,6 +139,42 @@ struct SimEntityState {
     float camFov43 = 75.0f;
     bool camActive = false;
     float zoomFov43 = 75.0f;
+
+    // env_fog_controller (M7)
+    bool fogEnabled = false;
+    bool fogBlend = false;
+    bool fogRadial = false;
+    glm::vec3 fogColor{ 0.7f, 0.75f, 0.8f };
+    glm::vec3 fogColor2{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 fogDir{ 1.0f, 0.0f, 0.0f };
+    float fogStart = 512.0f;
+    float fogEnd = 20000.0f;
+    float fogMaxDensity = 1.0f;
+    float fogFarZ = -1.0f;
+    float fogLerpStartDist = 512.0f;
+    float fogLerpEndDist = 20000.0f;
+    float fogLerpMaxDensity = 1.0f;
+    glm::vec3 fogLerpColor{ 0.7f, 0.75f, 0.8f };
+    glm::vec3 fogLerpColor2{ 1.0f, 1.0f, 1.0f };
+    float fogFromStartDist = 512.0f;
+    float fogFromEndDist = 20000.0f;
+    float fogFromMaxDensity = 1.0f;
+    glm::vec3 fogFromColor{ 0.7f, 0.75f, 0.8f };
+    glm::vec3 fogFromColor2{ 1.0f, 1.0f, 1.0f };
+    float fogLerpDuration = 0.0f;
+    double fogLerpStartTime = -1.0;
+
+    // env_tonemap_controller (M7)
+    float autoExposureMin = 0.5f;
+    float autoExposureMax = 2.0f;
+    float tonemapRate = 1.0f;
+    float bloomScale = 1.0f;
+
+    // env_sprite (M7)
+    glm::vec3 spriteColor{ 1.0f };
+    float spriteAlpha = 1.0f;
+    float spriteScale = 1.0f;
+    int32_t spriteRenderMode = 5;
 };
 
 // Fixed 20 Hz deterministic Source Entity I/O & rigid-motion simulation world (M6).
@@ -180,6 +219,7 @@ private:
 
     std::vector<SimEntityState> m_entities;
     std::vector<uint32_t> m_renderTrackedIds;
+    std::vector<uint32_t> m_spriteIds;
     std::unordered_map<std::string, std::vector<uint32_t>> m_targetIndex;
     EntityIoQueue m_ioQueue;
 
@@ -188,8 +228,12 @@ private:
     uint64_t m_tickIndex = 0;
 
     CameraSnapshot m_camera{};
+    FogSnapshot m_fog{};
+    TonemapSnapshot m_tonemap{};
     uint32_t m_activeCamId = kInvalidEntityId;
     uint32_t m_activeZoomId = kInvalidEntityId;
+    uint32_t m_activeFogId = kInvalidEntityId;
+    uint32_t m_activeTonemapId = kInvalidEntityId;
     float m_defaultFov43 = 75.0f;
 
     uint64_t m_rngState = 0x9E3779B97F4A7C15ull;
