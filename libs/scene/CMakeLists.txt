@@ -11,6 +11,7 @@ target_include_directories(slw_scene PUBLIC
 target_link_libraries(slw_scene
     PUBLIC
         slw_core
+        slw_ecs
         slw_formats
     PRIVATE
         slw_no_exceptions

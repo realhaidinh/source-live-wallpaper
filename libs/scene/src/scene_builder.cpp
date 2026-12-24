@@ -960,23 +960,102 @@ Result<WorldScene> BuildWorldScene(
         scene.batches.push_back(batch);
     }
 
-    // Extract strongest directional skylight as optional sun specular lobe for water (Phase 3).
+    // Extract strongest directional skylight as optional sun specular lobe for water (Phase 3),
+    // and populate WorldScene::staticLights (from BspWorldLight, baked) and dynamicLights (from entities).
     {
         float bestLum = 0.0f;
         for (const auto& wl : bsp.worldLights) {
-            if (wl.type != formats::WorldLightType::Skylight) continue;
-            const glm::vec3 toSun = -wl.normal;
-            const float len = glm::length(toSun);
-            if (len < 1e-4f) continue;
+            if (wl.type == formats::WorldLightType::SkyAmbient) continue;
             const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
-            if (lum > bestLum) {
-                bestLum = lum;
-                SunLightInfo sun{};
-                sun.dirToSun = toSun / len;
-                sun.linearColor = (lum > 1e-4f) ? (wl.intensity / lum) : glm::vec3(1.0f);
-                sun.intensity = std::clamp(lum, 0.0f, 8.0f);
-                scene.sunLight = sun;
+            if (lum <= 1e-4f) continue;
+
+            if (wl.type == formats::WorldLightType::Skylight) {
+                const glm::vec3 toSun = -wl.normal;
+                const float len = glm::length(toSun);
+                if (len < 1e-4f) continue;
+                const glm::vec3 dirToSun = toSun / len;
+                if (lum > bestLum) {
+                    bestLum = lum;
+                    SunLightInfo sun{};
+                    sun.dirToSun = dirToSun;
+                    sun.linearColor = wl.intensity / lum;
+                    sun.intensity = std::clamp(lum, 0.0f, 8.0f);
+                    scene.sunLight = sun;
+                }
+                SceneLight sl{};
+                sl.kind = ecs::LightKind::Directional;
+                sl.dir = dirToSun;
+                sl.linearColor = wl.intensity;
+                sl.intensity = 1.0f;
+                sl.radius = 0.0f;
+                sl.styleIndex = wl.style;
+                sl.flags = ecs::kLightFlagEnabled | ecs::kLightFlagBakedInLightmap;
+                scene.staticLights.push_back(std::move(sl));
+                continue;
             }
+
+            // Point / Spotlight / Surface baked WorldLights for prop clustered forward evaluation.
+            SceneLight sl{};
+            sl.origin = wl.origin;
+            sl.linearColor = wl.intensity;
+            sl.intensity = 1.0f;
+            sl.constantAttn = std::max(0.0f, wl.constantAttn);
+            sl.linearAttn = std::max(0.0f, wl.linearAttn);
+            sl.quadraticAttn = std::max(0.0f, wl.quadraticAttn);
+            if (sl.constantAttn <= 1e-6f && sl.linearAttn <= 1e-6f && sl.quadraticAttn <= 1e-6f) {
+                sl.quadraticAttn = 1.0f;
+            }
+            if (wl.radius > 1.0f && std::isfinite(wl.radius)) {
+                sl.radius = std::clamp(wl.radius, 64.0f, 4096.0f);
+            } else {
+                const float targetDenom = std::max(lum / 0.01f, 1.0f);
+                if (sl.quadraticAttn > 1e-6f) {
+                    const float disc = sl.linearAttn * sl.linearAttn - 4.0f * sl.quadraticAttn * (sl.constantAttn - targetDenom);
+                    sl.radius = (disc > 0.0f)
+                                    ? std::clamp((-sl.linearAttn + std::sqrt(disc)) / (2.0f * sl.quadraticAttn), 64.0f, 4096.0f)
+                                    : 512.0f;
+                } else {
+                    sl.radius = 512.0f;
+                }
+            }
+            if (wl.type == formats::WorldLightType::Spotlight) {
+                const float nLen = glm::length(wl.normal);
+                if (nLen > 1e-4f) {
+                    sl.kind = ecs::LightKind::Spot;
+                    sl.dir = wl.normal / nLen;
+                    sl.stopDot = wl.stopDot;
+                    sl.stopDot2 = std::min(wl.stopDot2, wl.stopDot - 1e-4f);
+                    sl.spotExponent = std::max(0.0f, wl.exponent);
+                }
+            }
+            sl.styleIndex = wl.style;
+            sl.flags = ecs::kLightFlagEnabled | ecs::kLightFlagBakedInLightmap;
+            scene.staticLights.push_back(std::move(sl));
+        }
+
+        // Only emit non-baked HL2 light entities into dynamicLights so baked static lights
+        // already in WorldLights are never double-counted on props or world geometry.
+        for (const auto& ml : formats::ExtractMapLights(bsp.entities)) {
+            if (ml.bakedInLightmap) continue;
+            SceneLight dl{};
+            dl.entityId = ml.entityIndex;
+            dl.kind = static_cast<ecs::LightKind>(ml.kind);
+            dl.origin = ml.origin;
+            dl.dir = ml.dir;
+            dl.linearColor = ml.linearColor;
+            dl.intensity = ml.intensity;
+            dl.radius = ml.radius;
+            dl.constantAttn = ml.constantAttn;
+            dl.linearAttn = ml.linearAttn;
+            dl.quadraticAttn = ml.quadraticAttn;
+            dl.stopDot = ml.stopDot;
+            dl.stopDot2 = ml.stopDot2;
+            dl.spotExponent = ml.spotExponent;
+            dl.styleIndex = ml.styleIndex;
+            dl.customPattern = ml.customPattern;
+            dl.startsOn = ml.startsOn;
+            dl.flags = (ml.startsOn ? ecs::kLightFlagEnabled : 0u) | ecs::kLightFlagDynamic;
+            scene.dynamicLights.push_back(std::move(dl));
         }
     }
 

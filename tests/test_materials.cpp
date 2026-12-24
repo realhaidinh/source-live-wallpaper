@@ -431,6 +431,89 @@ TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, T
     CHECK(pwm->waterScroll2.y == doctest::Approx(0.06f).epsilon(0.0001));
 }
 
+TEST_CASE("ExtractMapLights parses light, light_spot, light_dynamic, point_spotlight safely") {
+    constexpr std::string_view kEnts = R"(
+    {
+        "classname" "light"
+        "origin" "10 20 30"
+        "_light" "255 128 0 510"
+        "style" "0"
+    }
+    {
+        "classname" "light"
+        "targetname" "blink_light"
+        "origin" "0 0 100"
+        "_light" "255 255 255 255"
+        "style" "1"
+        "_constant_attn" "0"
+        "_linear_attn" "0"
+        "_quadratic_attn" "0"
+        "spawnflags" "1"
+    }
+    {
+        "classname" "light_spot"
+        "origin" "0 0 200"
+        "angles" "0 90 0"
+        "pitch" "-90"
+        "_light" "200 220 255 400"
+        "_inner_cone" "60"
+        "_cone" "45"
+        "_exponent" "2"
+    }
+    {
+        "classname" "light_dynamic"
+        "targetname" "dyn_lamp"
+        "origin" "50 50 50"
+        "rendercolor" "0 255 128"
+        "brightness" "2"
+        "distance" "320"
+        "_cone" "0"
+    }
+    {
+        "classname" "point_spotlight"
+        "targetname" "pspot"
+        "origin" "10 0 80"
+        "rendercolor" "255 200 100"
+        "spotlightlength" "400"
+        "spawnflags" "1"
+    }
+    )";
+    auto list = slw::formats::ParseEntityLump(kEnts);
+    REQUIRE(list.has_value());
+    auto lights = slw::formats::ExtractMapLights(*list);
+    REQUIRE(lights.size() == 5);
+
+    // Unnamed style==0 light is baked into lightmap
+    CHECK(lights[0].kind == 0);
+    CHECK(lights[0].bakedInLightmap);
+    CHECK(lights[0].startsOn);
+    CHECK(lights[0].intensity == doctest::Approx(2.0f).epsilon(0.01));
+    CHECK(lights[0].radius >= 64.0f);
+    CHECK(lights[0].radius <= 4096.0f);
+
+    // Named style==1 light with SF_START_OFF=1 and zero-attenuation default
+    CHECK(!lights[1].bakedInLightmap);
+    CHECK(!lights[1].startsOn);
+    CHECK(lights[1].styleIndex == 1);
+    CHECK(lights[1].quadraticAttn == doctest::Approx(1.0f));
+
+    // Spotlight with _inner_cone (60) >= _cone (45) guarded so stopDot > stopDot2
+    CHECK(lights[2].kind == 1);
+    CHECK(lights[2].stopDot > lights[2].stopDot2);
+    CHECK(lights[2].dir.z == doctest::Approx(-1.0f).epsilon(0.01)); // pitch=-90 => straight down
+
+    // light_dynamic never baked
+    CHECK(!lights[3].bakedInLightmap);
+    CHECK(lights[3].kind == 0);
+    CHECK(lights[3].radius == doctest::Approx(320.0f));
+
+    // point_spotlight SF_START_ON=1
+    CHECK(!lights[4].bakedInLightmap);
+    CHECK(lights[4].kind == 1);
+    CHECK(lights[4].startsOn);
+    CHECK(lights[4].radius == doctest::Approx(400.0f));
+}
+
 TEST_CASE("Optional real HL2 background05 & background01 full material + Patch + VTF decode check") {
     auto hl2Dir = slw::vfs::FindHl2GameDir();
     if (!hl2Dir) {

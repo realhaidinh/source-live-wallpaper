@@ -118,6 +118,31 @@ struct StaticBrushEntity {
 // Extracts all env_cubemap world origins in declaration order.
 [[nodiscard]] std::vector<glm::vec3> ExtractEnvCubemaps(const EntityList& list);
 
+struct MapLightInfo {
+    uint32_t entityIndex = 0; // Index into EntityList::entities
+    std::string className;
+    std::string targetName;
+    uint8_t kind = 0; // 0 = Point, 1 = Spot, 2 = Directional
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 dir{ 0.0f, 0.0f, -1.0f }; // Normalized direction FROM light (for Spot)
+    glm::vec3 linearColor{ 1.0f };
+    float intensity = 1.0f;
+    float radius = 256.0f;
+    float constantAttn = 0.0f;
+    float linearAttn = 0.0f;
+    float quadraticAttn = 1.0f;
+    float stopDot = 0.7071f;
+    float stopDot2 = 0.5f;
+    float spotExponent = 1.0f;
+    int32_t styleIndex = 0;
+    std::string customPattern;
+    bool bakedInLightmap = false;
+    bool startsOn = true;
+};
+
+// Extracts HL2 light entities (light, light_spot, light_dynamic, point_spotlight).
+[[nodiscard]] std::vector<MapLightInfo> ExtractMapLights(const EntityList& list);
+
 // Extracts brush entities referencing LUMP_MODELS (*1..*N).
 // Excludes non-rendered volume classes (trigger_*, func_areaportal*, func_occluder, func_clip*).
 [[nodiscard]] std::vector<StaticBrushEntity> CollectRenderableBrushEntities(const EntityList& list);

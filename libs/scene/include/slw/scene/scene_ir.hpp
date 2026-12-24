@@ -1,5 +1,6 @@
 #pragma once
 
+#include "slw/ecs/components.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/formats/vmt.hpp"
@@ -236,6 +237,26 @@ struct SunLightInfo {
     float intensity = 0.0f;
 };
 
+struct SceneLight {
+    uint32_t entityId = kInvalidIndex;
+    ecs::LightKind kind = ecs::LightKind::Point;
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 dir{ 0.0f, 0.0f, -1.0f }; // Spot direction FROM light, or Directional dir TO light
+    glm::vec3 linearColor{ 1.0f };
+    float intensity = 1.0f;
+    float radius = 256.0f;
+    float constantAttn = 0.0f;
+    float linearAttn = 0.0f;
+    float quadraticAttn = 1.0f;
+    float stopDot = 0.0f;
+    float stopDot2 = 0.0f;
+    float spotExponent = 1.0f;
+    int32_t styleIndex = 0;
+    std::string customPattern;
+    uint32_t flags = ecs::kLightFlagEnabled;
+    bool startsOn = true;
+};
+
 struct WorldScene {
     std::string mapName;
     bool usingHdr = false;
@@ -257,6 +278,8 @@ struct WorldScene {
     std::vector<glm::vec3> cubemapOrigins;
     std::vector<SpriteInstanceMeta> sprites;
     std::optional<SunLightInfo> sunLight;
+    std::vector<SceneLight> staticLights;  // From BspWorldLight (flagged kLightFlagBakedInLightmap)
+    std::vector<SceneLight> dynamicLights; // Non-baked/toggleable/animated HL2 light entities
     bool hasWater = false;
 
     // M6 simulation metadata (consumed by slw::sim::SimWorld)

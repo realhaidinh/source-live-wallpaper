@@ -771,6 +771,15 @@ TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
         auto sRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background05");
         REQUIRE(sRes.has_value());
         CHECK(sRes->spriteCount >= 5);
+        // Verify WorldLights populated staticLights (all flagged kLightFlagBakedInLightmap)
+        // and no baked unnamed static light entity is duplicated into dynamicLights.
+        CHECK(!sRes->staticLights.empty());
+        for (const auto& sl : sRes->staticLights) {
+            CHECK((sl.flags & slw::ecs::kLightFlagBakedInLightmap) != 0u);
+        }
+        for (const auto& dl : sRes->dynamicLights) {
+            CHECK((dl.flags & slw::ecs::kLightFlagBakedInLightmap) == 0u);
+        }
     }
 }
 

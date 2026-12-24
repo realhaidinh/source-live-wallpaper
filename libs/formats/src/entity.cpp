@@ -454,6 +454,141 @@ std::vector<glm::vec3> ExtractEnvCubemaps(const EntityList& list) {
     return out;
 }
 
+std::vector<MapLightInfo> ExtractMapLights(const EntityList& list) {
+    auto srgbToLinear = [](const glm::vec3& c) noexcept {
+        return glm::pow(glm::clamp(c, glm::vec3(0.0f), glm::vec3(1.0f)), glm::vec3(2.2f));
+    };
+    auto parseLightColorBrightness = [&](std::string_view text, glm::vec3& outLinearCol, float& outIntensity) {
+        float vals[4] = { 255.0f, 255.0f, 255.0f, 200.0f };
+        size_t p = 0;
+        for (int k = 0; k < 4; ++k) {
+            while (p < text.size() && (text[p] == ' ' || text[p] == '\t' || text[p] == ',')) ++p;
+            if (p >= text.size()) break;
+            size_t end = p;
+            while (end < text.size() && text[end] != ' ' && text[end] != '\t' && text[end] != ',') ++end;
+            float parsed = 0.0f;
+            auto [ptr, ec] = std::from_chars(text.data() + p, text.data() + end, parsed);
+            if (ec == std::errc() && ptr != text.data() + p && std::isfinite(parsed)) {
+                vals[k] = parsed;
+            }
+            p = end;
+        }
+        outLinearCol = srgbToLinear(glm::vec3(vals[0], vals[1], vals[2]) / 255.0f);
+        outIntensity = std::max(0.0f, vals[3] / 255.0f);
+    };
+    auto computeLightRadius = [](float intensity, float c, float l, float q, float explicitDist) noexcept {
+        if (explicitDist > 1.0f && std::isfinite(explicitDist)) {
+            return std::clamp(explicitDist, 64.0f, 4096.0f);
+        }
+        constexpr float kCutoff = 0.01f;
+        const float targetDenom = std::max(intensity / kCutoff, 1.0f);
+        if (q > 1e-6f) {
+            const float disc = l * l - 4.0f * q * (c - targetDenom);
+            if (disc > 0.0f) {
+                const float r = (-l + std::sqrt(disc)) / (2.0f * q);
+                return std::clamp(r, 64.0f, 4096.0f);
+            }
+        } else if (l > 1e-6f) {
+            const float r = (targetDenom - c) / l;
+            return std::clamp(r, 64.0f, 4096.0f);
+        }
+        return 512.0f;
+    };
+
+    std::vector<MapLightInfo> out;
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& ent = list.entities[i];
+        const std::string_view cls = ent.ClassName();
+        const bool isPoint = EqualsIgnoreCase(cls, "light");
+        const bool isSpot = EqualsIgnoreCase(cls, "light_spot");
+        const bool isDyn = EqualsIgnoreCase(cls, "light_dynamic");
+        const bool isPointSpot = EqualsIgnoreCase(cls, "point_spotlight");
+        if (!isPoint && !isSpot && !isDyn && !isPointSpot) {
+            continue;
+        }
+
+        MapLightInfo info{};
+        info.entityIndex = static_cast<uint32_t>(i);
+        info.className = std::string(cls);
+        info.targetName = std::string(ent.TargetName());
+        info.origin = ent.Origin();
+        info.styleIndex = ent.FindInt("style").value_or(0);
+        if (auto pat = ent.FindString("pattern")) {
+            info.customPattern = std::string(*pat);
+        }
+        const int32_t spawnFlags = ent.FindInt("spawnflags").value_or(0);
+        // Source light/light_spot SF_LIGHT_START_OFF = 1; point_spotlight SF_START_ON = 1.
+        if (isPointSpot) {
+            info.startsOn = (spawnFlags & 1) != 0;
+        } else {
+            info.startsOn = (spawnFlags & 1) == 0;
+        }
+
+        // Color & intensity
+        if (auto hdrLight = ent.FindString("_lightHDR"); hdrLight && !hdrLight->empty() && *hdrLight != "-1 -1 -1 1") {
+            parseLightColorBrightness(*hdrLight, info.linearColor, info.intensity);
+        } else if (auto lightStr = ent.FindString("_light")) {
+            parseLightColorBrightness(*lightStr, info.linearColor, info.intensity);
+        } else if (auto col = ent.FindVec3("rendercolor")) {
+            info.linearColor = srgbToLinear((*col) / 255.0f);
+            info.intensity = isDyn ? std::max(0.1f, ent.FindFloat("brightness").value_or(2.0f)) : 1.0f;
+        }
+
+        if (isDyn) {
+            // light_dynamic brightness is an exponent-like scale (default 0..5).
+            const float bright = ent.FindFloat("brightness").value_or(1.0f);
+            if (bright > 0.0f && std::isfinite(bright)) {
+                info.intensity = std::clamp(std::pow(2.0f, bright * 0.5f), 0.1f, 16.0f);
+            }
+        }
+
+        // Attenuation & radius (default quadratic=1 if all zero to prevent division by zero)
+        info.constantAttn = std::max(0.0f, ent.FindFloat("_constant_attn").value_or(0.0f));
+        info.linearAttn = std::max(0.0f, ent.FindFloat("_linear_attn").value_or(0.0f));
+        info.quadraticAttn = std::max(0.0f, ent.FindFloat("_quadratic_attn").value_or(0.0f));
+        if (info.constantAttn <= 1e-6f && info.linearAttn <= 1e-6f && info.quadraticAttn <= 1e-6f) {
+            info.quadraticAttn = 1.0f;
+        }
+
+        float explicitDist = ent.FindFloat("_zero_percent_distance").value_or(0.0f);
+        if (explicitDist <= 0.0f) explicitDist = ent.FindFloat("distance").value_or(0.0f);
+        if (isPointSpot && explicitDist <= 0.0f) explicitDist = ent.FindFloat("spotlightlength").value_or(500.0f);
+        info.radius = computeLightRadius(info.intensity, info.constantAttn, info.linearAttn, info.quadraticAttn, explicitDist);
+
+        // Direction & cone angles for spotlights
+        const float outerDeg = ent.FindFloat("_cone").value_or(isSpot ? 45.0f : (isPointSpot ? 35.0f : 0.0f));
+        if (isSpot || isPointSpot || (isDyn && outerDeg > 0.0f && outerDeg < 180.0f)) {
+            info.kind = 1; // Spot
+            glm::vec3 angles = ent.Angles();
+            if (auto pitchKey = ent.FindFloat("pitch")) {
+                angles.x = -(*pitchKey); // Source light_spot 'pitch' is positive=up, QAngle pitch is positive=down
+            }
+            const float pRad = glm::radians(angles.x);
+            const float yRad = glm::radians(angles.y);
+            const glm::vec3 fwd(
+                std::cos(pRad) * std::cos(yRad),
+                std::cos(pRad) * std::sin(yRad),
+                -std::sin(pRad));
+            const float len = glm::length(fwd);
+            info.dir = (len > 1e-4f) ? (fwd / len) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+            const float clampedOuter = std::clamp(outerDeg, 1.0f, 89.0f);
+            const float rawInner = ent.FindFloat("_inner_cone").value_or(clampedOuter * 0.7f);
+            const float clampedInner = std::clamp(rawInner, 0.5f, clampedOuter - 0.1f);
+            info.stopDot = std::cos(glm::radians(clampedInner));
+            info.stopDot2 = std::cos(glm::radians(clampedOuter));
+            info.spotExponent = std::max(0.0f, ent.FindFloat("_exponent").value_or(1.0f));
+        } else {
+            info.kind = 0; // Point
+        }
+
+        // Unnamed style==0 light/light_spot entities are baked into BSP lightmaps & WorldLights.
+        info.bakedInLightmap = (isPoint || isSpot) && info.styleIndex == 0 && info.targetName.empty();
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
 std::vector<StaticBrushEntity> CollectRenderableBrushEntities(const EntityList& list) {
     std::vector<StaticBrushEntity> out;
     for (size_t i = 0; i < list.entities.size(); ++i) {
