@@ -4,6 +4,7 @@
 #include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
 #include "slw/core/math.hpp"
+#include "slw/core/pause_state.hpp"
 #include "slw/core/thread_pool.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/vfs/vfs.hpp"
@@ -21,6 +22,43 @@ TEST_CASE("Error and Result<T>") {
     REQUIRE(!err.has_value());
     CHECK(err.error().code == slw::ErrorCode::OutOfBounds);
     CHECK(err.error().message == "offset 128 > 64");
+    CHECK(slw::ErrorCodeName(slw::ErrorCode::DeviceLost) == "DeviceLost");
+    CHECK(slw::ErrorCodeName(slw::ErrorCode::SurfaceLost) == "SurfaceLost");
+}
+
+TEST_CASE("PauseState overlapping reasons bitmask") {
+    slw::PauseState ps;
+    CHECK(!ps.IsPaused());
+    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "none");
+
+    // Overlapping lock + battery
+    CHECK(ps.SetReason(slw::PauseReason::SessionLocked, true));   // running -> paused
+    CHECK(ps.IsPaused());
+    CHECK(!ps.SetReason(slw::PauseReason::OnBattery, true));      // already paused
+    CHECK(ps.HasReason(slw::PauseReason::SessionLocked));
+    CHECK(ps.HasReason(slw::PauseReason::OnBattery));
+    CHECK(!ps.HasReason(slw::PauseReason::None));
+    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "locked|battery");
+
+    // Clearing one reason keeps paused while another remains active
+    CHECK(!ps.SetReason(slw::PauseReason::OnBattery, false));
+    CHECK(ps.IsPaused());
+    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "locked");
+
+    // Session inactive (user switch)
+    CHECK(!ps.SetReason(slw::PauseReason::SessionInactive, true));
+    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "locked|session-inactive");
+    CHECK(!ps.SetReason(slw::PauseReason::SessionInactive, false));
+
+    // Clearing final reason resumes
+    CHECK(ps.SetReason(slw::PauseReason::SessionLocked, false));
+    CHECK(!ps.IsPaused());
+
+    // Manual toggle
+    CHECK(ps.ToggleReason(slw::PauseReason::Manual));
+    CHECK(ps.IsPaused());
+    CHECK(ps.ToggleReason(slw::PauseReason::Manual));
+    CHECK(!ps.IsPaused());
 }
 
 TEST_CASE("TOML Config parsing") {

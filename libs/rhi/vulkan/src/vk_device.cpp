@@ -146,6 +146,7 @@ struct FrameSync {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkSemaphore imageAvailable = VK_NULL_HANDLE;
     VkFence inFlightFence = VK_NULL_HANDLE;
+    bool fencePending = true; // Created signaled
 };
 
 } // namespace
@@ -262,9 +263,22 @@ struct VkDeviceContext::Impl {
         }
 
         uint32_t fmtCount = 0;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fmtCount, nullptr);
+        VkResult fmtRes = vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fmtCount, nullptr);
+        if (fmtRes != VK_SUCCESS || fmtCount == 0) {
+            return MakeError(
+                fmtRes == VK_ERROR_DEVICE_LOST ? ErrorCode::DeviceLost :
+                fmtRes == VK_ERROR_SURFACE_LOST_KHR ? ErrorCode::SurfaceLost : ErrorCode::RhiError,
+                "vkGetPhysicalDeviceSurfaceFormatsKHR returned no formats (VkResult {}, count={})",
+                static_cast<int>(fmtRes), fmtCount);
+        }
         std::vector<VkSurfaceFormatKHR> formats(fmtCount);
-        vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fmtCount, formats.data());
+        fmtRes = vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fmtCount, formats.data());
+        if (fmtRes != VK_SUCCESS || formats.empty()) {
+            return MakeError(
+                fmtRes == VK_ERROR_DEVICE_LOST ? ErrorCode::DeviceLost :
+                fmtRes == VK_ERROR_SURFACE_LOST_KHR ? ErrorCode::SurfaceLost : ErrorCode::RhiError,
+                "vkGetPhysicalDeviceSurfaceFormatsKHR failed (VkResult {})", static_cast<int>(fmtRes));
+        }
 
         VkSurfaceFormatKHR chosenFmt = formats[0];
         for (const auto& f : formats) {
@@ -296,6 +310,12 @@ struct VkDeviceContext::Impl {
 
         VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
         VkResult res = vkCreateSwapchainKHR(device, &scInfo, nullptr, &newSwapchain);
+        if (res == VK_ERROR_DEVICE_LOST) {
+            return MakeError(ErrorCode::DeviceLost, "vkCreateSwapchainKHR returned VK_ERROR_DEVICE_LOST");
+        }
+        if (res == VK_ERROR_SURFACE_LOST_KHR) {
+            return MakeError(ErrorCode::SurfaceLost, "vkCreateSwapchainKHR returned VK_ERROR_SURFACE_LOST_KHR");
+        }
         if (res != VK_SUCCESS) {
             return MakeError(ErrorCode::RhiError, "vkCreateSwapchainKHR failed (VkResult {})", static_cast<int>(res));
         }
@@ -387,11 +407,18 @@ struct VkDeviceContext::Impl {
         VkResult res = vkQueueSubmit2(graphicsQueue, 1, &submitInfo, uploadFence);
         if (res != VK_SUCCESS) {
             vkFreeCommandBuffers(device, uploadCmdPool, 1, &cmd);
-            return MakeError(ErrorCode::RhiError, "vkQueueSubmit2 (upload) failed (VkResult {})", static_cast<int>(res));
+            return MakeError(res == VK_ERROR_DEVICE_LOST ? ErrorCode::DeviceLost : ErrorCode::RhiError,
+                             "vkQueueSubmit2 (upload) failed (VkResult {})", static_cast<int>(res));
         }
 
-        vkWaitForFences(device, 1, &uploadFence, VK_TRUE, UINT64_MAX);
+        const VkResult waitRes = vkWaitForFences(device, 1, &uploadFence, VK_TRUE, UINT64_MAX);
         vkFreeCommandBuffers(device, uploadCmdPool, 1, &cmd);
+        if (waitRes == VK_ERROR_DEVICE_LOST) {
+            return MakeError(ErrorCode::DeviceLost, "vkWaitForFences (upload) returned VK_ERROR_DEVICE_LOST");
+        }
+        if (waitRes != VK_SUCCESS) {
+            return MakeError(ErrorCode::RhiError, "vkWaitForFences (upload) failed (VkResult {})", static_cast<int>(waitRes));
+        }
         return {};
     }
 
@@ -412,9 +439,19 @@ VkDeviceContext::VkDeviceContext() : m_impl(std::make_unique<Impl>()) {}
 VkDeviceContext::~VkDeviceContext() { Shutdown(); }
 
 VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
+    Shutdown();
     if (!info.hwnd) {
         return MakeError(ErrorCode::HostError, "VkDeviceContext::Initialize requires a valid HWND");
     }
+
+    struct InitCleanupGuard {
+        VkDeviceContext* self = nullptr;
+        bool armed = true;
+        ~InitCleanupGuard() {
+            if (armed && self) self->Shutdown();
+        }
+    } cleanupGuard{ this, true };
+
     m_impl->hwnd = info.hwnd;
 
     if (auto res = ProbeVulkanLoader(); !res) {
@@ -772,12 +809,15 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
               m_impl->swapchainExtent.width,
               m_impl->swapchainExtent.height,
               useValidation ? "ON" : "OFF");
+    cleanupGuard.armed = false;
     return {};
 }
 
 void VkDeviceContext::Shutdown() {
-    if (!m_impl || m_impl->device == VK_NULL_HANDLE) {
-        if (m_impl && m_impl->instance != VK_NULL_HANDLE) {
+    if (!m_impl) return;
+
+    if (m_impl->device == VK_NULL_HANDLE) {
+        if (m_impl->instance != VK_NULL_HANDLE) {
             if (m_impl->surface != VK_NULL_HANDLE) {
                 vkDestroySurfaceKHR(m_impl->instance, m_impl->surface, nullptr);
             }
@@ -785,8 +825,8 @@ void VkDeviceContext::Shutdown() {
                 vkDestroyDebugUtilsMessengerEXT(m_impl->instance, m_impl->debugMessenger, nullptr);
             }
             vkDestroyInstance(m_impl->instance, nullptr);
-            m_impl->instance = VK_NULL_HANDLE;
         }
+        *m_impl = Impl{};
         return;
     }
 
@@ -846,7 +886,6 @@ void VkDeviceContext::Shutdown() {
     }
 
     vkDestroyDevice(m_impl->device, nullptr);
-    m_impl->device = VK_NULL_HANDLE;
 
     if (m_impl->surface != VK_NULL_HANDLE) {
         vkDestroySurfaceKHR(m_impl->instance, m_impl->surface, nullptr);
@@ -856,8 +895,10 @@ void VkDeviceContext::Shutdown() {
     }
     if (m_impl->instance != VK_NULL_HANDLE) {
         vkDestroyInstance(m_impl->instance, nullptr);
-        m_impl->instance = VK_NULL_HANDLE;
     }
+
+    // Reset all handles, vectors, bindless counters, and swapchain state for safe re-initialization.
+    *m_impl = Impl{};
 }
 
 VoidResult VkDeviceContext::ResizeSwapchain(uint32_t width, uint32_t height) {
@@ -886,7 +927,15 @@ Result<bool> VkDeviceContext::BeginFrame(FrameContext& outFrame) {
     const uint32_t slot = m_impl->currentFrameSlot;
     FrameSync& sync = m_impl->frames[slot];
 
-    vkWaitForFences(m_impl->device, 1, &sync.inFlightFence, VK_TRUE, UINT64_MAX);
+    if (sync.fencePending) {
+        const VkResult waitRes = vkWaitForFences(m_impl->device, 1, &sync.inFlightFence, VK_TRUE, UINT64_MAX);
+        if (waitRes == VK_ERROR_DEVICE_LOST) {
+            return MakeError(ErrorCode::DeviceLost, "vkWaitForFences (frame) returned VK_ERROR_DEVICE_LOST");
+        }
+        if (waitRes != VK_SUCCESS) {
+            return MakeError(ErrorCode::RhiError, "vkWaitForFences (frame) failed (VkResult {})", static_cast<int>(waitRes));
+        }
+    }
 
     uint32_t imageIndex = 0;
     VkResult acq = vkAcquireNextImageKHR(
@@ -900,11 +949,18 @@ Result<bool> VkDeviceContext::BeginFrame(FrameContext& outFrame) {
         if (auto r = ResizeSwapchain(w, h); !r) return std::unexpected(r.error());
         return false;
     }
+    if (acq == VK_ERROR_DEVICE_LOST) {
+        return MakeError(ErrorCode::DeviceLost, "vkAcquireNextImageKHR returned VK_ERROR_DEVICE_LOST");
+    }
+    if (acq == VK_ERROR_SURFACE_LOST_KHR) {
+        return MakeError(ErrorCode::SurfaceLost, "vkAcquireNextImageKHR returned VK_ERROR_SURFACE_LOST_KHR");
+    }
     if (acq != VK_SUCCESS && acq != VK_SUBOPTIMAL_KHR) {
         return MakeError(ErrorCode::RhiError, "vkAcquireNextImageKHR failed (VkResult {})", static_cast<int>(acq));
     }
 
     vkResetFences(m_impl->device, 1, &sync.inFlightFence);
+    sync.fencePending = false;
     vkResetCommandPool(m_impl->device, sync.cmdPool, 0);
 
     VkCommandBufferBeginInfo beginInfo{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -947,9 +1003,13 @@ VoidResult VkDeviceContext::EndFrameAndPresent(const FrameContext& frame) {
     submit.pSignalSemaphoreInfos = &sigSem;
 
     VkResult res = vkQueueSubmit2(m_impl->graphicsQueue, 1, &submit, sync.inFlightFence);
+    if (res == VK_ERROR_DEVICE_LOST) {
+        return MakeError(ErrorCode::DeviceLost, "vkQueueSubmit2 (present) returned VK_ERROR_DEVICE_LOST");
+    }
     if (res != VK_SUCCESS) {
         return MakeError(ErrorCode::RhiError, "vkQueueSubmit2 (present) failed (VkResult {})", static_cast<int>(res));
     }
+    sync.fencePending = true;
 
     VkPresentInfoKHR present{ VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
     present.waitSemaphoreCount = 1;
@@ -967,6 +1027,12 @@ VoidResult VkDeviceContext::EndFrameAndPresent(const FrameContext& frame) {
         const uint32_t w = static_cast<uint32_t>(std::max<LONG>(0, rc.right - rc.left));
         const uint32_t h = static_cast<uint32_t>(std::max<LONG>(0, rc.bottom - rc.top));
         return ResizeSwapchain(w, h);
+    }
+    if (pres == VK_ERROR_DEVICE_LOST) {
+        return MakeError(ErrorCode::DeviceLost, "vkQueuePresentKHR returned VK_ERROR_DEVICE_LOST");
+    }
+    if (pres == VK_ERROR_SURFACE_LOST_KHR) {
+        return MakeError(ErrorCode::SurfaceLost, "vkQueuePresentKHR returned VK_ERROR_SURFACE_LOST_KHR");
     }
     if (pres != VK_SUCCESS) {
         return MakeError(ErrorCode::RhiError, "vkQueuePresentKHR failed (VkResult {})", static_cast<int>(pres));

@@ -14,6 +14,8 @@ enum class ErrorCode {
     UnsupportedFeature,
     ConfigError,
     RhiError,
+    DeviceLost,
+    SurfaceLost,
     HostError,
     Cancelled,
     Internal,
@@ -37,6 +39,8 @@ constexpr std::string_view ErrorCodeName(ErrorCode code) noexcept {
     case ErrorCode::UnsupportedFeature: return "UnsupportedFeature";
     case ErrorCode::ConfigError:        return "ConfigError";
     case ErrorCode::RhiError:           return "RhiError";
+    case ErrorCode::DeviceLost:         return "DeviceLost";
+    case ErrorCode::SurfaceLost:        return "SurfaceLost";
     case ErrorCode::HostError:          return "HostError";
     case ErrorCode::Cancelled:          return "Cancelled";
     case ErrorCode::Internal:           return "Internal";

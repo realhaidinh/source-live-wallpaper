@@ -4,6 +4,11 @@ add_executable(slw-daemon WIN32
 
 add_dependencies(slw-daemon slw_shaders)
 
+target_compile_definitions(slw-daemon
+    PRIVATE
+        SLW_SHADER_DIR="${SLW_SHADER_OUTPUT_DIR}"
+)
+
 target_link_libraries(slw-daemon
     PRIVATE
         slw_compiler_options
@@ -16,4 +21,6 @@ target_link_libraries(slw-daemon
         slw_renderer
         slw_host_win32
         user32
+        shell32
+        psapi
 )

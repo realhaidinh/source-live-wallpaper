@@ -5,7 +5,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 | Phase                           | Est. Duration | Status / Outcome                                                        |
 | :------------------------------ | :------------ | :---------------------------------------------------------------------- |
 | **P0: Spike & Survey**          | 2–3 weeks     | **COMPLETED** — Vulkan 1.3 confirmed; HL2 `background01..07` surveyed   |
-| **v0.1: Static Map on Desktop** | 10–14 weeks   | **IN PROGRESS** (M1–M3 done; M4 desktop host & auto-pause remaining) |
+| **v0.1: Static Map on Desktop** | 10–14 weeks   | **M1–M4 DONE** (ready for 8-hr soak & Win11 24H2+ check)                |
 | **v0.2: Living Scene**          | 11–16 weeks   | Props, model lighting, Entity I/O, scripted camera, water/fog, `slw-ui` |
 | **v0.3: NPCs**                  | 16–24 weeks   | Skeletal animation, NPC navigation & ambient AI, mouse interaction      |
 
@@ -57,13 +57,17 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 - [x] Wired `ResolveInitialCamera` (`point_viewcontrol` + `target` look-at + `env_zoom` FOV, 4:3 Hor+ conversion) and TOML `camera_override` into `tools/viewer/src/main.cpp` (plus strict CLI parsing, interactive WASD + right-drag fly camera, and `--screenshot` BMP capture using `rhi.SwapchainFormat()`).
 - [x] Verified GPU rendering with Vulkan validation layers **and Synchronization Validation** ON (0 errors/warnings) on `background05.bsp`, `background01.bsp`, and `background02.bsp` (91 displacements), plus 15-frame swapchain present test and TOML config override test. _(Deferred: `prop_static` Citadel/skyline models in 3D skybox are M5; full `Water` shader is M7 — currently uses a translucent coastal tint fallback and dynamic `_rt_Camera` monitors render dark slate.)_
 
-### M4. Wallpaper Behavior (2 weeks) — PARTIAL
+### M4. Wallpaper Behavior (2 weeks) — COMPLETED
 
-- [x] Hidden top-level watcher window (`libs/host/win32/src/tray_watcher.cpp`) for `TaskbarCreated` and `WM_DISPLAYCHANGE`, plus tray icon restore and `WM_ENDSESSION`. _(Daemon callbacks currently log stubs.)_
-- [ ] Production `IDesktopHost` (Classic + Raised Desktop) targeting primary monitor. _(`RestoreDesktopWallpaper()` using `SPI_SETDESKWALLPAPER` with `nullptr` is already implemented.)_
-- [ ] Event-driven auto-pause (fullscreen/maximized, D3D notification state, lock/sleep, battery).
-- [ ] `VK_ERROR_DEVICE_LOST` recovery and Explorer restart recovery.
-- [ ] FPS cap (30/60) and SLO measurements.
+- [x] Hidden top-level watcher window (`libs/host/win32/src/tray_watcher.cpp`) for `TaskbarCreated`, `WM_DISPLAYCHANGE`, `WM_WTSSESSION_CHANGE` (lock/unlock + console/remote disconnect/connect user switching), `WM_POWERBROADCAST` (suspend/resume, battery, `GUID_CONSOLE_DISPLAY_STATE`), synchronous `WM_ENDSESSION` teardown, main-thread-marshaled tray updates/balloon notifications, and checked Win32 registrations.
+- [x] Production `IDesktopHost` (`libs/host/win32/src/desktop_host_win32.cpp`) supporting Classic (`WorkerW`) and Raised (`Progman` + `WS_EX_NOREDIRECTIONBITMAP` + `WS_EX_LAYERED` alpha 255) desktop attachment targeting primary monitor via `MapWindowPoints`, `SMTO_ABORTIFHUNG`, clean `Detach()` (clearing `WS_CHILD` before `SetParent`), and `RestoreDesktopWallpaper()` (`SPI_SETDESKWALLPAPER`, `nullptr`). _(Verified on Win10 build 19045 `ClassicWorkerW`; Win11 24H2+ `RaisedProgman` remains to be verified on 24H2+ hardware/VM per Risk Register.)_
+- [x] Event-driven auto-pause (`libs/host/win32/src/auto_pause_win32.cpp` + thread-safe bitmask `PauseState` in `libs/core/include/slw/core/pause_state.hpp`): targeted debounced `SetWinEventHook` (`FOREGROUND`, `MOVESIZEEND`, `MINIMIZE`, `SHOW/HIDE`, `CLOAK`) fullscreen/maximized detection (skipping minimized/cloaked/tool/shell/own windows), `SHQueryUserNotificationState`, lock/user-switch/sleep/display-off, and battery power.
+- [x] Dedicated Render thread (`apps/daemon/src/main.cpp`) with single-instance mutex (`Local\SlwDaemonSingleInstance`), full `VkDeviceContext::Shutdown()` state reset & RAII partial-init cleanup, `fencePending` guard, interruptible `VK_ERROR_DEVICE_LOST` / `SurfaceLost` recovery (1 initial + up to 3 retries with backoff + tray error balloon; fatal IO/config errors pause immediately), timeout-checked `TaskbarCreated` release/re-attach handshake, preserved resize/reload flags while paused, camera/game_dir reload fixes, and `--reinit-test` verified (2 full Init→Render→Shutdown cycles, 0 validation/sync errors).
+- [x] High-resolution FPS cap (30/60 via `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) and SLO logging (`<exe>/slw.log`). Verified on `AMD Radeon 780M` (1080p, 4x MSAA, `background01`, 100 Hz monitor):
+  - **Release 30 FPS:** `29.8/30 FPS`, `0.65 ms` avg CPU frame time (`9.41 ms` max), `100.7 ms` map load, `422.1 MB` active RAM (`367.3 MB` after release), `0` errors.
+  - **Release 60 FPS:** `48.4/60 FPS` (FIFO VSync quantizes `16.66 ms` budget onto 100 Hz VBlanks → ~50 Hz; uncapped FIFO ran at `100.6 FPS`), `420.6 MB` active RAM, `0` errors.
+  - **Auto-pause (occluded):** `0` frames rendered, `12.2 MB` RAM, clean exit & wallpaper restore.
+  - _(Known SLO gap tracked for v0.2 optimization: active working-set RAM is `420–450 MB` on unified-memory iGPU vs Spec §11's `< 400 MB` target.)_
 
 **v0.1 Definition of Done**
 
