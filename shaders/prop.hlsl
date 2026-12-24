@@ -53,13 +53,15 @@ float3 EvalAmbientCube(float3 n, PropLightingEntry entry)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
-    if (g_frame.planarReflParams.w > 0.5f && (g_pc.flags & SLW_MAT_SKY3D) == 0u)
+#ifdef SLW_PLANAR_CLIP
     {
-        if (dot(g_frame.clipPlane.xyz, input.worldPos) + g_frame.clipPlane.w < 0.0f)
+        float4 activeClip = ((g_pc.flags & SLW_MAT_SKY3D) != 0u) ? g_frame.skyClipPlane : g_frame.clipPlane;
+        if (dot(activeClip.xyz, input.worldPos) + activeClip.w < 0.0f)
         {
             discard;
         }
     }
+#endif
 
     float4 albedo = g_textures[g_pc.baseTexIndex].Sample(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
@@ -69,10 +71,12 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     if ((g_pc.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
-        if (g_frame.planarReflParams.w > 0.5f && outAlpha < g_pc.alphaTestRef)
+#ifdef SLW_PLANAR_CLIP
+        if (outAlpha < g_pc.alphaTestRef)
         {
             discard;
         }
+#endif
         float fw = max(fwidth(outAlpha), 1e-4f);
         outAlpha = saturate((outAlpha - g_pc.alphaTestRef) / fw + 0.5f);
     }

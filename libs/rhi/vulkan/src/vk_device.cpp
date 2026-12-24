@@ -213,6 +213,7 @@ struct VkDeviceContext::Impl {
     float timestampPeriodNs = 0.0f;
     uint32_t timestampValidBits = 0;
     bool supportsDepthResolveSampleZero = false;
+    bool supportsDemoteToHelperInvocation = false;
     uint32_t graphicsQueueFamily = UINT32_MAX;
     VkQueue graphicsQueue = VK_NULL_HANDLE;
     VmaAllocator allocator = VK_NULL_HANDLE;
@@ -670,6 +671,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     feat13.dynamicRendering = VK_TRUE;
     feat13.synchronization2 = VK_TRUE;
     feat13.shaderDemoteToHelperInvocation = supported13.shaderDemoteToHelperInvocation;
+    m_impl->supportsDemoteToHelperInvocation = (supported13.shaderDemoteToHelperInvocation != VK_FALSE);
 
     VkPhysicalDeviceVulkan12Features feat12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     feat12.pNext = &feat13;
@@ -1112,7 +1114,8 @@ VoidResult VkDeviceContext::EndFrameAndPresent(const FrameContext& frame) {
 
     VkSemaphoreSubmitInfo sigSem{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
     sigSem.semaphore = renderFinished;
-    sigSem.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT;
+    // Wait for graphics (tonemap/present write) and compute (auto-exposure) stages before presenting.
+    sigSem.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
     VkSubmitInfo2 submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
     submit.waitSemaphoreInfoCount = 1;
@@ -1900,6 +1903,10 @@ void VkDeviceContext::BindGlobalWaterMaterialsBuffer(BufferHandle handle) {
 
 bool VkDeviceContext::SupportsDepthResolveSampleZero() const noexcept {
     return m_impl && m_impl->supportsDepthResolveSampleZero;
+}
+
+bool VkDeviceContext::SupportsDemoteToHelperInvocation() const noexcept {
+    return m_impl && m_impl->supportsDemoteToHelperInvocation;
 }
 
 VkFormat VkDeviceContext::SwapchainVkFormat() const noexcept { return m_impl->swapchainVkFormat; }

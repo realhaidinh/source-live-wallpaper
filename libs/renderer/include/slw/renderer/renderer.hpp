@@ -113,8 +113,13 @@ struct RendererStats {
 
 struct FrameGpuQuery {
     VkQueryPool pool = VK_NULL_HANDLE;
-    // Needs 4 consecutive timestamp slots: [start, afterWorldOpq, afterSceneResolve, afterTonemap].
-    // Note: afterWorldOpq is an approximate intra-pass split inside single-pass dynamic rendering.
+    // Needs 6 consecutive timestamp slots:
+    //   [0] start (before planar reflection)
+    //   [1] afterPlanarRefl
+    //   [2] afterPassAWorldOpq (intra-pass split)
+    //   [3] afterPassASkyAndResolve
+    //   [4] afterPassBWaterTransResolve
+    //   [5] afterExposureAndTonemap
     uint32_t firstQuery = 0;
 };
 

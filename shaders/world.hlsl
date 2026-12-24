@@ -47,13 +47,15 @@ VSOutput VSMain(VSInput input)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
-    if (g_frame.planarReflParams.w > 0.5f && (g_pc.flags & SLW_MAT_SKY3D) == 0u)
+#ifdef SLW_PLANAR_CLIP
     {
-        if (dot(g_frame.clipPlane.xyz, input.worldPos) + g_frame.clipPlane.w < 0.0f)
+        float4 activeClip = ((g_pc.flags & SLW_MAT_SKY3D) != 0u) ? g_frame.skyClipPlane : g_frame.clipPlane;
+        if (dot(activeClip.xyz, input.worldPos) + activeClip.w < 0.0f)
         {
             discard;
         }
     }
+#endif
 
     float t = g_frame.camPosAndTime.w;
     float2 baseScroll = UnpackHalf2(g_pc.packedBaseScroll);
@@ -75,10 +77,12 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     if ((g_pc.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
-        if (g_frame.planarReflParams.w > 0.5f && outAlpha < g_pc.alphaTestRef)
+#ifdef SLW_PLANAR_CLIP
+        if (outAlpha < g_pc.alphaTestRef)
         {
             discard;
         }
+#endif
         // Alpha-to-coverage with fwidth derivative sharpening (Spec v3.1 Section 7.3)
         float fw = max(fwidth(outAlpha), 1e-4f);
         outAlpha = saturate((outAlpha - g_pc.alphaTestRef) / fw + 0.5f);

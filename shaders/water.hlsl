@@ -72,7 +72,8 @@ float EvalGgxSpecular(float3 N, float3 V, float3 L, float roughness)
     float k = ((roughness + 1.0f) * (roughness + 1.0f)) * 0.125f;
     float gv = ndotv / (ndotv * (1.0f - k) + k);
     float gl = ndotl / (ndotl * (1.0f - k) + k);
-    return D * gv * gl * ndotl;
+    // Cook-Torrance BRDF: (D * G) / (4 * ndotv * ndotl), times ndotl irradiance factor => (D * G) / (4 * ndotv).
+    return (D * gv * gl) / max(4.0f * ndotv, 1e-4f);
 }
 
 VSOutput VSMain(VSInput input)
@@ -110,16 +111,17 @@ float4 PSMain(VSOutput input) : SV_Target0
     float2 uv1 = input.uv * 1.37f + wm.uvOffset0AndOffset1.zw;
 
     // Phase 3: Prioritize $normalmap with Whiteout normal blending; fallback to $bumpmap (DuDv).
+    // Note: all bindless texture indices below are wave-uniform per draw call.
     float3 tNormal = float3(0.0f, 0.0f, 1.0f);
     if ((wm.flags & SLW_MAT_HAS_NORMAL) != 0u)
     {
         bool isSnorm = (wm.flags & SLW_MAT_NORMAL_SNORM) != 0u;
         float3 n0 = DecodeNormalSample(
-            g_textures[NonUniformResourceIndex(wm.normalTexIndex)].Sample(
+            g_textures[wm.normalTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv0),
             isSnorm);
         float3 n1 = DecodeNormalSample(
-            g_textures[NonUniformResourceIndex(wm.normalTexIndex)].Sample(
+            g_textures[wm.normalTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1),
             isSnorm);
         tNormal = BlendWhiteout(n0, n1);
@@ -128,11 +130,11 @@ float4 PSMain(VSOutput input) : SV_Target0
     {
         bool isSnorm = (wm.flags & SLW_MAT_BUMP_SNORM) != 0u;
         float3 n0 = DecodeNormalSample(
-            g_textures[NonUniformResourceIndex(wm.bumpTexIndex)].Sample(
+            g_textures[wm.bumpTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv0),
             isSnorm);
         float3 n1 = DecodeNormalSample(
-            g_textures[NonUniformResourceIndex(wm.bumpTexIndex)].Sample(
+            g_textures[wm.bumpTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1),
             isSnorm);
         tNormal = BlendWhiteout(n0, n1);
@@ -168,8 +170,11 @@ float4 PSMain(VSOutput input) : SV_Target0
     float3 V = toEye / dist;
     float ndotv = saturate(dot(waveN, V));
 
-    // Phase 1: Physical water Schlick Fresnel (IOR 1.333 -> F0 = 0.0204, exponent 5).
-    float fresnel = 0.0204f + (1.0f - 0.0204f) * pow(1.0f - ndotv, 5.0f);
+    // Phase 1: Physical water Schlick Fresnel (IOR 1.333 -> F0 = 0.0204, explicit 5th power).
+    float oneMinusNdotV = 1.0f - ndotv;
+    float f2 = oneMinusNdotV * oneMinusNdotV;
+    float fresnel = 0.0204f + (1.0f - 0.0204f) * (f2 * f2 * oneMinusNdotV);
+    // Deliberate artistic tuning scalar around Source's $reflectamount (default ~0.5..1.0).
     fresnel = saturate(fresnel * clamp(reflectAmount * 2.0f, 0.25f, 1.5f));
 
     // Screen-space refraction with Phase 1 depth-based foreground rejection & true submerged fog depth.
@@ -188,7 +193,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         float waterNdcZ = saturate(input.position.z / worldMaxDepth);
         float waterLinZ = LinearizeDepthZO(waterNdcZ, zNear, zFar);
 
-        float sampleRawD = g_textures[NonUniformResourceIndex(g_pc.depthTexIndex)].SampleLevel(
+        float sampleRawD = g_textures[g_pc.depthTexIndex].SampleLevel(
             g_samplers[SLW_SAMPLER_POINT_CLAMP], refractUv, 0.0f).r;
         float sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
 
@@ -196,7 +201,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         {
             // Distorted tap hit foreground geometry in front of the water (piling/pier/prop): reject distortion.
             refractUv = screenUv;
-            sampleRawD = g_textures[NonUniformResourceIndex(g_pc.depthTexIndex)].SampleLevel(
+            sampleRawD = g_textures[g_pc.depthTexIndex].SampleLevel(
                 g_samplers[SLW_SAMPLER_POINT_CLAMP], screenUv, 0.0f).r;
             sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
         }
@@ -207,16 +212,18 @@ float4 PSMain(VSOutput input) : SV_Target0
             : max(0.0f, sampleLinZ - waterLinZ);
     }
 
-    float3 refractCol = g_textures[NonUniformResourceIndex(g_pc.refractTexIndex)].Sample(
+    float3 refractCol = g_textures[g_pc.refractTexIndex].Sample(
         g_samplers[SLW_SAMPLER_LINEAR_CLAMP], refractUv).rgb * refractTint;
 
     if ((wm.flags & SLW_MAT_WATER_FOG) != 0u)
     {
         float denom = max(fogEnd - fogStart, 1.0f);
         float fogDist = aboveWater ? submergedDepth : (input.viewDepth * (isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f));
-        float waterFogFactor = saturate((fogDist - fogStart) / denom);
-        // Smooth Beer-Lambert-like absorption so shallow shorelines remain translucent.
-        waterFogFactor = saturate(max(waterFogFactor, 1.0f - exp(-max(fogDist, 0.0f) / max(fogEnd * 0.75f, 32.0f))));
+        float distPastStart = max(fogDist - fogStart, 0.0f);
+        float linearFog = saturate(distPastStart / denom);
+        // Smooth Beer-Lambert absorption starting strictly after fogStart (no premature fogging or kink).
+        float absorbFog = 1.0f - exp(-distPastStart / max(denom * 0.75f, 32.0f));
+        float waterFogFactor = saturate(max(linearFog, absorbFog));
         refractCol = lerp(refractCol, fogColor, waterFogFactor);
     }
 
@@ -225,7 +232,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     if ((g_pc.drawFlags & SLW_MAT_HAS_ENVMAP) != 0u)
     {
         float3 R = reflect(-V, waveN);
-        reflectCol = g_cubemaps[NonUniformResourceIndex(g_pc.cubemapIndex)].Sample(
+        reflectCol = g_cubemaps[g_pc.cubemapIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], R).rgb * reflectTint;
     }
 
@@ -246,9 +253,9 @@ float4 PSMain(VSOutput input) : SV_Target0
             float edgeFade = smoothstep(0.0f, 0.07f, min(edgeX, edgeY));
             if (edgeFade > 1e-3f)
             {
-                uint reflTexIdx = asuint(g_frame.planarReflParams.z);
+                uint reflTexIdx = g_frame.planarReflMeta.x;
                 float2 clampedUv = clamp(reflUv, float2(0.002f, 0.002f), float2(0.998f, 0.998f));
-                float3 planarCol = g_textures[NonUniformResourceIndex(reflTexIdx)].Sample(
+                float3 planarCol = g_textures[reflTexIdx].Sample(
                     g_samplers[SLW_SAMPLER_LINEAR_CLAMP], clampedUv).rgb * reflectTint;
                 reflectCol = lerp(reflectCol, planarCol, edgeFade);
             }
@@ -259,13 +266,13 @@ float4 PSMain(VSOutput input) : SV_Target0
         ? lerp(refractCol, reflectCol, fresnel)
         : refractCol;
 
-    // Phase 3: Optional GGX sun specular lobe (from strongest directional WorldLight Skylight).
+    // Phase 3: Optional Cook-Torrance GGX sun specular lobe scaled by physical Fresnel.
     if (aboveWater && !isSky3D && g_frame.sunDirAndIntensity.w > 0.0f)
     {
         float3 sunDir = normalize(g_frame.sunDirAndIntensity.xyz);
         float roughness = clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);
         float spec = EvalGgxSpecular(waveN, V, sunDir, roughness);
-        finalRgb += g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * spec * (0.35f + 0.65f * fresnel));
+        finalRgb += g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * spec * fresnel);
     }
 
     finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, allFlags & ~SLW_MAT_ADDITIVE);

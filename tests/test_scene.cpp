@@ -733,6 +733,17 @@ TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
         }
         CHECK(sawWaterWithCube);
         CHECK(sawHorizWater);
+        bool sawWaterMatFields = false;
+        for (const auto& mat : sRes->materials) {
+            if (mat.shader == slw::formats::ShaderKind::Water && mat.isWaterAbove) {
+                if (mat.normalTextureIdx != slw::scene::kInvalidIndex) {
+                    sawWaterMatFields = true;
+                    CHECK(mat.waterFogEnable);
+                    CHECK(mat.waterFogEnd > mat.waterFogStart);
+                }
+            }
+        }
+        CHECK(sawWaterMatFields);
         if (sRes->sunLight.has_value()) {
             CHECK(glm::length(sRes->sunLight->dirToSun) == doctest::Approx(1.0f).epsilon(0.01));
             CHECK(sRes->sunLight->intensity > 0.0f);
@@ -761,4 +772,99 @@ TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
         REQUIRE(sRes.has_value());
         CHECK(sRes->spriteCount >= 5);
     }
+}
+
+TEST_CASE("Planar reflection matrix preserves exact screen projection on z == planeZ") {
+    constexpr float kPlaneZ = -480.0f;
+    glm::mat4 reflectZ(1.0f);
+    reflectZ[2][2] = -1.0f;
+    reflectZ[3][2] = 2.0f * kPlaneZ;
+
+    const glm::mat4 view = glm::lookAtRH(
+        glm::vec3(100.0f, -250.0f, -320.0f),
+        glm::vec3(400.0f, 120.0f, -430.0f),
+        glm::vec3(0.0f, 0.0f, 1.0f));
+    const glm::mat4 proj = slw::math::MakePerspectiveVulkanZO(75.0f, 16.0f / 9.0f, 4.0f, 16384.0f);
+    const glm::mat4 worldVP = proj * view;
+    const glm::mat4 reflVP = proj * (view * reflectZ);
+
+    const glm::vec4 onPlane(320.0f, 64.0f, kPlaneZ, 1.0f);
+    const glm::vec4 wc = worldVP * onPlane;
+    const glm::vec4 rc = reflVP * onPlane;
+    CHECK(rc.x == doctest::Approx(wc.x).epsilon(1e-3));
+    CHECK(rc.y == doctest::Approx(wc.y).epsilon(1e-3));
+    CHECK(rc.z == doctest::Approx(wc.z).epsilon(1e-3));
+    CHECK(rc.w == doctest::Approx(wc.w).epsilon(1e-3));
+}
+
+TEST_CASE("Multi-height or sloped water batch is rejected from isHorizontalWater") {
+    TempDirGuard tmp("multi_z_water");
+    WriteTextFile(tmp.path / "materials" / "test" / "pool.vmt", R"(
+        "Water"
+        {
+            "$abovewater" "1"
+            "$normalmap" "dev/water_normal"
+        }
+    )");
+    slw::vfs::FileSystem vfs;
+    vfs.AddGameLooseDir(tmp.path);
+
+    slw::formats::BspFile bsp{};
+    bsp.version = 20;
+    bsp.usingHdr = true;
+    bsp.planes.push_back(slw::formats::BspPlane{ glm::vec3(0.0f, 0.0f, 1.0f), 0.0f, 2 });
+    bsp.planes.push_back(slw::formats::BspPlane{ glm::normalize(glm::vec3(-8.0f, 0.0f, 64.0f)), 0.0f, 5 });
+    bsp.vertices = {
+        glm::vec3(0, 0, 0), glm::vec3(0, 64, 0), glm::vec3(64, 64, 0), glm::vec3(64, 0, 0),
+        glm::vec3(0, 0, 0), glm::vec3(0, 64, 0), glm::vec3(64, 64, 8), glm::vec3(64, 0, 8),
+    };
+    bsp.edges = { {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4} };
+    bsp.surfEdges = { 0,1,2,3, 4,5,6,7 };
+    bsp.texDataStrings = { "test/pool" };
+    bsp.texData.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 64, 64, 64, 64 });
+    slw::formats::BspTexInfo ti{};
+    ti.textureVecs[0] = glm::vec4(1, 0, 0, 0);
+    ti.textureVecs[1] = glm::vec4(0, 1, 0, 0);
+    ti.texData = 0;
+    bsp.texInfo.push_back(ti);
+
+    slw::formats::BspFace fFlat{};
+    fFlat.planeNum = 0; fFlat.firstEdge = 0; fFlat.numEdges = 4; fFlat.texInfo = 0;
+    slw::formats::BspFace fSloped{};
+    fSloped.planeNum = 1; fSloped.firstEdge = 4; fSloped.numEdges = 4; fSloped.texInfo = 0;
+    bsp.faces = { fFlat, fSloped };
+    slw::formats::BspModel world{};
+    world.firstFace = 0; world.numFaces = 2;
+    bsp.models.push_back(world);
+
+    slw::scene::SceneBuildOptions opt{};
+    opt.decodeTextures = false;
+    auto sRes = slw::scene::BuildWorldScene(bsp, vfs, "multi_z_water", opt);
+    REQUIRE(sRes.has_value());
+    REQUIRE(sRes->batches.size() == 2);
+    size_t horizCount = 0;
+    size_t rejectedCount = 0;
+    for (const auto& b : sRes->batches) {
+        CHECK(b.isWater);
+        if (b.isHorizontalWater) ++horizCount;
+        else ++rejectedCount;
+    }
+    CHECK(horizCount == 1);
+    CHECK(rejectedCount == 1);
+}
+
+TEST_CASE("Double-precision wrapped UV offset stays in [0, 1) for negative scroll and large time") {
+    auto wrap = [](double scroll, double timeSec) {
+        if (scroll == 0.0) return 0.0;
+        double v = std::fmod(scroll * timeSec, 1.0);
+        if (v < 0.0) v += 1.0;
+        return v;
+    };
+    const double uPos = wrap(0.0125, 1000000.25);
+    const double uNeg = wrap(-0.025, 1000000.5);
+    CHECK(uPos >= 0.0);
+    CHECK(uPos < 1.0);
+    CHECK(uNeg >= 0.0);
+    CHECK(uNeg < 1.0);
+    CHECK(wrap(0.0, 99999.0) == 0.0);
 }

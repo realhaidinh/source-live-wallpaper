@@ -402,6 +402,33 @@ TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, T
     CHECK(stillWm->waterScroll1.y == doctest::Approx(0.0f));
     CHECK(stillWm->waterScroll2.x == doctest::Approx(0.0f));
     CHECK(stillWm->waterScroll2.y == doctest::Approx(0.0f));
+
+    // Explicit $scroll1/$scroll2 take precedence over TextureScroll proxy on $bumptransform
+    const std::string precedenceWaterVmt = R"(
+        "Water"
+        {
+            "$abovewater" "1"
+            "$normalmap" "dev/water_normal"
+            "$scroll1" "[0.03 0.04 0.0]"
+            "$scroll2" "[-0.05 0.06 0.0]"
+            "Proxies"
+            {
+                "TextureScroll"
+                {
+                    "texturescrollvar" "$bumptransform"
+                    "texturescrollrate" "0.9"
+                    "texturescrollangle" "0"
+                }
+            }
+        }
+    )";
+    auto pwm = slw::formats::ParseVmtRaw(precedenceWaterVmt, "materials/test/prec_water.vmt");
+    REQUIRE(pwm.has_value());
+    CHECK(pwm->hasWaterScroll);
+    CHECK(pwm->waterScroll1.x == doctest::Approx(0.03f).epsilon(0.0001));
+    CHECK(pwm->waterScroll1.y == doctest::Approx(0.04f).epsilon(0.0001));
+    CHECK(pwm->waterScroll2.x == doctest::Approx(-0.05f).epsilon(0.0001));
+    CHECK(pwm->waterScroll2.y == doctest::Approx(0.06f).epsilon(0.0001));
 }
 
 TEST_CASE("Optional real HL2 background05 & background01 full material + Patch + VTF decode check") {

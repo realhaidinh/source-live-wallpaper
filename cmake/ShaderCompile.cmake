@@ -15,13 +15,18 @@ set(SLW_SHADER_OUTPUT_DIR "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SLW_SHADER_OUTPUT_DIR}")
 
 function(slw_add_hlsl_shader)
-    cmake_parse_arguments(ARG "" "TARGET;SOURCE;STAGE;ENTRY;OUT_NAME" "" ${ARGN})
+    cmake_parse_arguments(ARG "" "TARGET;SOURCE;STAGE;ENTRY;OUT_NAME" "DEFINES" ${ARGN})
     if(NOT ARG_TARGET OR NOT ARG_SOURCE OR NOT ARG_STAGE OR NOT ARG_ENTRY OR NOT ARG_OUT_NAME)
         message(FATAL_ERROR "slw_add_hlsl_shader requires TARGET, SOURCE, STAGE, ENTRY, and OUT_NAME.")
     endif()
 
     set(OUT_SPV "${SLW_SHADER_OUTPUT_DIR}/${ARG_OUT_NAME}.spv")
     set(PROFILE "${ARG_STAGE}_6_6")
+
+    set(DEF_FLAGS "")
+    foreach(DEF ${ARG_DEFINES})
+        list(APPEND DEF_FLAGS "-D${DEF}")
+    endforeach()
 
     file(GLOB SLW_COMMON_SHADER_HEADERS "${CMAKE_SOURCE_DIR}/shaders/common/*.hlsli")
 
@@ -34,6 +39,7 @@ function(slw_add_hlsl_shader)
             -fspv-target-env=vulkan1.3
             -fvk-use-dx-layout
             -I "${CMAKE_SOURCE_DIR}/shaders"
+            ${DEF_FLAGS}
             $<$<CONFIG:Debug>:-Zi>
             $<$<CONFIG:Debug>:-Od>
             $<$<NOT:$<CONFIG:Debug>>:-O3>

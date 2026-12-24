@@ -124,6 +124,7 @@ public:
     [[nodiscard]] uint32_t SwapchainHeight() const noexcept;
     [[nodiscard]] bool SupportsFormatAsHdrColorTarget(TextureFormat format) const noexcept;
     [[nodiscard]] bool SupportsDepthResolveSampleZero() const noexcept;
+    [[nodiscard]] bool SupportsDemoteToHelperInvocation() const noexcept;
     [[nodiscard]] VkDevice RawDevice() const noexcept;
     [[nodiscard]] float TimestampPeriodNs() const noexcept;
     [[nodiscard]] uint32_t TimestampValidBits() const noexcept;

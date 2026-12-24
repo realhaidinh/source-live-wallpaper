@@ -30,7 +30,7 @@ struct WaterMaterialData
     uint   flags;                 // SLW_MAT_HAS_BUMP | SLW_MAT_BUMP_SNORM | SLW_MAT_HAS_NORMAL | SLW_MAT_WATER_ABOVE | SLW_MAT_WATER_FOG
 };
 
-// 352 bytes (exact 16-byte aligned)
+// 400 bytes (exact 16-byte aligned)
 struct FrameGlobalsData
 {
     float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
@@ -46,12 +46,15 @@ struct FrameGlobalsData
     float4   skyFogDirAndMaxDens;  // xyz = sky fogDir, w = sky fogMaxDensity
     float4   skyFogFlags;          // x = enable, y = blend, z = radial, w = unused
     float4   tonemapParams;        // x = autoExposureMin, y = autoExposureMax, z = tonemapRate, w = bloomScale
-    float4   planarReflParams;     // x = planeZ, y = enabled (0/1), z = asfloat(planarTexIdx), w = clipEnabled (0/1)
+    float4   planarReflParams;     // x = planeZ, y = enabled (0/1), z = skyPlaneZ, w = unused
+    uint4    planarReflMeta;       // x = planarReflColorTexIdx (exact uint, avoids subnormal float bitcast)
     float4x4 planarReflViewProj;   // Mirrors world geometry across z = planeZ for exact UV projection
     float4   sunDirAndIntensity;   // xyz = normalized dir TO sun, w = linear intensity (0 = disabled)
     float4   sunColorAndRoughness; // rgb = normalized linear sun color, w = water GGX roughness
     float4   clipPlane;            // xyz = outward normal, w = -dot(normal, planePoint)
+    float4   skyClipPlane;         // 3D skybox clip plane for planar reflection pass
     float4   worldZRange;          // x = zNear, y = zFar, z = worldMaxDepth, w = sky3DScale
+    float4   reflCamPosAndFlags;   // xyz = reflected camera pos (used by radial fog in SLW_PLANAR_CLIP)
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[3];
@@ -108,7 +111,11 @@ float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
         return color;
     }
 
+#ifdef SLW_PLANAR_CLIP
+    float3 camPos = isSky3D ? g_frame.skyCamPosAndFlags.xyz : g_frame.reflCamPosAndFlags.xyz;
+#else
     float3 camPos = isSky3D ? g_frame.skyCamPosAndFlags.xyz : g_frame.camPosAndTime.xyz;
+#endif
     float distScale = isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f;
     float3 delta = samplePos - camPos;
     float distLen = length(delta);

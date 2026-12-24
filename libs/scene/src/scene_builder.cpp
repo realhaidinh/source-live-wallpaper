@@ -915,10 +915,14 @@ Result<WorldScene> BuildWorldScene(
                 double sumArea = 0.0;
                 double weightedZ = 0.0;
                 double weightedNz = 0.0;
+                float minZ = std::numeric_limits<float>::max();
+                float maxZ = std::numeric_limits<float>::lowest();
                 for (size_t t = 0; t + 2u < acc.indices.size(); t += 3u) {
                     const glm::vec3& p0 = scene.vertices[acc.indices[t + 0u]].position;
                     const glm::vec3& p1 = scene.vertices[acc.indices[t + 1u]].position;
                     const glm::vec3& p2 = scene.vertices[acc.indices[t + 2u]].position;
+                    minZ = std::min({ minZ, p0.z, p1.z, p2.z });
+                    maxZ = std::max({ maxZ, p0.z, p1.z, p2.z });
                     const glm::vec3 crossV = glm::cross(p1 - p0, p2 - p0);
                     const double area2 = static_cast<double>(glm::length(crossV));
                     if (area2 > 1e-4) {
@@ -928,7 +932,8 @@ Result<WorldScene> BuildWorldScene(
                         weightedNz += area * (static_cast<double>(crossV.z) / area2);
                     }
                 }
-                if (sumArea > 1.0 && (weightedNz / sumArea) > 0.9) {
+                // Reject merged multi-height water batches (maxZ - minZ >= 4.0) so averaged Z doesn't miss both pools.
+                if (sumArea > 1.0 && (weightedNz / sumArea) > 0.9 && (maxZ - minZ) < 4.0f) {
                     batch.isHorizontalWater = true;
                     batch.waterPlaneZ = static_cast<float>(weightedZ / sumArea);
                     batch.waterApproxArea = static_cast<float>(sumArea);

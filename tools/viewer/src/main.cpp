@@ -538,7 +538,7 @@ int main(int argc, char** argv) {
         if (periodNs > 0.0f && validBits > 0u) {
             VkQueryPoolCreateInfo qpInfo{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
             qpInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qpInfo.queryCount = 4;
+            qpInfo.queryCount = 6;
             const VkResult qpRes = vkCreateQueryPool(dev, &qpInfo, nullptr, &qp);
             if (qpRes != VK_SUCCESS) {
                 slw::log::Warn("vkCreateQueryPool failed (VkResult {}); GPU timing unavailable", static_cast<int>(qpRes));
@@ -548,7 +548,7 @@ int main(int argc, char** argv) {
 
         const uint32_t warmup = 10;
         const uint32_t total = warmup + opt.benchFrames;
-        double gpuP1 = 0.0, gpuP2 = 0.0, gpuP3 = 0.0, gpuTot = 0.0, gpuMax = 0.0;
+        double gpuRefl = 0.0, gpuP1Opq = 0.0, gpuP1Sky = 0.0, gpuP2 = 0.0, gpuP3 = 0.0, gpuTot = 0.0, gpuMax = 0.0;
         double cpuCull = 0.0, cpuP1 = 0.0, cpuP2 = 0.0, cpuP3 = 0.0, cpuTot = 0.0, cpuMax = 0.0;
         double wallMsSum = 0.0;
         uint32_t validGpu = 0;
@@ -590,15 +590,17 @@ int main(int argc, char** argv) {
             completedFrames += 1u;
 
             if (qp != VK_NULL_HANDLE) {
-                uint64_t ts[4]{};
-                if (vkGetQueryPoolResults(dev, qp, 0, 4, sizeof(ts), ts, sizeof(uint64_t),
+                uint64_t ts[6]{};
+                if (vkGetQueryPoolResults(dev, qp, 0, 6, sizeof(ts), ts, sizeof(uint64_t),
                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
                     const double toMs = static_cast<double>(periodNs) * 1e-6;
-                    const double p1 = static_cast<double>((ts[1] - ts[0]) & tsMask) * toMs;
-                    const double p2 = static_cast<double>((ts[2] - ts[1]) & tsMask) * toMs;
-                    const double p3 = static_cast<double>((ts[3] - ts[2]) & tsMask) * toMs;
-                    const double tot = p1 + p2 + p3;
-                    gpuP1 += p1; gpuP2 += p2; gpuP3 += p3; gpuTot += tot;
+                    const double refl  = static_cast<double>((ts[1] - ts[0]) & tsMask) * toMs;
+                    const double p1Opq = static_cast<double>((ts[2] - ts[1]) & tsMask) * toMs;
+                    const double p1Sky = static_cast<double>((ts[3] - ts[2]) & tsMask) * toMs;
+                    const double p2    = static_cast<double>((ts[4] - ts[3]) & tsMask) * toMs;
+                    const double p3    = static_cast<double>((ts[5] - ts[4]) & tsMask) * toMs;
+                    const double tot   = refl + p1Opq + p1Sky + p2 + p3;
+                    gpuRefl += refl; gpuP1Opq += p1Opq; gpuP1Sky += p1Sky; gpuP2 += p2; gpuP3 += p3; gpuTot += tot;
                     gpuMax = std::max(gpuMax, tot);
                     validGpu += 1u;
                 }
@@ -613,12 +615,12 @@ int main(int argc, char** argv) {
                 slw::log::Info(
                     "BENCH '{}' ({}x{}, {} frames) | draws={} (pipeBinds={}, push={} B) | "
                     "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
-                    "GPU avg={:.3f}ms max={:.3f}ms (p1_world_opq={:.3f}, p2_sky_trans_resolve={:.3f}, p3_tone={:.3f}) | "
+                    "GPU avg={:.3f}ms max={:.3f}ms (refl={:.3f}, p1_opq={:.3f}, p1_sky={:.3f}, p2_water_trans={:.3f}, p3_tone={:.3f}) | "
                     "sync_wall={:.3f}ms",
                     opt.mapName, opt.width, opt.height, completedFrames,
                     st.drawCalls, st.pipelineBinds, st.pushConstantBytes,
                     cpuTot / n, cpuMax, cpuCull / n, cpuP1 / n, cpuP2 / n, cpuP3 / n,
-                    gpuTot / gn, gpuMax, gpuP1 / gn, gpuP2 / gn, gpuP3 / gn,
+                    gpuTot / gn, gpuMax, gpuRefl / gn, gpuP1Opq / gn, gpuP1Sky / gn, gpuP2 / gn, gpuP3 / gn,
                     wallMsSum / n);
             } else {
                 slw::log::Info(
