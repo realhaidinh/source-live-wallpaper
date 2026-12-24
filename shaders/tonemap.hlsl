@@ -12,6 +12,9 @@ struct VSOutput
 VSOutput VSMain(uint vertexId : SV_VertexID)
 {
     VSOutput o;
+    // Fullscreen triangle covering NDC [-1, 1] x [-1, 1].
+    // With negative-height Vulkan viewport (top = +1 in clip space),
+    // v=0 maps to top of screen matching resolved HDR color attachment layout.
     float2 uv = float2((vertexId << 1) & 2, vertexId & 2);
     o.uv = uv;
     o.position = float4(uv * float2(2.0f, -2.0f) + float2(-1.0f, 1.0f), 0.0f, 1.0f);
@@ -30,7 +33,18 @@ float3 AcesFilm(float3 x)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
-    // Placeholder gradient for M1 pipeline verification; replaced with bindless HDR sample in M3.
-    float3 hdr = float3(input.uv.x, input.uv.y, 0.25f) * g_pc.exposure;
-    return float4(AcesFilm(hdr), 1.0f);
+    float3 hdr;
+    if (g_pc.mode == 0u)
+    {
+        hdr = g_textures[NonUniformResourceIndex(g_pc.hdrTextureIndex)].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv).rgb;
+    }
+    else
+    {
+        hdr = float3(input.uv.x, input.uv.y, 0.25f);
+    }
+
+    // Swapchain format is B8G8R8A8_SRGB so hardware applies linear->sRGB encoding on write.
+    float3 mapped = AcesFilm(max(hdr, 0.0f) * g_pc.exposure);
+    return float4(mapped, 1.0f);
 }

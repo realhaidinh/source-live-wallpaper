@@ -127,6 +127,8 @@ struct TextureSlot {
     VkImageView view = VK_NULL_HANDLE;
     VmaAllocation allocation = VK_NULL_HANDLE;
     VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageUsageFlags usage = 0;
+    VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t mipLevels = 1;
@@ -304,9 +306,16 @@ struct VkDeviceContext::Impl {
         }
         swapchain = newSwapchain;
         swapchainVkFormat = chosenFmt.format;
-        swapchainFormat = (chosenFmt.format == VK_FORMAT_B8G8R8A8_SRGB)
-                              ? TextureFormat::Bgra8Srgb
-                              : TextureFormat::Bgra8Unorm;
+        switch (chosenFmt.format) {
+        case VK_FORMAT_B8G8R8A8_SRGB:  swapchainFormat = TextureFormat::Bgra8Srgb;  break;
+        case VK_FORMAT_B8G8R8A8_UNORM: swapchainFormat = TextureFormat::Bgra8Unorm; break;
+        case VK_FORMAT_R8G8B8A8_SRGB:  swapchainFormat = TextureFormat::Rgba8Srgb;  break;
+        case VK_FORMAT_R8G8B8A8_UNORM: swapchainFormat = TextureFormat::Rgba8Unorm; break;
+        default:
+            return MakeError(ErrorCode::RhiError,
+                             "Unsupported swapchain surface format ({})",
+                             static_cast<int>(chosenFmt.format));
+        }
         swapchainExtent = extent;
 
         uint32_t actualCount = 0;
@@ -430,12 +439,17 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     };
 
     bool useValidation = false;
+    bool useSyncValidation = false;
     if (info.enableValidation &&
         HasLayer(availLayers, kValidationLayerName) &&
         HasExtension(availExts, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
         layers.push_back(kValidationLayerName);
         extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         useValidation = true;
+        if (HasExtension(availExts, VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)) {
+            extensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            useSyncValidation = true;
+        }
     }
 
     VkApplicationInfo appInfo{ VK_STRUCTURE_TYPE_APPLICATION_INFO };
@@ -445,7 +459,15 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     appInfo.engineVersion = VK_MAKE_API_VERSION(0, 0, 1, 0);
     appInfo.apiVersion = VK_API_VERSION_1_3;
 
+    const VkValidationFeatureEnableEXT enabledValFeatures[] = {
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT,
+    };
+    VkValidationFeaturesEXT valFeatures{ VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT };
+    valFeatures.enabledValidationFeatureCount = 1;
+    valFeatures.pEnabledValidationFeatures = enabledValFeatures;
+
     VkInstanceCreateInfo instInfo{ VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
+    instInfo.pNext = useSyncValidation ? &valFeatures : nullptr;
     instInfo.pApplicationInfo = &appInfo;
     instInfo.enabledLayerCount = static_cast<uint32_t>(layers.size());
     instInfo.ppEnabledLayerNames = layers.data();
@@ -952,6 +974,157 @@ VoidResult VkDeviceContext::EndFrameAndPresent(const FrameContext& frame) {
     return {};
 }
 
+VoidResult VkDeviceContext::SubmitOneShot(const std::function<void(VkCommandBuffer)>& recordFn) {
+    if (!recordFn) {
+        return MakeError(ErrorCode::InvalidFormat, "SubmitOneShot received an empty callback");
+    }
+    return m_impl->SubmitImmediate([&](VkCommandBuffer cmd) { recordFn(cmd); });
+}
+
+VoidResult VkDeviceContext::ReadbackTextureBgra8(
+    TextureHandle handle,
+    VkImageLayout currentLayout,
+    std::vector<uint8_t>& outBgra8,
+    uint32_t& outWidth,
+    uint32_t& outHeight) {
+
+    if (!handle.IsValid() || handle.index >= m_impl->textures.size()) {
+        return MakeError(ErrorCode::InvalidFormat, "ReadbackTextureBgra8 received invalid texture handle");
+    }
+    const TextureSlot& slot = m_impl->textures[handle.index];
+    if (!slot.alive || slot.generation != handle.generation || slot.image == VK_NULL_HANDLE ||
+        slot.width == 0 || slot.height == 0) {
+        return MakeError(ErrorCode::InvalidFormat, "ReadbackTextureBgra8 received stale/empty texture handle");
+    }
+    if (slot.samples != VK_SAMPLE_COUNT_1_BIT) {
+        return MakeError(ErrorCode::InvalidFormat, "ReadbackTextureBgra8 requires a 1x sampled texture");
+    }
+    if ((slot.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) == 0) {
+        return MakeError(ErrorCode::InvalidFormat, "ReadbackTextureBgra8 requires kTextureUsageTransferSrc");
+    }
+
+    bool needsRgbaSwizzle = false;
+    switch (slot.format) {
+    case VK_FORMAT_B8G8R8A8_UNORM:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+        needsRgbaSwizzle = false;
+        break;
+    case VK_FORMAT_R8G8B8A8_UNORM:
+    case VK_FORMAT_R8G8B8A8_SRGB:
+        needsRgbaSwizzle = true;
+        break;
+    default:
+        return MakeError(ErrorCode::InvalidFormat,
+                         "ReadbackTextureBgra8 only supports 8-bit BGRA8/RGBA8 formats (got VkFormat {})",
+                         static_cast<int>(slot.format));
+    }
+
+    VkPipelineStageFlags2 srcStage = VK_PIPELINE_STAGE_2_NONE;
+    VkAccessFlags2 srcAccess = 0;
+    switch (currentLayout) {
+    case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+        srcStage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        srcAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+        srcStage = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        srcAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+        srcStage = VK_PIPELINE_STAGE_2_COPY_BIT;
+        srcAccess = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+        srcStage = VK_PIPELINE_STAGE_2_COPY_BIT;
+        srcAccess = VK_ACCESS_2_TRANSFER_READ_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_GENERAL:
+        srcStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        srcAccess = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR:
+        srcStage = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        srcAccess = 0;
+        break;
+    default:
+        return MakeError(ErrorCode::InvalidFormat,
+                         "ReadbackTextureBgra8 does not support layout {}",
+                         static_cast<int>(currentLayout));
+    }
+
+    const uint64_t byteSize = static_cast<uint64_t>(slot.width) * static_cast<uint64_t>(slot.height) * 4ull;
+
+    VkBufferCreateInfo stgInfo{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    stgInfo.size = byteSize;
+    stgInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+
+    VmaAllocationCreateInfo stgAllocInfo{};
+    stgAllocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    stgAllocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT |
+                         VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+    VkBuffer stgBuf = VK_NULL_HANDLE;
+    VmaAllocation stgAlloc = VK_NULL_HANDLE;
+    VmaAllocationInfo stgOut{};
+    if (vmaCreateBuffer(m_impl->allocator, &stgInfo, &stgAllocInfo, &stgBuf, &stgAlloc, &stgOut) != VK_SUCCESS ||
+        stgOut.pMappedData == nullptr) {
+        if (stgBuf != VK_NULL_HANDLE) vmaDestroyBuffer(m_impl->allocator, stgBuf, stgAlloc);
+        return MakeError(ErrorCode::RhiError, "Failed to allocate/map readback staging buffer");
+    }
+
+    auto copyRes = m_impl->SubmitImmediate([&](VkCommandBuffer cmd) {
+        if (currentLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            CmdTransitionImage(
+                cmd, slot.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                currentLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                srcStage, srcAccess,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        }
+
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.mipLevel = 0;
+        region.imageSubresource.baseArrayLayer = 0;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = { slot.width, slot.height, 1u };
+
+        vkCmdCopyImageToBuffer(
+            cmd, slot.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, stgBuf, 1, &region);
+
+        if (currentLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            CmdTransitionImage(
+                cmd, slot.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, currentLayout,
+                VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
+                srcStage, srcAccess);
+        }
+    });
+
+    if (!copyRes) {
+        vmaDestroyBuffer(m_impl->allocator, stgBuf, stgAlloc);
+        return copyRes;
+    }
+
+    if (vmaInvalidateAllocation(m_impl->allocator, stgAlloc, 0, byteSize) != VK_SUCCESS) {
+        vmaDestroyBuffer(m_impl->allocator, stgBuf, stgAlloc);
+        return MakeError(ErrorCode::RhiError, "vmaInvalidateAllocation failed during texture readback");
+    }
+
+    outBgra8.resize(static_cast<size_t>(byteSize));
+    std::memcpy(outBgra8.data(), stgOut.pMappedData, static_cast<size_t>(byteSize));
+    vmaDestroyBuffer(m_impl->allocator, stgBuf, stgAlloc);
+
+    if (needsRgbaSwizzle) {
+        for (size_t i = 0; i < outBgra8.size(); i += 4u) {
+            std::swap(outBgra8[i + 0u], outBgra8[i + 2u]);
+        }
+    }
+
+    outWidth = slot.width;
+    outHeight = slot.height;
+    return {};
+}
+
 Result<BufferHandle> VkDeviceContext::CreateBuffer(
     const BufferDesc& desc,
     std::span<const std::byte> initialData) {
@@ -1175,20 +1348,25 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
     uint32_t bindlessIdx = kInvalidBindlessIndex;
     if (desc.registerBindless && (desc.usage & kTextureUsageSampled) != 0u && desc.samples == SampleCount::Count1) {
         bindlessIdx = m_impl->AllocateBindlessIndex();
-        if (bindlessIdx != kInvalidBindlessIndex) {
-            VkDescriptorImageInfo imgDesc{};
-            imgDesc.imageView = vkView;
-            imgDesc.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-            VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-            write.dstSet = m_impl->bindlessSet;
-            write.dstBinding = 1;
-            write.dstArrayElement = bindlessIdx;
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-            write.pImageInfo = &imgDesc;
-            vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+        if (bindlessIdx == kInvalidBindlessIndex) {
+            vkDestroyImageView(m_impl->device, vkView, nullptr);
+            vmaDestroyImage(m_impl->allocator, vkImg, vmaAlloc);
+            return MakeError(ErrorCode::RhiError,
+                             "Bindless texture descriptor array exhausted (max={})",
+                             kMaxBindlessTextures);
         }
+        VkDescriptorImageInfo imgDesc{};
+        imgDesc.imageView = vkView;
+        imgDesc.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        write.dstSet = m_impl->bindlessSet;
+        write.dstBinding = 1;
+        write.dstArrayElement = bindlessIdx;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        write.pImageInfo = &imgDesc;
+        vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
     }
 
     uint32_t idx = 0;
@@ -1205,6 +1383,8 @@ Result<TextureHandle> VkDeviceContext::CreateTexture(
     slot.view = vkView;
     slot.allocation = vmaAlloc;
     slot.format = vkFmt;
+    slot.usage = imgInfo.usage;
+    slot.samples = imgInfo.samples;
     slot.width = imgInfo.extent.width;
     slot.height = imgInfo.extent.height;
     slot.mipLevels = imgInfo.mipLevels;

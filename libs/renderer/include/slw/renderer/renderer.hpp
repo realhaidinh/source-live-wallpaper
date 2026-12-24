@@ -1,9 +1,99 @@
 #pragma once
 
+#include "slw/core/error.hpp"
+#include "slw/formats/entity.hpp"
+#include "slw/rhi/vulkan/vk_device.hpp"
+#include "slw/scene/scene_ir.hpp"
+
+#include <glm/vec3.hpp>
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+
 namespace slw::renderer {
 
+struct CameraParams {
+    glm::vec3 origin{ 0.0f, 0.0f, 0.0f };
+    glm::vec3 angles{ 0.0f, 0.0f, 0.0f }; // Source QAngle: (pitch, yaw, roll) in degrees
+    float fov43 = 75.0f;                  // Source 4:3 horizontal FOV in degrees
+    float zNear = 4.0f;
+    float zFar = 32768.0f;
+    bool debugNoCull = false;
+    bool debugNoPvs = false;
+    bool debugNoSky3D = false;
+    bool debugNoLightmap = false;
+};
+
+// Target surface passed to RecordFrame().
+// Stage/access contract: initialLayout is transitioned from COLOR_ATTACHMENT_OUTPUT (access 0)
+// and finalLayout is transitioned to NONE (access 0), matching UNDEFINED -> PRESENT_SRC_KHR or
+// fence-synchronized offscreen capture targets.
+struct RenderTargetView {
+    VkImage image = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    VkImageLayout initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    VkImageLayout finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+};
+
 struct RendererStats {
-    float frameMs = 0.0f;
+    uint32_t totalBatches = 0;
+    uint32_t visibleWorldOpaque = 0;
+    uint32_t visibleWorldAlphaTest = 0;
+    uint32_t visibleWorldTranslucent = 0;
+    uint32_t visibleSky3D = 0;
+    uint32_t drawCalls = 0;
+    uint32_t uploadedTextures = 0;
+};
+
+// M3 static world renderer (Spec v3.1 Section 7.3):
+//   1. 2D Skybox (6-face inward cube, rotation-only viewProj)
+//   2. 3D Skybox (sky_camera scaled view, depth tested)
+//   3. Barrier + depth clear (preserving skybox color)
+//   4. World Opaque -> Alpha-Test (4x MSAA alpha-to-coverage) -> Translucent (back-to-front)
+//   5. 4x MSAA HDR (RGBA16F) -> 1x resolved HDR (RGBA16F)
+//   6. ACES filmic Tonemap -> target (matching swapchain format)
+//
+// Note: Call ResizeTargets() before BeginFrame() whenever the output size changes.
+// RecordFrame() never calls vkDeviceWaitIdle() or reallocates GPU targets mid-frame.
+class WorldRenderer {
+public:
+    WorldRenderer();
+    ~WorldRenderer();
+
+    WorldRenderer(const WorldRenderer&) = delete;
+    WorldRenderer& operator=(const WorldRenderer&) = delete;
+
+    [[nodiscard]] VoidResult Initialize(
+        rhi::vk::VkDeviceContext& rhi,
+        const std::filesystem::path& shaderDir);
+    void Shutdown();
+
+    [[nodiscard]] VoidResult ResizeTargets(uint32_t width, uint32_t height);
+
+    // Uploads a CPU-built WorldScene IR to GPU memory (unloads any previous scene cleanly).
+    [[nodiscard]] VoidResult UploadScene(const scene::WorldScene& scene);
+    void UnloadScene();
+
+    [[nodiscard]] VoidResult RecordFrame(
+        VkCommandBuffer cmd,
+        const RenderTargetView& target,
+        const CameraParams& camera,
+        float exposure);
+
+    [[nodiscard]] const RendererStats& LastStats() const noexcept { return m_stats; }
+    [[nodiscard]] const std::optional<formats::ResolvedCamera>& InitialCamera() const noexcept {
+        return m_initialCamera;
+    }
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m_impl;
+    RendererStats m_stats{};
+    std::optional<formats::ResolvedCamera> m_initialCamera;
 };
 
 } // namespace slw::renderer

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
@@ -96,6 +97,18 @@ public:
     [[nodiscard]] VkTextureInfo GetVkTexture(TextureHandle handle) const noexcept;
     [[nodiscard]] uint32_t GetBindlessIndex(TextureHandle handle) const noexcept;
     [[nodiscard]] VkPipeline GetVkPipeline(PipelineHandle handle) const noexcept;
+
+    // Reads back a 1x BGRA8/RGBA8 texture (must have kTextureUsageTransferSrc) into tightly packed BGRA8 bytes.
+    // Restores the image to currentLayout after the copy.
+    [[nodiscard]] VoidResult ReadbackTextureBgra8(
+        TextureHandle handle,
+        VkImageLayout currentLayout,
+        std::vector<uint8_t>& outBgra8,
+        uint32_t& outWidth,
+        uint32_t& outHeight);
+
+    // Executes a one-shot command buffer synchronously on the graphics queue (used for offscreen capture).
+    [[nodiscard]] VoidResult SubmitOneShot(const std::function<void(VkCommandBuffer)>& recordFn);
 
     [[nodiscard]] VkPipelineLayout SharedPipelineLayout() const noexcept;
     [[nodiscard]] VkDescriptorSet BindlessDescriptorSet() const noexcept;

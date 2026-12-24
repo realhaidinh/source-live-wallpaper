@@ -14,7 +14,9 @@ target_link_libraries(slw-viewer
         slw_compiler_options
         slw_no_exceptions
         slw_core
+        slw_vfs
         slw_scene
         slw_rhi_vulkan
+        slw_renderer
         user32
 )

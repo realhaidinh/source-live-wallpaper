@@ -160,6 +160,100 @@ TEST_CASE("Synthetic displacement tessellation (power=2) and CCW outward winding
     }
 }
 
+TEST_CASE("VBSP face.side=1 keeps plane normal and produces outward CCW winding") {
+    TempDirGuard tmp("side1");
+    WriteTextFile(tmp.path / "materials" / "brick" / "wall.vmt", R"(
+        "LightmappedGeneric"
+        {
+            "$basetexture" "brick/wall01"
+        }
+    )");
+
+    slw::vfs::FileSystem vfs;
+    vfs.AddGameLooseDir(tmp.path);
+
+    slw::formats::BspFile bsp{};
+    bsp.version = 20;
+    bsp.usingHdr = true;
+
+    // Outward plane normal is +Z; surfEdges are wound CW relative to +Z (Source VBSP convention).
+    bsp.planes.push_back(slw::formats::BspPlane{ glm::vec3(0.0f, 0.0f, 1.0f), 0.0f, 2 });
+    bsp.vertices = {
+        glm::vec3(0.0f,   0.0f,   0.0f),
+        glm::vec3(0.0f,   128.0f, 0.0f),
+        glm::vec3(128.0f, 128.0f, 0.0f),
+        glm::vec3(128.0f, 0.0f,   0.0f),
+    };
+    bsp.edges = { {0, 1}, {1, 2}, {2, 3}, {3, 0} };
+    bsp.surfEdges = { 0, 1, 2, 3 };
+    bsp.texDataStrings = { "brick/wall" };
+    bsp.texData.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 128, 128, 128, 128 });
+
+    slw::formats::BspTexInfo ti{};
+    ti.textureVecs[0] = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    ti.textureVecs[1] = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    ti.texData = 0;
+    bsp.texInfo.push_back(ti);
+
+    slw::formats::BspFace face{};
+    face.planeNum = 0;
+    face.side = 1; // Must NOT invert plane.normal!
+    face.firstEdge = 0;
+    face.numEdges = 4;
+    face.texInfo = 0;
+    bsp.faces.push_back(face);
+
+    slw::formats::BspModel world{};
+    world.firstFace = 0;
+    world.numFaces = 1;
+    bsp.models.push_back(world);
+
+    slw::scene::SceneBuildOptions opt{};
+    opt.decodeTextures = false;
+    auto sceneRes = slw::scene::BuildWorldScene(bsp, vfs, "synthetic_side1", opt);
+    REQUIRE(sceneRes.has_value());
+    REQUIRE(sceneRes->indices.size() == 6);
+
+    for (const auto& v : sceneRes->vertices) {
+        CHECK(v.normal.z == doctest::Approx(1.0f));
+    }
+    for (size_t t = 0; t < sceneRes->indices.size(); t += 3) {
+        const glm::vec3& p0 = sceneRes->vertices[sceneRes->indices[t + 0]].position;
+        const glm::vec3& p1 = sceneRes->vertices[sceneRes->indices[t + 1]].position;
+        const glm::vec3& p2 = sceneRes->vertices[sceneRes->indices[t + 2]].position;
+        CHECK(glm::cross(p1 - p0, p2 - p0).z > 0.0f);
+    }
+}
+
+TEST_CASE("CollectVisibleBatches guards zero skybox3D.scale") {
+    slw::scene::WorldScene scene{};
+    slw::formats::SkyCameraInfo sky{};
+    sky.origin = glm::vec3(0.0f);
+    sky.scale = 0.0f; // Must fall back to 16.0 instead of dividing by zero
+    scene.skybox3D = sky;
+
+    slw::scene::DrawBatch b0{};
+    b0.indexCount = 3;
+    b0.is3DSkybox = true;
+    b0.passKind = slw::scene::RenderPassKind::Translucent;
+    b0.boundsMin = glm::vec3(-10.0f);
+    b0.boundsMax = glm::vec3(10.0f);
+    b0.sortCenter = glm::vec3(50.0f, 0.0f, 0.0f);
+
+    slw::scene::DrawBatch b1 = b0;
+    b1.sortCenter = glm::vec3(200.0f, 0.0f, 0.0f);
+    scene.batches = { b0, b1 };
+
+    const glm::mat4 view = glm::lookAtRH(glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    const glm::mat4 proj = slw::math::MakePerspectiveVulkanZO(75.0f, 16.0f / 9.0f, 4.0f, 4000.0f);
+    const auto frustum = slw::scene::FrustumPlanes::FromViewProjVulkanZO(proj * view);
+
+    const auto vis = scene.CollectVisibleBatches(glm::vec3(0.0f), frustum, nullptr);
+    REQUIRE(vis.sky3DTranslucent.size() == 2);
+    CHECK(vis.sky3DTranslucent[0] == 1);
+    CHECK(vis.sky3DTranslucent[1] == 0);
+}
+
 TEST_CASE("FrustumPlanes Vulkan ZO culling and translucent back-to-front sorting") {
     slw::scene::WorldScene scene{};
 

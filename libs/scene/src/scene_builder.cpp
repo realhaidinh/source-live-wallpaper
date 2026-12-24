@@ -331,10 +331,10 @@ struct BuilderContext {
 
         glm::vec3 faceNormal(0.0f, 0.0f, 1.0f);
         if (face.planeNum < bsp.planes.size()) {
+            // In Source VBSP, face.planeNum already references the face-aligned outward plane
+            // (both side==0 and side==1 have surfEdges wound CW relative to +plane.normal).
+            // Flipping by face.side would double-invert ~31% of map faces and displacements.
             faceNormal = bsp.planes[face.planeNum].normal;
-            if (face.side != 0u) {
-                faceNormal = -faceNormal;
-            }
         }
         const glm::vec3 worldNormal = hasBrushTransform ? glm::normalize(brushRot * faceNormal) : faceNormal;
 

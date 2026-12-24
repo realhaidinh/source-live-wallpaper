@@ -123,7 +123,8 @@ VisibleBatchLists WorldScene::CollectVisibleBatches(
 
     sortBackToFront(out.worldTranslucent, cameraPos);
     if (skybox3D.has_value()) {
-        const glm::vec3 skyCamPos = skybox3D->origin + (cameraPos / skybox3D->scale);
+        const float safeScale = (skybox3D->scale > 1e-3f) ? skybox3D->scale : 16.0f;
+        const glm::vec3 skyCamPos = skybox3D->origin + (cameraPos / safeScale);
         sortBackToFront(out.sky3DTranslucent, skyCamPos);
     }
 

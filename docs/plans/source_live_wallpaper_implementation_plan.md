@@ -5,7 +5,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 | Phase                           | Est. Duration | Status / Outcome                                                        |
 | :------------------------------ | :------------ | :---------------------------------------------------------------------- |
 | **P0: Spike & Survey**          | 2–3 weeks     | **COMPLETED** — Vulkan 1.3 confirmed; HL2 `background01..07` surveyed   |
-| **v0.1: Static Map on Desktop** | 10–14 weeks   | `background05` → `background01` running as live desktop wallpaper       |
+| **v0.1: Static Map on Desktop** | 10–14 weeks   | **IN PROGRESS** (M1–M3 done; M4 desktop host & auto-pause remaining) |
 | **v0.2: Living Scene**          | 11–16 weeks   | Props, model lighting, Entity I/O, scripted camera, water/fog, `slw-ui` |
 | **v0.3: NPCs**                  | 16–24 weeks   | Skeletal animation, NPC navigation & ambient AI, mouse interaction      |
 
@@ -36,8 +36,8 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 
 ### M1. Foundation (2–3 weeks)
 
-- [x] CMake, `CMakePresets.json`, `vcpkg.json`, warning flags, DXC shader compilation, CI (Windows full + Linux core libs/tests).
-- [x] `Error` + `std::expected`, logging, deadlock-free thread pool (jobs never `wait()`) + Loader thread, TSan tests.
+- [x] CMake, `CMakePresets.json`, FetchContent (`cmake/Dependencies.cmake`, replacing `vcpkg.json`), warning flags, DXC shader compilation. _(CI workflows not added yet.)_
+- [x] `Error` + `std::expected`, logging, deadlock-free thread pool (jobs never `wait()`), TSan tests. _(Dedicated Loader thread pending.)_
 - [x] `slw-daemon` skeleton with tray icon (Pause, Reload, Exit) and TOML config (`TOML_EXCEPTIONS=0`).
 
 ### M2. Asset Pipeline (3–5 weeks)
@@ -48,19 +48,19 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 - [x] VMT parser with **recursive `Patch` resolver** (`include`/`replace`/`insert`); VTF parser (`DXT1/5`, `UV88`, `BGRA8888`, `BGR888`).
 - [x] Fixture unit tests, `libFuzzer` targets (`linux-clang-fuzz`), and C++ `tools/mapdump` cross-checked against S3 report.
 
-### M3. Renderer (3–4 weeks)
+### M3. Renderer (3–4 weeks) — COMPLETED
 
-- [ ] Minimal Vulkan 1.3 RHI (per-swapchain-image `renderFinished` semaphores, clean validation layers).
-- [ ] World brushes, static brush entities (filtering `StartDisabled=1`), displacements (`WorldVertexTransition`), lightmap atlas, correct sRGB/linear handling.
-- [ ] 2D & 3D skybox (`sky_camera`), tonemap (fixed exposure), 4x MSAA.
-- [ ] CPU PVS + frustum culling; alpha-test (alpha-to-coverage) and translucent passes.
-- [ ] Static camera from `point_viewcontrol` + `target` look-at + `env_zoom` FOV (4:3 horizontal → monitor aspect), with TOML override.
-- [ ] Bring-up on `background05.bsp`, then verify `background01.bsp` and `background02.bsp` displacements.
+- [x] Minimal Vulkan 1.3 RHI (`libs/rhi/vulkan/src/vk_device.cpp`): dynamic rendering, synchronization2, bindless Set 0 (fail-fast on exhaustion), VMA staging uploader, per-swapchain-image `renderFinished` semaphores, negative-Y viewport, graphics pipelines, Synchronization Validation in Debug, guarded `SubmitOneShot`, validated `ReadbackTextureBgra8` (BGRA8/RGBA8 swizzle, usage/sample/layout checks), and `tools/viewer` harness.
+- [x] CPU-side scene IR (`libs/scene/`): world brushes, static brush entities (`StartDisabled=1` skipped), displacement tessellation, `LightmapAtlasPacker` (RGBA16F + 1-px clamped border + dynamic resize), sRGB/linear flags, 2D/3D skybox metadata, BSP PVS + Vulkan ZO frustum culling with back-to-front translucent sorting (guarded `skybox3D.scale`). _(Fixed VBSP `face.side` double-inversion bug so `side==0` and `side==1` faces align with `+plane.normal`; 2 outlier faces in `background01` are corrected by `AppendTriangle`.)_
+- [x] GPU renderer (`libs/renderer/src/world_renderer.cpp`) + HLSL shaders (`shaders/world.hlsl`, `shaders/common/*.hlsli` tracked in CMake `DEPENDS`): world brushes, displacements (`WorldVertexTransition`), lightmap atlas upload, alpha-test (4x MSAA alpha-to-coverage with `fwidth` sharpening; mip coverage check deferred), translucent/additive draw passes, explicit Pass 1→Pass 2 `VkImageMemoryBarrier2` barriers, leak-free partial-failure cleanup, and clean scene unload. _(Pragmatic v0.1 note: `slw_renderer` links `slw_rhi_vulkan` directly rather than an abstract `IDevice`.)_
+- [x] 2D & 3D skybox (`sky_camera`) rendering (`shaders/skybox.hlsl`: exact Valve `bk→rt→ft→lf` adjacency, `vScale=2.0` for `2:1` side faces, `RGBA16F` linear HDR + compressed HDR `RGBM` decoding), ACES filmic tonemap reading resolved 1x HDR texture via bindless (`shaders/tonemap.hlsl`), HDR `RGBA16F` target, 4x MSAA dynamic rendering resolve.
+- [x] Wired `ResolveInitialCamera` (`point_viewcontrol` + `target` look-at + `env_zoom` FOV, 4:3 Hor+ conversion) and TOML `camera_override` into `tools/viewer/src/main.cpp` (plus strict CLI parsing, interactive WASD + right-drag fly camera, and `--screenshot` BMP capture using `rhi.SwapchainFormat()`).
+- [x] Verified GPU rendering with Vulkan validation layers **and Synchronization Validation** ON (0 errors/warnings) on `background05.bsp`, `background01.bsp`, and `background02.bsp` (91 displacements), plus 15-frame swapchain present test and TOML config override test. _(Deferred: `prop_static` Citadel/skyline models in 3D skybox are M5; full `Water` shader is M7 — currently uses a translucent coastal tint fallback and dynamic `_rt_Camera` monitors render dark slate.)_
 
-### M4. Wallpaper Behavior (2 weeks)
+### M4. Wallpaper Behavior (2 weeks) — PARTIAL
 
-- [ ] Production `IDesktopHost` (Classic + Raised Desktop) targeting primary monitor, with clean wallpaper restore on exit (`SPI_SETDESKWALLPAPER` with `nullptr`).
-- [ ] Hidden top-level watcher window for `TaskbarCreated` and `WM_DISPLAYCHANGE`.
+- [x] Hidden top-level watcher window (`libs/host/win32/src/tray_watcher.cpp`) for `TaskbarCreated` and `WM_DISPLAYCHANGE`, plus tray icon restore and `WM_ENDSESSION`. _(Daemon callbacks currently log stubs.)_
+- [ ] Production `IDesktopHost` (Classic + Raised Desktop) targeting primary monitor. _(`RestoreDesktopWallpaper()` using `SPI_SETDESKWALLPAPER` with `nullptr` is already implemented.)_
 - [ ] Event-driven auto-pause (fullscreen/maximized, D3D notification state, lock/sleep, battery).
 - [ ] `VK_ERROR_DEVICE_LOST` recovery and Explorer restart recovery.
 - [ ] FPS cap (30/60) and SLO measurements.

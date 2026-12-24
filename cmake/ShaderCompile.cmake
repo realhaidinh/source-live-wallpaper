@@ -23,6 +23,8 @@ function(slw_add_hlsl_shader)
     set(OUT_SPV "${SLW_SHADER_OUTPUT_DIR}/${ARG_OUT_NAME}.spv")
     set(PROFILE "${ARG_STAGE}_6_6")
 
+    file(GLOB SLW_COMMON_SHADER_HEADERS "${CMAKE_SOURCE_DIR}/shaders/common/*.hlsli")
+
     add_custom_command(
         OUTPUT "${OUT_SPV}"
         COMMAND "${SLW_DXC_EXECUTABLE}"
@@ -37,7 +39,7 @@ function(slw_add_hlsl_shader)
             $<$<NOT:$<CONFIG:Debug>>:-O3>
             -Fo "${OUT_SPV}"
             "${ARG_SOURCE}"
-        DEPENDS "${ARG_SOURCE}"
+        DEPENDS "${ARG_SOURCE}" ${SLW_COMMON_SHADER_HEADERS}
         COMMENT "Compiling HLSL (${PROFILE} ${ARG_ENTRY}) -> ${ARG_OUT_NAME}.spv"
         VERBATIM
     )
