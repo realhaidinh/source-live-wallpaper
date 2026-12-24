@@ -193,16 +193,20 @@ float4 PSMain(VSOutput input) : SV_Target0
         float waterNdcZ = saturate(input.position.z / worldMaxDepth);
         float waterLinZ = LinearizeDepthZO(waterNdcZ, zNear, zFar);
 
-        float sampleRawD = g_textures[g_pc.depthTexIndex].SampleLevel(
-            g_samplers[SLW_SAMPLER_POINT_CLAMP], refractUv, 0.0f).r;
+        int2 maxPx = int2(screenSize) - int2(1, 1);
+        int2 refractPx = clamp(int2(refractUv * screenSize), int2(0, 0), maxPx);
+        int2 centerPx = clamp(int2(input.position.xy), int2(0, 0), maxPx);
+
+        // Read 4x MSAA depth directly in DEPTH_READ_ONLY_OPTIMAL (sample 0):
+        // avoids VK_RESOLVE_MODE_SAMPLE_ZERO_BIT (~1.5 ms on AMD RDNA3) and only touches water pixels.
+        float sampleRawD = g_depthMsaa.Load(refractPx, 0);
         float sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
 
         if (sampleLinZ < waterLinZ - 0.5f)
         {
             // Distorted tap hit foreground geometry in front of the water (piling/pier/prop): reject distortion.
             refractUv = screenUv;
-            sampleRawD = g_textures[g_pc.depthTexIndex].SampleLevel(
-                g_samplers[SLW_SAMPLER_POINT_CLAMP], screenUv, 0.0f).r;
+            sampleRawD = g_depthMsaa.Load(centerPx, 0);
             sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
         }
 

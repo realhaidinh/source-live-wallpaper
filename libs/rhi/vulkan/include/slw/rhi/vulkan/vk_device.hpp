@@ -118,12 +118,14 @@ public:
     void BindGlobalUniformBuffer(BufferHandle handle);
     void BindGlobalExposureBuffer(BufferHandle handle);
     void BindGlobalWaterMaterialsBuffer(BufferHandle handle);
+    // Updates Set 0 binding 7 (no UPDATE_AFTER_BIND_BIT); caller must ensure GPU is idle (e.g. WaitIdle).
+    void BindGlobalDepthMsaa(TextureHandle handle);
     [[nodiscard]] VkFormat SwapchainVkFormat() const noexcept;
     [[nodiscard]] TextureFormat SwapchainFormat() const noexcept;
     [[nodiscard]] uint32_t SwapchainWidth() const noexcept;
     [[nodiscard]] uint32_t SwapchainHeight() const noexcept;
     [[nodiscard]] bool SupportsFormatAsHdrColorTarget(TextureFormat format) const noexcept;
-    [[nodiscard]] bool SupportsDepthResolveSampleZero() const noexcept;
+    [[nodiscard]] bool SupportsSampledMsaaDepth() const noexcept;
     [[nodiscard]] bool SupportsDemoteToHelperInvocation() const noexcept;
     [[nodiscard]] VkDevice RawDevice() const noexcept;
     [[nodiscard]] float TimestampPeriodNs() const noexcept;

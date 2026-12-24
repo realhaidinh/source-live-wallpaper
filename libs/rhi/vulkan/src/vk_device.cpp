@@ -212,7 +212,7 @@ struct VkDeviceContext::Impl {
     VkDevice device = VK_NULL_HANDLE;
     float timestampPeriodNs = 0.0f;
     uint32_t timestampValidBits = 0;
-    bool supportsDepthResolveSampleZero = false;
+    bool supportsSampledMsaaDepth = false;
     bool supportsDemoteToHelperInvocation = false;
     uint32_t graphicsQueueFamily = UINT32_MAX;
     VkQueue graphicsQueue = VK_NULL_HANDLE;
@@ -650,15 +650,20 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     vkGetPhysicalDeviceProperties(m_impl->physicalDevice, &chosenProps);
     m_impl->timestampPeriodNs = (m_impl->timestampValidBits > 0u) ? chosenProps.limits.timestampPeriod : 0.0f;
     {
-        VkPhysicalDeviceVulkan12Properties props12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES };
-        VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
-        props2.pNext = &props12;
-        vkGetPhysicalDeviceProperties2(m_impl->physicalDevice, &props2);
-        m_impl->supportsDepthResolveSampleZero =
-            (props12.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) != 0;
+        VkImageFormatProperties imgProps{};
+        const VkResult ifr = vkGetPhysicalDeviceImageFormatProperties(
+            m_impl->physicalDevice,
+            VK_FORMAT_D32_SFLOAT,
+            VK_IMAGE_TYPE_2D,
+            VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            0,
+            &imgProps);
+        m_impl->supportsSampledMsaaDepth =
+            (ifr == VK_SUCCESS) && ((imgProps.sampleCounts & VK_SAMPLE_COUNT_4_BIT) != 0);
     }
-    log::Info("Selected Vulkan 1.3 GPU: {} (depthResolve0={})",
-              chosenProps.deviceName, m_impl->supportsDepthResolveSampleZero ? "yes" : "no");
+    log::Info("Selected Vulkan 1.3 GPU: {} (sampledDepth4x={})",
+              chosenProps.deviceName, m_impl->supportsSampledMsaaDepth ? "yes" : "no");
 
     // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout,
     // and shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard).
@@ -800,8 +805,9 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     //   binding 4: 1 global uniform buffer (FrameGlobals: fog, time, camera, viewport, planar refl, sun, clip)
     //   binding 5: 1 RW storage buffer (auto-exposure state float)
     //   binding 6: 1 global storage buffer (water material parameters table, full fp32)
+    //   binding 7: 1 multisampled depth image (4x MSAA D32F for direct water depth sampling, DEPTH_READ_ONLY_OPTIMAL)
     {
-        VkDescriptorSetLayoutBinding bindings[7]{};
+        VkDescriptorSetLayoutBinding bindings[8]{};
         constexpr VkShaderStageFlags kAllStages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -840,11 +846,17 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
         bindings[6].descriptorCount = 1;
         bindings[6].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
 
-        VkDescriptorBindingFlags bindFlags[7] = {
+        bindings[7].binding = 7;
+        bindings[7].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        bindings[7].descriptorCount = 1;
+        bindings[7].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+        VkDescriptorBindingFlags bindFlags[8] = {
             0,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
@@ -853,13 +865,13 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
         VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
         };
-        flagsInfo.bindingCount = 7;
+        flagsInfo.bindingCount = 8;
         flagsInfo.pBindingFlags = bindFlags;
 
         VkDescriptorSetLayoutCreateInfo dslInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         dslInfo.pNext = &flagsInfo;
         dslInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        dslInfo.bindingCount = 7;
+        dslInfo.bindingCount = 8;
         dslInfo.pBindings = bindings;
 
         if (vkCreateDescriptorSetLayout(m_impl->device, &dslInfo, nullptr, &m_impl->bindlessSetLayout) != VK_SUCCESS) {
@@ -868,7 +880,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
 
         VkDescriptorPoolSize poolSizes[4] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxBindlessTextures + kMaxBindlessCubemaps },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxBindlessTextures + kMaxBindlessCubemaps + 1u },
             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 },
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 }
         };
@@ -1602,8 +1614,9 @@ void VkDeviceContext::DestroyTexture(TextureHandle handle) {
 }
 
 Result<PipelineHandle> VkDeviceContext::CreateGraphicsPipeline(const GraphicsPipelineDesc& desc) {
-    if (desc.vertexSpirv.empty() || desc.fragmentSpirv.empty()) {
-        return MakeError(ErrorCode::InvalidFormat, "CreateGraphicsPipeline requires non-empty VS and FS SPIR-V");
+    const bool hasColor = (desc.colorFormat != TextureFormat::Unknown);
+    if (desc.vertexSpirv.empty() || (hasColor && desc.fragmentSpirv.empty())) {
+        return MakeError(ErrorCode::InvalidFormat, "CreateGraphicsPipeline requires non-empty VS (and FS when color target is set)");
     }
 
     auto makeShaderModule = [&](std::span<const std::byte> spv) -> VkShaderModule {
@@ -1616,22 +1629,26 @@ Result<PipelineHandle> VkDeviceContext::CreateGraphicsPipeline(const GraphicsPip
     };
 
     VkShaderModule vsMod = makeShaderModule(desc.vertexSpirv);
-    VkShaderModule fsMod = makeShaderModule(desc.fragmentSpirv);
-    if (vsMod == VK_NULL_HANDLE || fsMod == VK_NULL_HANDLE) {
+    VkShaderModule fsMod = desc.fragmentSpirv.empty() ? VK_NULL_HANDLE : makeShaderModule(desc.fragmentSpirv);
+    if (vsMod == VK_NULL_HANDLE || (!desc.fragmentSpirv.empty() && fsMod == VK_NULL_HANDLE)) {
         if (vsMod != VK_NULL_HANDLE) vkDestroyShaderModule(m_impl->device, vsMod, nullptr);
         if (fsMod != VK_NULL_HANDLE) vkDestroyShaderModule(m_impl->device, fsMod, nullptr);
         return MakeError(ErrorCode::RhiError, "vkCreateShaderModule failed");
     }
 
     VkPipelineShaderStageCreateInfo stages[2]{};
+    uint32_t stageCount = 1u;
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = vsMod;
     stages[0].pName = "VSMain";
-    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = fsMod;
-    stages[1].pName = "PSMain";
+    if (fsMod != VK_NULL_HANDLE) {
+        stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        stages[1].module = fsMod;
+        stages[1].pName = "PSMain";
+        stageCount = 2u;
+    }
 
     std::vector<VkVertexInputBindingDescription> vkBindings;
     vkBindings.reserve(desc.vertexBindings.size());
@@ -1695,8 +1712,8 @@ Result<PipelineHandle> VkDeviceContext::CreateGraphicsPipeline(const GraphicsPip
     }
 
     VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
-    cb.attachmentCount = 1;
-    cb.pAttachments = &cbAtt;
+    cb.attachmentCount = hasColor ? 1u : 0u;
+    cb.pAttachments = hasColor ? &cbAtt : nullptr;
 
     VkDynamicState dynStates[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dyn{ VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO };
@@ -1713,7 +1730,7 @@ Result<PipelineHandle> VkDeviceContext::CreateGraphicsPipeline(const GraphicsPip
 
     VkGraphicsPipelineCreateInfo gpInfo{ VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO };
     gpInfo.pNext = &rendInfo;
-    gpInfo.stageCount = 2;
+    gpInfo.stageCount = stageCount;
     gpInfo.pStages = stages;
     gpInfo.pVertexInputState = &vi;
     gpInfo.pInputAssemblyState = &ia;
@@ -1729,7 +1746,7 @@ Result<PipelineHandle> VkDeviceContext::CreateGraphicsPipeline(const GraphicsPip
     VkResult res = vkCreateGraphicsPipelines(m_impl->device, VK_NULL_HANDLE, 1, &gpInfo, nullptr, &pipeline);
 
     vkDestroyShaderModule(m_impl->device, vsMod, nullptr);
-    vkDestroyShaderModule(m_impl->device, fsMod, nullptr);
+    if (fsMod != VK_NULL_HANDLE) vkDestroyShaderModule(m_impl->device, fsMod, nullptr);
 
     if (res != VK_SUCCESS) {
         return MakeError(ErrorCode::RhiError, "vkCreateGraphicsPipelines failed (VkResult {})", static_cast<int>(res));
@@ -1901,8 +1918,26 @@ void VkDeviceContext::BindGlobalWaterMaterialsBuffer(BufferHandle handle) {
     vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
 }
 
-bool VkDeviceContext::SupportsDepthResolveSampleZero() const noexcept {
-    return m_impl && m_impl->supportsDepthResolveSampleZero;
+void VkDeviceContext::BindGlobalDepthMsaa(TextureHandle handle) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindlessSet == VK_NULL_HANDLE) return;
+    const VkTextureInfo info = GetVkTexture(handle);
+    if (info.view == VK_NULL_HANDLE) return;
+
+    VkDescriptorImageInfo imgInfo{};
+    imgInfo.imageView = info.view;
+    imgInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindlessSet;
+    write.dstBinding = 7;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    write.pImageInfo = &imgInfo;
+    vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+}
+
+bool VkDeviceContext::SupportsSampledMsaaDepth() const noexcept {
+    return m_impl && m_impl->supportsSampledMsaaDepth;
 }
 
 bool VkDeviceContext::SupportsDemoteToHelperInvocation() const noexcept {

@@ -9,6 +9,7 @@
 //   binding 4: global FrameGlobals uniform buffer (M7: fog, time, camera, viewport, planar refl, sun, clip)
 //   binding 5: RW auto-exposure state float buffer (M7)
 //   binding 6: global per-material water parameter structured buffer (full fp32, Phase 1-3)
+//   binding 7: 4x MSAA D32F depth attachment read directly by water (avoids slow SAMPLE_ZERO resolve on RDNA3)
 struct PropLightingEntry
 {
     float4 ambientCube[6];     // +X, -X, +Y, -Y, +Z, -Z linear HDR RGB
@@ -68,6 +69,7 @@ struct FrameGlobalsData
 [[vk::binding(5, 0)]] StructuredBuffer<float> g_exposure;
 #endif
 [[vk::binding(6, 0)]] StructuredBuffer<WaterMaterialData> g_waterMats;
+[[vk::binding(7, 0)]] Texture2DMS<float> g_depthMsaa;
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
@@ -196,7 +198,7 @@ struct WaterPushConstants
     float4   modelQuat;       // bytes 80..95: full fp32 unit quaternion
     uint     cubemapIndex;    // bytes 96..99: per-batch cubemap slot in g_cubemaps[]
     uint     refractTexIndex; // bytes 100..103: 1x opaque scene color slot in g_textures[]
-    uint     depthTexIndex;   // bytes 104..107: 1x resolved D32 depth slot in g_textures[]
+    uint     _pad;            // bytes 104..107: reserved (depth read via g_depthMsaa binding 7)
     uint     drawFlags;       // bytes 108..111: SLW_MAT_HAS_ENVMAP | SLW_MAT_SKY3D | SLW_MAT_HAS_DEPTH_TEX
 };
 
