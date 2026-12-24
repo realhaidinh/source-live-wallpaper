@@ -62,6 +62,26 @@ struct SpriteSnapshot {
     int32_t renderMode = 5;
 };
 
+struct LightSnapshot {
+    uint32_t entityId = 0;
+    uint8_t kind = 0; // 0=Point, 1=Spot, 2=Directional
+    uint32_t flags = 0;
+    glm::vec3 prevPos{ 0.0f };
+    glm::vec3 currPos{ 0.0f };
+    glm::vec3 prevDir{ 0.0f, 0.0f, -1.0f };
+    glm::vec3 currDir{ 0.0f, 0.0f, -1.0f };
+    glm::vec3 linearColor{ 1.0f };
+    float prevIntensity = 0.0f;
+    float currIntensity = 0.0f;
+    float radius = 256.0f;
+    float constantAttn = 0.0f;
+    float linearAttn = 0.0f;
+    float quadraticAttn = 1.0f;
+    float stopDot = 0.0f;
+    float stopDot2 = 0.0f;
+    float spotExponent = 1.0f;
+};
+
 // Published from Sim thread -> Render thread via TripleBuffer<SimSnapshot>.
 struct SimSnapshot {
     double prevSimTime = 0.0;
@@ -73,6 +93,7 @@ struct SimSnapshot {
     TonemapSnapshot tonemap{};
     std::vector<EntityRenderTransform> transforms;
     std::vector<SpriteSnapshot> sprites;
+    std::vector<LightSnapshot> lights;
 };
 
 // Converts Source QAngle (pitch, yaw, roll degrees, Rz(yaw) * Ry(pitch) * Rx(roll)) to unit quaternion.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "slw/ecs/components.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/sim/entity_io.hpp"
 #include "slw/sim/sim_snapshot.hpp"
@@ -38,6 +39,7 @@ enum class SimEntityKind : uint8_t {
     EnvFogController,
     EnvTonemapController,
     EnvSprite,
+    Light,
     PathTrack,
     FuncBrush,
     FuncIllusionary,
@@ -201,9 +203,15 @@ public:
     // Writes the current interpolated-pair state into outSnapshot (reusing vector capacity).
     void WriteSnapshot(SimSnapshot& outSnapshot) const;
 
+    // Stress / benchmark spawners into the EnTT SimRegistry.
+    void SpawnStressLights(uint32_t count, const glm::vec3& center);
+    void SpawnStressEntities(uint32_t count, const glm::vec3& center);
+
     [[nodiscard]] double SimTime() const noexcept { return m_simTime; }
     [[nodiscard]] uint64_t TickIndex() const noexcept { return m_tickIndex; }
     [[nodiscard]] const std::vector<SimEntityState>& Entities() const noexcept { return m_entities; }
+    [[nodiscard]] entt::registry& Registry() noexcept { return m_registry; }
+    [[nodiscard]] const entt::registry& Registry() const noexcept { return m_registry; }
     [[nodiscard]] uint32_t FindFirstEntityByTarget(std::string_view targetName) const noexcept;
     [[nodiscard]] size_t PendingEventCount() const noexcept { return m_ioQueue.Size(); }
 
@@ -214,14 +222,20 @@ private:
     void UpdateEntityWorldTransform(uint32_t idx, std::vector<uint8_t>& visitState);
     void AttachParent(SimEntityState& child, uint32_t parentId);
     void UpdateCameraSnapshot();
+    void RunStressMotionSystem(double dt);
+    void RunLightStyleSystem();
+    void SyncEcsTransforms();
     void SeedRandom(uint64_t seed) noexcept { m_rngState = seed; }
     uint32_t NextRandom() noexcept;
 
+    entt::registry m_registry;
+    std::unordered_map<uint32_t, entt::entity> m_entityHandles;
     std::vector<SimEntityState> m_entities;
     std::vector<uint32_t> m_renderTrackedIds;
     std::vector<uint32_t> m_spriteIds;
     std::unordered_map<std::string, std::vector<uint32_t>> m_targetIndex;
     EntityIoQueue m_ioQueue;
+    uint32_t m_nextStressEntityId = 1000000u;
 
     double m_prevSimTime = 0.0;
     double m_simTime = 0.0;

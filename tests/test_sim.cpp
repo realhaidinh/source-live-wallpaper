@@ -685,3 +685,72 @@ TEST_CASE("M7 SimWorld: SF_FOG_MASTER selects master env_fog_controller and zero
     world.WriteSnapshot(snap);
     CHECK(snap.fog.end == doctest::Approx(1200.0f));
 }
+
+TEST_CASE("Clustered ECS SimWorld: dynamic light I/O, flicker styles, and stress spawners") {
+    const std::string entText = R"(
+{
+"classname" "light"
+"targetname" "lamp1"
+"origin" "10 20 30"
+"_light" "255 255 255 255"
+"style" "9"
+}
+{
+"classname" "light_dynamic"
+"targetname" "dlamp"
+"origin" "0 0 50"
+"rendercolor" "255 0 0"
+"brightness" "2"
+"distance" "300"
+}
+)";
+    auto listRes = slw::formats::ParseEntityLump(entText);
+    REQUIRE(listRes.has_value());
+
+    slw::sim::SimWorld world;
+    world.Load(*listRes);
+
+    slw::sim::SimSnapshot snap{};
+    world.WriteSnapshot(snap);
+    REQUIRE(snap.lights.size() == 2);
+
+    // TurnOff / TurnOn / Toggle / Color / SetPattern
+    world.DispatchInput("lamp1", "TurnOff");
+    world.Step();
+    world.WriteSnapshot(snap);
+    bool sawLampOff = false;
+    for (const auto& l : snap.lights) {
+        if (l.entityId == 0) sawLampOff = (l.currIntensity == 0.0f && (l.flags & slw::ecs::kLightFlagEnabled) == 0u);
+    }
+    CHECK(sawLampOff);
+
+    world.DispatchInput("lamp1", "TurnOn");
+    world.DispatchInput("lamp1", "SetPattern", "z"); // 25/12
+    world.DispatchInput("lamp1", "Color", "0 255 0");
+    world.Step();
+    world.WriteSnapshot(snap);
+    for (const auto& l : snap.lights) {
+        if (l.entityId == 0) {
+            CHECK((l.flags & slw::ecs::kLightFlagEnabled) != 0u);
+            CHECK(l.currIntensity == doctest::Approx(25.0f / 12.0f).epsilon(0.01));
+            CHECK(l.linearColor.g == doctest::Approx(1.0f));
+            CHECK(l.linearColor.r == doctest::Approx(0.0f));
+        }
+    }
+
+    // Stress spawners (1024 lights + 1000 entities) advance deterministically with finite positions
+    world.SpawnStressLights(1024, glm::vec3(100.0f, 200.0f, 0.0f));
+    world.SpawnStressEntities(1000, glm::vec3(100.0f, 200.0f, 0.0f));
+    world.Step();
+    world.Step();
+    world.WriteSnapshot(snap);
+    CHECK(snap.lights.size() == 1026);
+    size_t movedCount = 0;
+    for (const auto& l : snap.lights) {
+        CHECK(std::isfinite(l.currPos.x));
+        CHECK(std::isfinite(l.currPos.y));
+        CHECK(std::isfinite(l.currPos.z));
+        if (glm::length(l.currPos - l.prevPos) > 1e-4f) ++movedCount;
+    }
+    CHECK(movedCount >= 1000);
+}

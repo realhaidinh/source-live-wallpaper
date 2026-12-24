@@ -11,6 +11,7 @@ target_include_directories(slw_sim PUBLIC
 target_link_libraries(slw_sim
     PUBLIC
         slw_core
+        slw_ecs
         slw_formats
     PRIVATE
         slw_no_exceptions

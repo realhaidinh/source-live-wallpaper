@@ -1,5 +1,6 @@
 #include "slw/sim/sim_world.hpp"
 #include "slw/core/math.hpp"
+#include "slw/ecs/light_style.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/mat3x3.hpp>
@@ -125,6 +126,10 @@ SimEntityKind ClassifyEntity(std::string_view cls) noexcept {
     if (EqualsCI(cls, "env_fog_controller")) return SimEntityKind::EnvFogController;
     if (EqualsCI(cls, "env_tonemap_controller")) return SimEntityKind::EnvTonemapController;
     if (EqualsCI(cls, "env_sprite")) return SimEntityKind::EnvSprite;
+    if (EqualsCI(cls, "light") || EqualsCI(cls, "light_spot") ||
+        EqualsCI(cls, "light_dynamic") || EqualsCI(cls, "point_spotlight")) {
+        return SimEntityKind::Light;
+    }
     if (EqualsCI(cls, "path_track") || EqualsCI(cls, "path_corner")) return SimEntityKind::PathTrack;
     if (EqualsCI(cls, "func_brush")) return SimEntityKind::FuncBrush;
     if (EqualsCI(cls, "func_illusionary")) return SimEntityKind::FuncIllusionary;
@@ -197,6 +202,8 @@ glm::mat4 InterpolateTransformMatrix(const EntityRenderTransform& t, float alpha
 }
 
 void SimWorld::Clear() {
+    m_registry.clear();
+    m_entityHandles.clear();
     m_entities.clear();
     m_renderTrackedIds.clear();
     m_spriteIds.clear();
@@ -213,6 +220,7 @@ void SimWorld::Clear() {
     m_activeFogId = kInvalidEntityId;
     m_activeTonemapId = kInvalidEntityId;
     m_defaultFov43 = 75.0f;
+    m_nextStressEntityId = 1000000u;
 }
 
 uint32_t SimWorld::NextRandom() noexcept {
@@ -450,7 +458,40 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
         if (st.renderTracked) {
             m_renderTrackedIds.push_back(st.id);
         }
+        const entt::entity handle = m_registry.create();
+        m_registry.emplace<ecs::EntityId>(handle, st.id);
+        m_registry.emplace<ecs::LocalTransform>(handle, ecs::LocalTransform{ st.origin, st.angles, st.localQuat, st.useLocalQuat });
+        m_registry.emplace<ecs::WorldTransform>(handle, ecs::WorldTransform{ st.worldOrigin, st.worldAngles, st.prevWorldOrigin, st.currWorldRot, st.prevWorldRot, glm::mat4(1.0f) });
+        m_registry.emplace<ecs::Visibility>(handle, ecs::Visibility{ st.alive, st.enabled, st.visible, st.renderTracked, st.bodyGroup });
+        m_entityHandles[st.id] = handle;
         m_entities.push_back(std::move(st));
+    }
+
+    // Populate EnTT LightComponent + LightStyle for non-baked/toggleable/animated HL2 lights.
+    for (const auto& ml : formats::ExtractMapLights(list)) {
+        if (ml.bakedInLightmap) continue;
+        const auto hIt = m_entityHandles.find(ml.entityIndex);
+        if (hIt == m_entityHandles.end()) continue;
+        const entt::entity handle = hIt->second;
+        ecs::LightComponent lc{};
+        lc.kind = static_cast<ecs::LightKind>(ml.kind);
+        lc.linearColor = ml.linearColor;
+        lc.intensity = ml.intensity;
+        lc.radius = ml.radius;
+        lc.constantAttn = ml.constantAttn;
+        lc.linearAttn = ml.linearAttn;
+        lc.quadraticAttn = ml.quadraticAttn;
+        lc.stopDot = ml.stopDot;
+        lc.stopDot2 = ml.stopDot2;
+        lc.spotExponent = ml.spotExponent;
+        lc.on = ml.startsOn;
+        lc.flags = (ml.startsOn ? ecs::kLightFlagEnabled : 0u) | ecs::kLightFlagDynamic;
+        m_registry.emplace_or_replace<ecs::LightComponent>(handle, lc);
+        ecs::LightStyle ls{};
+        ls.styleIndex = ml.styleIndex;
+        ls.customPattern = ml.customPattern;
+        ls.currentMultiplier = ecs::EvaluateLightStyle(ls.styleIndex, ls.customPattern, 0.0);
+        m_registry.emplace_or_replace<ecs::LightStyle>(handle, ls);
     }
 
     // Apply optional model bounds to refine func_door travel distance (in local rotated space).
@@ -922,6 +963,43 @@ void SimWorld::ApplyInput(SimEntityState& ent, const SimIoEvent& ev) {
         }
         break;
 
+    case SimEntityKind::Light: {
+        const auto hIt = m_entityHandles.find(ent.id);
+        if (hIt == m_entityHandles.end()) break;
+        const entt::entity handle = hIt->second;
+        auto* lc = m_registry.try_get<ecs::LightComponent>(handle);
+        auto* ls = m_registry.try_get<ecs::LightStyle>(handle);
+        if (!lc) break;
+        if (EqualsCI(ev.input, "TurnOn")) {
+            lc->on = true;
+            lc->flags |= ecs::kLightFlagEnabled;
+        } else if (EqualsCI(ev.input, "TurnOff")) {
+            lc->on = false;
+            lc->flags &= ~ecs::kLightFlagEnabled;
+        } else if (EqualsCI(ev.input, "Toggle")) {
+            lc->on = !lc->on;
+            if (lc->on) lc->flags |= ecs::kLightFlagEnabled;
+            else lc->flags &= ~ecs::kLightFlagEnabled;
+        } else if (EqualsCI(ev.input, "SetLightStyle") && ls) {
+            if (auto v = ParseInt(ev.parameter)) {
+                ls->styleIndex = *v;
+                ls->customPattern.clear();
+            }
+        } else if (EqualsCI(ev.input, "SetPattern") && ls) {
+            ls->customPattern = std::string(ev.parameter);
+        } else if (EqualsCI(ev.input, "Color")) {
+            if (auto c = ParseVec3(ev.parameter)) {
+                const glm::vec3 srgb = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+                lc->linearColor = glm::pow(srgb, glm::vec3(2.2f));
+            }
+        } else if (EqualsCI(ev.input, "Brightness")) {
+            if (auto v = ParseFloat(ev.parameter); v && *v >= 0.0f) {
+                lc->intensity = std::clamp(*v, 0.0f, 32.0f);
+            }
+        }
+        break;
+    }
+
     case SimEntityKind::FuncDoor:
     case SimEntityKind::FuncDoorRotating:
         if (EqualsCI(ev.input, "Lock")) {
@@ -1072,10 +1150,20 @@ void SimWorld::Step(double dt) {
         ent.prevWorldOrigin = ent.worldOrigin;
         ent.prevWorldRot = ent.currWorldRot;
     }
+    {
+        auto wtView = m_registry.view<ecs::WorldTransform>();
+        for (auto [handle, wt] : wtView.each()) {
+            wt.prevPos = wt.pos;
+            wt.prevRot = wt.rot;
+        }
+    }
 
     // 2. Drain ready Entity I/O events (min-heap, FIFO tie-breaking, bounded per tick)
     uint32_t processed = 0;
     DrainReadyEvents(processed);
+
+    // 2b. Advance EnTT stress orbit entities & lights
+    RunStressMotionSystem(dt);
 
     // 3. Advance active entity behaviors (timers, doors, rotators, tracktrains)
     const float fdt = static_cast<float>(dt);
@@ -1225,8 +1313,10 @@ void SimWorld::Step(double dt) {
     // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick.
     DrainReadyEvents(processed);
 
-    // 4. Resolve parent->child transform hierarchy and update camera/fog/tonemap snapshots
+    // 4. Resolve parent->child transform hierarchy, sync EnTT transforms, evaluate light styles, and update snapshots
     ResolveHierarchy();
+    SyncEcsTransforms();
+    RunLightStyleSystem();
     UpdateCameraSnapshot();
     if (m_activeFogId != kInvalidEntityId && m_activeFogId < m_entities.size()) {
         const SimEntityState& f = m_entities[m_activeFogId];
@@ -1277,6 +1367,177 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
         dst.scale = ent.spriteScale;
         dst.visible = ent.alive && ent.visible && ent.spriteRenderMode != 10 && ent.spriteAlpha > 0.0f && ent.spriteScale > 0.0f;
         dst.renderMode = ent.spriteRenderMode;
+    }
+
+    outSnapshot.lights.clear();
+    auto lightView = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::LightComponent, const ecs::LightStyle>();
+    for (auto [handle, id, wt, lc, ls] : lightView.each()) {
+        if (const auto* vis = m_registry.try_get<ecs::Visibility>(handle); vis && !vis->alive) {
+            continue;
+        }
+        LightSnapshot dst{};
+        dst.entityId = id.value;
+        dst.kind = static_cast<uint8_t>(lc.kind);
+        dst.flags = lc.on ? (lc.flags | ecs::kLightFlagEnabled) : (lc.flags & ~ecs::kLightFlagEnabled);
+        dst.prevPos = wt.prevPos;
+        dst.currPos = wt.pos;
+        const glm::vec3 prevFwd = wt.prevRot * glm::vec3(1.0f, 0.0f, 0.0f);
+        const glm::vec3 currFwd = wt.rot * glm::vec3(1.0f, 0.0f, 0.0f);
+        dst.prevDir = (glm::length(prevFwd) > 1e-4f) ? glm::normalize(prevFwd) : glm::vec3(0.0f, 0.0f, -1.0f);
+        dst.currDir = (glm::length(currFwd) > 1e-4f) ? glm::normalize(currFwd) : glm::vec3(0.0f, 0.0f, -1.0f);
+        dst.linearColor = lc.linearColor;
+        const float effIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
+        dst.prevIntensity = effIntensity;
+        dst.currIntensity = effIntensity;
+        dst.radius = lc.radius;
+        dst.constantAttn = lc.constantAttn;
+        dst.linearAttn = lc.linearAttn;
+        dst.quadraticAttn = lc.quadraticAttn;
+        dst.stopDot = lc.stopDot;
+        dst.stopDot2 = lc.stopDot2;
+        dst.spotExponent = lc.spotExponent;
+        outSnapshot.lights.push_back(dst);
+    }
+}
+
+void SimWorld::SyncEcsTransforms() {
+    for (const auto& ent : m_entities) {
+        const auto hIt = m_entityHandles.find(ent.id);
+        if (hIt == m_entityHandles.end()) continue;
+        const entt::entity handle = hIt->second;
+        if (auto* lt = m_registry.try_get<ecs::LocalTransform>(handle)) {
+            lt->origin = ent.origin;
+            lt->angles = ent.angles;
+            lt->localQuat = ent.localQuat;
+            lt->useLocalQuat = ent.useLocalQuat;
+        }
+        if (auto* wt = m_registry.try_get<ecs::WorldTransform>(handle)) {
+            wt->pos = ent.worldOrigin;
+            wt->angles = ent.worldAngles;
+            wt->rot = ent.currWorldRot;
+        }
+        if (auto* vis = m_registry.try_get<ecs::Visibility>(handle)) {
+            vis->alive = ent.alive;
+            vis->enabled = ent.enabled;
+            vis->visible = ent.visible;
+            vis->bodyGroup = ent.bodyGroup;
+        }
+    }
+}
+
+void SimWorld::RunLightStyleSystem() {
+    auto view = m_registry.view<ecs::LightComponent, ecs::LightStyle>();
+    for (auto [handle, lc, ls] : view.each()) {
+        if (const auto* orbit = m_registry.try_get<ecs::StressOrbitComponent>(handle); orbit && orbit->flicker) {
+            const float wave = 0.65f + 0.35f * std::sin(static_cast<float>(m_simTime) * 6.5f + orbit->phase * 3.0f);
+            ls.currentMultiplier = wave;
+            continue;
+        }
+        ls.currentMultiplier = ecs::EvaluateLightStyle(ls.styleIndex, ls.customPattern, m_simTime);
+        (void)lc;
+    }
+}
+
+void SimWorld::RunStressMotionSystem(double dt) {
+    (void)dt;
+    auto view = m_registry.view<ecs::LocalTransform, ecs::WorldTransform, const ecs::StressOrbitComponent>();
+    for (auto [handle, lt, wt, orbit] : view.each()) {
+        const float angle = orbit.phase + static_cast<float>(m_simTime) * orbit.angularSpeed;
+        const float c = std::cos(angle);
+        const float s = std::sin(angle);
+        const glm::vec3 newPos = orbit.center + glm::vec3(
+            c * orbit.orbitRadius,
+            s * orbit.orbitRadius,
+            std::sin(angle * 2.1f + orbit.phase) * orbit.verticalAmp);
+        lt.origin = newPos;
+        wt.pos = newPos;
+        const glm::vec3 tangent(-s, c, -0.25f);
+        const glm::quat q = QAngleToQuat(DirectionToQAngle(tangent));
+        lt.localQuat = q;
+        lt.useLocalQuat = true;
+        wt.rot = q;
+    }
+}
+
+void SimWorld::SpawnStressLights(uint32_t count, const glm::vec3& center) {
+    const uint32_t clamped = std::min<uint32_t>(count, 1024u);
+    for (uint32_t i = 0; i < clamped; ++i) {
+        const float fi = static_cast<float>(i);
+        const float ring = static_cast<float>(i % 8u);
+        const float phase = fi * 0.6180339887f * 6.2831853f;
+        const float radius = 90.0f + ring * 85.0f;
+        const float height = 16.0f + static_cast<float>((i / 8u) % 5u) * 32.0f;
+
+        // Golden-ratio hue distribution for colorful stress testing
+        const float h = std::fmod(fi * 0.6180339887f, 1.0f) * 6.0f;
+        const float f = h - std::floor(h);
+        glm::vec3 col(1.0f);
+        const int seg = static_cast<int>(h) % 6;
+        if (seg == 0) col = { 1.0f, f, 0.15f };
+        else if (seg == 1) col = { 1.0f - f, 1.0f, 0.15f };
+        else if (seg == 2) col = { 0.15f, 1.0f, f };
+        else if (seg == 3) col = { 0.15f, 1.0f - f, 1.0f };
+        else if (seg == 4) col = { f, 0.15f, 1.0f };
+        else col = { 1.0f, 0.15f, 1.0f - f };
+
+        const entt::entity e = m_registry.create();
+        const uint32_t id = m_nextStressEntityId++;
+        m_registry.emplace<ecs::EntityId>(e, id);
+        ecs::StressOrbitComponent orbit{};
+        orbit.center = center + glm::vec3(0.0f, 0.0f, height);
+        orbit.orbitRadius = radius;
+        orbit.angularSpeed = ((i & 1u) ? 0.45f : -0.35f) + 0.08f * ring;
+        orbit.verticalAmp = 18.0f + 6.0f * (ring * 0.5f);
+        orbit.phase = phase;
+        orbit.baseIntensity = 2.0f;
+        orbit.flicker = (i % 4u) == 0u;
+        m_registry.emplace<ecs::StressOrbitComponent>(e, orbit);
+
+        const glm::vec3 initPos = orbit.center + glm::vec3(std::cos(phase) * radius, std::sin(phase) * radius, 0.0f);
+        m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), glm::quat(1,0,0,0), true });
+        m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, glm::quat(1,0,0,0), glm::quat(1,0,0,0), glm::mat4(1.0f) });
+        m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, false, 0u });
+
+        ecs::LightComponent lc{};
+        lc.kind = (i % 5u == 0u) ? ecs::LightKind::Spot : ecs::LightKind::Point;
+        lc.linearColor = glm::pow(col, glm::vec3(2.2f));
+        lc.intensity = (lc.kind == ecs::LightKind::Spot) ? 2.5f : 1.5f;
+        lc.radius = 220.0f;
+        lc.constantAttn = 1.0f;
+        lc.linearAttn = 0.01f;
+        lc.quadraticAttn = 0.0002f;
+        lc.stopDot = std::cos(glm::radians(22.0f));
+        lc.stopDot2 = std::cos(glm::radians(38.0f));
+        lc.spotExponent = 2.0f;
+        lc.flags = ecs::kLightFlagEnabled | ecs::kLightFlagDynamic;
+        lc.on = true;
+        m_registry.emplace<ecs::LightComponent>(e, lc);
+        m_registry.emplace<ecs::LightStyle>(e, ecs::LightStyle{ 0, {}, 1.0f });
+        m_entityHandles[id] = e;
+    }
+}
+
+void SimWorld::SpawnStressEntities(uint32_t count, const glm::vec3& center) {
+    const uint32_t clamped = std::min<uint32_t>(count, 4096u);
+    for (uint32_t i = 0; i < clamped; ++i) {
+        const float fi = static_cast<float>(i);
+        const float phase = fi * 0.37f;
+        const float radius = 64.0f + static_cast<float>(i % 16u) * 32.0f;
+        const entt::entity e = m_registry.create();
+        const uint32_t id = m_nextStressEntityId++;
+        m_registry.emplace<ecs::EntityId>(e, id);
+        ecs::StressOrbitComponent orbit{};
+        orbit.center = center + glm::vec3(0.0f, 0.0f, static_cast<float>(i % 6u) * 20.0f);
+        orbit.orbitRadius = radius;
+        orbit.angularSpeed = 0.5f + 0.05f * static_cast<float>(i % 7u);
+        orbit.verticalAmp = 12.0f;
+        orbit.phase = phase;
+        m_registry.emplace<ecs::StressOrbitComponent>(e, orbit);
+        const glm::vec3 initPos = orbit.center + glm::vec3(std::cos(phase) * radius, std::sin(phase) * radius, 0.0f);
+        m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ initPos, glm::vec3(0.0f), glm::quat(1,0,0,0), true });
+        m_registry.emplace<ecs::WorldTransform>(e, ecs::WorldTransform{ initPos, glm::vec3(0.0f), initPos, glm::quat(1,0,0,0), glm::quat(1,0,0,0), glm::mat4(1.0f) });
+        m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, false, 0u });
+        m_entityHandles[id] = e;
     }
 }
 
