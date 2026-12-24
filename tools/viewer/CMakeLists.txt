@@ -18,5 +18,6 @@ target_link_libraries(slw-viewer
         slw_scene
         slw_rhi_vulkan
         slw_renderer
+        slw_sim
         user32
 )

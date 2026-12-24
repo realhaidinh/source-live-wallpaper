@@ -4,6 +4,8 @@
 #include "slw/renderer/renderer.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/scene/scene_builder.hpp"
+#include "slw/sim/sim_snapshot.hpp"
+#include "slw/sim/sim_world.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
 
@@ -34,6 +36,8 @@ struct CliOptions {
     uint32_t height = 720;
     uint32_t maxFrames = 0;
     uint32_t benchFrames = 0;
+    uint32_t stressLights = 0;
+    uint32_t stressEntities = 0;
     std::optional<float> exposure;
     bool hasMapArg = false;
     bool showHelp = false;
@@ -41,6 +45,7 @@ struct CliOptions {
     bool noPvs = false;
     bool noSky3D = false;
     bool noLm = false;
+    bool debugClusters = false;
 };
 
 void PrintUsage() {
@@ -59,6 +64,9 @@ void PrintUsage() {
         "  --no-pvs              Bypass PVS visibility check (debug)\n"
         "  --no-sky3d            Disable 3D skybox pass (debug)\n"
         "  --no-lm               Disable lightmap sampling (debug)\n"
+        "  --debug-clusters      Overlay clustered light count heatmap\n"
+        "  --stress-lights <n>   Spawn N animated dynamic point/spot lights (0..1024)\n"
+        "  --stress-entities <m> Spawn M animated stress ECS entities (0..4096)\n"
         "  -h, --help            Show this help message and exit\n");
 }
 
@@ -160,6 +168,22 @@ bool ParseArgs(int argc, char** argv, CliOptions& opt) {
             opt.noSky3D = true;
         } else if (arg == "--no-lm") {
             opt.noLm = true;
+        } else if (arg == "--debug-clusters") {
+            opt.debugClusters = true;
+        } else if (arg == "--stress-lights") {
+            const char* val = requireValue(i, arg);
+            if (!val) return false;
+            if (!ParseUint32Strict(val, opt.stressLights) || opt.stressLights > 1024u) {
+                std::fprintf(stderr, "Invalid --stress-lights value: '%s' (expected 0..1024)\n", val);
+                return false;
+            }
+        } else if (arg == "--stress-entities") {
+            const char* val = requireValue(i, arg);
+            if (!val) return false;
+            if (!ParseUint32Strict(val, opt.stressEntities) || opt.stressEntities > 4096u) {
+                std::fprintf(stderr, "Invalid --stress-entities value: '%s' (expected 0..4096)\n", val);
+                return false;
+            }
         } else if (arg == "-h" || arg == "--help") {
             opt.showHelp = true;
             PrintUsage();
@@ -440,6 +464,50 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // Optional local SimWorld for --stress-lights / --stress-entities
+    const bool useLocalSim = (opt.stressLights > 0u || opt.stressEntities > 0u);
+    slw::sim::SimWorld simWorld;
+    slw::sim::SimSnapshot simSnap{};
+    std::vector<slw::renderer::DynamicLightState> dynamicLights;
+    if (useLocalSim) {
+        std::vector<slw::sim::EntityBounds> entBounds;
+        entBounds.reserve(sceneRes->dynamicEntities.size());
+        for (const auto& de : sceneRes->dynamicEntities) {
+            entBounds.push_back(slw::sim::EntityBounds{ de.entityId, de.localMins, de.localMaxs });
+        }
+        simWorld.Load(sceneRes->entities, entBounds);
+        const auto basis = slw::math::QAngleToBasis(camera.angles);
+        const glm::vec3 stressCenter = camera.origin + basis.forward * 280.0f;
+        if (opt.stressLights > 0u) simWorld.SpawnStressLights(opt.stressLights, stressCenter);
+        if (opt.stressEntities > 0u) simWorld.SpawnStressEntities(opt.stressEntities, stressCenter);
+        simWorld.Step(slw::sim::kSimDt);
+        simWorld.WriteSnapshot(simSnap);
+        slw::log::Info("Spawned stress workload: lights={}, entities={} around ({:.1f},{:.1f},{:.1f})",
+                       opt.stressLights, opt.stressEntities,
+                       stressCenter.x, stressCenter.y, stressCenter.z);
+    }
+
+    auto fillDynamicLights = [&](const slw::sim::SimSnapshot& snap) {
+        dynamicLights.resize(snap.lights.size());
+        for (size_t i = 0; i < snap.lights.size(); ++i) {
+            const auto& lt = snap.lights[i];
+            dynamicLights[i] = slw::renderer::DynamicLightState{
+                lt.currPos,
+                lt.currDir,
+                lt.linearColor,
+                lt.currIntensity,
+                lt.radius,
+                lt.kind,
+                lt.flags,
+                lt.constantAttn,
+                lt.linearAttn,
+                lt.quadraticAttn,
+                lt.stopDot,
+                lt.stopDot2
+            };
+        }
+    };
+
     // Release CPU scene buffers once uploaded
     *sceneRes = {};
     vfs.UnmountPakfile();
@@ -466,6 +534,14 @@ int main(int argc, char** argv) {
         }
         const auto capInfo = rhi.GetVkTexture(*capTex);
 
+        slw::renderer::AtmosphereParams atmo{};
+        atmo.debugClusters = opt.debugClusters;
+        if (useLocalSim) {
+            fillDynamicLights(simSnap);
+            atmo.hasLightsOverride = true;
+            atmo.lights = dynamicLights;
+        }
+
         slw::VoidResult recordStatus{};
         auto drawRes = rhi.SubmitOneShot([&](VkCommandBuffer cmd) {
             slw::renderer::RenderTargetView rtv{};
@@ -475,7 +551,7 @@ int main(int argc, char** argv) {
             rtv.height = opt.height;
             rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             rtv.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            recordStatus = renderer.RecordFrame(cmd, rtv, camera, exposure);
+            recordStatus = renderer.RecordFrame(cmd, rtv, camera, exposure, {}, nullptr, &atmo);
         });
         if (!drawRes || !recordStatus) {
             slw::log::Error("Offscreen render failed: {}",
@@ -538,7 +614,7 @@ int main(int argc, char** argv) {
         if (periodNs > 0.0f && validBits > 0u) {
             VkQueryPoolCreateInfo qpInfo{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
             qpInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qpInfo.queryCount = 6;
+            qpInfo.queryCount = 7;
             const VkResult qpRes = vkCreateQueryPool(dev, &qpInfo, nullptr, &qp);
             if (qpRes != VK_SUCCESS) {
                 slw::log::Warn("vkCreateQueryPool failed (VkResult {}); GPU timing unavailable", static_cast<int>(qpRes));
@@ -548,7 +624,7 @@ int main(int argc, char** argv) {
 
         const uint32_t warmup = 10;
         const uint32_t total = warmup + opt.benchFrames;
-        double gpuRefl = 0.0, gpuP1Opq = 0.0, gpuP1Sky = 0.0, gpuP2 = 0.0, gpuP3 = 0.0, gpuTot = 0.0, gpuMax = 0.0;
+        double gpuCullL = 0.0, gpuRefl = 0.0, gpuP1Opq = 0.0, gpuP1Sky = 0.0, gpuP2 = 0.0, gpuP3 = 0.0, gpuTot = 0.0, gpuMax = 0.0;
         double cpuCull = 0.0, cpuP1 = 0.0, cpuP2 = 0.0, cpuP3 = 0.0, cpuTot = 0.0, cpuMax = 0.0;
         double wallMsSum = 0.0;
         uint32_t validGpu = 0;
@@ -557,6 +633,17 @@ int main(int argc, char** argv) {
         slw::renderer::FrameGpuQuery fq{ qp, 0 };
 
         for (uint32_t i = 0; i < total; ++i) {
+            slw::renderer::AtmosphereParams atmo{};
+            atmo.debugClusters = opt.debugClusters;
+            atmo.timeSeconds = static_cast<float>(i) * (1.0f / 60.0f);
+            atmo.deltaTimeSeconds = 1.0f / 60.0f;
+            if (useLocalSim) {
+                simWorld.Step(slw::sim::kSimDt);
+                simWorld.WriteSnapshot(simSnap);
+                fillDynamicLights(simSnap);
+                atmo.hasLightsOverride = true;
+                atmo.lights = dynamicLights;
+            }
             slw::VoidResult recordStatus{};
             const auto t0 = std::chrono::steady_clock::now();
             auto drawRes = rhi.SubmitOneShot([&](VkCommandBuffer cmd) {
@@ -568,7 +655,7 @@ int main(int argc, char** argv) {
                 rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
                 rtv.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 recordStatus = renderer.RecordFrame(
-                    cmd, rtv, camera, exposure, {}, (qp != VK_NULL_HANDLE) ? &fq : nullptr);
+                    cmd, rtv, camera, exposure, {}, (qp != VK_NULL_HANDLE) ? &fq : nullptr, &atmo);
             });
             const auto t1 = std::chrono::steady_clock::now();
             if (!drawRes || !recordStatus) {
@@ -590,17 +677,18 @@ int main(int argc, char** argv) {
             completedFrames += 1u;
 
             if (qp != VK_NULL_HANDLE) {
-                uint64_t ts[6]{};
-                if (vkGetQueryPoolResults(dev, qp, 0, 6, sizeof(ts), ts, sizeof(uint64_t),
+                uint64_t ts[7]{};
+                if (vkGetQueryPoolResults(dev, qp, 0, 7, sizeof(ts), ts, sizeof(uint64_t),
                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
                     const double toMs = static_cast<double>(periodNs) * 1e-6;
-                    const double refl  = static_cast<double>((ts[1] - ts[0]) & tsMask) * toMs;
-                    const double p1Opq = static_cast<double>((ts[2] - ts[1]) & tsMask) * toMs;
-                    const double p1Sky = static_cast<double>((ts[3] - ts[2]) & tsMask) * toMs;
-                    const double p2    = static_cast<double>((ts[4] - ts[3]) & tsMask) * toMs;
-                    const double p3    = static_cast<double>((ts[5] - ts[4]) & tsMask) * toMs;
-                    const double tot   = refl + p1Opq + p1Sky + p2 + p3;
-                    gpuRefl += refl; gpuP1Opq += p1Opq; gpuP1Sky += p1Sky; gpuP2 += p2; gpuP3 += p3; gpuTot += tot;
+                    const double cullL = static_cast<double>((ts[1] - ts[0]) & tsMask) * toMs;
+                    const double refl  = static_cast<double>((ts[2] - ts[1]) & tsMask) * toMs;
+                    const double p1Opq = static_cast<double>((ts[3] - ts[2]) & tsMask) * toMs;
+                    const double p1Sky = static_cast<double>((ts[4] - ts[3]) & tsMask) * toMs;
+                    const double p2    = static_cast<double>((ts[5] - ts[4]) & tsMask) * toMs;
+                    const double p3    = static_cast<double>((ts[6] - ts[5]) & tsMask) * toMs;
+                    const double tot   = cullL + refl + p1Opq + p1Sky + p2 + p3;
+                    gpuCullL += cullL; gpuRefl += refl; gpuP1Opq += p1Opq; gpuP1Sky += p1Sky; gpuP2 += p2; gpuP3 += p3; gpuTot += tot;
                     gpuMax = std::max(gpuMax, tot);
                     validGpu += 1u;
                 }
@@ -613,21 +701,21 @@ int main(int argc, char** argv) {
             if (validGpu > 0u) {
                 const double gn = static_cast<double>(validGpu);
                 slw::log::Info(
-                    "BENCH '{}' ({}x{}, {} frames) | draws={} (pipeBinds={}, push={} B) | "
+                    "BENCH '{}' ({}x{}, {} frames, stressL={}, stressE={}) | draws={} (pipeBinds={}, push={} B) | "
                     "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
-                    "GPU avg={:.3f}ms max={:.3f}ms (refl={:.3f}, p1_opq={:.3f}, p1_sky={:.3f}, p2_water_trans={:.3f}, p3_tone={:.3f}) | "
+                    "GPU avg={:.3f}ms max={:.3f}ms (cull_l={:.3f}, refl={:.3f}, p1_opq={:.3f}, p1_sky={:.3f}, p2_water_trans={:.3f}, p3_tone={:.3f}) | "
                     "sync_wall={:.3f}ms",
-                    opt.mapName, opt.width, opt.height, completedFrames,
+                    mapName, opt.width, opt.height, completedFrames, opt.stressLights, opt.stressEntities,
                     st.drawCalls, st.pipelineBinds, st.pushConstantBytes,
                     cpuTot / n, cpuMax, cpuCull / n, cpuP1 / n, cpuP2 / n, cpuP3 / n,
-                    gpuTot / gn, gpuMax, gpuRefl / gn, gpuP1Opq / gn, gpuP1Sky / gn, gpuP2 / gn, gpuP3 / gn,
+                    gpuTot / gn, gpuMax, gpuCullL / gn, gpuRefl / gn, gpuP1Opq / gn, gpuP1Sky / gn, gpuP2 / gn, gpuP3 / gn,
                     wallMsSum / n);
             } else {
                 slw::log::Info(
-                    "BENCH '{}' ({}x{}, {} frames) | draws={} (pipeBinds={}, push={} B) | "
+                    "BENCH '{}' ({}x{}, {} frames, stressL={}, stressE={}) | draws={} (pipeBinds={}, push={} B) | "
                     "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
                     "GPU n/a | sync_wall={:.3f}ms",
-                    opt.mapName, opt.width, opt.height, completedFrames,
+                    mapName, opt.width, opt.height, completedFrames, opt.stressLights, opt.stressEntities,
                     st.drawCalls, st.pipelineBinds, st.pushConstantBytes,
                     cpuTot / n, cpuMax, cpuCull / n, cpuP1 / n, cpuP2 / n, cpuP3 / n,
                     wallMsSum / n);
@@ -719,6 +807,14 @@ int main(int argc, char** argv) {
         slw::renderer::AtmosphereParams atmo{};
         atmo.timeSeconds = std::chrono::duration<float>(now - animStart).count();
         atmo.deltaTimeSeconds = dt;
+        atmo.debugClusters = opt.debugClusters;
+        if (useLocalSim) {
+            simWorld.Step(dt);
+            simWorld.WriteSnapshot(simSnap);
+            fillDynamicLights(simSnap);
+            atmo.hasLightsOverride = true;
+            atmo.lights = dynamicLights;
+        }
         if (auto rec = renderer.RecordFrame(frame.cmd, rtv, camera, exposure, {}, nullptr, &atmo); !rec) {
             slw::log::Error("RecordFrame failed: {}", rec.error().message);
             break;
