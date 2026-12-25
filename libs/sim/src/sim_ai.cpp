@@ -294,13 +294,20 @@ entt::entity SimWorld::SpawnNpcFromMaker(entt::entity makerHandle, bool forced, 
 
     if (!maker->destinationGroup.empty()) {
         std::vector<entt::entity> candidates;
+        entt::entity earliestDest = entt::null;
+        double earliestAvail = std::numeric_limits<double>::infinity();
         const auto it = m_targetIndex.find(ToLowerAscii(maker->destinationGroup));
         if (it != m_targetIndex.end()) {
             for (entt::entity dh : it->second) {
                 if (!m_registry.valid(dh)) continue;
                 const auto* dVis = m_registry.try_get<ecs::Visibility>(dh);
                 const auto* dest = m_registry.try_get<SpawnDestinationComponent>(dh);
-                if (dVis && dVis->alive && dVis->enabled && dest && m_simTime >= dest->nextAvailableTime) {
+                if (!dVis || !dVis->alive || !dVis->enabled || !dest) continue;
+                if (dest->nextAvailableTime < earliestAvail) {
+                    earliestAvail = dest->nextAvailableTime;
+                    earliestDest = dh;
+                }
+                if (m_simTime >= dest->nextAvailableTime) {
                     candidates.push_back(dh);
                 }
             }
@@ -309,6 +316,17 @@ entt::entity SimWorld::SpawnNpcFromMaker(entt::entity makerHandle, bool forced, 
             const entt::entity chosen = candidates[NextRandom() % candidates.size()];
             const auto& dWt = m_registry.get<ecs::WorldTransform>(chosen);
             auto& dest = m_registry.get<SpawnDestinationComponent>(chosen);
+            spawnPos = dWt.pos;
+            spawnAngles = dWt.angles;
+            dest.nextAvailableTime = m_simTime + std::max(0.0f, dest.reuseDelay);
+        } else if (earliestDest != entt::null) {
+            if (!forced) {
+                // Defer periodic spawn until a destination comes off cooldown rather than spawning at logic origin.
+                maker->nextSpawnTime = std::max(m_simTime + 0.5, earliestAvail);
+                return entt::null;
+            }
+            const auto& dWt = m_registry.get<ecs::WorldTransform>(earliestDest);
+            auto& dest = m_registry.get<SpawnDestinationComponent>(earliestDest);
             spawnPos = dWt.pos;
             spawnAngles = dWt.angles;
             dest.nextAvailableTime = m_simTime + std::max(0.0f, dest.reuseDelay);
@@ -327,7 +345,15 @@ entt::entity SimWorld::SpawnNpcFromMaker(entt::entity makerHandle, bool forced, 
         }
     }
 
-    const uint32_t newExtId = m_nextDynamicNpcId++;
+    // Allocate unique dynamic NPC ID in [500000u, 0x7FFFFFFFu), wrapping safely over multi-day soaks
+    uint32_t newExtId = m_nextDynamicNpcId;
+    for (uint32_t probe = 0; probe < 1024u; ++probe) {
+        if (m_nextDynamicNpcId < 500000u || m_nextDynamicNpcId >= 0x7FFFFFFFu) {
+            m_nextDynamicNpcId = 500000u;
+        }
+        newExtId = m_nextDynamicNpcId++;
+        if (m_entityHandles.find(newExtId) == m_entityHandles.end()) break;
+    }
     const uint32_t tplExtId = m_registry.get<ecs::EntityId>(tplHandle).value;
     const auto tplTag = m_registry.get<ecs::NameTag>(tplHandle);
     const auto tplVis = m_registry.get<ecs::Visibility>(tplHandle);
@@ -678,8 +704,10 @@ bool SimWorld::StartScriptedSequence(entt::entity seqHandle, bool moveOnly, uint
         npcLt.angles = ssWt->angles;
         npcLt.localQuat = ssWt->rot;
         npcWt.pos = ssWt->pos;
+        npcWt.prevPos = ssWt->pos;
         npcWt.angles = ssWt->angles;
         npcWt.rot = ssWt->rot;
+        npcWt.prevRot = ssWt->rot;
         npc.hasMoveGoal = false;
         npc.scriptPhase = moveOnly ? 0u : 2u;
         if (moveOnly) {
@@ -715,6 +743,9 @@ void SimWorld::CancelScriptedSequence(entt::entity seqHandle) {
     if (!ss) return;
 
     if (ss->activeNpc != entt::null && m_registry.valid(ss->activeNpc)) {
+        if (auto* ac = m_registry.try_get<AnimComponent>(ss->activeNpc)) {
+            ac->holdAnimation = false;
+        }
         if (auto* npc = m_registry.try_get<NpcComponent>(ss->activeNpc)) {
             if (npc->goalKind == NpcGoalKind::ScriptedSequence && npc->goalEntity == seqHandle) {
                 npc->goalKind = NpcGoalKind::None;
@@ -725,6 +756,7 @@ void SimWorld::CancelScriptedSequence(entt::entity seqHandle) {
         }
     }
     ss->activeNpc = entt::null;
+    ss->phaseEndTime = 0.0;
     if (auto* ssIo = m_registry.try_get<EntityIoComponent>(seqHandle)) {
         const uint32_t ssId = m_registry.get<ecs::EntityId>(seqHandle).value;
         m_ioQueue.FireOutputList(m_simTime, ssId, ssId, ssIo->outputs, "OnCancelSequence");
@@ -765,54 +797,49 @@ void SimWorld::RunScriptedSequenceSystem() {
             }
         }
 
+        auto stepAnimPhase = [&](std::string_view animName, bool holdAfter) -> bool {
+            if (animName.empty() || !ac) return true;
+            const int32_t seqIdx = FindSequenceForActivityOrName(ac->skeletonIndex, animName, -1);
+            if (seqIdx < 0) return true;
+
+            bool isLooping = false;
+            float dur = 0.0f;
+            if (ac->skeletonIndex < m_skeletons.size() &&
+                static_cast<size_t>(seqIdx) < m_skeletons[ac->skeletonIndex].sequences.size()) {
+                const auto& meta = m_skeletons[ac->skeletonIndex].sequences[static_cast<size_t>(seqIdx)];
+                isLooping = meta.looping;
+                dur = meta.duration;
+            }
+            if (ac->seq != seqIdx) {
+                StartSequenceOnEntity(nh, *ac, seqIdx, true, sId.value);
+                ac->playbackRate = 1.0f;
+                ac->holdAnimation = holdAfter;
+                ss.phaseEndTime = 0.0;
+            }
+            if (isLooping || dur <= 1e-4f) {
+                if (ss.phaseEndTime <= 0.0) {
+                    ss.phaseEndTime = m_simTime + std::max(dur, 2.0f);
+                }
+                return m_simTime >= ss.phaseEndTime;
+            }
+            return ac->finished;
+        };
+
         if (npc->scriptPhase == 2u) {
             // Entry animation (optional)
-            if (!ss.entryAnim.empty() && ac) {
-                const int32_t seqIdx = FindSequenceForActivityOrName(ac->skeletonIndex, ss.entryAnim, -1);
-                if (seqIdx >= 0 && ac->seq != seqIdx) {
-                    StartSequenceOnEntity(nh, *ac, seqIdx, true, sId.value);
-                    ac->playbackRate = 1.0f;
-                    ac->holdAnimation = true;
-                }
-                if (seqIdx < 0 || ac->finished) {
-                    npc->scriptPhase = 3u;
-                }
-            } else {
+            if (stepAnimPhase(ss.entryAnim, true)) {
+                ss.phaseEndTime = 0.0;
                 npc->scriptPhase = 3u;
             }
         }
 
         if (npc->scriptPhase == 3u) {
             // Play animation (optional)
-            if (!ss.playAnim.empty() && ac) {
-                const int32_t seqIdx = FindSequenceForActivityOrName(ac->skeletonIndex, ss.playAnim, -1);
-                const bool isLooping = (seqIdx >= 0 && ac->skeletonIndex < m_skeletons.size() &&
-                                        static_cast<size_t>(seqIdx) < m_skeletons[ac->skeletonIndex].sequences.size())
-                    ? m_skeletons[ac->skeletonIndex].sequences[static_cast<size_t>(seqIdx)].looping
-                    : false;
-                if (seqIdx >= 0 && ac->seq != seqIdx) {
-                    StartSequenceOnEntity(nh, *ac, seqIdx, true, sId.value);
-                    ac->playbackRate = 1.0f;
-                    ac->holdAnimation = true;
-                    if (isLooping) {
-                        const float dur = m_skeletons[ac->skeletonIndex].sequences[static_cast<size_t>(seqIdx)].duration;
-                        ss.phaseEndTime = m_simTime + std::max(dur, 2.0f);
-                    }
-                }
-                const bool donePlaying = (seqIdx < 0) ||
-                    (!isLooping && ac->finished) ||
-                    (isLooping && ss.phaseEndTime > 0.0 && m_simTime >= ss.phaseEndTime);
-                if (donePlaying) {
-                    if (ssIo) {
-                        m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnEndSequence");
-                    }
-                    ss.phaseEndTime = 0.0;
-                    npc->scriptPhase = 4u;
-                }
-            } else {
+            if (stepAnimPhase(ss.playAnim, true)) {
                 if (ssIo) {
                     m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnEndSequence");
                 }
+                ss.phaseEndTime = 0.0;
                 npc->scriptPhase = 4u;
             }
         }
@@ -820,28 +847,33 @@ void SimWorld::RunScriptedSequenceSystem() {
         if (npc->scriptPhase == 4u) {
             // PostIdle animation (optional)
             if (!ss.postIdleAnim.empty() && ac) {
-                const int32_t seqIdx = FindSequenceForActivityOrName(ac->skeletonIndex, ss.postIdleAnim, -1);
-                if (seqIdx >= 0 && ac->seq != seqIdx) {
-                    StartSequenceOnEntity(nh, *ac, seqIdx, true, sId.value);
-                    ac->playbackRate = 1.0f;
-                    ac->holdAnimation = ss.loopInPostIdle;
-                }
-                if (!ss.loopInPostIdle && (seqIdx < 0 || ac->finished)) {
+                if (ss.loopInPostIdle) {
+                    const int32_t seqIdx = FindSequenceForActivityOrName(ac->skeletonIndex, ss.postIdleAnim, -1);
+                    if (seqIdx >= 0 && ac->seq != seqIdx) {
+                        StartSequenceOnEntity(nh, *ac, seqIdx, true, sId.value);
+                        ac->playbackRate = 1.0f;
+                        ac->holdAnimation = true;
+                    }
+                } else if (stepAnimPhase(ss.postIdleAnim, false)) {
                     if (ssIo) {
                         m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnPostIdleEndSequence");
                     }
+                    ac->holdAnimation = false;
                     npc->goalKind = NpcGoalKind::None;
                     npc->goalEntity = entt::null;
                     npc->scriptPhase = 0u;
+                    ss.phaseEndTime = 0.0;
                     ss.activeNpc = entt::null;
                 }
             } else {
                 if (ssIo) {
                     m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnPostIdleEndSequence");
                 }
+                if (ac) ac->holdAnimation = false;
                 npc->goalKind = NpcGoalKind::None;
                 npc->goalEntity = entt::null;
                 npc->scriptPhase = 0u;
+                ss.phaseEndTime = 0.0;
                 ss.activeNpc = entt::null;
             }
         }
@@ -953,6 +985,20 @@ void SimWorld::RunNpcNavigationSystem(float fdt) {
 
         auto* ac = m_registry.try_get<AnimComponent>(h);
 
+        auto finishMoveGoal = [&](NpcComponent& n) {
+            n.hasMoveGoal = false;
+            n.velocity = glm::vec3(0.0f);
+            if (n.goalKind == NpcGoalKind::PathCorner &&
+                n.goalEntity != entt::null && m_registry.valid(n.goalEntity)) {
+                if (const auto* pc = m_registry.try_get<PathCornerComponent>(n.goalEntity); pc && pc->wait > 0.0f) {
+                    n.waitUntil = m_simTime + pc->wait;
+                }
+            } else if (n.goalKind == NpcGoalKind::ScriptedSchedule) {
+                n.goalKind = NpcGoalKind::None;
+                n.goalEntity = entt::null;
+            }
+        };
+
         if (npc.hasMoveGoal && npc.waypointIdx < npc.waypoints.size()) {
             const glm::vec3 target = npc.waypoints[npc.waypointIdx];
             glm::vec3 delta = target - lt.origin;
@@ -966,17 +1012,7 @@ void SimWorld::RunNpcNavigationSystem(float fdt) {
                 npc.stuckTimer = 0.0f;
                 npc.lastProgressPos = lt.origin;
                 if (npc.waypointIdx >= npc.waypoints.size()) {
-                    npc.hasMoveGoal = false;
-                    npc.velocity = glm::vec3(0.0f);
-                    if (npc.goalKind == NpcGoalKind::PathCorner &&
-                        npc.goalEntity != entt::null && m_registry.valid(npc.goalEntity)) {
-                        if (const auto* pc = m_registry.try_get<PathCornerComponent>(npc.goalEntity); pc && pc->wait > 0.0f) {
-                            npc.waitUntil = m_simTime + pc->wait;
-                        }
-                    } else if (npc.goalKind == NpcGoalKind::ScriptedSchedule) {
-                        npc.goalKind = NpcGoalKind::None;
-                        npc.goalEntity = entt::null;
-                    }
+                    finishMoveGoal(npc);
                 }
             } else {
                 const float desiredSpeed = npc.running ? npc.runSpeed : npc.walkSpeed;
@@ -1052,10 +1088,10 @@ void SimWorld::RunNpcNavigationSystem(float fdt) {
                     ac->playbackRate = std::clamp(actualSpeed / refSpeed, 0.45f, 1.75f);
                 }
 
-                // Stuck detection: guarantee no NPC stays stuck > 10 s
-                const float progDist = std::hypot(
-                    lt.origin.x - npc.lastProgressPos.x,
-                    lt.origin.y - npc.lastProgressPos.y);
+                // Stuck detection: guarantee no NPC stays stuck > 10 s (3D distance for Air NPCs)
+                const float progDist = (npc.hull == NpcHullKind::Air)
+                    ? glm::distance(lt.origin, npc.lastProgressPos)
+                    : std::hypot(lt.origin.x - npc.lastProgressPos.x, lt.origin.y - npc.lastProgressPos.y);
                 if (progDist >= 10.0f) {
                     npc.lastProgressPos = lt.origin;
                     npc.stuckTimer = 0.0f;
@@ -1067,8 +1103,7 @@ void SimWorld::RunNpcNavigationSystem(float fdt) {
                         npc.lastProgressPos = lt.origin;
                         npc.waypointIdx += 1u;
                         if (npc.waypointIdx >= npc.waypoints.size()) {
-                            npc.hasMoveGoal = false;
-                            npc.velocity = glm::vec3(0.0f);
+                            finishMoveGoal(npc);
                         }
                     }
                 }

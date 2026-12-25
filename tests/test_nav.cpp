@@ -402,6 +402,92 @@ TEST_CASE("M10: scripted_sequence, aiscripted_schedule, and path_corner") {
     CHECK(world.Registry().get<slw::sim::MathCounterComponent>(seqCtr).value == doctest::Approx(11.0f));
 }
 
+TEST_CASE("M10: Review regressions - ForceThisNPCToActBusy hint param, maker cooldown deferral, looping scripted_sequence") {
+    // 1. ForceThisNPCToActBusy with explicit hint name directs !activator to that exact hint
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(MakeEntity("npc_citizen", "cit_tpl", { -900, -900, 0 }, { { "spawnflags", "2048" } }));
+        list.entities.push_back(MakeEntity("info_npc_spawn_destination", "dest_a", { 0, 0, 0 }, { { "ReuseDelay", "10.0" } }));
+        list.entities.push_back(MakeEntity("info_node_hint", "hint_wrong", { 0, 200, 0 }, { { "hinttype", "12" } }));
+        list.entities.push_back(MakeEntity("info_node_hint", "hint_exact", { 120, 0, 0 }, { { "hinttype", "12" } }));
+        list.entities.push_back(MakeEntity("ai_goal_actbusy", "goal_b", { 0, 0, 0 }, {
+            { "actor", "cit_tpl" }, { "busysearchrange", "2048" }, { "StartActive", "0" },
+        }));
+        list.entities.push_back(MakeEntity("npc_template_maker", "mk_cd", { -800, -800, 0 }, {
+            { "TemplateName", "cit_tpl" },
+            { "DestinationGroup", "dest_a" },
+            { "MaxNPCCount", "2" },
+            { "MaxLiveChildren", "2" },
+            { "SpawnFrequency", "0.2" },
+            { "StartDisabled", "0" },
+        }, {
+            { "OnSpawnNPC", "goal_b", "ForceThisNPCToActBusy", "hint_exact", 0.0f, -1 },
+        }));
+
+        slw::sim::SimWorld world;
+        world.Load(list);
+        world.SetNavigationData({}, MakeFlatFloorBvh(0.0f));
+
+        // Step 1.0s: first NPC spawns at dest_a (0,0,0) and targets hint_exact (120,0,0);
+        // second periodic spawn is deferred because dest_a ReuseDelay=10.0s (must NOT spawn at mk_cd (-800,-800,0)!)
+        for (int i = 0; i < 20; ++i) world.Step(slw::sim::kSimDt);
+        CHECK(world.ActiveNpcCount() == 1u);
+
+        const entt::entity exactHint = world.FindFirstHandleByTarget("hint_exact");
+        REQUIRE((exactHint != entt::null));
+        CHECK((world.Registry().get<slw::sim::HintNodeComponent>(exactHint).reservedBy != entt::null));
+    }
+
+    // 2. Looping entry/play/postIdle scripted_sequence completes cleanly and resets holdAnimation
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(MakeEntity("npc_citizen", "actor_loop", { 0, 0, 0 }));
+        list.entities.push_back(MakeEntity("math_counter", "loop_ctr", { 0, 0, 0 }));
+        list.entities.push_back(MakeEntity("scripted_sequence", "ss_loop", { 0, 0, 0 }, {
+            { "m_iszEntity", "actor_loop" },
+            { "m_iszEntry", "loop_anim" },
+            { "m_iszPlay", "loop_anim" },
+            { "m_iszPostIdle", "loop_anim" },
+            { "m_fMoveTo", "0" },
+            { "spawnflags", "0" }, // loopInPostIdle = false
+        }, {
+            { "OnBeginSequence", "loop_ctr", "Add", "1", 0.0f, -1 },
+            { "OnEndSequence", "loop_ctr", "Add", "10", 0.0f, -1 },
+            { "OnPostIdleEndSequence", "loop_ctr", "Add", "100", 0.0f, -1 },
+        }));
+
+        slw::formats::ParsedSkeleton skel{};
+        slw::formats::AnimClip clip{};
+        clip.name = "loop_anim";
+        clip.fps = 30.0f;
+        clip.numFrames = 30;
+        clip.flags = slw::formats::kStudioLooping;
+        skel.anims.push_back(clip);
+        slw::formats::SequenceDesc seq{};
+        seq.name = "loop_anim";
+        seq.flags = slw::formats::kStudioLooping;
+        seq.animIndices = { 0 };
+        skel.sequences.push_back(seq);
+
+        slw::sim::SimWorld world;
+        world.Load(list);
+        std::vector<slw::formats::ParsedSkeleton> skels{ skel };
+        std::vector<slw::sim::EntitySkeletonBinding> binds{ { 0u, 0u, 0, false, false, 1.0f } };
+        world.SetSkeletonData(skels, binds);
+
+        world.DispatchInput("ss_loop", "BeginSequence");
+        // 3 looping phases * 2.0s each = 6.0s; step 8.0s (160 ticks) -> must finish all phases without hanging
+        for (int i = 0; i < 160; ++i) world.Step(slw::sim::kSimDt);
+
+        const entt::entity ctr = world.FindFirstHandleByTarget("loop_ctr");
+        REQUIRE((ctr != entt::null));
+        CHECK(world.Registry().get<slw::sim::MathCounterComponent>(ctr).value == doctest::Approx(111.0f));
+        const entt::entity actH = world.FindFirstHandleByTarget("actor_loop");
+        REQUIRE((actH != entt::null));
+        CHECK_FALSE(world.Registry().get<slw::sim::AnimComponent>(actH).holdAnimation);
+    }
+}
+
 TEST_CASE("M10: Real HL2 background01.bsp AIN, grounding, 15-20 NPC soak, and < 1ms tick SLO") {
     auto hl2Dir = slw::vfs::FindHl2GameDir();
     if (!hl2Dir) {

@@ -231,7 +231,7 @@ void SimWorld::Clear() {
     m_activeFog = entt::null;
     m_activeTonemap = entt::null;
     m_defaultFov43 = 75.0f;
-    m_nextStressEntityId = 1000000u;
+    m_nextStressEntityId = 0x80000000u;
     m_nextDynamicNpcId = 500000u;
     m_navGraph.Clear();
     m_collisionBvh.Clear();
@@ -1381,7 +1381,17 @@ void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
                 ab->active = true;
             } else if (EqualsCI(ev.input, "Deactivate")) {
                 ab->active = false;
-            } else if (EqualsCI(ev.input, "ForceNPCToActBusy") || EqualsCI(ev.input, "ForceThisNPCToActBusy")) {
+            } else if (EqualsCI(ev.input, "ForceThisNPCToActBusy")) {
+                // In Source Engine, ForceThisNPCToActBusy targets !activator and its parameter is the optional hint name.
+                const entt::entity actH = FindEntity(ev.activatorId);
+                if (actH != entt::null && m_registry.valid(actH)) {
+                    const auto* cNpc = m_registry.try_get<NpcComponent>(actH);
+                    const auto* cVis = m_registry.try_get<ecs::Visibility>(actH);
+                    if (cNpc && !cNpc->isTemplate && cVis && cVis->alive) {
+                        StartActBusyForNpc(handle, actH, ev.parameter);
+                    }
+                }
+            } else if (EqualsCI(ev.input, "ForceNPCToActBusy")) {
                 entt::entity npcH = entt::null;
                 std::string_view hintParam;
                 if (!ev.parameter.empty()) {
@@ -1392,7 +1402,6 @@ void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
                     if (sp != std::string::npos) {
                         hintParam = std::string_view(ev.parameter).substr(sp + 1u);
                     }
-                    // Find an alive non-template NPC matching firstTok
                     const auto it = m_targetIndex.find(ToLowerAscii(firstTok));
                     if (it != m_targetIndex.end()) {
                         for (entt::entity cand : it->second) {

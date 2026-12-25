@@ -67,7 +67,7 @@ void NavCollisionBvh::Build(std::span<const glm::vec3> positions, std::span<cons
         const glm::vec3 e2 = v2 - v0;
         const glm::vec3 crossN = glm::cross(e1, e2);
         const float lenSq = glm::dot(crossN, crossN);
-        if (lenSq < 1e-8f) continue;
+        if (!std::isfinite(lenSq) || lenSq < 1e-8f) continue;
 
         Tri t{};
         t.v0 = v0;
@@ -177,7 +177,9 @@ std::optional<GroundHit> NavCollisionBvh::TraceGround(
     float stepUp,
     float maxDrop,
     float minNormalZ) const noexcept {
-    if (m_nodes.empty()) return std::nullopt;
+    if (m_nodes.empty() || !std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
+        return std::nullopt;
+    }
 
     const float zTop = pos.z + stepUp;
     const float zBottom = pos.z - maxDrop;
@@ -250,10 +252,15 @@ std::optional<GroundHit> NavCollisionBvh::TraceGround(
 std::optional<RayHit> NavCollisionBvh::TraceSegment(
     const glm::vec3& start,
     const glm::vec3& end) const noexcept {
-    if (m_nodes.empty()) return std::nullopt;
+    if (m_nodes.empty() ||
+        !std::isfinite(start.x) || !std::isfinite(start.y) || !std::isfinite(start.z) ||
+        !std::isfinite(end.x) || !std::isfinite(end.y) || !std::isfinite(end.z)) {
+        return std::nullopt;
+    }
 
     const glm::vec3 dir = end - start;
-    if (glm::dot(dir, dir) < 1e-10f) return std::nullopt;
+    const float dirLenSq = glm::dot(dir, dir);
+    if (!std::isfinite(dirLenSq) || dirLenSq < 1e-10f) return std::nullopt;
 
     const glm::vec3 invDir{
         (std::abs(dir.x) > 1e-8f) ? (1.0f / dir.x) : std::copysign(1e30f, dir.x),

@@ -160,7 +160,7 @@ private:
     entt::entity m_activeFog = entt::null;
     entt::entity m_activeTonemap = entt::null;
     float m_defaultFov43 = 75.0f;
-    uint32_t m_nextStressEntityId = 1000000u;
+    uint32_t m_nextStressEntityId = 0x80000000u;
     uint32_t m_nextDynamicNpcId = 500000u;
 
     NavGraph m_navGraph;

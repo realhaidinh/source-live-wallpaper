@@ -252,12 +252,14 @@ AinGraph BuildFallbackAinFromEntities(
             const float distSq = glm::dot(d, d);
 
             if (a.type == AinNodeType::Ground && distSq <= maxGroundSq && std::abs(d.z) <= 96.0f) {
+                if (graph.links.size() >= kMaxAinLinks) return graph;
                 AinLink link{};
                 link.srcId = static_cast<int16_t>(i);
                 link.destId = static_cast<int16_t>(j);
                 link.moves.fill(kAinMoveGround);
                 graph.links.push_back(link);
             } else if (a.type == AinNodeType::Air && distSq <= maxAirSq) {
+                if (graph.links.size() >= kMaxAinLinks) return graph;
                 AinLink link{};
                 link.srcId = static_cast<int16_t>(i);
                 link.destId = static_cast<int16_t>(j);
