@@ -28,7 +28,177 @@ Result<glm::vec3> parse_vec3(const toml::array* arr, std::string_view field_name
     return out;
 }
 
+Result<ResolutionTarget> parse_resolution_target(std::string_view v) {
+    if (util::equals_ignore_case(v, "native")) return ResolutionTarget::Native;
+    if (util::equals_ignore_case(v, "1440p")) return ResolutionTarget::P1440;
+    if (util::equals_ignore_case(v, "1080p")) return ResolutionTarget::P1080;
+    if (util::equals_ignore_case(v, "900p")) return ResolutionTarget::P900;
+    if (util::equals_ignore_case(v, "720p")) return ResolutionTarget::P720;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.resolution '{}'", v);
+}
+
+std::string_view to_toml_string(ResolutionTarget v) noexcept {
+    switch (v) {
+    case ResolutionTarget::Native:
+        return "native";
+    case ResolutionTarget::P1440:
+        return "1440p";
+    case ResolutionTarget::P1080:
+        return "1080p";
+    case ResolutionTarget::P900:
+        return "900p";
+    case ResolutionTarget::P720:
+        return "720p";
+    }
+    return "native";
+}
+
+Result<AntiAliasingMode> parse_anti_aliasing(std::string_view v) {
+    if (util::equals_ignore_case(v, "none")) return AntiAliasingMode::None;
+    if (util::equals_ignore_case(v, "msaa2x")) return AntiAliasingMode::Msaa2x;
+    if (util::equals_ignore_case(v, "msaa4x")) return AntiAliasingMode::Msaa4x;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.anti_aliasing '{}'", v);
+}
+
+std::string_view to_toml_string(AntiAliasingMode v) noexcept {
+    switch (v) {
+    case AntiAliasingMode::None:
+        return "none";
+    case AntiAliasingMode::Msaa2x:
+        return "msaa2x";
+    case AntiAliasingMode::Msaa4x:
+        return "msaa4x";
+    }
+    return "msaa4x";
+}
+
+Result<TextureFilterMode> parse_texture_filter(std::string_view v) {
+    if (util::equals_ignore_case(v, "bilinear")) return TextureFilterMode::Bilinear;
+    if (util::equals_ignore_case(v, "trilinear")) return TextureFilterMode::Trilinear;
+    if (util::equals_ignore_case(v, "aniso4x")) return TextureFilterMode::Aniso4x;
+    if (util::equals_ignore_case(v, "aniso8x")) return TextureFilterMode::Aniso8x;
+    if (util::equals_ignore_case(v, "aniso16x")) return TextureFilterMode::Aniso16x;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.texture_filtering '{}'", v);
+}
+
+std::string_view to_toml_string(TextureFilterMode v) noexcept {
+    switch (v) {
+    case TextureFilterMode::Bilinear:
+        return "bilinear";
+    case TextureFilterMode::Trilinear:
+        return "trilinear";
+    case TextureFilterMode::Aniso4x:
+        return "aniso4x";
+    case TextureFilterMode::Aniso8x:
+        return "aniso8x";
+    case TextureFilterMode::Aniso16x:
+        return "aniso16x";
+    }
+    return "aniso8x";
+}
+
+Result<QualityLevel> parse_quality_level(std::string_view v, std::string_view field_name) {
+    if (util::equals_ignore_case(v, "low")) return QualityLevel::Low;
+    if (util::equals_ignore_case(v, "medium")) return QualityLevel::Medium;
+    if (util::equals_ignore_case(v, "high")) return QualityLevel::High;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.{} '{}'", field_name, v);
+}
+
+std::string_view to_toml_string(QualityLevel v) noexcept {
+    switch (v) {
+    case QualityLevel::Low:
+        return "low";
+    case QualityLevel::Medium:
+        return "medium";
+    case QualityLevel::High:
+        return "high";
+    }
+    return "high";
+}
+
+Result<WaterDetail> parse_water_detail(std::string_view v) {
+    if (util::equals_ignore_case(v, "simple")) return WaterDetail::Simple;
+    if (util::equals_ignore_case(v, "reflect_world")) return WaterDetail::ReflectWorld;
+    if (util::equals_ignore_case(v, "reflect_all")) return WaterDetail::ReflectAll;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.water_detail '{}'", v);
+}
+
+std::string_view to_toml_string(WaterDetail v) noexcept {
+    switch (v) {
+    case WaterDetail::Simple:
+        return "simple";
+    case WaterDetail::ReflectWorld:
+        return "reflect_world";
+    case WaterDetail::ReflectAll:
+        return "reflect_all";
+    }
+    return "reflect_all";
+}
+
 } // namespace
+
+GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
+    switch (preset) {
+    case QualityPreset::Low:
+        return GraphicsConfig{
+            ResolutionTarget::P720,
+            AntiAliasingMode::None,
+            TextureFilterMode::Bilinear,
+            QualityLevel::Low,
+            QualityLevel::Low,
+            WaterDetail::Simple,
+            QualityLevel::Low,
+        };
+    case QualityPreset::Medium:
+        return GraphicsConfig{
+            ResolutionTarget::P900,
+            AntiAliasingMode::Msaa2x,
+            TextureFilterMode::Aniso4x,
+            QualityLevel::Medium,
+            QualityLevel::Medium,
+            WaterDetail::ReflectWorld,
+            QualityLevel::Medium,
+        };
+    case QualityPreset::High:
+    case QualityPreset::Custom:
+        return GraphicsConfig{};
+    }
+    return GraphicsConfig{};
+}
+
+QualityPreset detect_graphics_preset(const GraphicsConfig& cfg) noexcept {
+    if (cfg == graphics_preset_config(QualityPreset::Low)) return QualityPreset::Low;
+    if (cfg == graphics_preset_config(QualityPreset::Medium)) return QualityPreset::Medium;
+    if (cfg == graphics_preset_config(QualityPreset::High)) return QualityPreset::High;
+    return QualityPreset::Custom;
+}
+
+std::pair<uint32_t, uint32_t> resolve_internal_resolution(uint32_t swapchain_w, uint32_t swapchain_h,
+                                                          ResolutionTarget target) noexcept {
+    switch (target) {
+    case ResolutionTarget::Native:
+        return { swapchain_w, swapchain_h };
+    case ResolutionTarget::P1440:
+        return { 2560u, 1440u };
+    case ResolutionTarget::P1080:
+        return { 1920u, 1080u };
+    case ResolutionTarget::P900:
+        return { 1600u, 900u };
+    case ResolutionTarget::P720:
+        return { 1280u, 720u };
+    }
+    return { swapchain_w, swapchain_h };
+}
+
+bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept {
+    return static_cast<uint8_t>(cfg.resolution) <= static_cast<uint8_t>(ResolutionTarget::P720) &&
+           static_cast<uint8_t>(cfg.anti_aliasing) <= static_cast<uint8_t>(AntiAliasingMode::Msaa4x) &&
+           static_cast<uint8_t>(cfg.texture_filtering) <= static_cast<uint8_t>(TextureFilterMode::Aniso16x) &&
+           static_cast<uint8_t>(cfg.model_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
+           static_cast<uint8_t>(cfg.lighting_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
+           static_cast<uint8_t>(cfg.water_detail) <= static_cast<uint8_t>(WaterDetail::ReflectAll) &&
+           static_cast<uint8_t>(cfg.particle_detail) <= static_cast<uint8_t>(QualityLevel::High);
+}
 
 Result<Config> parse_config(std::string_view toml_text) {
     toml::parse_result parsed = toml::parse(toml_text);
@@ -107,6 +277,44 @@ Result<Config> parse_config(std::string_view toml_text) {
         cfg.camera_override = cam;
     }
 
+    if (const toml::table* gfx_tbl = tbl["graphics"].as_table()) {
+        if (auto res = (*gfx_tbl)["resolution"].value<std::string_view>()) {
+            auto r = parse_resolution_target(*res);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.resolution = *r;
+        }
+        if (auto aa = (*gfx_tbl)["anti_aliasing"].value<std::string_view>()) {
+            auto r = parse_anti_aliasing(*aa);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.anti_aliasing = *r;
+        }
+        if (auto tf = (*gfx_tbl)["texture_filtering"].value<std::string_view>()) {
+            auto r = parse_texture_filter(*tf);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.texture_filtering = *r;
+        }
+        if (auto md = (*gfx_tbl)["model_detail"].value<std::string_view>()) {
+            auto r = parse_quality_level(*md, "model_detail");
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.model_detail = *r;
+        }
+        if (auto ld = (*gfx_tbl)["lighting_detail"].value<std::string_view>()) {
+            auto r = parse_quality_level(*ld, "lighting_detail");
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.lighting_detail = *r;
+        }
+        if (auto wd = (*gfx_tbl)["water_detail"].value<std::string_view>()) {
+            auto r = parse_water_detail(*wd);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.water_detail = *r;
+        }
+        if (auto pd = (*gfx_tbl)["particle_detail"].value<std::string_view>()) {
+            auto r = parse_quality_level(*pd, "particle_detail");
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.particle_detail = *r;
+        }
+    }
+
     return cfg;
 }
 
@@ -149,6 +357,18 @@ std::string serialize_config(const Config& cfg) {
 
         cam_tbl.insert("fov", static_cast<double>(cfg.camera_override->fov));
         root.insert("camera_override", std::move(cam_tbl));
+    }
+
+    {
+        toml::table gfx_tbl;
+        gfx_tbl.insert("resolution", to_toml_string(cfg.graphics.resolution));
+        gfx_tbl.insert("anti_aliasing", to_toml_string(cfg.graphics.anti_aliasing));
+        gfx_tbl.insert("texture_filtering", to_toml_string(cfg.graphics.texture_filtering));
+        gfx_tbl.insert("model_detail", to_toml_string(cfg.graphics.model_detail));
+        gfx_tbl.insert("lighting_detail", to_toml_string(cfg.graphics.lighting_detail));
+        gfx_tbl.insert("water_detail", to_toml_string(cfg.graphics.water_detail));
+        gfx_tbl.insert("particle_detail", to_toml_string(cfg.graphics.particle_detail));
+        root.insert("graphics", std::move(gfx_tbl));
     }
 
     std::ostringstream ss;

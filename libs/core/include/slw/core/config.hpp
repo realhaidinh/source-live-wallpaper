@@ -9,8 +9,62 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace slw {
+
+enum class QualityPreset : uint8_t {
+    Low = 0,
+    Medium = 1,
+    High = 2,
+    Custom = 3,
+};
+
+enum class ResolutionTarget : uint8_t {
+    Native = 0,
+    P1440 = 1,
+    P1080 = 2,
+    P900 = 3,
+    P720 = 4,
+};
+
+enum class AntiAliasingMode : uint8_t {
+    None = 0,
+    Msaa2x = 1,
+    Msaa4x = 2,
+};
+
+enum class TextureFilterMode : uint8_t {
+    Bilinear = 0,
+    Trilinear = 1,
+    Aniso4x = 2,
+    Aniso8x = 3,
+    Aniso16x = 4,
+};
+
+enum class QualityLevel : uint8_t {
+    Low = 0,
+    Medium = 1,
+    High = 2,
+};
+
+enum class WaterDetail : uint8_t {
+    Simple = 0,
+    ReflectWorld = 1,
+    ReflectAll = 2,
+};
+
+struct GraphicsConfig {
+    ResolutionTarget resolution = ResolutionTarget::Native;
+    AntiAliasingMode anti_aliasing = AntiAliasingMode::Msaa4x;
+    TextureFilterMode texture_filtering = TextureFilterMode::Aniso8x;
+    QualityLevel model_detail = QualityLevel::High;
+    QualityLevel lighting_detail = QualityLevel::High;
+    WaterDetail water_detail = WaterDetail::ReflectAll;
+    QualityLevel particle_detail = QualityLevel::High;
+
+    bool operator==(const GraphicsConfig&) const noexcept = default;
+};
 
 struct CameraOverride {
     glm::vec3 origin{ 0.0f, 0.0f, 0.0f };
@@ -30,7 +84,14 @@ struct Config {
     bool enable_head_tracking = true;
     bool enable_desktop_click = true;
     std::optional<CameraOverride> camera_override;
+    GraphicsConfig graphics{};
 };
+
+[[nodiscard]] GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept;
+[[nodiscard]] QualityPreset detect_graphics_preset(const GraphicsConfig& cfg) noexcept;
+[[nodiscard]] std::pair<uint32_t, uint32_t> resolve_internal_resolution(uint32_t swapchain_w, uint32_t swapchain_h,
+                                                                        ResolutionTarget target) noexcept;
+[[nodiscard]] bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept;
 
 [[nodiscard]] Result<Config> parse_config(std::string_view toml_text);
 [[nodiscard]] Result<Config> load_config_file(const std::filesystem::path& path);

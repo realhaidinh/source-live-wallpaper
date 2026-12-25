@@ -397,3 +397,110 @@ TEST_CASE("slw::math wrap_angle_deg, qangle/quat, transform_aabb, parse_vec3_asc
     CHECK(!slw::math::parse_vec3_ascii("1.0 2.0").has_value());
     CHECK(!slw::math::parse_vec3_ascii("1.0 bad 3.0").has_value());
 }
+
+TEST_CASE("GraphicsConfig presets and resolve_internal_resolution") {
+    const slw::GraphicsConfig low = slw::graphics_preset_config(slw::QualityPreset::Low);
+    CHECK(low.resolution == slw::ResolutionTarget::P720);
+    CHECK(low.anti_aliasing == slw::AntiAliasingMode::None);
+    CHECK(low.texture_filtering == slw::TextureFilterMode::Bilinear);
+    CHECK(low.model_detail == slw::QualityLevel::Low);
+    CHECK(low.lighting_detail == slw::QualityLevel::Low);
+    CHECK(low.water_detail == slw::WaterDetail::Simple);
+    CHECK(low.particle_detail == slw::QualityLevel::Low);
+    CHECK(slw::detect_graphics_preset(low) == slw::QualityPreset::Low);
+
+    const slw::GraphicsConfig med = slw::graphics_preset_config(slw::QualityPreset::Medium);
+    CHECK(med.resolution == slw::ResolutionTarget::P900);
+    CHECK(med.anti_aliasing == slw::AntiAliasingMode::Msaa2x);
+    CHECK(med.texture_filtering == slw::TextureFilterMode::Aniso4x);
+    CHECK(med.model_detail == slw::QualityLevel::Medium);
+    CHECK(med.lighting_detail == slw::QualityLevel::Medium);
+    CHECK(med.water_detail == slw::WaterDetail::ReflectWorld);
+    CHECK(med.particle_detail == slw::QualityLevel::Medium);
+    CHECK(slw::detect_graphics_preset(med) == slw::QualityPreset::Medium);
+
+    const slw::GraphicsConfig high = slw::graphics_preset_config(slw::QualityPreset::High);
+    CHECK(high == slw::GraphicsConfig{});
+    CHECK(high.resolution == slw::ResolutionTarget::Native);
+    CHECK(high.anti_aliasing == slw::AntiAliasingMode::Msaa4x);
+    CHECK(high.texture_filtering == slw::TextureFilterMode::Aniso8x);
+    CHECK(high.model_detail == slw::QualityLevel::High);
+    CHECK(high.lighting_detail == slw::QualityLevel::High);
+    CHECK(high.water_detail == slw::WaterDetail::ReflectAll);
+    CHECK(high.particle_detail == slw::QualityLevel::High);
+    CHECK(slw::detect_graphics_preset(high) == slw::QualityPreset::High);
+
+    slw::GraphicsConfig custom = high;
+    custom.water_detail = slw::WaterDetail::ReflectWorld;
+    CHECK(slw::detect_graphics_preset(custom) == slw::QualityPreset::Custom);
+    CHECK(slw::is_valid_graphics_config(custom));
+
+    slw::GraphicsConfig bad = high;
+    bad.anti_aliasing = static_cast<slw::AntiAliasingMode>(99);
+    CHECK(!slw::is_valid_graphics_config(bad));
+
+    // Exact target dimensions: supersampling (uncapped) and stretching
+    const auto r_nat = slw::resolve_internal_resolution(1920, 1080, slw::ResolutionTarget::Native);
+    CHECK(r_nat.first == 1920u);
+    CHECK(r_nat.second == 1080u);
+
+    const auto r_1440_on_1080 = slw::resolve_internal_resolution(1920, 1080, slw::ResolutionTarget::P1440);
+    CHECK(r_1440_on_1080.first == 2560u);
+    CHECK(r_1440_on_1080.second == 1440u);
+
+    const auto r_1440_on_720 = slw::resolve_internal_resolution(1280, 720, slw::ResolutionTarget::P1440);
+    CHECK(r_1440_on_720.first == 2560u);
+    CHECK(r_1440_on_720.second == 1440u);
+
+    const auto r_720_on_uw = slw::resolve_internal_resolution(2560, 1080, slw::ResolutionTarget::P720);
+    CHECK(r_720_on_uw.first == 1280u);
+    CHECK(r_720_on_uw.second == 720u);
+
+    const auto r_900 = slw::resolve_internal_resolution(1920, 1080, slw::ResolutionTarget::P900);
+    CHECK(r_900.first == 1600u);
+    CHECK(r_900.second == 900u);
+
+    const auto r_1080 = slw::resolve_internal_resolution(1280, 720, slw::ResolutionTarget::P1080);
+    CHECK(r_1080.first == 1920u);
+    CHECK(r_1080.second == 1080u);
+}
+
+TEST_CASE("TOML [graphics] round-trip, legacy defaults, and invalid value rejection") {
+    // Legacy TOML without [graphics] defaults to High
+    auto legacy = slw::parse_config(R"(map = "background01")");
+    REQUIRE(legacy.has_value());
+    CHECK(legacy->graphics == slw::graphics_preset_config(slw::QualityPreset::High));
+
+    // Custom [graphics] round-trip
+    slw::Config cfg{};
+    cfg.graphics.resolution = slw::ResolutionTarget::P1440;
+    cfg.graphics.anti_aliasing = slw::AntiAliasingMode::Msaa2x;
+    cfg.graphics.texture_filtering = slw::TextureFilterMode::Aniso16x;
+    cfg.graphics.model_detail = slw::QualityLevel::Low;
+    cfg.graphics.lighting_detail = slw::QualityLevel::Medium;
+    cfg.graphics.water_detail = slw::WaterDetail::ReflectWorld;
+    cfg.graphics.particle_detail = slw::QualityLevel::Low;
+
+    const std::string serialized = slw::serialize_config(cfg);
+    auto reparsed = slw::parse_config(serialized);
+    REQUIRE(reparsed.has_value());
+    CHECK(reparsed->graphics == cfg.graphics);
+
+    // Invalid strings rejected with ConfigError
+    const std::string_view bad_configs[] = {
+        "[graphics]\nresolution = \"4k\"\n",
+        "[graphics]\nanti_aliasing = \"msaa8x\"\n",
+        "[graphics]\ntexture_filtering = \"aniso32x\"\n",
+        "[graphics]\nmodel_detail = \"ultra\"\n",
+        "[graphics]\nlighting_detail = \"off\"\n",
+        "[graphics]\nwater_detail = \"ultra\"\n",
+        "[graphics]\nparticle_detail = \"extreme\"\n",
+    };
+    for (const auto bad_toml : bad_configs) {
+        auto r = slw::parse_config(bad_toml);
+        CHECK(!r.has_value());
+        if (!r.has_value()) {
+            CHECK(r.error().code == slw::ErrorCode::ConfigError);
+        }
+    }
+}

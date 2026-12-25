@@ -36,3 +36,20 @@ enable_desktop_click = true
 # origin = [-1168.53, 3344.18, 424.0]
 # angles = [0.0, 0.0, 0.0]
 # fov = 75.0
+
+# Source-style graphics settings (defaults match High preset)
+[graphics]
+# native | 1440p | 1080p | 900p | 720p (supersamples when taller than display, stretches otherwise)
+resolution = "native"
+# none | msaa2x | msaa4x
+anti_aliasing = "msaa4x"
+# bilinear | trilinear | aniso4x | aniso8x | aniso16x
+texture_filtering = "aniso8x"
+# low | medium | high
+model_detail = "high"
+# low | medium | high
+lighting_detail = "high"
+# simple | reflect_world | reflect_all
+water_detail = "reflect_all"
+# low | medium | high
+particle_detail = "high"
