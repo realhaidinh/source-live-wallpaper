@@ -76,6 +76,9 @@ public:
     void save_pipeline_cache() const;
 
     [[nodiscard]] VoidResult resize_swapchain(uint32_t width, uint32_t height);
+    // Switches between uncapped non-blocking present (MAILBOX -> IMMEDIATE -> FIFO_RELAXED) and FIFO VSync.
+    // Recreates the swapchain only when the setting changes.
+    [[nodiscard]] VoidResult set_prefer_mailbox_present(bool enable);
     void wait_idle() const;
 
     // Frame lifecycle

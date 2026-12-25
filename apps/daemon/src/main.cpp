@@ -803,7 +803,7 @@ struct RenderRuntime {
         dev_info.width = width;
         dev_info.height = height;
         dev_info.low_priority_queue = true;
-        dev_info.prefer_mailbox_present = true;
+        dev_info.prefer_mailbox_present = (cfg.fps_cap == 0u);
         if (cfg.enable_disk_cache) {
             dev_info.pipeline_cache_path = resolve_cache_dir(cfg) / "vk_pipeline_cache.bin";
         }
@@ -1093,6 +1093,9 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 }
             }
             reset_slo_window();
+            if (auto pm_res = rt.rhi.set_prefer_mailbox_present(cfg_copy.fps_cap == 0u); !pm_res) {
+                slw::log::warn("Failed to switch swapchain present mode: {}", pm_res.error().message);
+            }
             const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi.swapchain_width(), rt.rhi.swapchain_height(),
                                                                    cfg_copy.graphics.resolution);
             slw::log::info("Render config updated: map='{}', fps_cap={}, exposure={:.2f}, internal={}x{}, aa={}x",

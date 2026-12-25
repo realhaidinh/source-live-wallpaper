@@ -400,7 +400,61 @@ struct VkDeviceContext::Impl {
             }
         }
 
+        auto present_mode_name = [](VkPresentModeKHR m) noexcept -> const char* {
+            switch (m) {
+            case VK_PRESENT_MODE_IMMEDIATE_KHR:
+                return "IMMEDIATE";
+            case VK_PRESENT_MODE_MAILBOX_KHR:
+                return "MAILBOX";
+            case VK_PRESENT_MODE_FIFO_KHR:
+                return "FIFO";
+            case VK_PRESENT_MODE_FIFO_RELAXED_KHR:
+                return "FIFO_RELAXED";
+            default:
+                return "OTHER";
+            }
+        };
+
+        VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR; // VSync fallback, low power for wallpaper
+        if (prefer_mailbox_present) {
+            uint32_t mode_count = 0;
+            if (vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, &mode_count, nullptr) ==
+                    VK_SUCCESS &&
+                mode_count > 0) {
+                std::vector<VkPresentModeKHR> modes(mode_count);
+                if (vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, &mode_count, modes.data()) ==
+                    VK_SUCCESS) {
+                    bool has_mailbox = false;
+                    bool has_immediate = false;
+                    bool has_fifo_relaxed = false;
+                    std::string avail;
+                    for (VkPresentModeKHR m : modes) {
+                        if (!avail.empty()) avail += ", ";
+                        avail += present_mode_name(m);
+                        if (m == VK_PRESENT_MODE_MAILBOX_KHR) has_mailbox = true;
+                        if (m == VK_PRESENT_MODE_IMMEDIATE_KHR) has_immediate = true;
+                        if (m == VK_PRESENT_MODE_FIFO_RELAXED_KHR) has_fifo_relaxed = true;
+                    }
+                    log::info("Swapchain supported present modes: [{}]", avail);
+                    // Prefer MAILBOX -> IMMEDIATE -> FIFO_RELAXED -> FIFO so uncapped FPS isn't locked to VSync.
+                    // Desktop child HWNDs are composed by DWM, so IMMEDIATE avoids tearing while removing FIFO stalls.
+                    if (has_mailbox) {
+                        present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
+                    } else if (has_immediate) {
+                        present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+                    } else if (has_fifo_relaxed) {
+                        present_mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+                    }
+                }
+            }
+        }
+
+        // Triple-buffer when using non-blocking present modes so DWM holding one image doesn't stall acquire.
         uint32_t image_count = caps.minImageCount;
+        if (present_mode == VK_PRESENT_MODE_MAILBOX_KHR || present_mode == VK_PRESENT_MODE_IMMEDIATE_KHR) {
+            const uint32_t want = caps.minImageCount + 1u;
+            image_count = (caps.maxImageCount > 0u) ? std::min(want, caps.maxImageCount) : want;
+        }
 
         VkSwapchainCreateInfoKHR sc_info{ VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
         sc_info.surface = surface;
@@ -413,30 +467,11 @@ struct VkDeviceContext::Impl {
         sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         sc_info.preTransform = caps.currentTransform;
         sc_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR; // VSync fallback, low power for wallpaper
-        if (prefer_mailbox_present) {
-            uint32_t mode_count = 0;
-            if (vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, &mode_count, nullptr) ==
-                    VK_SUCCESS &&
-                mode_count > 0) {
-                std::vector<VkPresentModeKHR> modes(mode_count);
-                if (vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface, &mode_count, modes.data()) ==
-                    VK_SUCCESS) {
-                    for (VkPresentModeKHR m : modes) {
-                        if (m == VK_PRESENT_MODE_MAILBOX_KHR) {
-                            present_mode = VK_PRESENT_MODE_MAILBOX_KHR;
-                            break;
-                        }
-                    }
-                }
-            }
-        }
         sc_info.presentMode = present_mode;
         sc_info.clipped = VK_TRUE;
         sc_info.oldSwapchain = swapchain;
-        log::info("Swapchain present mode: {} ({}x{}, images={}, caps=[{}..{}])",
-                  present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" : "FIFO", extent.width, extent.height,
-                  image_count, caps.minImageCount, caps.maxImageCount);
+        log::info("Swapchain present mode: {} ({}x{}, images={}, caps=[{}..{}])", present_mode_name(present_mode),
+                  extent.width, extent.height, image_count, caps.minImageCount, caps.maxImageCount);
 
         TextureFormat new_format = TextureFormat::Bgra8Srgb;
         switch (chosen_fmt.format) {
@@ -1411,6 +1446,17 @@ VoidResult VkDeviceContext::resize_swapchain(uint32_t width, uint32_t height) {
     }
     vkDeviceWaitIdle(m_impl->device);
     return m_impl->create_swapchain(width, height);
+}
+
+VoidResult VkDeviceContext::set_prefer_mailbox_present(bool enable) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE) return {};
+    if (m_impl->prefer_mailbox_present == enable) return {};
+    m_impl->prefer_mailbox_present = enable;
+    if (m_impl->swapchain_extent.width == 0 || m_impl->swapchain_extent.height == 0) {
+        return {};
+    }
+    vkDeviceWaitIdle(m_impl->device);
+    return m_impl->create_swapchain(m_impl->swapchain_extent.width, m_impl->swapchain_extent.height);
 }
 
 void VkDeviceContext::wait_idle() const {
