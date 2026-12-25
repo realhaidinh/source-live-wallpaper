@@ -128,6 +128,7 @@ struct SceneMaterial {
     bool no_fog = false;
     bool base_alpha_env_map_mask = false;
     bool normal_map_alpha_env_map_mask = false;
+    bool ss_bump = false;
     bool wants_nearest_cubemap = false; // True when VMT specified "$envmap" "env_cubemap"
     float alpha = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };

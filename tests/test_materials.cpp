@@ -588,3 +588,44 @@ TEST_CASE("VMT parses $nofog flag (Citadel 3D skybox regression)") {
     REQUIRE(mat2.has_value());
     CHECK(mat2->no_fog == false);
 }
+
+TEST_CASE("VMT parses $ssbump and %compilefog/%compileclip tool flags (EP2 cave regression)") {
+    constexpr std::string_view k_ssbump_vmt = R"(
+"WorldVertexTransition"
+{
+    "$basetexture" "nature/rockwall_cave02a"
+    "$basetexture2" "nature/rockwall_antlion01a"
+    "$bumpmap" "nature/rockwall_cave_02a_height-ssbump"
+    "$ssbump" "1"
+    "$normalmapalphaenvmapmask" "1"
+}
+)";
+    auto ssm = slw::formats::parse_vmt_raw(k_ssbump_vmt, "materials/nature/blendrockslime02a.vmt");
+    REQUIRE(ssm.has_value());
+    CHECK(ssm->shader == slw::formats::ShaderKind::WorldVertexTransition);
+    CHECK(ssm->ss_bump == true);
+    CHECK(ssm->no_draw == false);
+
+    constexpr std::string_view k_fog_tool_vmt = R"(
+"LightmappedGeneric"
+{
+    "$translucent" 1
+    "$basetexture" "Tools/toolsfog"
+    "%compilefog" 1
+}
+)";
+    auto fog_mat = slw::formats::parse_vmt_raw(k_fog_tool_vmt, "materials/tools/toolsfog.vmt");
+    REQUIRE(fog_mat.has_value());
+    CHECK(fog_mat->no_draw == true);
+
+    constexpr std::string_view k_clip_tool_vmt = R"(
+"LightmappedGeneric"
+{
+    "$basetexture" "Tools/toolsclip"
+    "%compileclip" 1
+}
+)";
+    auto clip_mat = slw::formats::parse_vmt_raw(k_clip_tool_vmt, "materials/tools/toolsclip.vmt");
+    REQUIRE(clip_mat.has_value());
+    CHECK(clip_mat->no_draw == true);
+}

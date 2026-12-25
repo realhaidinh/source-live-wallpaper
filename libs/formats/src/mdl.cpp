@@ -379,7 +379,9 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
                             model_base_vert + mesh_vert_off + static_cast<int64_t>(orig_mesh_vert_id);
                         ModelVertex mv{};
                         mv.vhv_mesh_index = this_vhv_mesh_idx;
-                        mv.vhv_vertex_index = orig_mesh_vert_id;
+                        // Source .vhv stores colors in sequential VTX LOD0 strip-group vertex order,
+                        // NOT VVD orig_mesh_vert_id order (which spans all LODs on multi-LOD props).
+                        mv.vhv_vertex_index = local_vert_base + static_cast<uint32_t>(vi);
                         if (vvd_idx >= 0 && static_cast<size_t>(vvd_idx) < vvd_verts.size()) {
                             const auto& src_v = vvd_verts[static_cast<size_t>(vvd_idx)];
                             mv.position = src_v.position;

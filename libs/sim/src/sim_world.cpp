@@ -448,7 +448,8 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
                                   util::equals_ignore_case(class_name, "npc_combinegunship");
             npc.hull = is_flyer ? NpcHullKind::Air : NpcHullKind::Ground;
             npc.is_stationary = util::equals_ignore_case(class_name, "npc_combine_camera") ||
-                                util::equals_ignore_case(class_name, "npc_turret_floor");
+                                util::equals_ignore_case(class_name, "npc_turret_floor") ||
+                                util::equals_ignore_case(class_name, "npc_antlion_grub");
             npc.walk_speed = is_flyer ? 130.0f : 68.0f;
             npc.run_speed = is_flyer ? 220.0f : 160.0f;
             npc.walk_ref_speed = npc.walk_speed;

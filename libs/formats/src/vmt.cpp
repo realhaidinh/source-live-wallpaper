@@ -105,12 +105,18 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     mat.no_cull = root.find_bool("$nocull").value_or(false);
     mat.self_illum = root.find_bool("$selfillum").value_or(false);
     mat.no_draw = root.find_bool("%compilenodraw").value_or(false) ||
-                  root.find_bool("%compiletrigger").value_or(false) || root.find_bool("%compileskip").value_or(false);
+                  root.find_bool("%compiletrigger").value_or(false) || root.find_bool("%compileskip").value_or(false) ||
+                  root.find_bool("%compilefog").value_or(false) || root.find_bool("%compileclip").value_or(false) ||
+                  root.find_bool("%compilenpcclip").value_or(false) ||
+                  root.find_bool("%compileplayerclip").value_or(false) ||
+                  root.find_bool("%compilehint").value_or(false) || root.find_bool("%compileorigin").value_or(false) ||
+                  root.find_bool("%compileinvisible").value_or(false);
     mat.mod2x = root.find_bool("$mod2x").value_or(false);
     mat.no_srgb = root.find_bool("$nosrgb").value_or(false);
     mat.no_fog = root.find_bool("$nofog").value_or(false);
     mat.base_alpha_env_map_mask = root.find_bool("$basealphaenvmapmask").value_or(false);
     mat.normal_map_alpha_env_map_mask = root.find_bool("$normalmapalphaenvmapmask").value_or(false);
+    mat.ss_bump = root.find_bool("$ssbump").value_or(false);
     mat.alpha = std::clamp(root.find_float("$alpha").value_or(1.0f), 0.0f, 1.0f);
 
     if (auto c = root.find_color_or_vec3("$color")) {

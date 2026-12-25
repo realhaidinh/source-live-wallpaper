@@ -330,6 +330,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_bool(m.no_fog);
     w.write_bool(m.base_alpha_env_map_mask);
     w.write_bool(m.normal_map_alpha_env_map_mask);
+    w.write_bool(m.ss_bump);
     w.write_bool(m.wants_nearest_cubemap);
     w.write_pod(m.alpha);
     w.write_pod(m.color);
@@ -359,7 +360,7 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
            r.read_bool(m.translucent) && r.read_bool(m.additive) && r.read_bool(m.no_cull) &&
            r.read_bool(m.self_illum) && r.read_bool(m.mod2x) && r.read_bool(m.no_srgb) && r.read_bool(m.no_fog) &&
            r.read_bool(m.base_alpha_env_map_mask) && r.read_bool(m.normal_map_alpha_env_map_mask) &&
-           r.read_bool(m.wants_nearest_cubemap) && r.read_pod(m.alpha) && r.read_pod(m.color) &&
+           r.read_bool(m.ss_bump) && r.read_bool(m.wants_nearest_cubemap) && r.read_pod(m.alpha) && r.read_pod(m.color) &&
            r.read_pod(m.env_map_tint) && r.read_bool(m.is_water_above) && r.read_bool(m.water_fog_enable) &&
            r.read_pod(m.water_refract_amount) && r.read_pod(m.water_reflect_amount) && r.read_pod(m.water_fog_start) &&
            r.read_pod(m.water_fog_end) && r.read_pod(m.water_fog_color) && r.read_pod(m.water_refract_tint) &&

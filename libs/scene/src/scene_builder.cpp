@@ -465,6 +465,7 @@ struct BuilderContext {
         sm.no_fog = vmt.no_fog;
         sm.base_alpha_env_map_mask = vmt.base_alpha_env_map_mask;
         sm.normal_map_alpha_env_map_mask = vmt.normal_map_alpha_env_map_mask;
+        sm.ss_bump = vmt.ss_bump;
         sm.alpha = vmt.alpha;
         sm.color = vmt.color;
         sm.env_map_tint = vmt.env_map_tint;
@@ -576,16 +577,8 @@ struct BuilderContext {
         return PackedLmRef{ *idx_res, static_cast<uint32_t>(lm_w), static_cast<uint32_t>(lm_h), false };
     }
 
-    void append_triangle(BatchAccumulator& acc, uint32_t i0, uint32_t i1, uint32_t i2,
-                         const glm::vec3& expected_normal) {
-
-        const glm::vec3& p0 = scene.vertices[i0].position;
-        const glm::vec3& p1 = scene.vertices[i1].position;
-        const glm::vec3& p2 = scene.vertices[i2].position;
-
-        const glm::vec3 tri_cross = glm::cross(p1 - p0, p2 - p0);
-        // Enforce outward CCW winding relative to expected_normal.
-        if (glm::dot(tri_cross, expected_normal) < 0.0f) {
+    void append_triangle_raw(BatchAccumulator& acc, uint32_t i0, uint32_t i1, uint32_t i2, bool flip_winding) {
+        if (flip_winding) {
             std::swap(i1, i2);
         }
 
@@ -600,6 +593,18 @@ struct BuilderContext {
             acc.centroid_accum += p;
             acc.vertex_ref_count += 1u;
         }
+    }
+
+    void append_triangle(BatchAccumulator& acc, uint32_t i0, uint32_t i1, uint32_t i2,
+                         const glm::vec3& expected_normal) {
+
+        const glm::vec3& p0 = scene.vertices[i0].position;
+        const glm::vec3& p1 = scene.vertices[i1].position;
+        const glm::vec3& p2 = scene.vertices[i2].position;
+
+        const glm::vec3 tri_cross = glm::cross(p1 - p0, p2 - p0);
+        // Enforce outward CCW winding relative to expected_normal.
+        append_triangle_raw(acc, i0, i1, i2, glm::dot(tri_cross, expected_normal) < 0.0f);
     }
 
     // Stores unnormalized (texel-space) lightmap coordinates into vertex.lightmap_uv;
@@ -756,7 +761,18 @@ struct BuilderContext {
                     }
                 }
 
-                // Compute smooth displaced vertex normals from grid neighbors
+                // Determine consistent outward winding ONCE from the flat base quad corners (c0, c1, c2, c3)
+                // rather than per displaced triangle so curved/overhanging cave displacements (>90 deg from
+                // the flat base plane) never get individual triangles inverted and backface-culled.
+                const glm::vec3 base_c0 = has_brush_transform ? (brush_rot * c0 + brush_origin) : c0;
+                const glm::vec3 base_c1 = has_brush_transform ? (brush_rot * c1 + brush_origin) : c1;
+                const glm::vec3 base_c3 = has_brush_transform ? (brush_rot * c3 + brush_origin) : c3;
+                const bool flip_disp_winding =
+                    glm::dot(glm::cross(base_c1 - base_c0, base_c3 - base_c0), world_normal) < 0.0f;
+
+                // Compute smooth displaced vertex normals from grid neighbors.
+                // On the grid, x runs along (c3 - c0) and y runs along (c1 - c0), so cross(dx, dy)
+                // has the opposite sign of cross(c1 - c0, c3 - c0).
                 for (uint32_t y = 0; y < dim; ++y) {
                     const uint32_t y_prev = (y > 0) ? (y - 1u) : 0u;
                     const uint32_t y_next = (y + 1u < dim) ? (y + 1u) : (dim - 1u);
@@ -773,7 +789,7 @@ struct BuilderContext {
                         const float len = glm::length(n);
                         if (len > 1e-6f) {
                             n /= len;
-                            if (glm::dot(n, world_normal) < 0.0f) n = -n;
+                            if (!flip_disp_winding) n = -n;
                             scene.vertices[first_vertex + y * dim + x].normal = n;
                         }
                     }
@@ -798,11 +814,11 @@ struct BuilderContext {
                         const uint32_t i11 = first_vertex + (y + 1u) * dim + (x + 1u);
 
                         if (((x + y) & 1u) == 0u) {
-                            append_triangle(acc, i00, i01, i11, world_normal);
-                            append_triangle(acc, i00, i11, i10, world_normal);
+                            append_triangle_raw(acc, i00, i01, i11, flip_disp_winding);
+                            append_triangle_raw(acc, i00, i11, i10, flip_disp_winding);
                         } else {
-                            append_triangle(acc, i00, i01, i10, world_normal);
-                            append_triangle(acc, i10, i01, i11, world_normal);
+                            append_triangle_raw(acc, i00, i01, i10, flip_disp_winding);
+                            append_triangle_raw(acc, i10, i01, i11, flip_disp_winding);
                         }
                     }
                 }
@@ -1434,7 +1450,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             }
         }
 
-        auto default_npc_model = [](std::string_view cls) -> std::string_view {
+        auto default_npc_model = [&](std::string_view cls, int32_t spawn_flags) -> std::string_view {
             if (util::equals_ignore_case(cls, "npc_citizen")) return "models/humans/group01/male_01.mdl";
             if (util::equals_ignore_case(cls, "npc_metropolice")) return "models/police.mdl";
             if (util::equals_ignore_case(cls, "npc_combine_s")) return "models/combine_soldier.mdl";
@@ -1458,6 +1474,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             if (util::equals_ignore_case(cls, "npc_helicopter")) return "models/combine_helicopter.mdl";
             if (util::equals_ignore_case(cls, "npc_combinegunship")) return "models/gunship.mdl";
             if (util::equals_ignore_case(cls, "npc_turret_floor")) return "models/combine_turrets/floor_turret.mdl";
+            if (util::equals_ignore_case(cls, "npc_antlion_grub")) return "models/antlion_grub.mdl";
+            if (util::equals_ignore_case(cls, "npc_antlion")) {
+                // SF_ANTLION_WORKER = (1 << 18) = 262144 in EP2
+                if ((spawn_flags & 262144) != 0 && vfs.exists("models/antlion_worker.mdl")) {
+                    return "models/antlion_worker.mdl";
+                }
+                return "models/antlion.mdl";
+            }
             return {};
         };
 
@@ -1520,7 +1544,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 const std::string_view cls = ent.class_name();
                 const bool is_dyn_prop = util::equals_ignore_case(cls, "prop_dynamic") ||
                                          util::equals_ignore_case(cls, "prop_dynamic_override");
-                const std::string_view fallback_npc_mdl = default_npc_model(cls);
+                const std::string_view fallback_npc_mdl = default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
                 const bool is_npc = !fallback_npc_mdl.empty();
                 if (!is_dyn_prop && !is_npc) continue;
                 const std::string_view ent_mdl = ent.model();
@@ -1599,7 +1623,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             const std::string_view cls = ent.class_name();
             const bool is_dyn_prop =
                 util::equals_ignore_case(cls, "prop_dynamic") || util::equals_ignore_case(cls, "prop_dynamic_override");
-            const std::string_view fallback_npc_mdl = default_npc_model(cls);
+            const std::string_view fallback_npc_mdl = default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
             const bool is_npc = !fallback_npc_mdl.empty();
             if (!is_dyn_prop && !is_npc) continue;
 

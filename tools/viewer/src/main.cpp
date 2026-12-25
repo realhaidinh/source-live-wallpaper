@@ -941,6 +941,32 @@ int main(int argc, char** argv) {
         }
     };
 
+    auto apply_sim_atmosphere = [&](slw::renderer::AtmosphereParams& atmo, const slw::sim::SimSnapshot& snap,
+                                    bool reset_exposure) {
+        if (snap.fog.active) {
+            atmo.has_fog_override = true;
+            atmo.fog.enabled = snap.fog.enabled;
+            atmo.fog.blend = snap.fog.blend;
+            atmo.fog.radial = snap.fog.radial;
+            atmo.fog.color = snap.fog.color;
+            atmo.fog.color2 = snap.fog.color2;
+            atmo.fog.dir = snap.fog.dir;
+            atmo.fog.start = snap.fog.start;
+            atmo.fog.end = snap.fog.end;
+            atmo.fog.max_density = snap.fog.max_density;
+            atmo.fog.far_z = snap.fog.far_z;
+        }
+        if (snap.tonemap.active && !opt.exposure.has_value()) {
+            atmo.tonemap.auto_exposure = true;
+            atmo.tonemap.auto_exposure_min = snap.tonemap.auto_exposure_min;
+            atmo.tonemap.auto_exposure_max = snap.tonemap.auto_exposure_max;
+            atmo.tonemap.tonemap_rate = snap.tonemap.tonemap_rate;
+            atmo.tonemap.bloom_scale = snap.tonemap.bloom_scale;
+            atmo.tonemap.key_value = 0.22f;
+            atmo.tonemap.reset_exposure = reset_exposure;
+        }
+    };
+
     // Release CPU scene buffers once uploaded
     *scene_res = {};
     vfs.unmount_pakfile();
@@ -1056,6 +1082,7 @@ int main(int argc, char** argv) {
             atmo.has_lights_override = true;
             atmo.lights = dynamic_lights;
             atmo.anims = dynamic_anims;
+            apply_sim_atmosphere(atmo, sim_snap, true);
         }
 
         if (auto pr = renderer.prepare_output_target(opt.width, opt.height); !pr) {
@@ -1176,6 +1203,7 @@ int main(int argc, char** argv) {
                 atmo.has_lights_override = true;
                 atmo.lights = dynamic_lights;
                 atmo.anims = dynamic_anims;
+                apply_sim_atmosphere(atmo, sim_snap, i == 0u);
             }
             if (auto pr = renderer.prepare_output_target(opt.width, opt.height); !pr) {
                 slw::log::error("prepare_output_target({}x{}) failed: {}", opt.width, opt.height, pr.error().message);
@@ -1392,6 +1420,7 @@ int main(int argc, char** argv) {
             atmo.has_lights_override = true;
             atmo.lights = dynamic_lights;
             atmo.anims = dynamic_anims;
+            apply_sim_atmosphere(atmo, sim_snap, false);
         }
         if (auto rec = renderer.record_frame(
                 frame.cmd, rtv, camera, exposure,

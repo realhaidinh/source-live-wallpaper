@@ -651,11 +651,17 @@ TEST_CASE("ParseStaticModel checks offsets, tristrip/trilist, VVD fixups, and OO
     // 4. Cumulative VVD fixup overflow rejected
     CHECK(!make_triad(1, 0x02u, true, 0, k_chk, true, true).has_value());
 
-    // 5. Out-of-range VVD vertex skips triangle instead of emitting origin vertex
+    // 5. Out-of-range VVD vertex skips triangle instead of emitting origin vertex;
+    //    vhv_vertex_index still tracks sequential VTX strip-group order (0..3), NOT orig_mesh_vert_id (999).
     auto bad_vert_res = make_triad(1, 0x02u, true, 999, k_chk, false, false);
     REQUIRE(bad_vert_res.has_value());
     REQUIRE(bad_vert_res->meshes.size() == 1);
     CHECK(bad_vert_res->meshes[0].indices.size() == 3); // Only tri (0,1,2) kept; tri with vert 3 dropped
+    REQUIRE(bad_vert_res->meshes[0].vertices.size() == 4);
+    for (uint32_t vi = 0; vi < 4; ++vi) {
+        CHECK(bad_vert_res->meshes[0].vertices[vi].vhv_mesh_index == 0u);
+        CHECK(bad_vert_res->meshes[0].vertices[vi].vhv_vertex_index == vi);
+    }
 }
 
 TEST_CASE("LightmapAtlasPacker grows height at max width and fails atomically") {
@@ -943,6 +949,10 @@ TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejectio
     orig.skybox_2d.sky_name = "sky_day01_01";
     orig.skybox_2d.is_hdr = true;
     orig.cubemap_origins.push_back(glm::vec3(10.0f, 20.0f, 30.0f));
+    slw::scene::SceneMaterial ssbump_mat{};
+    ssbump_mat.vmt_path = "materials/nature/blendrockslime02a.vmt";
+    ssbump_mat.ss_bump = true;
+    orig.materials.push_back(ssbump_mat);
     orig.world_face_count = 42;
 
     const auto tmp_dir = std::filesystem::temp_directory_path() / "slw_scene_cache_test";
@@ -962,6 +972,8 @@ TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejectio
     CHECK(loaded->vertices[0].position.z == doctest::Approx(3.0f));
     CHECK(loaded->lightmap_atlas.rgba16f_data.size() == 16);
     CHECK(loaded->skybox_2d.sky_name == "sky_day01_01");
+    REQUIRE(loaded->materials.size() == 1);
+    CHECK(loaded->materials[0].ss_bump == true);
     CHECK(loaded->world_face_count == 42);
 
     // Fingerprint mismatch rejected
@@ -1208,4 +1220,155 @@ TEST_CASE("Real HL2 ThreadPool scene build matches single-threaded output") {
         }
         CHECK(parallel_decoded == serial_decoded);
     }
+}
+
+TEST_CASE("Curved overhang displacement preserves consistent winding without per-triangle inversion") {
+    TempDirGuard tmp("disp_overhang");
+    write_text_file(tmp.path / "materials" / "nature" / "cave.vmt", R"(
+        "WorldVertexTransition"
+        {
+            "$basetexture" "nature/rockwall_cave02a"
+            "$basetexture2" "nature/rockwall_cave03a"
+            "$ssbump" "1"
+        }
+    )");
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_game_loose_dir(tmp.path);
+
+    slw::formats::BspFile bsp{};
+    bsp.version = 20;
+    bsp.using_hdr = true;
+    bsp.planes.push_back(slw::formats::BspPlane{ glm::vec3(0.0f, 0.0f, 1.0f), 0.0f, 2 });
+    bsp.vertices = {
+        glm::vec3(0.0f, 0.0f, 0.0f),
+        glm::vec3(0.0f, 128.0f, 0.0f),
+        glm::vec3(128.0f, 128.0f, 0.0f),
+        glm::vec3(128.0f, 0.0f, 0.0f),
+    };
+    bsp.edges = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 } };
+    bsp.surf_edges = { 0, 1, 2, 3 };
+    bsp.tex_data_strings = { "nature/cave" };
+    bsp.tex_data.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 128, 128, 128, 128 });
+    slw::formats::BspTexInfo ti{};
+    ti.texture_vecs[0] = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    ti.texture_vecs[1] = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    ti.tex_data = 0;
+    bsp.tex_info.push_back(ti);
+
+    slw::formats::BspFace face{};
+    face.plane_num = 0;
+    face.first_edge = 0;
+    face.num_edges = 4;
+    face.tex_info = 0;
+    face.disp_info = 0;
+    bsp.faces.push_back(face);
+    bsp.models.push_back(slw::formats::BspModel{ glm::vec3(0.0f), glm::vec3(128.0f), glm::vec3(0.0f), 0, 0, 1 });
+
+    // Power=2 (5x5) displacement folded past 90 degrees into a cave overhang:
+    // Row x=4 curls back underneath x=3 so the triangles between x=3 and x=4 face -Z (overhanging).
+    slw::formats::BspDispInfo disp{};
+    disp.start_position = glm::vec3(0.0f, 0.0f, 0.0f);
+    disp.disp_vert_start = 0;
+    disp.power = 2;
+    bsp.disp_infos.push_back(disp);
+    bsp.disp_verts.resize(25);
+    for (uint32_t y = 0; y < 5; ++y) {
+        for (uint32_t x = 0; x < 5; ++x) {
+            auto& dv = bsp.disp_verts[y * 5 + x];
+            if (x == 4) {
+                // Curl backwards in -X and down in -Z so the overhang faces -Z
+                dv.vec = glm::normalize(glm::vec3(-1.0f, 0.0f, -0.5f));
+                dv.dist = 96.0f;
+            } else {
+                dv.vec = glm::vec3(0.0f, 0.0f, 1.0f);
+                dv.dist = 0.0f;
+            }
+        }
+    }
+
+    slw::scene::SceneBuildOptions opt{};
+    opt.decode_textures = false;
+    auto scene_res = slw::scene::build_world_scene(bsp, vfs, "overhang_disp", opt);
+    REQUIRE(scene_res.has_value());
+    REQUIRE(scene_res->materials.size() == 1);
+    CHECK(scene_res->materials[0].ss_bump == true);
+
+    // Every overhang triangle (between column x=3 and curled column x=4) must keep negative Z
+    // outward normal instead of being inverted back toward +Z by the flat base plane normal.
+    size_t overhang_tris = 0;
+    for (size_t t = 0; t < scene_res->indices.size(); t += 3) {
+        const uint32_t i0 = scene_res->indices[t + 0];
+        const uint32_t i1 = scene_res->indices[t + 1];
+        const uint32_t i2 = scene_res->indices[t + 2];
+        const bool touches_col4 = (i0 % 5 == 4) || (i1 % 5 == 4) || (i2 % 5 == 4);
+        if (!touches_col4) continue;
+        const glm::vec3& p0 = scene_res->vertices[i0].position;
+        const glm::vec3& p1 = scene_res->vertices[i1].position;
+        const glm::vec3& p2 = scene_res->vertices[i2].position;
+        CHECK(glm::cross(p1 - p0, p2 - p0).z < 0.0f);
+        ++overhang_tris;
+    }
+    CHECK(overhang_tris == 8);
+}
+
+TEST_CASE("func_smokevolume is excluded from renderable brush entities") {
+    constexpr std::string_view k_ents = R"(
+{
+"classname" "worldspawn"
+}
+{
+"classname" "func_smokevolume"
+"model" "*2"
+"origin" "0 0 0"
+}
+{
+"classname" "func_brush"
+"model" "*3"
+"origin" "0 0 0"
+}
+)";
+    auto ents = slw::formats::parse_entity_lump(k_ents);
+    REQUIRE(ents.has_value());
+    const auto brushes = slw::formats::collect_renderable_brush_entities(*ents);
+    REQUIRE(brushes.size() == 1);
+    CHECK(brushes[0].class_name == "func_brush");
+    CHECK(brushes[0].model_index == 3u);
+}
+
+TEST_CASE("Optional real EP2 ep2_background02 scene build: VHV, ssbump, toolsfog skip, and antlion grubs") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
+    const auto ep2_dir = hl2_dir->parent_path() / "ep2";
+    if (!std::filesystem::exists(ep2_dir / "maps" / "ep2_background02.bsp")) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(ep2_dir).has_value());
+
+    slw::scene::SceneBuildOptions opts{};
+    opts.decode_textures = false;
+    auto scene_res = slw::scene::load_world_scene_from_vfs(vfs, "ep2_background02", opts);
+    REQUIRE(scene_res.has_value());
+
+    // All 26 static props loaded their VHV lighting
+    CHECK(scene_res->static_prop_count == 26u);
+    CHECK(scene_res->static_prop_vhv_count == 26u);
+
+    // No tools/toolsfog translucent world batches should be emitted
+    for (const auto& batch : scene_res->batches) {
+        CHECK(batch.pass_kind != slw::scene::RenderPassKind::Translucent);
+        if (batch.material_index < scene_res->materials.size()) {
+            CHECK(scene_res->materials[batch.material_index].vmt_path.find("toolsfog") == std::string::npos);
+        }
+    }
+
+    // At least one cave displacement material has $ssbump = true
+    bool found_ssbump = false;
+    for (const auto& m : scene_res->materials) {
+        if (m.ss_bump) found_ssbump = true;
+    }
+    CHECK(found_ssbump);
+
+    // Foreground npc_antlion_grub entities are spawned
+    CHECK(scene_res->npc_count >= 3u);
 }

@@ -62,6 +62,7 @@ struct VmtMaterial {
     bool no_fog = false;
     bool base_alpha_env_map_mask = false;
     bool normal_map_alpha_env_map_mask = false;
+    bool ss_bump = false;
     float alpha = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
     glm::vec3 env_map_tint{ 1.0f, 1.0f, 1.0f };

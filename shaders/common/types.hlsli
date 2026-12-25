@@ -202,6 +202,7 @@ static const uint SLW_MAT_NORMAL_SNORM        = 1u << 21u;
 static const uint SLW_MAT_NO_FOG              = 1u << 22u;
 static const uint SLW_MAT_WATER_SIMPLE        = 1u << 23u;
 static const uint SLW_MAT_WATER_NO_SUN_GLINT  = 1u << 24u;
+static const uint SLW_MAT_SSBUMP              = 1u << 25u;
 
 static const uint SLW_TONEMAP_FLAG_SUPERSAMPLE = 1u << 0u;
 static const uint SLW_TONEMAP_FLAG_WRITE_LUMA  = 1u << 1u;

@@ -49,6 +49,7 @@ constexpr uint32_t k_mat_flag_normal_snorm = 1u << 21u;
 constexpr uint32_t k_mat_flag_no_fog = 1u << 22u;
 constexpr uint32_t k_mat_flag_water_simple = 1u << 23u;
 constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
+constexpr uint32_t k_mat_flag_ss_bump = 1u << 25u;
 constexpr uint32_t k_tonemap_flag_supersample = 1u << 0u;
 constexpr uint32_t k_tonemap_flag_write_luma = 1u << 1u;
 
@@ -3300,6 +3301,9 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             // Only Rg8Snorm samples signed [-1, 1]; Bc5 maps to Bc5Unorm ([0, 1]) and must be decoded via * 2 - 1.
             if (b_fmt == formats::GpuTextureFormat::Rg8Snorm) {
                 gm.base_flags |= k_mat_flag_bump_snorm;
+            }
+            if (m.ss_bump) {
+                gm.base_flags |= k_mat_flag_ss_bump;
             }
         } else {
             gm.bump_tex_bindless = m_impl->white_fallback_bindless;

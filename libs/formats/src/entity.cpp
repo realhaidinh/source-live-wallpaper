@@ -68,7 +68,9 @@ bool is_non_renderable_brush_class(std::string_view cls) noexcept {
            util::starts_with_ignore_case(cls, "func_occluder") || util::starts_with_ignore_case(cls, "func_clip") ||
            util::starts_with_ignore_case(cls, "func_viscluster") || util::starts_with_ignore_case(cls, "func_ladder") ||
            util::starts_with_ignore_case(cls, "func_useableladder") ||
-           util::equals_ignore_case(cls, "func_nav_blocker") || util::equals_ignore_case(cls, "func_precipitation");
+           util::equals_ignore_case(cls, "func_nav_blocker") || util::equals_ignore_case(cls, "func_precipitation") ||
+           util::equals_ignore_case(cls, "func_smokevolume") || util::equals_ignore_case(cls, "func_dustcloud") ||
+           util::equals_ignore_case(cls, "func_dustmotes");
 }
 
 } // namespace
