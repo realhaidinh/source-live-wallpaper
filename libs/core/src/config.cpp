@@ -57,6 +57,7 @@ Result<AntiAliasingMode> parse_anti_aliasing(std::string_view v) {
     if (util::equals_ignore_case(v, "none")) return AntiAliasingMode::None;
     if (util::equals_ignore_case(v, "msaa2x")) return AntiAliasingMode::Msaa2x;
     if (util::equals_ignore_case(v, "msaa4x")) return AntiAliasingMode::Msaa4x;
+    if (util::equals_ignore_case(v, "edge_aa")) return AntiAliasingMode::EdgeAa;
     return make_error(ErrorCode::ConfigError, "Invalid graphics.anti_aliasing '{}'", v);
 }
 
@@ -68,6 +69,8 @@ std::string_view to_toml_string(AntiAliasingMode v) noexcept {
         return "msaa2x";
     case AntiAliasingMode::Msaa4x:
         return "msaa4x";
+    case AntiAliasingMode::EdgeAa:
+        return "edge_aa";
     }
     return "msaa4x";
 }
@@ -192,7 +195,7 @@ std::pair<uint32_t, uint32_t> resolve_internal_resolution(uint32_t swapchain_w, 
 
 bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept {
     return static_cast<uint8_t>(cfg.resolution) <= static_cast<uint8_t>(ResolutionTarget::P720) &&
-           static_cast<uint8_t>(cfg.anti_aliasing) <= static_cast<uint8_t>(AntiAliasingMode::Msaa4x) &&
+           static_cast<uint8_t>(cfg.anti_aliasing) <= static_cast<uint8_t>(AntiAliasingMode::EdgeAa) &&
            static_cast<uint8_t>(cfg.texture_filtering) <= static_cast<uint8_t>(TextureFilterMode::Aniso16x) &&
            static_cast<uint8_t>(cfg.model_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.lighting_detail) <= static_cast<uint8_t>(QualityLevel::High) &&

@@ -486,6 +486,13 @@ TEST_CASE("TOML [graphics] round-trip, legacy defaults, and invalid value reject
     REQUIRE(reparsed.has_value());
     CHECK(reparsed->graphics == cfg.graphics);
 
+    // Edge AA (Fast 1x) round-trip
+    cfg.graphics.anti_aliasing = slw::AntiAliasingMode::EdgeAa;
+    CHECK(slw::is_valid_graphics_config(cfg.graphics));
+    auto reparsed_edge = slw::parse_config(slw::serialize_config(cfg));
+    REQUIRE(reparsed_edge.has_value());
+    CHECK(reparsed_edge->graphics.anti_aliasing == slw::AntiAliasingMode::EdgeAa);
+
     // Invalid strings and wrong-type TOML values rejected with ConfigError
     const std::string_view bad_configs[] = {
         "[graphics]\nresolution = \"4k\"\n",

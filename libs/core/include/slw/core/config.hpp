@@ -32,6 +32,7 @@ enum class AntiAliasingMode : uint8_t {
     None = 0,
     Msaa2x = 1,
     Msaa4x = 2,
+    EdgeAa = 3,
 };
 
 enum class TextureFilterMode : uint8_t {

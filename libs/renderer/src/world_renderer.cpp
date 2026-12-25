@@ -49,6 +49,7 @@ constexpr uint32_t k_mat_flag_no_fog = 1u << 22u;
 constexpr uint32_t k_mat_flag_water_simple = 1u << 23u;
 constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
 constexpr uint32_t k_tonemap_flag_supersample = 1u << 0u;
+constexpr uint32_t k_tonemap_flag_write_luma = 1u << 1u;
 
 constexpr uint32_t k_max_water_materials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
 constexpr uint32_t k_max_bone_matrices = 8192u; // 8192 * 48 B = 384 KiB per ring slot
@@ -589,6 +590,7 @@ rhi::TextureFilter to_rhi_texture_filter(TextureFilterMode m) noexcept {
 rhi::SampleCount to_rhi_sample_count(AntiAliasingMode aa) noexcept {
     switch (aa) {
     case AntiAliasingMode::None:
+    case AntiAliasingMode::EdgeAa:
         return rhi::SampleCount::Count1;
     case AntiAliasingMode::Msaa2x:
         return rhi::SampleCount::Count2;
@@ -649,6 +651,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle cluster_build_pipe{};
     rhi::PipelineHandle cluster_cull_pipe{};
     rhi::PipelineHandle tonemap_pipe{};
+    rhi::PipelineHandle post_aa_pipe{};
     rhi::PipelineHandle refl_world_cull_back_pipe{};
     rhi::PipelineHandle refl_world_no_cull_pipe{};
     rhi::PipelineHandle refl_prop_cull_back_pipe{};
@@ -683,6 +686,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_cluster_build_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_tonemap_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_post_aa_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_world_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_prop_cull_back_pipe = VK_NULL_HANDLE;
@@ -741,6 +745,11 @@ struct WorldRenderer::Impl {
     rhi::TextureHandle hdr_msaa_tex{};
     rhi::TextureHandle hdr_resolve_tex{};
     rhi::TextureHandle hdr_refract_tex{};
+    rhi::TextureHandle post_aa_tex{};
+    uint32_t post_aa_bindless = 0;
+    uint32_t post_aa_width = 0;
+    uint32_t post_aa_height = 0;
+    bool post_aa_initialized = false;
     rhi::TextureHandle depth_msaa_tex{};
     rhi::TextureHandle refl_color_tex{};
     rhi::TextureHandle refl_depth_tex{};
@@ -905,8 +914,51 @@ struct WorldRenderer::Impl {
         refl_depth_initialized = false;
     }
 
+    VoidResult ensure_post_aa_target(uint32_t w, uint32_t h) {
+        if (!rhi || w == 0 || h == 0) return {};
+        if (post_aa_tex.is_valid() && post_aa_width == w && post_aa_height == h) return {};
+        if (post_aa_tex.is_valid()) {
+            rhi->wait_idle();
+            rhi->destroy_texture(post_aa_tex);
+            post_aa_tex = {};
+        }
+        rhi::TextureDesc td{};
+        td.width = w;
+        td.height = h;
+        td.format = rhi->swapchain_format();
+        td.samples = rhi::SampleCount::Count1;
+        td.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
+        td.register_bindless = true;
+        auto r = rhi->create_texture(td);
+        if (!r) return std::unexpected(r.error());
+        post_aa_tex = *r;
+        post_aa_bindless = rhi->get_bindless_index(*r);
+        if (post_aa_bindless == rhi::k_invalid_bindless_index) {
+            rhi->destroy_texture(post_aa_tex);
+            post_aa_tex = {};
+            return make_error(ErrorCode::RhiError, "Post-AA target missing bindless slot");
+        }
+        post_aa_width = w;
+        post_aa_height = h;
+        post_aa_initialized = false;
+        return {};
+    }
+
+    void destroy_post_aa_target() {
+        if (!rhi) return;
+        if (post_aa_tex.is_valid()) {
+            rhi->destroy_texture(post_aa_tex);
+            post_aa_tex = {};
+        }
+        post_aa_bindless = 0;
+        post_aa_width = 0;
+        post_aa_height = 0;
+        post_aa_initialized = false;
+    }
+
     void destroy_targets() {
         if (!rhi) return;
+        destroy_post_aa_target();
         if (hdr_msaa_tex.is_valid()) {
             rhi->destroy_texture(hdr_msaa_tex);
             hdr_msaa_tex = {};
@@ -1442,6 +1494,7 @@ struct WorldRenderer::Impl {
         kill(cluster_build_pipe, vk_cluster_build_pipe);
         kill(cluster_cull_pipe, vk_cluster_cull_pipe);
         kill(tonemap_pipe, vk_tonemap_pipe);
+        kill(post_aa_pipe, vk_post_aa_pipe);
         kill(refl_world_cull_back_pipe, vk_refl_world_cull_back_pipe);
         kill(refl_world_no_cull_pipe, vk_refl_world_no_cull_pipe);
         kill(refl_prop_cull_back_pipe, vk_refl_prop_cull_back_pipe);
@@ -2367,10 +2420,11 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto cluster_cull_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
     auto tone_vs = rhi::vk::load_spirv_file(shader_dir / "tonemap_vs.spv");
     auto tone_ps = rhi::vk::load_spirv_file(shader_dir / "tonemap_ps.spv");
+    auto post_aa_ps = rhi::vk::load_spirv_file(shader_dir / "post_aa_ps.spv");
 
     if (!world_vs || !world_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
         !prop_alphatest_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps || !sprite_vs ||
-        !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs || !tone_ps) {
+        !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs || !tone_ps || !post_aa_ps) {
         shutdown();
         return make_error(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shader_dir.string());
     }
@@ -2585,7 +2639,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             "GPU lacks shaderDemoteToHelperInvocation; planar water reflections disabled (using env_cubemap fallback)");
     }
 
-    // 5. Tonemap pipeline (1x swapchain sRGB format)
+    // 5. Tonemap + optional Post-AA pipelines (1x swapchain sRGB format)
     {
         rhi::GraphicsPipelineDesc d{};
         d.vertex_spirv = *tone_vs;
@@ -2595,6 +2649,11 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         d.samples = rhi::SampleCount::Count1;
         d.cull_mode = rhi::CullMode::None;
         if (auto r = assign_pipe(m_impl->tonemap_pipe, m_impl->vk_tonemap_pipe, rhi.create_graphics_pipeline(d)); !r) {
+            shutdown();
+            return r;
+        }
+        d.fragment_spirv = *post_aa_ps;
+        if (auto r = assign_pipe(m_impl->post_aa_pipe, m_impl->vk_post_aa_pipe, rhi.create_graphics_pipeline(d)); !r) {
             shutdown();
             return r;
         }
@@ -5296,14 +5355,92 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     // -----------------------------------------------------------------------
-    // Pass 3: ACES Filmic Tonemap -> Swapchain / Offscreen sRGB Target
+    // Pass 3: ACES Filmic Tonemap -> Swapchain (or intermediate Post-AA target)
     // -----------------------------------------------------------------------
-    rhi::vk::VkDeviceContext::cmd_transition_image(
-        cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, target.initial_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    const bool use_post_aa =
+        (gfx.anti_aliasing == AntiAliasingMode::EdgeAa) && (m_impl->vk_post_aa_pipe != VK_NULL_HANDLE) &&
+        m_impl->ensure_post_aa_target(target.width, target.height).has_value();
 
-    {
+    if (use_post_aa) {
+        const auto paa = rhi->get_vk_texture(m_impl->post_aa_tex);
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, paa.image, VK_IMAGE_ASPECT_COLOR_BIT,
+            m_impl->post_aa_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            m_impl->post_aa_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+            m_impl->post_aa_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        m_impl->post_aa_initialized = true;
+
+        VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        color_att.imageView = paa.view;
+        color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+
+        VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+        ri.renderArea = { { 0, 0 }, { target.width, target.height } };
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &color_att;
+
+        vkCmdBeginRendering(cmd, &ri);
+        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_tonemap_pipe);
+        pipe_binds += 1u;
+
+        const bool ss_x = (rw > target.width);
+        const bool ss_y = (rh > target.height);
+        TonemapPushConstants tpc{};
+        tpc.hdr_texture_index = m_impl->hdr_resolve_bindless;
+        tpc.exposure = exposure;
+        tpc.mode = !m_impl->has_scene ? 1u : (use_auto_exposure ? 2u : 0u);
+        tpc.flags = ((ss_x || ss_y) ? k_tonemap_flag_supersample : 0u) | k_tonemap_flag_write_luma;
+        tpc.inv_src_size = { ss_x ? (1.0f / static_cast<float>(rw)) : 0.0f,
+                             ss_y ? (1.0f / static_cast<float>(rh)) : 0.0f };
+        vkCmdPushConstants(cmd, layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(tpc), &tpc);
+        push_bytes += static_cast<uint32_t>(sizeof(tpc));
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        draw_calls += 1u;
+        vkCmdEndRendering(cmd);
+
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, paa.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, target.initial_layout,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+        color_att.imageView = target.view;
+        vkCmdBeginRendering(cmd, &ri);
+        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_post_aa_pipe);
+        pipe_binds += 1u;
+
+        TonemapPushConstants apc{};
+        apc.hdr_texture_index = m_impl->post_aa_bindless;
+        apc.inv_src_size = { 1.0f / static_cast<float>(target.width), 1.0f / static_cast<float>(target.height) };
+        vkCmdPushConstants(cmd, layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(apc), &apc);
+        push_bytes += static_cast<uint32_t>(sizeof(apc));
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        draw_calls += 1u;
+        vkCmdEndRendering(cmd);
+    } else {
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, target.initial_layout,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
         VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         color_att.imageView = target.view;
         color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;

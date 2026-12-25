@@ -67,5 +67,11 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     // Swapchain format is B8G8R8A8_SRGB so hardware applies linear->sRGB encoding on write.
     float3 mapped = AcesFilm(max(hdr, 0.0f) * expMult);
-    return float4(mapped, 1.0f);
+    float outAlpha = 1.0f;
+    if ((g_pc.flags & SLW_TONEMAP_FLAG_WRITE_LUMA) != 0u)
+    {
+        float3 approxSrgb = sqrt(saturate(mapped));
+        outAlpha = dot(approxSrgb, float3(0.299f, 0.587f, 0.114f));
+    }
+    return float4(mapped, outAlpha);
 }

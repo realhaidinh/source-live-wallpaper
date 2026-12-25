@@ -269,6 +269,9 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 opt.graphics.anti_aliasing = slw::AntiAliasingMode::Msaa2x;
             else if (slw::util::equals_ignore_case(val, "4x") || slw::util::equals_ignore_case(val, "msaa4x"))
                 opt.graphics.anti_aliasing = slw::AntiAliasingMode::Msaa4x;
+            else if (slw::util::equals_ignore_case(val, "edge_aa") || slw::util::equals_ignore_case(val, "edge") ||
+                     slw::util::equals_ignore_case(val, "fxaa"))
+                opt.graphics.anti_aliasing = slw::AntiAliasingMode::EdgeAa;
             else {
                 std::fprintf(stderr, "Invalid --aa value: '%s'\n", val);
                 return false;

@@ -742,7 +742,9 @@ void draw_ui(UiAppState& app) {
                     }
 
                     // Anti-Aliasing
-                    static constexpr const char* k_aa_labels[] = { "None", "2x MSAA", "4x MSAA" };
+                    static constexpr const char* k_aa_labels[] = {
+                        "None", "2x MSAA", "4x MSAA", "Edge AA (Fast 1x)",
+                    };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
                     ImGui::AlignTextToFramePadding();
@@ -751,7 +753,7 @@ void draw_ui(UiAppState& app) {
                     ImGui::SetNextItemWidth(-1.0f);
                     if (ImGui::BeginCombo("##AntiAliasing",
                                           k_aa_labels[static_cast<size_t>(app.edit_graphics.anti_aliasing)])) {
-                        for (int i = 0; i < 3; ++i) {
+                        for (int i = 0; i < 4; ++i) {
                             const auto val = static_cast<slw::AntiAliasingMode>(i);
                             if (ImGui::Selectable(k_aa_labels[i], app.edit_graphics.anti_aliasing == val)) {
                                 app.edit_graphics.anti_aliasing = val;

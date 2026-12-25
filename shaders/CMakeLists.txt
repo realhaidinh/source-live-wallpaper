@@ -18,6 +18,14 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/post_aa.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME post_aa_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
     STAGE vs
     ENTRY VSMain
