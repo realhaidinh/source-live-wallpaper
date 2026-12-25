@@ -73,7 +73,25 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
-FetchContent_MakeAvailable(glm miniz xz tomlplusplus entt)
+# LZ4 (fast chunked compression for SLWC scene disk cache)
+FetchContent_Declare(
+    lz4
+    GIT_REPOSITORY https://github.com/lz4/lz4.git
+    GIT_TAG        v1.10.0
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(glm miniz xz tomlplusplus entt lz4)
+
+if(NOT TARGET LZ4::lz4)
+    add_library(slw_lz4 STATIC
+        "${lz4_SOURCE_DIR}/lib/lz4.c"
+    )
+    target_include_directories(slw_lz4 SYSTEM PUBLIC
+        "${lz4_SOURCE_DIR}/lib"
+    )
+    add_library(LZ4::lz4 ALIAS slw_lz4)
+endif()
 
 # Normalize target aliases across FetchContent builds
 if(TARGET miniz AND NOT TARGET miniz::miniz)

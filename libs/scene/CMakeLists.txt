@@ -16,5 +16,6 @@ target_link_libraries(slw_scene
         slw_ecs
         slw_formats
     PRIVATE
+        LZ4::lz4
         slw_no_exceptions
 )

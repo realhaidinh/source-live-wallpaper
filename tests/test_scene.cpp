@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "slw/core/hash.hpp"
 #include "slw/core/math.hpp"
 #include "slw/formats/mdl.hpp"
 #include "slw/scene/lightmap_atlas.hpp"
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <span>
 #include <vector>
 
 namespace {
@@ -981,6 +983,137 @@ TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejectio
         fs.write(&b, 1);
     }
     CHECK(!slw::scene::load_scene_cache(cache_path, k_fp, opts).has_value());
+
+    // Multi-chunk LZ4 compression + incompressible chunk bypass round-trip (> 1 MiB)
+    {
+        slw::scene::WorldScene big{};
+        big.map_name = "test_lz4_multichunk";
+        // Compressible 1 MiB lightmap (512x256 RGBA16F)
+        big.lightmap_atlas.width = 512;
+        big.lightmap_atlas.height = 256;
+        big.lightmap_atlas.rgba16f_data.assign(512u * 256u * 4u, 0x3C00u);
+
+        // Incompressible ~384 KiB pseudo-random texture payload (forces stored_len == raw_len raw bypass)
+        slw::scene::SceneTexture rand_tex{};
+        rand_tex.vtf_path = "materials/test/random.vtf";
+        rand_tex.decoded = true;
+        rand_tex.texture.pixel_data.resize(384u * 1024u);
+        uint64_t rng = 0x9E3779B97F4A7C15ull;
+        for (size_t i = 0; i < rand_tex.texture.pixel_data.size(); ++i) {
+            rng ^= rng >> 12u;
+            rng ^= rng << 25u;
+            rng ^= rng >> 27u;
+            rand_tex.texture.pixel_data[i] = static_cast<std::byte>((rng * 0x2545F4914F6CDD1Dull) >> 56u);
+        }
+        big.textures.push_back(std::move(rand_tex));
+
+        const auto big_path = slw::scene::scene_cache_path_for_map(tmp_dir, "test_lz4_multichunk");
+        REQUIRE(slw::scene::save_scene_cache(big_path, big, k_fp, opts).has_value());
+        std::error_code sz_ec;
+        const auto disk_bytes = std::filesystem::file_size(big_path, sz_ec);
+        REQUIRE(!sz_ec);
+        // 1 MiB lightmap + 384 KiB random (~1.4 MiB raw) must compress well under 600 KiB on disk
+        CHECK(disk_bytes < 600u * 1024u);
+
+        auto big_loaded = slw::scene::load_scene_cache(big_path, k_fp, opts);
+        REQUIRE(big_loaded.has_value());
+        CHECK(big_loaded->lightmap_atlas.rgba16f_data == big.lightmap_atlas.rgba16f_data);
+        REQUIRE(big_loaded->textures.size() == 1u);
+        CHECK(big_loaded->textures[0].texture.pixel_data == big.textures[0].texture.pixel_data);
+
+        // Read valid v6 file bytes to test header/chunk/LZ4 tampering cases.
+        std::vector<std::byte> valid_bytes(static_cast<size_t>(disk_bytes));
+        {
+            std::ifstream ifs(big_path, std::ios::binary);
+            REQUIRE(ifs.is_open());
+            ifs.read(reinterpret_cast<char*>(valid_bytes.data()), static_cast<std::streamsize>(valid_bytes.size()));
+            REQUIRE(ifs.gcount() == static_cast<std::streamsize>(valid_bytes.size()));
+        }
+        auto write_tampered = [&](const std::filesystem::path& p, const std::vector<std::byte>& data) {
+            std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+            REQUIRE(ofs.is_open());
+            ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+            REQUIRE(ofs.good());
+        };
+        auto recompute_payload_checksum = [](std::vector<std::byte>& data) {
+            const uint64_t chk = slw::util::fnv1a_64(std::span<const std::byte>(data.data() + 48u, data.size() - 48u));
+            std::memcpy(data.data() + 40u, &chk, sizeof(chk));
+        };
+        const auto bad_path = slw::scene::scene_cache_path_for_map(tmp_dir, "test_lz4_tampered");
+
+        // 1. Unsupported flags rejected
+        {
+            auto data = valid_bytes;
+            const uint32_t bad_flags = 0u;
+            std::memcpy(data.data() + 20u, &bad_flags, sizeof(bad_flags));
+            write_tampered(bad_path, data);
+            CHECK(!slw::scene::load_scene_cache(bad_path, k_fp, opts).has_value());
+        }
+        // 2. Uncompressed size exceeding safety cap (600 MiB) rejected
+        {
+            auto data = valid_bytes;
+            const uint64_t huge_uncomp = 600ull * 1024ull * 1024ull;
+            std::memcpy(data.data() + 32u, &huge_uncomp, sizeof(huge_uncomp));
+            write_tampered(bad_path, data);
+            CHECK(!slw::scene::load_scene_cache(bad_path, k_fp, opts).has_value());
+        }
+        // 3. Truncated file rejected
+        {
+            auto data = valid_bytes;
+            data.pop_back();
+            write_tampered(bad_path, data);
+            CHECK(!slw::scene::load_scene_cache(bad_path, k_fp, opts).has_value());
+        }
+        // Walk chunk headers in valid_bytes to confirm both raw-bypass and LZ4-compressed chunks exist.
+        bool saw_raw_chunk = false;
+        size_t first_comp_chunk_off = 0u;
+        uint32_t first_comp_stored_len = 0u;
+        {
+            size_t pos = 48u;
+            while (pos + 8u <= valid_bytes.size()) {
+                uint32_t raw_len = 0u;
+                uint32_t stored_len = 0u;
+                std::memcpy(&raw_len, valid_bytes.data() + pos, sizeof(raw_len));
+                std::memcpy(&stored_len, valid_bytes.data() + pos + 4u, sizeof(stored_len));
+                REQUIRE(raw_len > 0u);
+                REQUIRE(stored_len > 0u);
+                REQUIRE(stored_len <= raw_len);
+                if (stored_len == raw_len) {
+                    saw_raw_chunk = true;
+                } else if (first_comp_chunk_off == 0u) {
+                    first_comp_chunk_off = pos;
+                    first_comp_stored_len = stored_len;
+                }
+                pos += 8u + stored_len;
+            }
+            CHECK(pos == valid_bytes.size());
+        }
+        CHECK(saw_raw_chunk);
+        REQUIRE(first_comp_chunk_off >= 48u);
+
+        // 4. Corrupted LZ4 compressed chunk WITH valid recomputed checksum rejected by LZ4_decompress_safe
+        {
+            auto data = valid_bytes;
+            // Corrupt compressed LZ4 tokens/offsets inside the compressed chunk
+            for (size_t i = 0; i < std::min<size_t>(first_comp_stored_len, 32u); ++i) {
+                data[first_comp_chunk_off + 8u + i] ^= std::byte{ 0xFFu };
+            }
+            recompute_payload_checksum(data);
+            write_tampered(bad_path, data);
+            CHECK(!slw::scene::load_scene_cache(bad_path, k_fp, opts).has_value());
+        }
+        // 5. Malformed Lz4ChunkHeader (stored_len > raw_len) WITH valid recomputed checksum rejected
+        {
+            auto data = valid_bytes;
+            uint32_t raw_len = 0u;
+            std::memcpy(&raw_len, data.data() + 48u, sizeof(raw_len));
+            const uint32_t bad_stored = raw_len + 1u;
+            std::memcpy(data.data() + 52u, &bad_stored, sizeof(bad_stored));
+            recompute_payload_checksum(data);
+            write_tampered(bad_path, data);
+            CHECK(!slw::scene::load_scene_cache(bad_path, k_fp, opts).has_value());
+        }
+    }
 
     auto cleared = slw::scene::clear_disk_cache(tmp_dir);
     REQUIRE(cleared.has_value());

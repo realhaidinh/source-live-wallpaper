@@ -3,6 +3,8 @@
 #include "slw/core/log.hpp"
 #include "slw/core/string_util.hpp"
 
+#include <lz4.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -17,44 +19,52 @@ namespace slw::scene {
 namespace {
 
 constexpr uint64_t k_max_cache_file_bytes = 512ull * 1024ull * 1024ull; // 512 MiB sanity cap
-constexpr size_t k_stream_buf_bytes = 64u * 1024u;                      // 64 KiB streaming I/O buffer
+constexpr size_t k_stream_buf_bytes = 64u * 1024u;                      // 64 KiB checksum read buffer
+constexpr uint32_t k_lz4_chunk_bytes = 256u * 1024u;                    // 256 KiB independent LZ4 blocks
+constexpr uint32_t k_cache_flag_lz4_chunked = 1u << 0u;
+static_assert(k_lz4_chunk_bytes > 0u && k_lz4_chunk_bytes <= static_cast<uint32_t>(LZ4_MAX_INPUT_SIZE));
 
 struct CacheFileHeader {
     uint32_t magic = k_scene_cache_magic;
     uint32_t version = k_scene_cache_version;
     uint64_t source_fingerprint = 0;
     uint32_t options_hash = 0;
-    uint32_t reserved = 0;
-    uint64_t payload_size = 0;
-    uint64_t payload_checksum = 0;
+    uint32_t flags = k_cache_flag_lz4_chunked;
+    uint64_t payload_size = 0;      // Compressed on-disk payload size (after header)
+    uint64_t uncompressed_size = 0; // Exact uncompressed logical payload size
+    uint64_t payload_checksum = 0;  // FNV-1a 64-bit of on-disk compressed payload
 };
-static_assert(sizeof(CacheFileHeader) == 40);
+static_assert(std::is_trivially_copyable_v<CacheFileHeader> && sizeof(CacheFileHeader) == 48);
 
-// Buffered streaming binary writer that computes FNV-1a 64-bit checksum incrementally
-// without holding a second full-scene copy in RAM.
+struct Lz4ChunkHeader {
+    uint32_t raw_len = 0;
+    uint32_t stored_len = 0; // == raw_len when stored uncompressed, < raw_len when LZ4-compressed
+};
+static_assert(std::is_trivially_copyable_v<Lz4ChunkHeader> && sizeof(Lz4ChunkHeader) == 8);
+
+// Chunked LZ4 streaming binary writer that computes FNV-1a 64-bit checksum incrementally
+// on the emitted compressed stream without holding a full-scene copy in RAM.
 class StreamBinaryWriter {
 public:
-    explicit StreamBinaryWriter(std::ofstream& ofs) : m_ofs(ofs), m_buf(k_stream_buf_bytes) {}
+    explicit StreamBinaryWriter(std::ofstream& ofs)
+        : m_ofs(ofs), m_raw_buf(k_lz4_chunk_bytes),
+          m_comp_buf(static_cast<size_t>(LZ4_compressBound(static_cast<int>(k_lz4_chunk_bytes)))) {}
 
     void write_bytes(const void* src, size_t size) {
         if (!m_ok || size == 0u) return;
         const auto* ptr = static_cast<const std::byte*>(src);
-        m_checksum = util::fnv1a_64_update(m_checksum, std::span<const std::byte>(ptr, size));
-        m_total_written += size;
-
-        if (size >= m_buf.size()) {
-            flush();
-            if (!m_ok) return;
-            m_ofs.write(reinterpret_cast<const char*>(ptr), static_cast<std::streamsize>(size));
-            if (!m_ofs.good()) m_ok = false;
-            return;
+        size_t rem = size;
+        while (rem > 0u && m_ok) {
+            const size_t space = m_raw_buf.size() - m_used;
+            const size_t take = std::min(space, rem);
+            std::memcpy(m_raw_buf.data() + m_used, ptr, take);
+            m_used += take;
+            ptr += take;
+            rem -= take;
+            if (m_used == m_raw_buf.size()) {
+                (void)flush_chunk();
+            }
         }
-        if (m_used + size > m_buf.size()) {
-            flush();
-            if (!m_ok) return;
-        }
-        std::memcpy(m_buf.data() + m_used, ptr, size);
-        m_used += size;
     }
 
     template <typename T>
@@ -95,44 +105,81 @@ public:
         }
     }
 
-    bool flush() {
-        if (!m_ok) return false;
-        if (m_used > 0u) {
-            m_ofs.write(reinterpret_cast<const char*>(m_buf.data()), static_cast<std::streamsize>(m_used));
-            m_used = 0u;
-            if (!m_ofs.good()) {
-                m_ok = false;
-                return false;
-            }
-        }
-        return true;
-    }
+    bool flush() { return flush_chunk(); }
 
     [[nodiscard]] bool ok() const noexcept { return m_ok; }
-    [[nodiscard]] uint64_t total_written() const noexcept { return m_total_written; }
+    [[nodiscard]] bool exceeded_cap() const noexcept { return m_exceeded_cap; }
+    [[nodiscard]] uint64_t compressed_written() const noexcept { return m_compressed_written; }
+    [[nodiscard]] uint64_t uncompressed_written() const noexcept { return m_uncompressed_written; }
     [[nodiscard]] uint64_t checksum() const noexcept { return m_checksum; }
 
 private:
+    bool flush_chunk() {
+        if (!m_ok) return false;
+        if (m_used == 0u) return true;
+
+        const uint32_t raw_len = static_cast<uint32_t>(m_used);
+        const int comp_res = LZ4_compress_default(reinterpret_cast<const char*>(m_raw_buf.data()),
+                                                  reinterpret_cast<char*>(m_comp_buf.data()), static_cast<int>(raw_len),
+                                                  static_cast<int>(m_comp_buf.size()));
+
+        const bool use_comp = (comp_res > 0 && static_cast<uint32_t>(comp_res) < raw_len);
+        const uint32_t stored_len = use_comp ? static_cast<uint32_t>(comp_res) : raw_len;
+        const std::byte* payload_ptr = use_comp ? m_comp_buf.data() : m_raw_buf.data();
+
+        const Lz4ChunkHeader ch{ raw_len, stored_len };
+        const uint64_t next_uncomp = m_uncompressed_written + raw_len;
+        const uint64_t next_comp = m_compressed_written + static_cast<uint64_t>(sizeof(ch)) + stored_len;
+        if (next_uncomp > k_max_cache_file_bytes || next_comp > k_max_cache_file_bytes - sizeof(CacheFileHeader)) {
+            m_used = 0u;
+            m_exceeded_cap = true;
+            m_ok = false;
+            return false;
+        }
+
+        m_checksum = util::fnv1a_64_update(
+            m_checksum, std::span<const std::byte>(reinterpret_cast<const std::byte*>(&ch), sizeof(ch)));
+        m_checksum = util::fnv1a_64_update(m_checksum, std::span<const std::byte>(payload_ptr, stored_len));
+
+        m_ofs.write(reinterpret_cast<const char*>(&ch), static_cast<std::streamsize>(sizeof(ch)));
+        m_ofs.write(reinterpret_cast<const char*>(payload_ptr), static_cast<std::streamsize>(stored_len));
+        m_used = 0u;
+        if (!m_ofs.good()) {
+            m_ok = false;
+            return false;
+        }
+        m_compressed_written = next_comp;
+        m_uncompressed_written = next_uncomp;
+        return true;
+    }
+
     std::ofstream& m_ofs;
-    std::vector<std::byte> m_buf;
+    std::vector<std::byte> m_raw_buf;
+    std::vector<std::byte> m_comp_buf;
     size_t m_used = 0u;
-    uint64_t m_total_written = 0u;
+    uint64_t m_compressed_written = 0u;
+    uint64_t m_uncompressed_written = 0u;
     uint64_t m_checksum = util::k_fnv1a_64_basis;
     bool m_ok = true;
+    bool m_exceeded_cap = false;
 };
 
-// Bounds-checked buffered streaming binary reader bounded strictly by payload_size.
-// Deserializes directly from disk without buffering the entire cache file in RAM.
+// Bounds-checked chunked LZ4 streaming binary reader.
+// Deserializes directly from disk through a 256 KiB chunk buffer without allocating the full file.
 class StreamBinaryReader {
 public:
     static constexpr uint32_t k_default_max_string_bytes = 1u * 1024u * 1024u;
     static constexpr uint32_t k_default_max_vector_elements = 32u * 1024u * 1024u;
 
-    StreamBinaryReader(std::ifstream& ifs, uint64_t payload_size)
-        : m_ifs(ifs), m_buf(k_stream_buf_bytes), m_total_size(payload_size) {}
+    StreamBinaryReader(std::ifstream& ifs, uint64_t compressed_size, uint64_t uncompressed_size)
+        : m_ifs(ifs), m_raw_buf(k_lz4_chunk_bytes), m_comp_buf(k_lz4_chunk_bytes), m_compressed_size(compressed_size),
+          m_uncompressed_size(uncompressed_size) {}
 
-    [[nodiscard]] uint64_t remaining() const noexcept { return m_total_size - m_consumed; }
-    [[nodiscard]] bool at_end() const noexcept { return m_consumed == m_total_size; }
+    [[nodiscard]] uint64_t remaining() const noexcept { return m_uncompressed_size - m_uncompressed_consumed; }
+    [[nodiscard]] bool at_end() const noexcept {
+        return m_buf_pos == m_buf_len && m_uncompressed_consumed == m_uncompressed_size &&
+               m_compressed_consumed == m_compressed_size;
+    }
 
     [[nodiscard]] bool read_bytes(void* dst, size_t size) {
         if (size == 0u) return true;
@@ -140,38 +187,18 @@ public:
 
         auto* out = static_cast<std::byte*>(dst);
         size_t need = size;
-
-        // 1. Drain buffered bytes first.
-        const size_t avail = m_buf_len - m_buf_pos;
-        if (avail > 0u) {
+        while (need > 0u) {
+            if (m_buf_pos == m_buf_len) {
+                if (!refill_chunk()) return false;
+            }
+            const size_t avail = m_buf_len - m_buf_pos;
             const size_t take = std::min(avail, need);
-            std::memcpy(out, m_buf.data() + m_buf_pos, take);
+            std::memcpy(out, m_raw_buf.data() + m_buf_pos, take);
             m_buf_pos += take;
             out += take;
             need -= take;
-            m_consumed += take;
-            if (need == 0u) return true;
+            m_uncompressed_consumed += take;
         }
-
-        // 2. Large reads go directly into destination (zero double-copy).
-        if (need >= m_buf.size()) {
-            m_ifs.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(need));
-            if (static_cast<size_t>(m_ifs.gcount()) != need) return false;
-            m_consumed += need;
-            return true;
-        }
-
-        // 3. Refill buffer for small reads.
-        const size_t to_read = static_cast<size_t>(std::min<uint64_t>(m_buf.size(), remaining()));
-        m_ifs.read(reinterpret_cast<char*>(m_buf.data()), static_cast<std::streamsize>(to_read));
-        const size_t got = static_cast<size_t>(m_ifs.gcount());
-        m_buf_pos = 0u;
-        m_buf_len = got;
-        if (got < need) return false;
-
-        std::memcpy(out, m_buf.data(), need);
-        m_buf_pos = need;
-        m_consumed += need;
         return true;
     }
 
@@ -222,12 +249,46 @@ public:
     }
 
 private:
+    bool refill_chunk() {
+        const uint64_t comp_rem = m_compressed_size - m_compressed_consumed;
+        if (comp_rem < sizeof(Lz4ChunkHeader)) return false;
+
+        Lz4ChunkHeader ch{};
+        m_ifs.read(reinterpret_cast<char*>(&ch), static_cast<std::streamsize>(sizeof(ch)));
+        if (m_ifs.gcount() != static_cast<std::streamsize>(sizeof(ch))) return false;
+
+        if (ch.raw_len == 0u || ch.raw_len > k_lz4_chunk_bytes) return false;
+        if (ch.stored_len == 0u || ch.stored_len > ch.raw_len) return false;
+        if (ch.stored_len > comp_rem - sizeof(ch)) return false;
+        if (ch.raw_len > remaining()) return false;
+
+        if (ch.stored_len == ch.raw_len) {
+            m_ifs.read(reinterpret_cast<char*>(m_raw_buf.data()), static_cast<std::streamsize>(ch.raw_len));
+            if (m_ifs.gcount() != static_cast<std::streamsize>(ch.raw_len)) return false;
+        } else {
+            m_ifs.read(reinterpret_cast<char*>(m_comp_buf.data()), static_cast<std::streamsize>(ch.stored_len));
+            if (m_ifs.gcount() != static_cast<std::streamsize>(ch.stored_len)) return false;
+            const int dec = LZ4_decompress_safe(reinterpret_cast<const char*>(m_comp_buf.data()),
+                                                reinterpret_cast<char*>(m_raw_buf.data()),
+                                                static_cast<int>(ch.stored_len), static_cast<int>(ch.raw_len));
+            if (dec != static_cast<int>(ch.raw_len)) return false;
+        }
+
+        m_compressed_consumed += static_cast<uint64_t>(sizeof(ch)) + ch.stored_len;
+        m_buf_pos = 0u;
+        m_buf_len = ch.raw_len;
+        return true;
+    }
+
     std::ifstream& m_ifs;
-    std::vector<std::byte> m_buf;
+    std::vector<std::byte> m_raw_buf;
+    std::vector<std::byte> m_comp_buf;
     size_t m_buf_pos = 0u;
     size_t m_buf_len = 0u;
-    uint64_t m_total_size = 0u;
-    uint64_t m_consumed = 0u;
+    uint64_t m_compressed_size = 0u;
+    uint64_t m_compressed_consumed = 0u;
+    uint64_t m_uncompressed_size = 0u;
+    uint64_t m_uncompressed_consumed = 0u;
 };
 
 std::string sanitize_map_cache_key(std::string_view map_name) {
@@ -771,16 +832,22 @@ VoidResult save_scene_cache(const std::filesystem::path& cache_path, const World
 
         const bool flushed = w.flush();
         if (flushed && w.ok()) {
-            hdr.payload_size = w.total_written();
+            hdr.flags = k_cache_flag_lz4_chunked;
+            hdr.payload_size = w.compressed_written();
+            hdr.uncompressed_size = w.uncompressed_written();
             hdr.payload_checksum = w.checksum();
             ofs.seekp(0, std::ios::beg);
-            ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+            ofs.write(reinterpret_cast<const char*>(&hdr), static_cast<std::streamsize>(sizeof(hdr)));
             ofs.flush();
         }
         if (!flushed || !w.ok() || !ofs.good()) {
             ofs.close();
             std::error_code rm_ec;
             std::filesystem::remove(tmp_path, rm_ec);
+            if (w.exceeded_cap()) {
+                return make_error(ErrorCode::OutOfBounds, "Scene cache exceeds safety cap ({} bytes)",
+                                  k_max_cache_file_bytes);
+            }
             return make_error(ErrorCode::IoError, "Failed while writing cache file: {}", tmp_path.string());
         }
     }
@@ -830,11 +897,21 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     if (hdr.options_hash != hash_build_options(expected_options)) {
         return make_error(ErrorCode::InvalidFormat, "Cache build options mismatch");
     }
+    if (hdr.flags != k_cache_flag_lz4_chunked) {
+        return make_error(ErrorCode::InvalidFormat, "Unsupported cache compression flags (0x{:X})", hdr.flags);
+    }
     if (hdr.payload_size != static_cast<uint64_t>(total_size) - sizeof(CacheFileHeader)) {
         return make_error(ErrorCode::OutOfBounds, "Cache payload size mismatch");
     }
+    if (hdr.payload_size == 0u || hdr.uncompressed_size == 0u) {
+        return make_error(ErrorCode::InvalidFormat, "Empty cache payload");
+    }
+    if (hdr.uncompressed_size > k_max_cache_file_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "Cache uncompressed size ({}) exceeds safety cap",
+                          hdr.uncompressed_size);
+    }
 
-    // Pass 1: Verify payload checksum via 64 KiB streaming chunks (no full-file allocation).
+    // Pass 1: Verify compressed payload checksum via 64 KiB streaming chunks (no full-file allocation).
     {
         std::vector<std::byte> chunk(k_stream_buf_bytes);
         uint64_t hash = util::k_fnv1a_64_basis;
@@ -842,7 +919,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
         while (rem > 0u) {
             const size_t n = static_cast<size_t>(std::min<uint64_t>(chunk.size(), rem));
             ifs.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(n));
-            if (static_cast<size_t>(ifs.gcount()) != n) {
+            if (ifs.gcount() != static_cast<std::streamsize>(n)) {
                 return make_error(ErrorCode::IoError, "Failed reading cache payload for checksum");
             }
             hash = util::fnv1a_64_update(hash, std::span<const std::byte>(chunk.data(), n));
@@ -853,14 +930,14 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
         }
     }
 
-    // Pass 2: Stream-deserialize directly into WorldScene.
+    // Pass 2: Stream-decompress & deserialize directly into WorldScene.
     ifs.clear();
     ifs.seekg(static_cast<std::streamoff>(sizeof(CacheFileHeader)), std::ios::beg);
     if (!ifs.good()) {
         return make_error(ErrorCode::IoError, "Failed seeking cache stream");
     }
 
-    StreamBinaryReader r(ifs, hdr.payload_size);
+    StreamBinaryReader r(ifs, hdr.payload_size, hdr.uncompressed_size);
     WorldScene scene{};
 
     if (!r.read_string(scene.map_name) || !r.read_bool(scene.using_hdr) || !r.read_pod_vector(scene.vertices) ||
