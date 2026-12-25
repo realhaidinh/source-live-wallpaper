@@ -14,6 +14,16 @@ float4 SampleBindless2D(uint texIdx, uint samplerIdx, float2 uv)
     return g_textures[NonUniformResourceIndex(texIdx)].Sample(g_samplers[samplerIdx], uv);
 }
 
+// Wave-scalarized bindless cubemap sample: skips RDNA3 waterfall loop when all lanes share one cubemap.
+float4 SampleBindlessCube(uint cubeIdx, uint samplerIdx, float3 dir)
+{
+    if (WaveActiveAllEqual(cubeIdx))
+    {
+        return g_cubemaps[WaveReadLaneFirst(cubeIdx)].Sample(g_samplers[samplerIdx], dir);
+    }
+    return g_cubemaps[NonUniformResourceIndex(cubeIdx)].Sample(g_samplers[samplerIdx], dir);
+}
+
 // Source Engine $detail blend modes (0=Mod2x, 1=Additive, 2=AlphaAdditive, 3=BlendFactorFade, 5=SelfIllumAdd)
 void ApplyDetailTexture(
     inout float3 baseRgb,
@@ -109,16 +119,14 @@ float3 ParallaxCorrectDir(float3 reflDir, float3 worldPos, uint cubeIdx)
 float3 SampleCubemapBlended(float3 worldPos, float3 reflDir, uint cubeIdx1, uint packedCube2AndBlend)
 {
     float3 d1 = ParallaxCorrectDir(reflDir, worldPos, cubeIdx1);
-    float3 c1 = g_cubemaps[NonUniformResourceIndex(cubeIdx1)].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_CLAMP], d1).rgb;
+    float3 c1 = SampleBindlessCube(cubeIdx1, SLW_SAMPLER_LINEAR_CLAMP, d1).rgb;
 
     uint cubeIdx2 = packedCube2AndBlend & 0xFFFFu;
     float blend = f16tof32((packedCube2AndBlend >> 16u) & 0xFFFFu);
     if (cubeIdx2 != 0xFFFFu && blend > 1e-3f)
     {
         float3 d2 = ParallaxCorrectDir(reflDir, worldPos, cubeIdx2);
-        float3 c2 = g_cubemaps[NonUniformResourceIndex(cubeIdx2)].Sample(
-            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], d2).rgb;
+        float3 c2 = SampleBindlessCube(cubeIdx2, SLW_SAMPLER_LINEAR_CLAMP, d2).rgb;
         return lerp(c1, c2, saturate(blend));
     }
     return c1;

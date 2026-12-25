@@ -1,4 +1,7 @@
 #include "common/types.hlsli"
+#if defined(SLW_SHADOW_ALPHATEST_WORLD) || defined(SLW_SHADOW_ALPHATEST_PROP)
+#include "common/materials.hlsli"
+#endif
 
 [[vk::push_constant]]
 ShadowPushConstants g_pc;
@@ -92,8 +95,7 @@ ShadowVSOutput VSMain(PropVSInput input)
 void PSMain(ShadowVSOutput input)
 {
     WorldDrawData wd = g_worldDraws[input.drawIndex];
-    float a = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv).a;
+    float a = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv).a;
     if (a < wd.alphaTestRef)
     {
         discard;
@@ -103,8 +105,7 @@ void PSMain(ShadowVSOutput input)
 void PSMain(ShadowVSOutput input)
 {
     PropDrawData pd = g_propDraws[input.drawIndex];
-    float a = g_textures[NonUniformResourceIndex(pd.baseTexIndex)].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv).a;
+    float a = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv).a;
     if (a < pd.alphaTestRef)
     {
         discard;

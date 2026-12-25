@@ -135,8 +135,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 #endif
 
-    float4 albedo = g_textures[NonUniformResourceIndex(pd.baseTexIndex)].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
+    float4 albedo = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
 
     float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
     float outAlpha = albedo.a * pd.tintAndAlpha.a;
@@ -179,8 +178,7 @@ float4 PSMain(VSOutput input) : SV_Target0
 
         if ((pd.flags & SLW_MAT_HAS_BUMP) != 0u)
         {
-            float4 rawBump = g_textures[NonUniformResourceIndex(pd.bumpTexIndex)].Sample(
-                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
+            float4 rawBump = SampleBindless2D(pd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
             bumpAlpha = rawBump.a;
             float3 nSample;
             if ((pd.flags & SLW_MAT_BUMP_SNORM) != 0u)
@@ -274,8 +272,7 @@ float4 PSMain(VSOutput input) : SV_Target0
 
             if ((pd.extraFlags & SLW_PROP_PHONG_EXP_TEX) != 0u)
             {
-                float4 expTex = g_textures[NonUniformResourceIndex(pd.phongExpTexIndex)].Sample(
-                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
+                float4 expTex = SampleBindless2D(pd.phongExpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
                 phongExp = max(expTex.r * 150.0f, 1.0f);
                 albedoTintMask = expTex.g;
                 rimMask = expTex.a;
@@ -335,8 +332,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             float mask = 1.0f;
             if ((pd.flags & SLW_MAT_ENVMAP_MASK) != 0u)
             {
-                mask = g_textures[NonUniformResourceIndex(maskIdx)].Sample(
-                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv).r;
+                mask = SampleBindless2D(maskIdx, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv).r;
             }
             else if ((pd.flags & SLW_MAT_NORMAL_ALPHA_MASK) != 0u)
             {

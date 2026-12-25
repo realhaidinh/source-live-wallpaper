@@ -1075,6 +1075,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle bloom_prefilter_pipe{};
     rhi::PipelineHandle bloom_downsample_pipe{};
     rhi::PipelineHandle bloom_upsample_pipe{};
+    rhi::PipelineHandle bloom_spd_cs_pipe{};
     rhi::PipelineHandle bloom_prefilter_cs_pipe{};
     rhi::PipelineHandle bloom_downsample_cs_pipe{};
     rhi::PipelineHandle bloom_upsample_cs_pipe{};
@@ -1159,6 +1160,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_bloom_prefilter_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_downsample_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_upsample_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_bloom_spd_cs_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_prefilter_cs_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_downsample_cs_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_upsample_cs_pipe = VK_NULL_HANDLE;
@@ -2342,13 +2344,15 @@ struct WorldRenderer::Impl {
         depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         exposure_needs_reset = true;
 
-        // Allocate 5-level half-resolution HDR bloom pyramid (B10G11R11Float when supported as storage image = 2x less bandwidth)
+        // Allocate 5-level half-resolution HDR bloom pyramid (B10G11R11Float when supported as storage image = 2x less bandwidth).
+        // Align mip 0 dimensions up to 16 so single-pass 16x16 LDS downsample (bloom_spd_cs) produces exact 2x mips 0..4.
         const rhi::TextureFormat bloom_fmt =
             rhi->supports_format_as_storage_image(rhi::TextureFormat::B10G11R11Float)
                 ? rhi::TextureFormat::B10G11R11Float
                 : rhi::TextureFormat::Rgba16Float;
-        uint32_t bw = std::max(1u, width / 2u);
-        uint32_t bh = std::max(1u, height / 2u);
+        auto align_up_16 = [](uint32_t v) noexcept -> uint32_t { return (v + 15u) & ~15u; };
+        uint32_t bw = align_up_16(std::max(1u, width / 2u));
+        uint32_t bh = align_up_16(std::max(1u, height / 2u));
         for (uint32_t i = 0; i < k_bloom_mip_count; ++i) {
             rhi::TextureDesc btd{};
             btd.width = bw;
@@ -2453,6 +2457,7 @@ struct WorldRenderer::Impl {
         kill(bloom_prefilter_pipe, vk_bloom_prefilter_pipe);
         kill(bloom_downsample_pipe, vk_bloom_downsample_pipe);
         kill(bloom_upsample_pipe, vk_bloom_upsample_pipe);
+        kill(bloom_spd_cs_pipe, vk_bloom_spd_cs_pipe);
         kill(bloom_prefilter_cs_pipe, vk_bloom_prefilter_cs_pipe);
         kill(bloom_downsample_cs_pipe, vk_bloom_downsample_cs_pipe);
         kill(bloom_upsample_cs_pipe, vk_bloom_upsample_cs_pipe);
@@ -3644,6 +3649,11 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto bloom_prefilter_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_prefilter_ps.spv");
     auto bloom_downsample_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_downsample_ps.spv");
     auto bloom_upsample_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_upsample_ps.spv");
+    auto bloom_spd_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_spd_cs.spv");
+    if (!bloom_spd_cs) {
+        log::warn("Optional bloom_spd_cs.spv unavailable ({}); falling back to multi-pass compute bloom",
+                  bloom_spd_cs.error().message);
+    }
     auto bloom_prefilter_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_prefilter_cs.spv");
     auto bloom_downsample_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_downsample_cs.spv");
     auto bloom_upsample_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_upsample_cs.spv");
@@ -4154,6 +4164,18 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             !r) {
             shutdown();
             return r;
+        }
+        if (bloom_spd_cs) {
+            rhi::ComputePipelineDesc bspd_cs{};
+            bspd_cs.compute_spirv = *bloom_spd_cs;
+            if (auto r = assign_pipe(m_impl->bloom_spd_cs_pipe, m_impl->vk_bloom_spd_cs_pipe,
+                                     rhi.create_compute_pipeline(bspd_cs));
+                !r) {
+                log::warn("Failed to create bloom_spd_cs pipeline ({}); falling back to multi-pass compute bloom",
+                          r.error().message);
+                m_impl->bloom_spd_cs_pipe = {};
+                m_impl->vk_bloom_spd_cs_pipe = VK_NULL_HANDLE;
+            }
         }
         rhi::ComputePipelineDesc bp_cs{};
         bp_cs.compute_spirv = *bloom_prefilter_cs;
@@ -6605,7 +6627,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     uint32_t push_bytes = 0;
     const auto t_after_cull = std::chrono::steady_clock::now();
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdResetQueryPool(cmd, gpu_query->pool, gpu_query->first_query, 7u);
+        vkCmdResetQueryPool(cmd, gpu_query->pool, gpu_query->first_query, 9u);
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 0u);
     }
 
@@ -8244,10 +8266,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         (m_impl->map_override && m_impl->map_override->bloom_scale.has_value())
             ? *m_impl->map_override->bloom_scale
             : (atmosphere ? std::max(0.0f, atmosphere->tonemap.bloom_scale) : 1.0f);
+    const bool bloom_has_spd = (m_impl->vk_bloom_spd_cs_pipe != VK_NULL_HANDLE);
+    const bool bloom_has_legacy = (m_impl->vk_bloom_prefilter_cs_pipe != VK_NULL_HANDLE &&
+                                   m_impl->vk_bloom_downsample_cs_pipe != VK_NULL_HANDLE);
     const bool use_bloom = m_impl->has_scene && gfx.enable_bloom && raw_bloom_scale > 1e-3f &&
-                           m_impl->vk_bloom_prefilter_cs_pipe != VK_NULL_HANDLE &&
-                           m_impl->vk_bloom_downsample_cs_pipe != VK_NULL_HANDLE &&
+                           (bloom_has_spd || bloom_has_legacy) &&
                            m_impl->vk_bloom_upsample_cs_pipe != VK_NULL_HANDLE && m_impl->bloom_tex[0].is_valid();
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 6u);
+    }
     if (use_bloom) {
         const VkShaderStageFlags k_push_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -8286,10 +8313,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, dst_stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         };
 
-        // 1. Prefilter: hdrResolveTex -> bloom[0]
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_prefilter_cs_pipe);
-        pipe_binds += 1u;
-        {
+        const bool used_spd = (m_impl->vk_bloom_spd_cs_pipe != VK_NULL_HANDLE);
+        if (used_spd) {
+            // 1+2. Fused single-pass 16x16 LDS prefilter + downsample producing mips 0..4 in 1 dispatch
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_spd_cs_pipe);
+            pipe_binds += 1u;
             BloomPushConstants bpc{};
             bpc.src_texture_index = m_impl->hdr_resolve_bindless;
             bpc.exposure = exposure;
@@ -8298,30 +8326,77 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             bpc.inv_src_size = { 1.0f / static_cast<float>(rw), 1.0f / static_cast<float>(rh) };
             bpc.knee = 0.45f;
             bpc.filter_radius = 1.0f;
-            bpc.dst_rw_slot = 0u;
             bpc.dst_width = m_impl->bloom_width[0];
             bpc.dst_height = m_impl->bloom_height[0];
             vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
             push_bytes += static_cast<uint32_t>(sizeof(bpc));
-            vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
-        }
-        to_sampled(0u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+            vkCmdDispatch(cmd, (bpc.dst_width + 15u) / 16u, (bpc.dst_height + 15u) / 16u, 1u);
 
-        // 2. Downsample chain: bloom[i-1] -> bloom[i]
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_downsample_cs_pipe);
-        pipe_binds += 1u;
-        for (uint32_t i = 1u; i < k_bloom_mip_count; ++i) {
-            BloomPushConstants bpc{};
-            bpc.src_texture_index = m_impl->bloom_bindless[i - 1u];
-            bpc.inv_src_size = { 1.0f / static_cast<float>(m_impl->bloom_width[i - 1u]),
-                                 1.0f / static_cast<float>(m_impl->bloom_height[i - 1u]) };
-            bpc.dst_rw_slot = i;
-            bpc.dst_width = m_impl->bloom_width[i];
-            bpc.dst_height = m_impl->bloom_height[i];
-            vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
-            push_bytes += static_cast<uint32_t>(sizeof(bpc));
-            vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
-            to_sampled(i, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+            // Batch transition: mips 0..3 stay GENERAL for in-place upsample RMW; mip 4 transitions to SAMPLED.
+            std::array<VkImageMemoryBarrier2, k_bloom_mip_count> post_spd{};
+            for (uint32_t i = 0u; i < k_bloom_mip_count; ++i) {
+                const auto bt = rhi->get_vk_texture(m_impl->bloom_tex[i]);
+                post_spd[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+                post_spd[i].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                post_spd[i].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                post_spd[i].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                if (i == k_bloom_mip_count - 1u) {
+                    post_spd[i].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+                    post_spd[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+                    post_spd[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                } else {
+                    post_spd[i].dstAccessMask =
+                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                    post_spd[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+                    post_spd[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                }
+                post_spd[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                post_spd[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                post_spd[i].image = bt.image;
+                post_spd[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            }
+            VkDependencyInfo dep_spd{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dep_spd.imageMemoryBarrierCount = k_bloom_mip_count;
+            dep_spd.pImageMemoryBarriers = post_spd.data();
+            vkCmdPipelineBarrier2(cmd, &dep_spd);
+        } else {
+            // 1. Prefilter: hdrResolveTex -> bloom[0]
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_prefilter_cs_pipe);
+            pipe_binds += 1u;
+            {
+                BloomPushConstants bpc{};
+                bpc.src_texture_index = m_impl->hdr_resolve_bindless;
+                bpc.exposure = exposure;
+                bpc.mode = use_auto_exposure ? 2u : 0u;
+                bpc.threshold = 0.85f;
+                bpc.inv_src_size = { 1.0f / static_cast<float>(rw), 1.0f / static_cast<float>(rh) };
+                bpc.knee = 0.45f;
+                bpc.filter_radius = 1.0f;
+                bpc.dst_rw_slot = 0u;
+                bpc.dst_width = m_impl->bloom_width[0];
+                bpc.dst_height = m_impl->bloom_height[0];
+                vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
+                push_bytes += static_cast<uint32_t>(sizeof(bpc));
+                vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
+            }
+            to_sampled(0u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+
+            // 2. Downsample chain: bloom[i-1] -> bloom[i]
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_downsample_cs_pipe);
+            pipe_binds += 1u;
+            for (uint32_t i = 1u; i < k_bloom_mip_count; ++i) {
+                BloomPushConstants bpc{};
+                bpc.src_texture_index = m_impl->bloom_bindless[i - 1u];
+                bpc.inv_src_size = { 1.0f / static_cast<float>(m_impl->bloom_width[i - 1u]),
+                                     1.0f / static_cast<float>(m_impl->bloom_height[i - 1u]) };
+                bpc.dst_rw_slot = i;
+                bpc.dst_width = m_impl->bloom_width[i];
+                bpc.dst_height = m_impl->bloom_height[i];
+                vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
+                push_bytes += static_cast<uint32_t>(sizeof(bpc));
+                vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
+                to_sampled(i, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+            }
         }
 
         // 3. In-place additive tent upsample chain: bloom[i+1] -> bloom[i]
@@ -8330,12 +8405,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         for (int i = static_cast<int>(k_bloom_mip_count) - 2; i >= 0; --i) {
             const uint32_t dst_mip = static_cast<uint32_t>(i);
             const uint32_t src_mip = dst_mip + 1u;
-            const auto bt = rhi->get_vk_texture(m_impl->bloom_tex[dst_mip]);
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            if (!used_spd) {
+                const auto bt = rhi->get_vk_texture(m_impl->bloom_tex[dst_mip]);
+                rhi::vk::VkDeviceContext::cmd_transition_image(
+                    cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            }
 
             BloomPushConstants bpc{};
             bpc.src_texture_index = m_impl->bloom_bindless[src_mip];
@@ -8353,6 +8430,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                                                 : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
         }
         m_impl->bloom_initialized = true;
+    }
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 7u);
     }
 
     // -----------------------------------------------------------------------
@@ -8513,7 +8593,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         vkCmdEndRendering(cmd);
     }
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 6u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 8u);
     }
     const auto t_after_pass3 = std::chrono::steady_clock::now();
 

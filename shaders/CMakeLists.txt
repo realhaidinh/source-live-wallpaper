@@ -56,6 +56,15 @@ slw_add_hlsl_shader(
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
     STAGE cs
     ENTRY CSMain
+    OUT_NAME bloom_spd_cs
+    DEFINES SLW_BLOOM_SPD=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
+    STAGE cs
+    ENTRY CSMain
     OUT_NAME bloom_prefilter_cs
     DEFINES SLW_BLOOM_PREFILTER=1
 )
