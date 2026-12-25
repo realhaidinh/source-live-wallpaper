@@ -1,5 +1,6 @@
 #pragma once
 
+#include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
@@ -171,6 +172,10 @@ public:
 
     [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir);
     void shutdown();
+
+    [[nodiscard]] VoidResult apply_graphics_config(const GraphicsConfig& cfg);
+    [[nodiscard]] const GraphicsConfig& graphics_config() const noexcept;
+    [[nodiscard]] rhi::SampleCount effective_sample_count() const noexcept;
 
     [[nodiscard]] VoidResult resize_targets(uint32_t width, uint32_t height);
 

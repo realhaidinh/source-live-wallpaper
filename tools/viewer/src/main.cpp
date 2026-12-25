@@ -54,6 +54,8 @@ struct CliOptions {
     bool no_sky3d = false;
     bool no_lm = false;
     bool debug_clusters = false;
+    bool test_graphics_switch = false;
+    slw::GraphicsConfig graphics{};
     float sim_time = 0.0f;
     std::optional<glm::vec2> cursor_norm;
     std::optional<glm::vec2> click_norm;
@@ -81,6 +83,15 @@ void print_usage() {
                 "  --no-sky3d            Disable 3D skybox pass (debug)\n"
                 "  --no-lm               Disable lightmap sampling (debug)\n"
                 "  --debug-clusters      Overlay clustered light count heatmap\n"
+                "  --graphics-preset <p> Source graphics preset: low | medium | high\n"
+                "  --resolution <r>      Internal target: native | 1440p | 1080p | 900p | 720p\n"
+                "  --aa <mode>           Anti-aliasing: none | 2x | 4x\n"
+                "  --water <mode>        Water detail: simple | world | all\n"
+                "  --lighting <lvl>      Lighting detail: low | medium | high\n"
+                "  --model <lvl>         Model detail: low | medium | high\n"
+                "  --particles <lvl>     Particle/effect detail: low | medium | high\n"
+                "  --filter <mode>       Texture filter: bilinear | trilinear | aniso4x | aniso8x | aniso16x\n"
+                "  --test-graphics-switch Exercise live in-place 4x->1x->2x->1440p switching offscreen\n"
                 "  --stress-lights <n>   Spawn N animated dynamic point/spot lights (0..1024)\n"
                 "  --stress-entities <m> Spawn M animated stress ECS entities (0..4096)\n"
                 "  -h, --help            Show this help message and exit\n");
@@ -217,6 +228,102 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             opt.no_lm = true;
         } else if (arg == "--debug-clusters") {
             opt.debug_clusters = true;
+        } else if (arg == "--test-graphics-switch") {
+            opt.test_graphics_switch = true;
+        } else if (arg == "--graphics-preset") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "low"))
+                opt.graphics = slw::graphics_preset_config(slw::QualityPreset::Low);
+            else if (slw::util::equals_ignore_case(val, "medium"))
+                opt.graphics = slw::graphics_preset_config(slw::QualityPreset::Medium);
+            else if (slw::util::equals_ignore_case(val, "high"))
+                opt.graphics = slw::graphics_preset_config(slw::QualityPreset::High);
+            else {
+                std::fprintf(stderr, "Invalid --graphics-preset value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--resolution") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "native"))
+                opt.graphics.resolution = slw::ResolutionTarget::Native;
+            else if (slw::util::equals_ignore_case(val, "1440p"))
+                opt.graphics.resolution = slw::ResolutionTarget::P1440;
+            else if (slw::util::equals_ignore_case(val, "1080p"))
+                opt.graphics.resolution = slw::ResolutionTarget::P1080;
+            else if (slw::util::equals_ignore_case(val, "900p"))
+                opt.graphics.resolution = slw::ResolutionTarget::P900;
+            else if (slw::util::equals_ignore_case(val, "720p"))
+                opt.graphics.resolution = slw::ResolutionTarget::P720;
+            else {
+                std::fprintf(stderr, "Invalid --resolution value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--aa") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "none") || slw::util::equals_ignore_case(val, "1x"))
+                opt.graphics.anti_aliasing = slw::AntiAliasingMode::None;
+            else if (slw::util::equals_ignore_case(val, "2x") || slw::util::equals_ignore_case(val, "msaa2x"))
+                opt.graphics.anti_aliasing = slw::AntiAliasingMode::Msaa2x;
+            else if (slw::util::equals_ignore_case(val, "4x") || slw::util::equals_ignore_case(val, "msaa4x"))
+                opt.graphics.anti_aliasing = slw::AntiAliasingMode::Msaa4x;
+            else {
+                std::fprintf(stderr, "Invalid --aa value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--water") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "simple"))
+                opt.graphics.water_detail = slw::WaterDetail::Simple;
+            else if (slw::util::equals_ignore_case(val, "world") ||
+                     slw::util::equals_ignore_case(val, "reflect_world"))
+                opt.graphics.water_detail = slw::WaterDetail::ReflectWorld;
+            else if (slw::util::equals_ignore_case(val, "all") || slw::util::equals_ignore_case(val, "reflect_all"))
+                opt.graphics.water_detail = slw::WaterDetail::ReflectAll;
+            else {
+                std::fprintf(stderr, "Invalid --water value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--lighting" || arg == "--model" || arg == "--particles") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            slw::QualityLevel lvl = slw::QualityLevel::High;
+            if (slw::util::equals_ignore_case(val, "low"))
+                lvl = slw::QualityLevel::Low;
+            else if (slw::util::equals_ignore_case(val, "medium"))
+                lvl = slw::QualityLevel::Medium;
+            else if (slw::util::equals_ignore_case(val, "high"))
+                lvl = slw::QualityLevel::High;
+            else {
+                std::fprintf(stderr, "Invalid %.*s value: '%s'\n", static_cast<int>(arg.size()), arg.data(), val);
+                return false;
+            }
+            if (arg == "--lighting")
+                opt.graphics.lighting_detail = lvl;
+            else if (arg == "--model")
+                opt.graphics.model_detail = lvl;
+            else
+                opt.graphics.particle_detail = lvl;
+        } else if (arg == "--filter") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "bilinear"))
+                opt.graphics.texture_filtering = slw::TextureFilterMode::Bilinear;
+            else if (slw::util::equals_ignore_case(val, "trilinear"))
+                opt.graphics.texture_filtering = slw::TextureFilterMode::Trilinear;
+            else if (slw::util::equals_ignore_case(val, "aniso4x"))
+                opt.graphics.texture_filtering = slw::TextureFilterMode::Aniso4x;
+            else if (slw::util::equals_ignore_case(val, "aniso8x"))
+                opt.graphics.texture_filtering = slw::TextureFilterMode::Aniso8x;
+            else if (slw::util::equals_ignore_case(val, "aniso16x"))
+                opt.graphics.texture_filtering = slw::TextureFilterMode::Aniso16x;
+            else {
+                std::fprintf(stderr, "Invalid --filter value: '%s'\n", val);
+                return false;
+            }
         } else if (arg == "--stress-lights") {
             const char* val = require_value(i, arg);
             if (!val) return false;
@@ -784,9 +891,84 @@ int main(int argc, char** argv) {
     *scene_res = {};
     vfs.unmount_pakfile();
 
+    // Live in-place graphics switch validation mode (--test-graphics-switch)
+    if (opt.test_graphics_switch) {
+        slw::rhi::TextureDesc td{};
+        td.width = opt.width;
+        td.height = opt.height;
+        td.format = rhi.swapchain_format();
+        td.samples = slw::rhi::SampleCount::Count1;
+        td.usage = slw::rhi::k_texture_usage_color_attachment;
+        td.register_bindless = false;
+        auto cap_tex = rhi.create_texture(td);
+        if (!cap_tex) {
+            slw::log::error("Failed to create switch-test target: {}", cap_tex.error().message);
+            return 1;
+        }
+        const auto cap_info = rhi.get_vk_texture(*cap_tex);
+
+        slw::GraphicsConfig c_1x_refl_low = slw::graphics_preset_config(slw::QualityPreset::Low);
+        c_1x_refl_low.water_detail = slw::WaterDetail::ReflectAll;
+        slw::GraphicsConfig c_ssaa = slw::graphics_preset_config(slw::QualityPreset::Medium);
+        c_ssaa.resolution = slw::ResolutionTarget::P1440;
+        c_ssaa.texture_filtering = slw::TextureFilterMode::Aniso16x;
+
+        const std::array<std::pair<const char*, slw::GraphicsConfig>, 5> stages = { {
+            { "High (4x, Native)", slw::graphics_preset_config(slw::QualityPreset::High) },
+            { "Low (1x, 720p, Simple, Bilinear)", slw::graphics_preset_config(slw::QualityPreset::Low) },
+            { "Custom (1x, ReflectAll, LowLighting)", c_1x_refl_low },
+            { "Medium (2x, 900p, ReflectWorld, Aniso4x)", slw::graphics_preset_config(slw::QualityPreset::Medium) },
+            { "Supersample (2x, 1440p, Aniso16x)", c_ssaa },
+        } };
+
+        for (const auto& [label, stage_cfg] : stages) {
+            if (auto gr = renderer.apply_graphics_config(stage_cfg); !gr) {
+                slw::log::error("apply_graphics_config({}) failed: {}", label, gr.error().message);
+                rhi.destroy_texture(*cap_tex);
+                return 1;
+            }
+            const auto [iw, ih] = slw::resolve_internal_resolution(opt.width, opt.height, stage_cfg.resolution);
+            if (auto rr = renderer.resize_targets(iw, ih); !rr) {
+                slw::log::error("resize_targets({}x{}) failed: {}", iw, ih, rr.error().message);
+                rhi.destroy_texture(*cap_tex);
+                return 1;
+            }
+            slw::renderer::AtmosphereParams atmo{};
+            slw::VoidResult rec_res{};
+            auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
+                slw::renderer::RenderTargetView rtv{};
+                rtv.image = cap_info.image;
+                rtv.view = cap_info.view;
+                rtv.width = opt.width;
+                rtv.height = opt.height;
+                rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+                rtv.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                rec_res = renderer.record_frame(cmd, rtv, camera, exposure, {}, nullptr, &atmo);
+            });
+            if (!draw_res || !rec_res) {
+                slw::log::error("Switch test stage '{}' failed: {}", label,
+                                !draw_res ? draw_res.error().message : rec_res.error().message);
+                rhi.destroy_texture(*cap_tex);
+                return 1;
+            }
+            slw::log::info("Switch test stage '{}' OK | internal={}x{} -> out={}x{} | draws={}", label, iw, ih,
+                           opt.width, opt.height, renderer.last_stats().draw_calls);
+        }
+        rhi.destroy_texture(*cap_tex);
+        renderer.shutdown();
+        rhi.shutdown();
+        return 0;
+    }
+
+    if (auto gr = renderer.apply_graphics_config(opt.graphics); !gr) {
+        slw::log::error("apply_graphics_config failed: {}", gr.error().message);
+        return 1;
+    }
+
     // Offscreen screenshot verification mode
     if (!opt.screenshot_path.empty()) {
-        if (auto rt_res = renderer.resize_targets(opt.width, opt.height); !rt_res) {
+        const auto [iw, ih] = slw::resolve_internal_resolution(opt.width, opt.height, opt.graphics.resolution);
+        if (auto rt_res = renderer.resize_targets(iw, ih); !rt_res) {
             slw::log::error("ResizeTargets failed: {}", rt_res.error().message);
             return 1;
         }
@@ -868,7 +1050,8 @@ int main(int argc, char** argv) {
 
     // Offscreen GPU/CPU benchmark mode (--bench <n>)
     if (opt.bench_frames > 0) {
-        if (auto rt_res = renderer.resize_targets(opt.width, opt.height); !rt_res) {
+        const auto [iw, ih] = slw::resolve_internal_resolution(opt.width, opt.height, opt.graphics.resolution);
+        if (auto rt_res = renderer.resize_targets(iw, ih); !rt_res) {
             slw::log::error("ResizeTargets failed: {}", rt_res.error().message);
             return 1;
         }
@@ -1063,7 +1246,9 @@ int main(int argc, char** argv) {
                 break;
             }
             if (rhi.swapchain_width() > 0 && rhi.swapchain_height() > 0) {
-                if (auto r = renderer.resize_targets(rhi.swapchain_width(), rhi.swapchain_height()); !r) {
+                const auto [iw, ih] = slw::resolve_internal_resolution(rhi.swapchain_width(), rhi.swapchain_height(),
+                                                                       opt.graphics.resolution);
+                if (auto r = renderer.resize_targets(iw, ih); !r) {
                     slw::log::error("ResizeTargets failed: {}", r.error().message);
                     break;
                 }
@@ -1074,9 +1259,13 @@ int main(int argc, char** argv) {
             Sleep(16);
             continue;
         }
-        if (auto r = renderer.resize_targets(rhi.swapchain_width(), rhi.swapchain_height()); !r) {
-            slw::log::error("ResizeTargets failed: {}", r.error().message);
-            break;
+        {
+            const auto [iw, ih] = slw::resolve_internal_resolution(rhi.swapchain_width(), rhi.swapchain_height(),
+                                                                   opt.graphics.resolution);
+            if (auto r = renderer.resize_targets(iw, ih); !r) {
+                slw::log::error("ResizeTargets failed: {}", r.error().message);
+                break;
+            }
         }
 
         slw::rhi::vk::FrameContext frame{};

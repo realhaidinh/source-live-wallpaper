@@ -416,10 +416,56 @@ struct GpuMaterial {
     uint32_t water_mat_index = 0;
 };
 
+rhi::TextureFilter to_rhi_texture_filter(TextureFilterMode m) noexcept {
+    switch (m) {
+    case TextureFilterMode::Bilinear:
+        return rhi::TextureFilter::Bilinear;
+    case TextureFilterMode::Trilinear:
+        return rhi::TextureFilter::Trilinear;
+    case TextureFilterMode::Aniso4x:
+        return rhi::TextureFilter::Aniso4x;
+    case TextureFilterMode::Aniso8x:
+        return rhi::TextureFilter::Aniso8x;
+    case TextureFilterMode::Aniso16x:
+        return rhi::TextureFilter::Aniso16x;
+    }
+    return rhi::TextureFilter::Aniso8x;
+}
+
+rhi::SampleCount to_rhi_sample_count(AntiAliasingMode aa) noexcept {
+    switch (aa) {
+    case AntiAliasingMode::None:
+        return rhi::SampleCount::Count1;
+    case AntiAliasingMode::Msaa2x:
+        return rhi::SampleCount::Count2;
+    case AntiAliasingMode::Msaa4x:
+        return rhi::SampleCount::Count4;
+    }
+    return rhi::SampleCount::Count4;
+}
+
 } // namespace
 
 struct WorldRenderer::Impl {
     rhi::vk::VkDeviceContext* rhi = nullptr;
+    GraphicsConfig graphics{};
+    rhi::SampleCount active_samples = rhi::SampleCount::Count4;
+
+    // Retained SPIR-V bytecode for fast in-place MSAA pipeline recreation (via VkPipelineCache)
+    std::vector<std::byte> world_vs_spv;
+    std::vector<std::byte> world_ps_spv;
+    std::vector<std::byte> world_alphatest_ps_spv;
+    std::vector<std::byte> prop_vs_spv;
+    std::vector<std::byte> prop_skinned_vs_spv;
+    std::vector<std::byte> prop_ps_spv;
+    std::vector<std::byte> prop_alphatest_ps_spv;
+    std::vector<std::byte> sky_vs_spv;
+    std::vector<std::byte> sky_ps_spv;
+    std::vector<std::byte> water_vs_spv;
+    std::vector<std::byte> water_ps_spv;
+    std::vector<std::byte> water_1x_ps_spv;
+    std::vector<std::byte> sprite_vs_spv;
+    std::vector<std::byte> sprite_ps_spv;
 
     // Pipelines (handles + cached raw VkPipeline to avoid slot/generation lookup per draw)
     rhi::PipelineHandle skybox_pipe{};
@@ -531,6 +577,7 @@ struct WorldRenderer::Impl {
     uint32_t hdr_resolve_bindless = 0;
     uint32_t hdr_refract_bindless = 0;
     uint32_t refl_color_bindless = 0;
+    uint32_t depth_1x_bindless = 0;
     bool hdr_resolve_initialized = false;
     bool hdr_refract_initialized = false;
     bool hdr_msaa_initialized = false;
@@ -609,7 +656,8 @@ struct WorldRenderer::Impl {
             td.height = target_height;
             td.format = hdr_format;
             td.samples = rhi::SampleCount::Count1;
-            td.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
+            td.usage =
+                rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
             td.register_bindless = true;
             auto r = rhi->create_texture(td);
             if (!r) return std::unexpected(r.error());
@@ -703,6 +751,7 @@ struct WorldRenderer::Impl {
         target_width = 0;
         target_height = 0;
         hdr_resolve_bindless = 0;
+        depth_1x_bindless = 0;
         hdr_resolve_initialized = false;
         hdr_msaa_initialized = false;
         depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -815,7 +864,7 @@ struct WorldRenderer::Impl {
         scratch_sort_keys.clear();
     }
 
-    void destroy_pipelines() {
+    void destroy_msaa_pipelines() {
         if (!rhi) return;
         auto kill = [&](rhi::PipelineHandle& p, VkPipeline& raw) {
             if (p.is_valid()) {
@@ -847,6 +896,359 @@ struct WorldRenderer::Impl {
         kill(water_depth_only_pipe, vk_water_depth_only_pipe);
         kill(sprite_alpha_pipe, vk_sprite_alpha_pipe);
         kill(sprite_additive_pipe, vk_sprite_additive_pipe);
+    }
+
+    VoidResult rebuild_msaa_pipelines(rhi::SampleCount samples) {
+        if (!rhi) return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
+        destroy_msaa_pipelines();
+
+        const bool use_msaa = (samples != rhi::SampleCount::Count1);
+        const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(
+                                                                              sizeof(scene::WorldVertex)) } };
+        const std::vector<rhi::VertexAttributeDesc> world_attrs = {
+            { 0, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, position)), rhi::VertexFormat::Float3 },
+            { 1, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, normal)), rhi::VertexFormat::Float3 },
+            { 2, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, base_uv)), rhi::VertexFormat::Float2 },
+            { 3, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, lightmap_uv)), rhi::VertexFormat::Float2 },
+            { 4, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, blend_alpha)), rhi::VertexFormat::Float1 },
+            { 5, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, tangent)), rhi::VertexFormat::Float4 },
+            { 6, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float1 },
+        };
+        const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0, static_cast<uint32_t>(
+                                                                             sizeof(scene::PropVertex)) } };
+        const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
+            { 0, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, position)), rhi::VertexFormat::Float3 },
+            { 1, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, normal)), rhi::VertexFormat::Float3 },
+            { 2, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, uv)), rhi::VertexFormat::Float2 },
+            { 3, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, vertex_color)), rhi::VertexFormat::Float3 },
+        };
+        const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = { { 0, static_cast<uint32_t>(
+                                                                                     sizeof(scene::SkinnedVertex)) } };
+        const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
+            { 0, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, position)), rhi::VertexFormat::Float3 },
+            { 1, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, normal)), rhi::VertexFormat::Float3 },
+            { 2, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, uv)), rhi::VertexFormat::Float2 },
+            { 3, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_weights)), rhi::VertexFormat::Float4 },
+            { 4, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_indices)), rhi::VertexFormat::Uint4 },
+        };
+
+        auto assign_pipe = [&](rhi::PipelineHandle& dst, VkPipeline& raw_dst,
+                               Result<rhi::PipelineHandle> res) -> VoidResult {
+            if (!res) return std::unexpected(res.error());
+            dst = *res;
+            raw_dst = rhi->get_vk_pipeline(*res);
+            return {};
+        };
+
+        auto make_world_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                                   bool alpha_test) -> Result<rhi::PipelineHandle> {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = world_vs_spv;
+            d.fragment_spirv = (alpha_test && !use_msaa) ? world_alphatest_ps_spv : world_ps_spv;
+            d.vertex_bindings = world_bindings;
+            d.vertex_attributes = world_attrs;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = cull;
+            d.front_face_ccw = true;
+            d.depth_test_enable = true;
+            d.depth_write_enable = depth_write;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = blend;
+            d.alpha_to_coverage = alpha_test && use_msaa;
+            return rhi->create_graphics_pipeline(d);
+        };
+
+        auto make_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                                  bool alpha_test) -> Result<rhi::PipelineHandle> {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = prop_vs_spv;
+            d.fragment_spirv = (alpha_test && !use_msaa) ? prop_alphatest_ps_spv : prop_ps_spv;
+            d.vertex_bindings = prop_bindings;
+            d.vertex_attributes = prop_attrs;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = cull;
+            d.front_face_ccw = true;
+            d.depth_test_enable = true;
+            d.depth_write_enable = depth_write;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = blend;
+            d.alpha_to_coverage = alpha_test && use_msaa;
+            return rhi->create_graphics_pipeline(d);
+        };
+
+        auto make_skinned_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                                          bool alpha_test) -> Result<rhi::PipelineHandle> {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = prop_skinned_vs_spv;
+            d.fragment_spirv = (alpha_test && !use_msaa) ? prop_alphatest_ps_spv : prop_ps_spv;
+            d.vertex_bindings = skinned_prop_bindings;
+            d.vertex_attributes = skinned_prop_attrs;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = cull;
+            d.front_face_ccw = true;
+            d.depth_test_enable = true;
+            d.depth_write_enable = depth_write;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = blend;
+            d.alpha_to_coverage = alpha_test && use_msaa;
+            return rhi->create_graphics_pipeline(d);
+        };
+
+        if (auto r = assign_pipe(world_opaque_cull_back_pipe, vk_world_opaque_cull_back_pipe,
+                                 make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe,
+                                 make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(world_alpha_test_cull_back_pipe, vk_world_alpha_test_cull_back_pipe,
+                                 make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+            !r)
+            return r;
+        if (auto r = assign_pipe(world_alpha_test_no_cull_pipe, vk_world_alpha_test_no_cull_pipe,
+                                 make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+            !r)
+            return r;
+        if (auto r = assign_pipe(world_translucent_pipe, vk_world_translucent_pipe,
+                                 make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(world_additive_pipe, vk_world_additive_pipe,
+                                 make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+            !r)
+            return r;
+
+        if (auto r = assign_pipe(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe,
+                                 make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(prop_opaque_no_cull_pipe, vk_prop_opaque_no_cull_pipe,
+                                 make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(prop_alpha_test_cull_back_pipe, vk_prop_alpha_test_cull_back_pipe,
+                                 make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+            !r)
+            return r;
+        if (auto r = assign_pipe(prop_alpha_test_no_cull_pipe, vk_prop_alpha_test_no_cull_pipe,
+                                 make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+            !r)
+            return r;
+        if (auto r = assign_pipe(prop_translucent_pipe, vk_prop_translucent_pipe,
+                                 make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(prop_additive_pipe, vk_prop_additive_pipe,
+                                 make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+            !r)
+            return r;
+
+        if (auto r = assign_pipe(skinned_prop_opaque_cull_back_pipe, vk_skinned_prop_opaque_cull_back_pipe,
+                                 make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(skinned_prop_opaque_no_cull_pipe, vk_skinned_prop_opaque_no_cull_pipe,
+                                 make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(skinned_prop_alpha_test_cull_back_pipe, vk_skinned_prop_alpha_test_cull_back_pipe,
+                                 make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+            !r)
+            return r;
+        if (auto r = assign_pipe(skinned_prop_alpha_test_no_cull_pipe, vk_skinned_prop_alpha_test_no_cull_pipe,
+                                 make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+            !r)
+            return r;
+        if (auto r = assign_pipe(skinned_prop_translucent_pipe, vk_skinned_prop_translucent_pipe,
+                                 make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe,
+                                 make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+            !r)
+            return r;
+
+        {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = sky_vs_spv;
+            d.fragment_spirv = sky_ps_spv;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = rhi::CullMode::None;
+            d.depth_test_enable = true;
+            d.depth_write_enable = false;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            if (auto r = assign_pipe(skybox_pipe, vk_skybox_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
+        }
+
+        {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = water_vs_spv;
+            d.fragment_spirv = use_msaa ? water_ps_spv : water_1x_ps_spv;
+            d.vertex_bindings = world_bindings;
+            d.vertex_attributes = world_attrs;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = rhi::CullMode::Back;
+            d.front_face_ccw = true;
+            d.depth_test_enable = true;
+            d.depth_write_enable = false;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = rhi::BlendMode::Opaque;
+            if (auto r = assign_pipe(water_pipe, vk_water_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
+
+            rhi::GraphicsPipelineDesc dd{};
+            dd.vertex_spirv = water_vs_spv;
+            dd.vertex_bindings = world_bindings;
+            dd.vertex_attributes = world_attrs;
+            dd.color_format = rhi::TextureFormat::Unknown;
+            dd.depth_format = rhi::TextureFormat::D32Float;
+            dd.samples = samples;
+            dd.cull_mode = rhi::CullMode::Back;
+            dd.front_face_ccw = true;
+            dd.depth_test_enable = true;
+            dd.depth_write_enable = true;
+            dd.depth_compare = rhi::DepthCompare::LessEqual;
+            if (auto r = assign_pipe(water_depth_only_pipe, vk_water_depth_only_pipe,
+                                     rhi->create_graphics_pipeline(dd));
+                !r)
+                return r;
+        }
+
+        {
+            auto make_sprite_pipe = [&](rhi::BlendMode blend) -> Result<rhi::PipelineHandle> {
+                rhi::GraphicsPipelineDesc d{};
+                d.vertex_spirv = sprite_vs_spv;
+                d.fragment_spirv = sprite_ps_spv;
+                d.color_format = hdr_format;
+                d.depth_format = rhi::TextureFormat::D32Float;
+                d.samples = samples;
+                d.cull_mode = rhi::CullMode::None;
+                d.depth_test_enable = true;
+                d.depth_write_enable = false;
+                d.depth_compare = rhi::DepthCompare::LessEqual;
+                d.blend_mode = blend;
+                return rhi->create_graphics_pipeline(d);
+            };
+            if (auto r = assign_pipe(sprite_alpha_pipe, vk_sprite_alpha_pipe,
+                                     make_sprite_pipe(rhi::BlendMode::AlphaBlend));
+                !r)
+                return r;
+            if (auto r = assign_pipe(sprite_additive_pipe, vk_sprite_additive_pipe,
+                                     make_sprite_pipe(rhi::BlendMode::Additive));
+                !r)
+                return r;
+        }
+
+        active_samples = samples;
+        return {};
+    }
+
+    VoidResult recreate_targets_locked(uint32_t width, uint32_t height) {
+        if (!rhi || width == 0 || height == 0) return {};
+        destroy_targets();
+
+        const bool use_msaa = (active_samples != rhi::SampleCount::Count1);
+        if (use_msaa) {
+            rhi::TextureDesc td{};
+            td.width = width;
+            td.height = height;
+            td.format = hdr_format;
+            td.samples = active_samples;
+            td.usage = rhi::k_texture_usage_color_attachment;
+            td.register_bindless = false;
+            auto r = rhi->create_texture(td);
+            if (!r) {
+                destroy_targets();
+                return std::unexpected(r.error());
+            }
+            hdr_msaa_tex = *r;
+        }
+
+        {
+            rhi::TextureDesc td{};
+            td.width = width;
+            td.height = height;
+            td.format = hdr_format;
+            td.samples = rhi::SampleCount::Count1;
+            td.usage =
+                rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_src;
+            td.register_bindless = true;
+            auto r = rhi->create_texture(td);
+            if (!r) {
+                destroy_targets();
+                return std::unexpected(r.error());
+            }
+            hdr_resolve_tex = *r;
+            hdr_resolve_bindless = rhi->get_bindless_index(*r);
+            if (hdr_resolve_bindless == rhi::k_invalid_bindless_index) {
+                destroy_targets();
+                return make_error(ErrorCode::RhiError, "HDR resolve target missing bindless slot");
+            }
+        }
+
+        const bool sampled_depth = rhi->supports_sampled_depth(active_samples);
+        {
+            rhi::TextureDesc td{};
+            td.width = width;
+            td.height = height;
+            td.format = rhi::TextureFormat::D32Float;
+            td.samples = active_samples;
+            td.usage = rhi::k_texture_usage_depth_attachment | (sampled_depth ? rhi::k_texture_usage_sampled : 0u);
+            td.register_bindless = (!use_msaa && sampled_depth);
+            auto r = rhi->create_texture(td);
+            if (!r) {
+                destroy_targets();
+                return std::unexpected(r.error());
+            }
+            depth_msaa_tex = *r;
+            if (!use_msaa && sampled_depth) {
+                depth_1x_bindless = rhi->get_bindless_index(*r);
+                if (depth_1x_bindless == rhi::k_invalid_bindless_index) {
+                    destroy_targets();
+                    return make_error(ErrorCode::RhiError, "1x depth target missing bindless slot");
+                }
+            }
+        }
+
+        target_width = width;
+        target_height = height;
+        hdr_resolve_initialized = false;
+        hdr_refract_initialized = false;
+        hdr_msaa_initialized = false;
+        depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        exposure_needs_reset = true;
+        if (scene_has_water) {
+            if (auto rr = ensure_water_targets(); !rr) {
+                destroy_targets();
+                return rr;
+            }
+        }
+        if (use_msaa && sampled_depth) {
+            rhi->bind_global_depth_msaa(depth_msaa_tex);
+        }
+        return {};
+    }
+
+    void destroy_pipelines() {
+        if (!rhi) return;
+        destroy_msaa_pipelines();
+        auto kill = [&](rhi::PipelineHandle& p, VkPipeline& raw) {
+            if (p.is_valid()) {
+                rhi->destroy_pipeline(p);
+                p = {};
+            }
+            raw = VK_NULL_HANDLE;
+        };
         kill(exposure_pipe, vk_exposure_pipe);
         kill(cluster_build_pipe, vk_cluster_build_pipe);
         kill(cluster_cull_pipe, vk_cluster_cull_pipe);
@@ -951,6 +1353,9 @@ struct WorldRenderer::Impl {
             if (batch.env_cubemap_bindless != rhi::k_invalid_bindless_index) {
                 env_cube_idx = batch.env_cubemap_bindless;
                 pc.flags |= k_mat_flag_has_env_map;
+            }
+            if (graphics.lighting_detail == QualityLevel::Low) {
+                pc.flags &= ~(k_mat_flag_has_bump | k_mat_flag_has_env_map);
             }
             pc.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
             pc.packed_env_tint_rg = mat.packed_env_tint_rg;
@@ -1190,6 +1595,9 @@ struct WorldRenderer::Impl {
                     env_cube_idx = batch.env_cubemap_bindless;
                     pc.flags |= k_mat_flag_has_env_map;
                 }
+                if (graphics.lighting_detail == QualityLevel::Low) {
+                    pc.flags &= ~(k_mat_flag_has_bump | k_mat_flag_has_env_map);
+                }
                 pc.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
                 pc.packed_env_tint_rg = mat.packed_env_tint_rg;
                 pc.packed_env_tint_b_pad = mat.packed_env_tint_b_pad;
@@ -1266,7 +1674,8 @@ struct WorldRenderer::Impl {
 
     void draw_water_list(VkCommandBuffer cmd, std::vector<entt::entity>& water_list, VkBuffer world_vb,
                          VkBuffer world_ib, const glm::mat4& view_proj, const glm::vec3& sort_ref_pos,
-                         uint32_t refract_tex_bindless, bool has_depth_tex, bool depth_only, uint32_t& io_draw_calls,
+                         uint32_t refract_tex_bindless, uint32_t depth_1x_tex_bindless, bool has_depth_tex,
+                         bool simple_water, bool no_sun_glint, bool depth_only, uint32_t& io_draw_calls,
                          uint32_t& io_pipe_binds, uint32_t& io_push_bytes) {
 
         const VkPipeline active_pipe = depth_only ? vk_water_depth_only_pipe : vk_water_pipe;
@@ -1321,14 +1730,16 @@ struct WorldRenderer::Impl {
                 draw_flags |= k_mat_flag_has_env_map;
             }
             if (cb.is_3d_skybox) draw_flags |= k_mat_flag_sky3d;
-            if (has_depth_tex && !cb.is_3d_skybox) draw_flags |= k_mat_flag_has_depth_tex;
+            if (has_depth_tex && !cb.is_3d_skybox && !simple_water) draw_flags |= k_mat_flag_has_depth_tex;
+            if (simple_water) draw_flags |= k_mat_flag_water_simple;
+            if (no_sun_glint) draw_flags |= k_mat_flag_water_no_sun_glint;
 
             pc.model_pos = model_pos;
             pc.water_mat_index = mat.water_mat_index;
             pc.model_quat = model_quat;
             pc.cubemap_index = env_cube_idx;
             pc.refract_tex_index = refract_tex_bindless;
-            pc.depth_tex_index = 0u;
+            pc.depth_tex_index = depth_1x_tex_bindless;
             pc.draw_flags = draw_flags;
 
             vkCmdPushConstants(cmd, layout,
@@ -1577,13 +1988,16 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     // 2. Load compiled SPIR-V shaders
     auto world_vs = rhi::vk::load_spirv_file(shader_dir / "world_vs.spv");
     auto world_ps = rhi::vk::load_spirv_file(shader_dir / "world_ps.spv");
+    auto world_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "world_alphatest_ps.spv");
     auto prop_vs = rhi::vk::load_spirv_file(shader_dir / "prop_vs.spv");
     auto prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
     auto prop_ps = rhi::vk::load_spirv_file(shader_dir / "prop_ps.spv");
+    auto prop_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "prop_alphatest_ps.spv");
     auto sky_vs = rhi::vk::load_spirv_file(shader_dir / "skybox_vs.spv");
     auto sky_ps = rhi::vk::load_spirv_file(shader_dir / "skybox_ps.spv");
     auto water_vs = rhi::vk::load_spirv_file(shader_dir / "water_vs.spv");
     auto water_ps = rhi::vk::load_spirv_file(shader_dir / "water_ps.spv");
+    auto water_1x_ps = rhi::vk::load_spirv_file(shader_dir / "water_1x_ps.spv");
     auto sprite_vs = rhi::vk::load_spirv_file(shader_dir / "sprite_vs.spv");
     auto sprite_ps = rhi::vk::load_spirv_file(shader_dir / "sprite_ps.spv");
     auto exp_cs = rhi::vk::load_spirv_file(shader_dir / "exposure_cs.spv");
@@ -1592,14 +2006,36 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto tone_vs = rhi::vk::load_spirv_file(shader_dir / "tonemap_vs.spv");
     auto tone_ps = rhi::vk::load_spirv_file(shader_dir / "tonemap_ps.spv");
 
-    if (!world_vs || !world_ps || !prop_vs || !prop_skinned_vs || !prop_ps || !sky_vs || !sky_ps || !water_vs ||
-        !water_ps || !sprite_vs || !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs ||
-        !tone_ps) {
+    if (!world_vs || !world_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
+        !prop_alphatest_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps || !sprite_vs ||
+        !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs || !tone_ps) {
         shutdown();
         return make_error(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shader_dir.string());
     }
 
-    // 3. Vertex layout matching slw::scene::WorldVertex (64 bytes)
+    m_impl->world_vs_spv = std::move(*world_vs);
+    m_impl->world_ps_spv = std::move(*world_ps);
+    m_impl->world_alphatest_ps_spv = std::move(*world_alphatest_ps);
+    m_impl->prop_vs_spv = std::move(*prop_vs);
+    m_impl->prop_skinned_vs_spv = std::move(*prop_skinned_vs);
+    m_impl->prop_ps_spv = std::move(*prop_ps);
+    m_impl->prop_alphatest_ps_spv = std::move(*prop_alphatest_ps);
+    m_impl->sky_vs_spv = std::move(*sky_vs);
+    m_impl->sky_ps_spv = std::move(*sky_ps);
+    m_impl->water_vs_spv = std::move(*water_vs);
+    m_impl->water_ps_spv = std::move(*water_ps);
+    m_impl->water_1x_ps_spv = std::move(*water_1x_ps);
+    m_impl->sprite_vs_spv = std::move(*sprite_vs);
+    m_impl->sprite_ps_spv = std::move(*sprite_ps);
+
+    // 3. Build MSAA-dependent graphics pipelines (world, prop, skinned prop, skybox, water, sprites)
+    const rhi::SampleCount initial_samples =
+        rhi.clamp_supported_msaa(to_rhi_sample_count(m_impl->graphics.anti_aliasing), m_impl->hdr_format);
+    if (auto r = m_impl->rebuild_msaa_pipelines(initial_samples); !r) {
+        shutdown();
+        return r;
+    }
+
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(
                                                                           sizeof(scene::WorldVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> world_attrs = {
@@ -1611,8 +2047,6 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         { 5, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, tangent)), rhi::VertexFormat::Float4 },
         { 6, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float1 },
     };
-
-    // Prop vertex layout matching slw::scene::PropVertex (44 bytes)
     const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0,
                                                                   static_cast<uint32_t>(sizeof(scene::PropVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
@@ -1621,47 +2055,6 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         { 2, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, uv)), rhi::VertexFormat::Float2 },
         { 3, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, vertex_color)), rhi::VertexFormat::Float3 },
     };
-
-    auto make_world_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
-                               bool a2c) -> Result<rhi::PipelineHandle> {
-        rhi::GraphicsPipelineDesc d{};
-        d.vertex_spirv = *world_vs;
-        d.fragment_spirv = *world_ps;
-        d.vertex_bindings = world_bindings;
-        d.vertex_attributes = world_attrs;
-        d.color_format = m_impl->hdr_format;
-        d.depth_format = rhi::TextureFormat::D32Float;
-        d.samples = rhi::SampleCount::Count4;
-        d.cull_mode = cull;
-        d.front_face_ccw = true;
-        d.depth_test_enable = true;
-        d.depth_write_enable = depth_write;
-        d.depth_compare = rhi::DepthCompare::LessEqual;
-        d.blend_mode = blend;
-        d.alpha_to_coverage = a2c;
-        return rhi.create_graphics_pipeline(d);
-    };
-
-    auto make_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
-                              bool a2c) -> Result<rhi::PipelineHandle> {
-        rhi::GraphicsPipelineDesc d{};
-        d.vertex_spirv = *prop_vs;
-        d.fragment_spirv = *prop_ps;
-        d.vertex_bindings = prop_bindings;
-        d.vertex_attributes = prop_attrs;
-        d.color_format = m_impl->hdr_format;
-        d.depth_format = rhi::TextureFormat::D32Float;
-        d.samples = rhi::SampleCount::Count4;
-        d.cull_mode = cull;
-        d.front_face_ccw = true;
-        d.depth_test_enable = true;
-        d.depth_write_enable = depth_write;
-        d.depth_compare = rhi::DepthCompare::LessEqual;
-        d.blend_mode = blend;
-        d.alpha_to_coverage = a2c;
-        return rhi.create_graphics_pipeline(d);
-    };
-
     const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = { { 0, static_cast<uint32_t>(
                                                                                  sizeof(scene::SkinnedVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
@@ -1672,26 +2065,6 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         { 4, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_indices)), rhi::VertexFormat::Uint4 },
     };
 
-    auto make_skinned_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
-                                      bool a2c) -> Result<rhi::PipelineHandle> {
-        rhi::GraphicsPipelineDesc d{};
-        d.vertex_spirv = *prop_skinned_vs;
-        d.fragment_spirv = *prop_ps;
-        d.vertex_bindings = skinned_prop_bindings;
-        d.vertex_attributes = skinned_prop_attrs;
-        d.color_format = m_impl->hdr_format;
-        d.depth_format = rhi::TextureFormat::D32Float;
-        d.samples = rhi::SampleCount::Count4;
-        d.cull_mode = cull;
-        d.front_face_ccw = true;
-        d.depth_test_enable = true;
-        d.depth_write_enable = depth_write;
-        d.depth_compare = rhi::DepthCompare::LessEqual;
-        d.blend_mode = blend;
-        d.alpha_to_coverage = a2c;
-        return rhi.create_graphics_pipeline(d);
-    };
-
     auto assign_pipe = [&](rhi::PipelineHandle& dst, VkPipeline& raw_dst,
                            Result<rhi::PipelineHandle> res) -> VoidResult {
         if (!res) return std::unexpected(res.error());
@@ -1699,211 +2072,6 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         raw_dst = rhi.get_vk_pipeline(*res);
         return {};
     };
-
-    if (auto r = assign_pipe(m_impl->world_opaque_cull_back_pipe, m_impl->vk_world_opaque_cull_back_pipe,
-                             make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->world_opaque_no_cull_pipe, m_impl->vk_world_opaque_no_cull_pipe,
-                             make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->world_alpha_test_cull_back_pipe, m_impl->vk_world_alpha_test_cull_back_pipe,
-                             make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->world_alpha_test_no_cull_pipe, m_impl->vk_world_alpha_test_no_cull_pipe,
-                             make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->world_translucent_pipe, m_impl->vk_world_translucent_pipe,
-                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->world_additive_pipe, m_impl->vk_world_additive_pipe,
-                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-
-    if (auto r = assign_pipe(m_impl->prop_opaque_cull_back_pipe, m_impl->vk_prop_opaque_cull_back_pipe,
-                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->prop_opaque_no_cull_pipe, m_impl->vk_prop_opaque_no_cull_pipe,
-                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->prop_alpha_test_cull_back_pipe, m_impl->vk_prop_alpha_test_cull_back_pipe,
-                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->prop_alpha_test_no_cull_pipe, m_impl->vk_prop_alpha_test_no_cull_pipe,
-                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->prop_translucent_pipe, m_impl->vk_prop_translucent_pipe,
-                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->prop_additive_pipe, m_impl->vk_prop_additive_pipe,
-                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-
-    if (auto r = assign_pipe(m_impl->skinned_prop_opaque_cull_back_pipe, m_impl->vk_skinned_prop_opaque_cull_back_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->skinned_prop_opaque_no_cull_pipe, m_impl->vk_skinned_prop_opaque_no_cull_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->skinned_prop_alpha_test_cull_back_pipe,
-                             m_impl->vk_skinned_prop_alpha_test_cull_back_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r =
-            assign_pipe(m_impl->skinned_prop_alpha_test_no_cull_pipe, m_impl->vk_skinned_prop_alpha_test_no_cull_pipe,
-                        make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->skinned_prop_translucent_pipe, m_impl->vk_skinned_prop_translucent_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-    if (auto r = assign_pipe(m_impl->skinned_prop_additive_pipe, m_impl->vk_skinned_prop_additive_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
-        !r) {
-        shutdown();
-        return r;
-    }
-
-    // 4. 2D Skybox pipeline (4x MSAA HDR, early-Z at far plane z=1.0 via LessEqual, no depth write)
-    {
-        rhi::GraphicsPipelineDesc d{};
-        d.vertex_spirv = *sky_vs;
-        d.fragment_spirv = *sky_ps;
-        d.color_format = m_impl->hdr_format;
-        d.depth_format = rhi::TextureFormat::D32Float;
-        d.samples = rhi::SampleCount::Count4;
-        d.cull_mode = rhi::CullMode::None;
-        d.depth_test_enable = true;
-        d.depth_write_enable = false;
-        d.depth_compare = rhi::DepthCompare::LessEqual;
-        if (auto r = assign_pipe(m_impl->skybox_pipe, m_impl->vk_skybox_pipe, rhi.create_graphics_pipeline(d)); !r) {
-            shutdown();
-            return r;
-        }
-    }
-
-    // 4b. Water pipeline (4x MSAA HDR, depth test LessEqual, depthWrite=false so depthMsaa stays
-    // in DEPTH_READ_ONLY_OPTIMAL for direct Texture2DMS<float> reads in water.hlsl; CullBack keeps
-    // coplanar waterbeneath faces from overwriting abovewater surfaces and vice versa)
-    {
-        rhi::GraphicsPipelineDesc d{};
-        d.vertex_spirv = *water_vs;
-        d.fragment_spirv = *water_ps;
-        d.vertex_bindings = world_bindings;
-        d.vertex_attributes = world_attrs;
-        d.color_format = m_impl->hdr_format;
-        d.depth_format = rhi::TextureFormat::D32Float;
-        d.samples = rhi::SampleCount::Count4;
-        d.cull_mode = rhi::CullMode::Back;
-        d.front_face_ccw = true;
-        d.depth_test_enable = true;
-        d.depth_write_enable = false;
-        d.depth_compare = rhi::DepthCompare::LessEqual;
-        d.blend_mode = rhi::BlendMode::Opaque;
-        if (auto r = assign_pipe(m_impl->water_pipe, m_impl->vk_water_pipe, rhi.create_graphics_pipeline(d)); !r) {
-            shutdown();
-            return r;
-        }
-
-        // Depth-only water stamp pipeline (used only when translucent/sprites are present after water)
-        rhi::GraphicsPipelineDesc dd{};
-        dd.vertex_spirv = *water_vs;
-        dd.vertex_bindings = world_bindings;
-        dd.vertex_attributes = world_attrs;
-        dd.color_format = rhi::TextureFormat::Unknown;
-        dd.depth_format = rhi::TextureFormat::D32Float;
-        dd.samples = rhi::SampleCount::Count4;
-        dd.cull_mode = rhi::CullMode::Back;
-        dd.front_face_ccw = true;
-        dd.depth_test_enable = true;
-        dd.depth_write_enable = true;
-        dd.depth_compare = rhi::DepthCompare::LessEqual;
-        if (auto r = assign_pipe(m_impl->water_depth_only_pipe, m_impl->vk_water_depth_only_pipe,
-                                 rhi.create_graphics_pipeline(dd));
-            !r) {
-            shutdown();
-            return r;
-        }
-    }
-
-    // 4c. Billboard sprite pipelines (alpha blend & additive, depth test on, depth write off)
-    {
-        auto make_sprite_pipe = [&](rhi::BlendMode blend) -> Result<rhi::PipelineHandle> {
-            rhi::GraphicsPipelineDesc d{};
-            d.vertex_spirv = *sprite_vs;
-            d.fragment_spirv = *sprite_ps;
-            d.color_format = m_impl->hdr_format;
-            d.depth_format = rhi::TextureFormat::D32Float;
-            d.samples = rhi::SampleCount::Count4;
-            d.cull_mode = rhi::CullMode::None;
-            d.depth_test_enable = true;
-            d.depth_write_enable = false;
-            d.depth_compare = rhi::DepthCompare::LessEqual;
-            d.blend_mode = blend;
-            return rhi.create_graphics_pipeline(d);
-        };
-        if (auto r = assign_pipe(m_impl->sprite_alpha_pipe, m_impl->vk_sprite_alpha_pipe,
-                                 make_sprite_pipe(rhi::BlendMode::AlphaBlend));
-            !r) {
-            shutdown();
-            return r;
-        }
-        if (auto r = assign_pipe(m_impl->sprite_additive_pipe, m_impl->vk_sprite_additive_pipe,
-                                 make_sprite_pipe(rhi::BlendMode::Additive));
-            !r) {
-            shutdown();
-            return r;
-        }
-    }
 
     // 4d. Auto-exposure compute pipeline (144 threads x 4 taps) & clustered forward compute pipelines
     {
@@ -1947,7 +2115,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         }
         auto make_refl_world_pipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
-            d.vertex_spirv = *world_vs;
+            d.vertex_spirv = m_impl->world_vs_spv;
             d.fragment_spirv = *world_refl_ps;
             d.vertex_bindings = world_bindings;
             d.vertex_attributes = world_attrs;
@@ -1965,7 +2133,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         };
         auto make_refl_prop_pipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
-            d.vertex_spirv = *prop_vs;
+            d.vertex_spirv = m_impl->prop_vs_spv;
             d.fragment_spirv = *prop_refl_ps;
             d.vertex_bindings = prop_bindings;
             d.vertex_attributes = prop_attrs;
@@ -1983,7 +2151,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         };
         auto make_refl_skinned_prop_pipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
-            d.vertex_spirv = *prop_skinned_vs;
+            d.vertex_spirv = m_impl->prop_skinned_vs_spv;
             d.fragment_spirv = *prop_refl_ps;
             d.vertex_bindings = skinned_prop_bindings;
             d.vertex_attributes = skinned_prop_attrs;
@@ -2037,8 +2205,8 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         }
 
         rhi::GraphicsPipelineDesc sd{};
-        sd.vertex_spirv = *sky_vs;
-        sd.fragment_spirv = *sky_ps;
+        sd.vertex_spirv = m_impl->sky_vs_spv;
+        sd.fragment_spirv = m_impl->sky_ps_spv;
         sd.color_format = m_impl->hdr_format;
         sd.depth_format = rhi::TextureFormat::D32Float;
         sd.samples = rhi::SampleCount::Count1;
@@ -2080,9 +2248,66 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         }
     }
 
-    log::info("WorldRenderer initialized (HDR {}, 4x MSAA, alpha-to-coverage)",
-              m_impl->hdr_format == rhi::TextureFormat::B10G11R11Float ? "B10G11R11F" : "RGBA16F");
+    log::info("WorldRenderer initialized (HDR {}, {}x MSAA)",
+              m_impl->hdr_format == rhi::TextureFormat::B10G11R11Float ? "B10G11R11F" : "RGBA16F",
+              static_cast<uint32_t>(m_impl->active_samples));
     return {};
+}
+
+VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
+    if (!m_impl || !m_impl->rhi) {
+        return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
+    }
+
+    bool waited_idle = false;
+    auto ensure_idle = [&]() {
+        if (!waited_idle) {
+            m_impl->rhi->wait_idle();
+            waited_idle = true;
+        }
+    };
+
+    if (cfg.texture_filtering != m_impl->graphics.texture_filtering) {
+        ensure_idle();
+        if (auto r = m_impl->rhi->set_texture_filter(to_rhi_texture_filter(cfg.texture_filtering)); !r) {
+            return r;
+        }
+    }
+
+    const rhi::SampleCount requested = to_rhi_sample_count(cfg.anti_aliasing);
+    const rhi::SampleCount effective = m_impl->rhi->clamp_supported_msaa(requested, m_impl->hdr_format);
+    if (effective != requested) {
+        log::warn("Requested {}x MSAA unsupported on GPU; clamped to {}x MSAA", static_cast<uint32_t>(requested),
+                  static_cast<uint32_t>(effective));
+    }
+
+    if (effective != m_impl->active_samples) {
+        ensure_idle();
+        const uint32_t cur_w = m_impl->target_width;
+        const uint32_t cur_h = m_impl->target_height;
+        if (auto r = m_impl->rebuild_msaa_pipelines(effective); !r) {
+            return r;
+        }
+        m_impl->rhi->save_pipeline_cache();
+        if (cur_w > 0 && cur_h > 0) {
+            if (auto r = m_impl->recreate_targets_locked(cur_w, cur_h); !r) {
+                return r;
+            }
+        }
+        log::info("WorldRenderer switched AA in-place to {}x MSAA", static_cast<uint32_t>(effective));
+    }
+
+    m_impl->graphics = cfg;
+    return {};
+}
+
+const GraphicsConfig& WorldRenderer::graphics_config() const noexcept {
+    static const GraphicsConfig k_default{};
+    return m_impl ? m_impl->graphics : k_default;
+}
+
+rhi::SampleCount WorldRenderer::effective_sample_count() const noexcept {
+    return m_impl ? m_impl->active_samples : rhi::SampleCount::Count4;
 }
 
 void WorldRenderer::shutdown() {
@@ -2144,82 +2369,7 @@ VoidResult WorldRenderer::resize_targets(uint32_t width, uint32_t height) {
     if (width == m_impl->target_width && height == m_impl->target_height) return {};
 
     m_impl->rhi->wait_idle();
-    m_impl->destroy_targets();
-
-    // 4x MSAA HDR color target
-    {
-        rhi::TextureDesc td{};
-        td.width = width;
-        td.height = height;
-        td.format = m_impl->hdr_format;
-        td.samples = rhi::SampleCount::Count4;
-        td.usage = rhi::k_texture_usage_color_attachment;
-        td.register_bindless = false;
-        auto r = m_impl->rhi->create_texture(td);
-        if (!r) {
-            m_impl->destroy_targets();
-            return std::unexpected(r.error());
-        }
-        m_impl->hdr_msaa_tex = *r;
-    }
-
-    // 1x Resolved HDR color target (sampled by tonemap pass via bindless)
-    {
-        rhi::TextureDesc td{};
-        td.width = width;
-        td.height = height;
-        td.format = m_impl->hdr_format;
-        td.samples = rhi::SampleCount::Count1;
-        td.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
-        td.register_bindless = true;
-        auto r = m_impl->rhi->create_texture(td);
-        if (!r) {
-            m_impl->destroy_targets();
-            return std::unexpected(r.error());
-        }
-        m_impl->hdr_resolve_tex = *r;
-        m_impl->hdr_resolve_bindless = m_impl->rhi->get_bindless_index(*r);
-        if (m_impl->hdr_resolve_bindless == rhi::k_invalid_bindless_index) {
-            m_impl->destroy_targets();
-            return make_error(ErrorCode::RhiError, "HDR resolve target missing bindless slot");
-        }
-    }
-
-    // 4x MSAA depth target (sampled directly as Texture2DMS<float> by water.hlsl when supported)
-    const bool sampled_depth = m_impl->rhi->supports_sampled_msaa_depth();
-    {
-        rhi::TextureDesc td{};
-        td.width = width;
-        td.height = height;
-        td.format = rhi::TextureFormat::D32Float;
-        td.samples = rhi::SampleCount::Count4;
-        td.usage = rhi::k_texture_usage_depth_attachment | (sampled_depth ? rhi::k_texture_usage_sampled : 0u);
-        td.register_bindless = false;
-        auto r = m_impl->rhi->create_texture(td);
-        if (!r) {
-            m_impl->destroy_targets();
-            return std::unexpected(r.error());
-        }
-        m_impl->depth_msaa_tex = *r;
-    }
-
-    m_impl->target_width = width;
-    m_impl->target_height = height;
-    m_impl->hdr_resolve_initialized = false;
-    m_impl->hdr_refract_initialized = false;
-    m_impl->hdr_msaa_initialized = false;
-    m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->exposure_needs_reset = true;
-    if (m_impl->scene_has_water) {
-        if (auto rr = m_impl->ensure_water_targets(); !rr) {
-            m_impl->destroy_targets();
-            return rr;
-        }
-    }
-    if (sampled_depth) {
-        m_impl->rhi->bind_global_depth_msaa(m_impl->depth_msaa_tex);
-    }
-    return {};
+    return m_impl->recreate_targets_locked(width, height);
 }
 
 VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
@@ -2854,22 +3004,29 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         target.height == 0) {
         return make_error(ErrorCode::InvalidFormat, "record_frame received an invalid command buffer or target");
     }
-    if (target.width != m_impl->target_width || target.height != m_impl->target_height) {
-        return make_error(
-            ErrorCode::Internal,
-            "Target size ({}x{}) does not match renderer targets ({}x{}); call ResizeTargets() before BeginFrame()",
-            target.width, target.height, m_impl->target_width, m_impl->target_height);
+    if (m_impl->target_width == 0 || m_impl->target_height == 0) {
+        return make_error(ErrorCode::Internal,
+                          "Renderer targets are not allocated (0x0); call resize_targets() before record_frame()");
     }
 
     auto* rhi = m_impl->rhi;
-    const auto hdr_msaa = rhi->get_vk_texture(m_impl->hdr_msaa_tex);
+    const uint32_t rw = m_impl->target_width;
+    const uint32_t rh = m_impl->target_height;
+    const bool use_msaa = (m_impl->active_samples != rhi::SampleCount::Count1);
+    const GraphicsConfig& gfx = m_impl->graphics;
+    const bool simple_water = (gfx.water_detail == WaterDetail::Simple);
+    const bool clustered_lights_enabled = (gfx.lighting_detail == QualityLevel::High);
+
+    const auto hdr_msaa =
+        use_msaa ? rhi->get_vk_texture(m_impl->hdr_msaa_tex) : rhi::vk::VkTextureInfo{};
     const auto hdr_resolve = rhi->get_vk_texture(m_impl->hdr_resolve_tex);
     const auto depth_msaa = rhi->get_vk_texture(m_impl->depth_msaa_tex);
-    if (hdr_msaa.image == VK_NULL_HANDLE || hdr_resolve.image == VK_NULL_HANDLE || depth_msaa.image == VK_NULL_HANDLE) {
+    if ((use_msaa && hdr_msaa.image == VK_NULL_HANDLE) || hdr_resolve.image == VK_NULL_HANDLE ||
+        depth_msaa.image == VK_NULL_HANDLE) {
         return make_error(ErrorCode::Internal, "Renderer offscreen targets are not allocated");
     }
 
-    const float aspect = static_cast<float>(target.width) / static_cast<float>(target.height);
+    const float aspect = static_cast<float>(rw) / static_cast<float>(rh);
     const math::BasisVectors basis = math::qangle_to_basis(camera.angles);
     const glm::mat4 world_view = glm::lookAtRH(camera.origin, camera.origin + basis.forward, basis.up);
     const glm::mat4 world_proj = math::make_perspective_vulkan_zo(camera.fov43, aspect, camera.z_near, camera.z_far);
@@ -3101,7 +3258,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             }
         }
 
-        // Collect visible static and dynamic prop batches via pure EnTT RenderRegistry (PVS + frustum + SetBodyGroup)
+        // Collect visible static and dynamic prop batches via pure EnTT RenderRegistry (PVS + frustum + SetBodyGroup + Model Detail)
         auto prop_view = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
         for (auto [ent, pb, cb] : prop_view.each()) {
             if (pb.index_count == 0) continue;
@@ -3121,17 +3278,39 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             }
             if (cb.is_3d_skybox) {
                 if (camera.debug_no_sky3d) continue;
+                if (gfx.model_detail == QualityLevel::Low) {
+                    const glm::vec3 half_ext = 0.5f * (b_max - b_min);
+                    if (glm::dot(half_ext, half_ext) < (24.0f * 24.0f)) continue;
+                }
                 if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(b_min, b_max)) continue;
                 if (pb.pass_kind == scene::RenderPassKind::Opaque)
                     sky3d_prop_opaque.push_back(ent);
                 else if (pb.pass_kind == scene::RenderPassKind::AlphaTest)
                     sky3d_prop_alpha_test.push_back(ent);
-                else
+                else if (gfx.particle_detail != QualityLevel::Low)
                     sky3d_prop_translucent.push_back(ent);
             } else {
                 if (!is_dynamic && use_pvs && cb.cluster >= 0 &&
                     !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster))
                     continue;
+                if (gfx.model_detail != QualityLevel::High) {
+                    const glm::vec3 center = 0.5f * (b_min + b_max);
+                    const glm::vec3 half_ext = 0.5f * (b_max - b_min);
+                    const float radius_sq = glm::dot(half_ext, half_ext);
+                    const glm::vec3 delta = center - camera.origin;
+                    const float dist_sq = glm::dot(delta, delta);
+                    if (gfx.model_detail == QualityLevel::Low) {
+                        const float max_d =
+                            is_dynamic
+                                ? 3072.0f
+                                : (radius_sq < (32.0f * 32.0f) ? 768.0f
+                                                               : (radius_sq < (96.0f * 96.0f) ? 2048.0f : 4096.0f));
+                        if (dist_sq > max_d * max_d) continue;
+                    } else if (!is_dynamic) {
+                        if (radius_sq < (24.0f * 24.0f) && dist_sq > (1536.0f * 1536.0f)) continue;
+                        if (radius_sq < (64.0f * 64.0f) && dist_sq > (3072.0f * 3072.0f)) continue;
+                    }
+                }
                 if (!world_frustum.intersects_aabb(b_min, b_max)) continue;
                 if (pb.pass_kind == scene::RenderPassKind::Opaque)
                     world_prop_opaque.push_back(ent);
@@ -3140,6 +3319,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 else
                     world_prop_translucent.push_back(ent);
             }
+        }
+
+        if (gfx.particle_detail == QualityLevel::Low) {
+            vis.sky3d_translucent.clear();
         }
 
         // Update dynamic env_sprite states and collect visible sprites via pure EnTT RenderRegistry
@@ -3171,20 +3354,27 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 }
             }
         }
-        auto sprite_view = m_impl->render_registry.view<const RenderSpriteComponent, const CullBoundsComponent>();
-        for (auto [ent, sc, cb] : sprite_view.each()) {
-            if (!sc.active_visible || sc.active_alpha <= 1e-4f || sc.active_scale <= 1e-4f) continue;
-            const float rad = 0.5f * std::max(sc.base_width, sc.base_height) * sc.active_scale;
-            const glm::vec3 s_min = sc.active_pos - glm::vec3(rad);
-            const glm::vec3 s_max = sc.active_pos + glm::vec3(rad);
-            if (cb.is_3d_skybox) {
-                if (camera.debug_no_sky3d) continue;
-                if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(s_min, s_max)) continue;
-                sky3d_sprites.push_back(ent);
-            } else {
-                if (use_pvs && cb.cluster >= 0 && !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster)) continue;
-                if (!world_frustum.intersects_aabb(s_min, s_max)) continue;
-                world_sprites.push_back(ent);
+        if (gfx.particle_detail != QualityLevel::Low) {
+            auto sprite_view = m_impl->render_registry.view<const RenderSpriteComponent, const CullBoundsComponent>();
+            for (auto [ent, sc, cb] : sprite_view.each()) {
+                if (!sc.active_visible || sc.active_alpha <= 1e-4f || sc.active_scale <= 1e-4f) continue;
+                const float rad = 0.5f * std::max(sc.base_width, sc.base_height) * sc.active_scale;
+                const glm::vec3 s_min = sc.active_pos - glm::vec3(rad);
+                const glm::vec3 s_max = sc.active_pos + glm::vec3(rad);
+                if (cb.is_3d_skybox) {
+                    if (camera.debug_no_sky3d) continue;
+                    if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(s_min, s_max)) continue;
+                    sky3d_sprites.push_back(ent);
+                } else {
+                    if (use_pvs && cb.cluster >= 0 && !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster))
+                        continue;
+                    if (gfx.particle_detail == QualityLevel::Medium) {
+                        const glm::vec3 delta = sc.active_pos - camera.origin;
+                        if (glm::dot(delta, delta) > (2048.0f * 2048.0f)) continue;
+                    }
+                    if (!world_frustum.intersects_aabb(s_min, s_max)) continue;
+                    world_sprites.push_back(ent);
+                }
             }
         }
     }
@@ -3202,14 +3392,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         m_impl->refl_color_tex.is_valid() ? rhi->get_vk_texture(m_impl->refl_color_tex) : rhi::vk::VkTextureInfo{};
     const auto refl_depth =
         m_impl->refl_depth_tex.is_valid() ? rhi->get_vk_texture(m_impl->refl_depth_tex) : rhi::vk::VkTextureInfo{};
-    const bool has_water_draws =
-        m_impl->has_scene && hdr_refract.image != VK_NULL_HANDLE && (!world_water.empty() || !sky3d_water.empty());
+    const bool has_water_draws = m_impl->has_scene && (!world_water.empty() || !sky3d_water.empty()) &&
+                                 (simple_water || hdr_refract.image != VK_NULL_HANDLE);
+    const bool need_water_refract = has_water_draws && !simple_water && hdr_refract.image != VK_NULL_HANDLE;
 
     // Phase 2: Pick single dominant horizontal above-water plane for half-res planar reflection.
     bool has_planar_refl = false;
     float dominant_plane_z = 0.0f;
     float best_water_area = 1.0f;
-    if (has_water_draws && refl_color.image != VK_NULL_HANDLE && refl_depth.image != VK_NULL_HANDLE &&
+    if (has_water_draws && !simple_water && refl_color.image != VK_NULL_HANDLE && refl_depth.image != VK_NULL_HANDLE &&
         m_impl->vk_refl_world_cull_back_pipe != VK_NULL_HANDLE &&
         m_impl->vk_refl_world_no_cull_pipe != VK_NULL_HANDLE && m_impl->vk_refl_prop_cull_back_pipe != VK_NULL_HANDLE &&
         m_impl->vk_refl_prop_no_cull_pipe != VK_NULL_HANDLE && m_impl->vk_refl_skybox_pipe != VK_NULL_HANDLE) {
@@ -3307,40 +3498,46 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     refl_world_alpha_test.push_back(ent);
             }
         }
-        auto refl_prop_view = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, pb, cb] : refl_prop_view.each()) {
-            if (pb.index_count == 0 || pb.pass_kind == scene::RenderPassKind::Translucent) continue;
-            glm::vec3 b_min = cb.bounds_min;
-            glm::vec3 b_max = cb.bounds_max;
-            const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
-            const bool is_dynamic = (link && link->state_entity != entt::null);
-            if (is_dynamic) {
-                const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
-                if (!st.active_visible) continue;
-                if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
-                    pb.body_part_base > 0u) {
-                    const uint32_t active_sub = (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
-                    if (active_sub != pb.sub_model_index) continue;
+        if (gfx.water_detail == WaterDetail::ReflectAll) {
+            auto refl_prop_view =
+                m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
+            for (auto [ent, pb, cb] : refl_prop_view.each()) {
+                if (pb.index_count == 0 || pb.pass_kind == scene::RenderPassKind::Translucent) continue;
+                glm::vec3 b_min = cb.bounds_min;
+                glm::vec3 b_max = cb.bounds_max;
+                const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
+                const bool is_dynamic = (link && link->state_entity != entt::null);
+                if (is_dynamic) {
+                    const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                    if (!st.active_visible) continue;
+                    if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
+                        pb.body_part_base > 0u) {
+                        const uint32_t active_sub =
+                            (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
+                        if (active_sub != pb.sub_model_index) continue;
+                    }
+                    math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
                 }
-                math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
-            }
-            if (cb.is_3d_skybox) {
-                if (!has_sky3d || !refl_sky3d_frustum.intersects_aabb(b_min, b_max)) continue;
-                if (b_max.z < refl_sky_plane_z - 2.0f) continue;
-                if (pb.pass_kind == scene::RenderPassKind::Opaque)
-                    refl_sky3d_prop_opaque.push_back(ent);
-                else
-                    refl_sky3d_prop_alpha_test.push_back(ent);
-            } else {
-                if (b_max.z < dominant_plane_z - 2.0f) continue;
-                if (!is_dynamic && use_refl_pvs && cb.cluster >= 0 &&
-                    !cs.visibility.is_cluster_visible(refl_cluster, cb.cluster))
-                    continue;
-                if (!refl_frustum.intersects_aabb(b_min, b_max)) continue;
-                if (pb.pass_kind == scene::RenderPassKind::Opaque)
-                    refl_prop_opaque.push_back(ent);
-                else
-                    refl_prop_alpha_test.push_back(ent);
+                if (cb.is_3d_skybox) {
+                    if (!has_sky3d || gfx.model_detail == QualityLevel::Low ||
+                        !refl_sky3d_frustum.intersects_aabb(b_min, b_max))
+                        continue;
+                    if (b_max.z < refl_sky_plane_z - 2.0f) continue;
+                    if (pb.pass_kind == scene::RenderPassKind::Opaque)
+                        refl_sky3d_prop_opaque.push_back(ent);
+                    else
+                        refl_sky3d_prop_alpha_test.push_back(ent);
+                } else {
+                    if (b_max.z < dominant_plane_z - 2.0f) continue;
+                    if (!is_dynamic && use_refl_pvs && cb.cluster >= 0 &&
+                        !cs.visibility.is_cluster_visible(refl_cluster, cb.cluster))
+                        continue;
+                    if (!refl_frustum.intersects_aabb(b_min, b_max)) continue;
+                    if (pb.pass_kind == scene::RenderPassKind::Opaque)
+                        refl_prop_opaque.push_back(ent);
+                    else
+                        refl_prop_alpha_test.push_back(ent);
+                }
             }
         }
     }
@@ -3413,6 +3610,12 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             }
         }
     }
+    if (!clustered_lights_enabled) {
+        // Low / Medium Lighting: upload directional lights only (dirOffset = 0, nonBaked = 0)
+        // so hero NPCs/props keep directional sunlight while skipping cluster_build & cluster_cull.
+        gpu_lights.clear();
+        non_baked_point_spot_count = 0u;
+    }
     const uint32_t max_non_dir = k_max_gpu_lights - static_cast<uint32_t>(dir_lights.size());
     if (gpu_lights.size() > max_non_dir) {
         gpu_lights.resize(max_non_dir);
@@ -3424,7 +3627,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         gpu_lights.push_back(dl);
     }
     const uint32_t total_gpu_lights = static_cast<uint32_t>(gpu_lights.size());
-    const bool debug_clusters = atmosphere && atmosphere->debug_clusters;
+    const bool debug_clusters = clustered_lights_enabled && atmosphere && atmosphere->debug_clusters;
 
     const float cluster_z_near = std::max(camera.z_near, 1e-3f);
     const float cluster_z_far = std::max(camera.z_far, cluster_z_near + 1.0f);
@@ -3437,8 +3640,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     const float frame_dt = atmosphere ? atmosphere->delta_time_seconds : 0.016f;
     fg.cam_pos_and_time = glm::vec4(camera.origin, frame_time);
     fg.cam_forward_and_dt = glm::vec4(basis.forward, frame_dt);
-    fg.viewport_and_sky_scale =
-        glm::vec4(static_cast<float>(target.width), static_cast<float>(target.height), sky_scale, 0.0f);
+    fg.viewport_and_sky_scale = glm::vec4(static_cast<float>(rw), static_cast<float>(rh), sky_scale, 0.0f);
     fg.sky_cam_pos_and_flags = glm::vec4(sky_cam_pos, 0.0f);
 
     if (atmosphere && atmosphere->has_fog_override) {
@@ -3462,8 +3664,17 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         fg.sky_fog_flags =
             glm::vec4(s.fog_enabled ? 1.0f : 0.0f, s.fog_blend ? 1.0f : 0.0f, s.fog_radial ? 1.0f : 0.0f, 0.0f);
     }
-    const bool use_auto_exposure = atmosphere && atmosphere->tonemap.auto_exposure && m_impl->has_scene &&
-                                   m_impl->vk_exposure_pipe != VK_NULL_HANDLE;
+    if (gfx.particle_detail == QualityLevel::Low) {
+        fg.fog_flags.y = 0.0f;
+        fg.fog_flags.z = 0.0f;
+        fg.sky_fog_flags.y = 0.0f;
+        fg.sky_fog_flags.z = 0.0f;
+    } else if (gfx.particle_detail == QualityLevel::Medium) {
+        fg.fog_flags.z = 0.0f;
+        fg.sky_fog_flags.z = 0.0f;
+    }
+    const bool use_auto_exposure = clustered_lights_enabled && atmosphere && atmosphere->tonemap.auto_exposure &&
+                                   m_impl->has_scene && m_impl->vk_exposure_pipe != VK_NULL_HANDLE;
     if (atmosphere) {
         fg.tonemap_params = glm::vec4(atmosphere->tonemap.auto_exposure_min, atmosphere->tonemap.auto_exposure_max,
                                       atmosphere->tonemap.tonemap_rate, atmosphere->tonemap.bloom_scale);
@@ -3706,11 +3917,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             vkCmdPipelineBarrier2(cmd, &post_dep_l);
         }
 
-        const bool need_cluster_build = m_impl->cluster_aabbs_dirty || target.width != m_impl->last_cluster_width ||
-                                        target.height != m_impl->last_cluster_height ||
-                                        std::abs(camera.fov43 - m_impl->last_cluster_fov43) > 1e-4f ||
-                                        std::abs(cluster_z_near - m_impl->last_cluster_z_near) > 1e-4f ||
-                                        std::abs(cluster_z_far - m_impl->last_cluster_z_far) > 1e-4f;
+        const bool run_cluster_cull = clustered_lights_enabled && (dir_light_offset > 0u || debug_clusters) &&
+                                      m_impl->vk_cluster_cull_pipe != VK_NULL_HANDLE && grid_buf != VK_NULL_HANDLE &&
+                                      idx_buf != VK_NULL_HANDLE;
+        const bool need_cluster_build = run_cluster_cull &&
+                                        (m_impl->cluster_aabbs_dirty || rw != m_impl->last_cluster_width ||
+                                         rh != m_impl->last_cluster_height ||
+                                         std::abs(camera.fov43 - m_impl->last_cluster_fov43) > 1e-4f ||
+                                         std::abs(cluster_z_near - m_impl->last_cluster_z_near) > 1e-4f ||
+                                         std::abs(cluster_z_far - m_impl->last_cluster_z_far) > 1e-4f);
 
         if (need_cluster_build && m_impl->vk_cluster_build_pipe != VK_NULL_HANDLE && aabb_buf != VK_NULL_HANDLE) {
             if (m_impl->cluster_buffers_initialized) {
@@ -3736,8 +3951,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             cbpc.inv_proj = glm::inverse(world_proj);
             cbpc.z_near = cluster_z_near;
             cbpc.z_far = cluster_z_far;
-            cbpc.screen_width = static_cast<float>(target.width);
-            cbpc.screen_height = static_cast<float>(target.height);
+            cbpc.screen_width = static_cast<float>(rw);
+            cbpc.screen_height = static_cast<float>(rh);
             vkCmdPushConstants(cmd, layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(cbpc), &cbpc);
@@ -3757,8 +3972,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             dep_post_a.pBufferMemoryBarriers = &post_a;
             vkCmdPipelineBarrier2(cmd, &dep_post_a);
 
-            m_impl->last_cluster_width = target.width;
-            m_impl->last_cluster_height = target.height;
+            m_impl->last_cluster_width = rw;
+            m_impl->last_cluster_height = rh;
             m_impl->last_cluster_fov43 = camera.fov43;
             m_impl->last_cluster_z_near = cluster_z_near;
             m_impl->last_cluster_z_far = cluster_z_far;
@@ -3766,9 +3981,6 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             m_impl->cluster_buffers_initialized = true;
         }
 
-        const bool run_cluster_cull = (total_gpu_lights > 0u || debug_clusters) &&
-                                      m_impl->vk_cluster_cull_pipe != VK_NULL_HANDLE && grid_buf != VK_NULL_HANDLE &&
-                                      idx_buf != VK_NULL_HANDLE;
         if (run_cluster_cull) {
             VkBufferMemoryBarrier2 pre_c[2]{};
             for (int k = 0; k < 2; ++k) {
@@ -3824,13 +4036,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     // Prepare attachments
-    rhi::vk::VkDeviceContext::cmd_transition_image(
-        cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        m_impl->hdr_msaa_initialized ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        m_impl->hdr_msaa_initialized ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    m_impl->hdr_msaa_initialized = true;
+    if (use_msaa) {
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT,
+            m_impl->hdr_msaa_initialized ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            m_impl->hdr_msaa_initialized ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        m_impl->hdr_msaa_initialized = true;
+    }
 
     {
         VkPipelineStageFlags2 src_depth_stage = VK_PIPELINE_STAGE_2_NONE;
@@ -3863,7 +4077,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     m_impl->hdr_resolve_initialized = true;
 
-    if (has_water_draws) {
+    if (need_water_refract && use_msaa) {
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT,
             m_impl->hdr_refract_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
@@ -3902,7 +4116,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     };
 
     auto set_depth_range_viewport = [&](float minDepth, float maxDepth) {
-        set_viewport_sized(target.width, target.height, minDepth, maxDepth);
+        set_viewport_sized(rw, rh, minDepth, maxDepth);
     };
 
     auto draw_sky2d_with = [&](const glm::mat4& vp_mat, uint32_t w, uint32_t h, VkPipeline pipe) {
@@ -4037,17 +4251,32 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     std::chrono::steady_clock::time_point t_after_pass2{};
     {
         // Pass A: Opaque + AlphaTest + 3D Skybox + 2D Skybox.
-        // When the frame has water, Pass A resolves into hdrRefractTex so water can sample it in Pass B
-        // with zero layout hazards; otherwise everything stays single-pass into hdrResolveTex.
+        // When MSAA is active and water needs refraction, Pass A resolves into hdrRefractTex;
+        // when 1x AA is active, Pass A renders directly into hdrResolveTex (and copies to hdrRefractTex if needed).
         VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        color_att.imageView = hdr_msaa.view;
+        color_att.imageView = use_msaa ? hdr_msaa.view : hdr_resolve.view;
         color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-        color_att.resolveImageView = has_water_draws ? hdr_refract.view : hdr_resolve.view;
-        color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        if (use_msaa) {
+            if (!has_water_draws) {
+                color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+                color_att.resolveImageView = hdr_resolve.view;
+                color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                color_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            } else if (need_water_refract) {
+                color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+                color_att.resolveImageView = hdr_refract.view;
+                color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            } else {
+                color_att.resolveMode = VK_RESOLVE_MODE_NONE;
+                color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            }
+        } else {
+            color_att.resolveMode = VK_RESOLVE_MODE_NONE;
+            color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        }
         color_att.loadOp = (m_impl->has_scene && m_impl->sky_is_complete) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
                                                                           : VK_ATTACHMENT_LOAD_OP_CLEAR;
-        color_att.storeOp = has_water_draws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         color_att.clearValue.color = { { 0.04f, 0.06f, 0.10f, 1.0f } };
 
         VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
@@ -4058,14 +4287,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         depth_att.clearValue.depthStencil = { 1.0f, 0u };
 
         VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        ri.renderArea = { { 0, 0 }, { target.width, target.height } };
+        ri.renderArea = { { 0, 0 }, { rw, rh } };
         ri.layerCount = 1;
         ri.colorAttachmentCount = 1;
         ri.pColorAttachments = &color_att;
         ri.pDepthAttachment = &depth_att;
 
         vkCmdBeginRendering(cmd, &ri);
-        VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
+        VkRect2D sc{ { 0, 0 }, { rw, rh } };
         vkCmdSetScissor(cmd, 0, 1, &sc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
@@ -4119,7 +4348,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         }
 
         // 3. 2D Skybox at z=1.0
-        draw_sky2d_with(sky2d_view_proj, target.width, target.height, m_impl->vk_skybox_pipe);
+        draw_sky2d_with(sky2d_view_proj, rw, rh, m_impl->vk_skybox_pipe);
 
         if (!has_water_draws) {
             // Single-pass path: draw translucent + sprites directly before resolving into hdrResolveTex
@@ -4165,18 +4394,69 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             (has_sky3d_draws &&
              (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty() || !sky3d_sprites.empty())) ||
             !vis.world_translucent.empty() || !world_prop_translucent.empty() || !world_sprites.empty();
-        const bool can_sample_depth = rhi->supports_sampled_msaa_depth();
+        const bool can_sample_depth = !simple_water && rhi->supports_sampled_depth(m_impl->active_samples);
+        const bool no_sun_glint = (gfx.lighting_detail == QualityLevel::Low);
+        const uint32_t active_refract_idx =
+            need_water_refract ? m_impl->hdr_refract_bindless : m_impl->white_fallback_bindless;
+        const uint32_t active_depth_1x_idx = (!use_msaa && can_sample_depth) ? m_impl->depth_1x_bindless : 0u;
+        const VkImage active_color_img = use_msaa ? hdr_msaa.image : hdr_resolve.image;
+        const VkImageView active_color_view = use_msaa ? hdr_msaa.view : hdr_resolve.view;
 
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        if (need_water_refract) {
+            if (use_msaa) {
+                rhi::vk::VkDeviceContext::cmd_transition_image(
+                    cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                rhi::vk::VkDeviceContext::cmd_transition_image(
+                    cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            } else {
+                // 1x AA path: copy Pass A opaque color from hdr_resolve -> hdr_refract so water can sample safely.
+                rhi::vk::VkDeviceContext::cmd_transition_image(
+                    cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT);
+                rhi::vk::VkDeviceContext::cmd_transition_image(
+                    cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                    m_impl->hdr_refract_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                    : VK_IMAGE_LAYOUT_UNDEFINED,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    m_impl->hdr_refract_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+                    m_impl->hdr_refract_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+                    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+                m_impl->hdr_refract_initialized = true;
+
+                VkImageCopy copy_region{};
+                copy_region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                copy_region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+                copy_region.extent = { rw, rh, 1u };
+                vkCmdCopyImage(cmd, hdr_resolve.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hdr_refract.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy_region);
+
+                rhi::vk::VkDeviceContext::cmd_transition_image(
+                    cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                rhi::vk::VkDeviceContext::cmd_transition_image(
+                    cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                    VK_ACCESS_2_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            }
+        } else {
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, active_color_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        }
+
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
@@ -4191,15 +4471,18 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         // Pass B1: Water surface shading
         {
             VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            color_att.imageView = hdr_msaa.view;
+            color_att.imageView = active_color_view;
             color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            if (!has_post_water_draws) {
+            if (use_msaa && !has_post_water_draws) {
                 color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
                 color_att.resolveImageView = hdr_resolve.view;
                 color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                color_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            } else {
+                color_att.resolveMode = VK_RESOLVE_MODE_NONE;
+                color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             }
             color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            color_att.storeOp = has_post_water_draws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
             VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
             depth_att.imageView = depth_msaa.view;
@@ -4208,27 +4491,27 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             depth_att.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
 
             VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-            ri.renderArea = { { 0, 0 }, { target.width, target.height } };
+            ri.renderArea = { { 0, 0 }, { rw, rh } };
             ri.layerCount = 1;
             ri.colorAttachmentCount = 1;
             ri.pColorAttachments = &color_att;
             ri.pDepthAttachment = &depth_att;
 
             vkCmdBeginRendering(cmd, &ri);
-            VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
+            VkRect2D sc{ { 0, 0 }, { rw, rh } };
             vkCmdSetScissor(cmd, 0, 1, &sc);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
             if (has_sky3d_draws && !sky3d_water.empty()) {
                 set_depth_range_viewport(0.900f, 0.999f);
-                m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref,
-                                        m_impl->hdr_refract_bindless, false, false, draw_calls, pipe_binds, push_bytes);
+                m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref, active_refract_idx, 0u,
+                                        false, simple_water, no_sun_glint, false, draw_calls, pipe_binds, push_bytes);
             }
             if (!world_water.empty()) {
                 set_depth_range_viewport(0.0f, world_max_depth);
-                m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin,
-                                        m_impl->hdr_refract_bindless, can_sample_depth, false, draw_calls, pipe_binds,
-                                        push_bytes);
+                m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin, active_refract_idx,
+                                        active_depth_1x_idx, can_sample_depth, simple_water, no_sun_glint, false,
+                                        draw_calls, pipe_binds, push_bytes);
             }
             vkCmdEndRendering(cmd);
         }
@@ -4254,29 +4537,29 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 d_stamp.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
                 VkRenderingInfo d_ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-                d_ri.renderArea = { { 0, 0 }, { target.width, target.height } };
+                d_ri.renderArea = { { 0, 0 }, { rw, rh } };
                 d_ri.layerCount = 1;
                 d_ri.colorAttachmentCount = 0;
                 d_ri.pDepthAttachment = &d_stamp;
 
                 vkCmdBeginRendering(cmd, &d_ri);
-                VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
+                VkRect2D sc{ { 0, 0 }, { rw, rh } };
                 vkCmdSetScissor(cmd, 0, 1, &sc);
                 if (has_sky3d_draws && !sky3d_water.empty()) {
                     set_depth_range_viewport(0.900f, 0.999f);
-                    m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref, 0u, false, true,
-                                            draw_calls, pipe_binds, push_bytes);
+                    m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref, 0u, 0u, false, false,
+                                            false, true, draw_calls, pipe_binds, push_bytes);
                 }
                 if (!world_water.empty()) {
                     set_depth_range_viewport(0.0f, world_max_depth);
-                    m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin, 0u, false, true,
-                                            draw_calls, pipe_binds, push_bytes);
+                    m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin, 0u, 0u, false,
+                                            false, false, true, draw_calls, pipe_binds, push_bytes);
                 }
                 vkCmdEndRendering(cmd);
             }
 
             rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                cmd, active_color_img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
@@ -4290,13 +4573,18 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
             // Pass B3: Translucent + sprites + final resolve into hdrResolve
             VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            color_att.imageView = hdr_msaa.view;
+            color_att.imageView = active_color_view;
             color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-            color_att.resolveImageView = hdr_resolve.view;
-            color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            if (use_msaa) {
+                color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+                color_att.resolveImageView = hdr_resolve.view;
+                color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                color_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            } else {
+                color_att.resolveMode = VK_RESOLVE_MODE_NONE;
+                color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            }
             color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            color_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
             VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
             depth_att.imageView = depth_msaa.view;
@@ -4305,14 +4593,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             depth_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
             VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-            ri.renderArea = { { 0, 0 }, { target.width, target.height } };
+            ri.renderArea = { { 0, 0 }, { rw, rh } };
             ri.layerCount = 1;
             ri.colorAttachmentCount = 1;
             ri.pColorAttachments = &color_att;
             ri.pDepthAttachment = &depth_att;
 
             vkCmdBeginRendering(cmd, &ri);
-            VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
+            VkRect2D sc{ { 0, 0 }, { rw, rh } };
             vkCmdSetScissor(cmd, 0, 1, &sc);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
@@ -4435,6 +4723,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         tpc.hdr_texture_index = m_impl->hdr_resolve_bindless;
         tpc.exposure = exposure;
         tpc.mode = !m_impl->has_scene ? 1u : (use_auto_exposure ? 2u : 0u);
+        tpc.flags = (rw > target.width || rh > target.height) ? k_tonemap_flag_supersample : 0u;
+        tpc.inv_src_size = { 1.0f / static_cast<float>(rw), 1.0f / static_cast<float>(rh) };
         vkCmdPushConstants(cmd, layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(tpc), &tpc);
