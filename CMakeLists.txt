@@ -24,6 +24,7 @@ add_subdirectory(libs/formats)
 add_subdirectory(libs/ecs)
 add_subdirectory(libs/scene)
 add_subdirectory(libs/sim)
+add_subdirectory(libs/audio)
 add_subdirectory(libs/ipc)
 
 if(SLW_BUILD_TOOLS)

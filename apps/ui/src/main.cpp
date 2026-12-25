@@ -192,6 +192,10 @@ struct UiAppState {
     bool enable_disk_cache = true;
     bool enable_head_tracking = true;
     bool enable_desktop_click = true;
+    bool enable_audio = true;
+    float audio_volume = 0.5f;
+    bool auto_mute_other_audio = true;
+    bool mute_when_paused = true;
     std::string monitor_selector;
     char game_dir_buf[512]{};
 
@@ -221,6 +225,10 @@ struct UiAppState {
         enable_disk_cache = config.enable_disk_cache;
         enable_head_tracking = config.enable_head_tracking;
         enable_desktop_click = config.enable_desktop_click;
+        enable_audio = config.enable_audio;
+        audio_volume = config.audio_volume;
+        auto_mute_other_audio = config.auto_mute_other_audio;
+        mute_when_paused = config.mute_when_paused;
         monitor_selector = config.monitor;
         const std::string gd = config.game_dir.generic_string();
         std::snprintf(game_dir_buf, sizeof(game_dir_buf), "%s", gd.c_str());
@@ -413,6 +421,24 @@ struct UiAppState {
         }
         handle_ack_response(resp);
         poll_telemetry();
+    }
+
+    void send_apply_audio() {
+        slw::ipc::SetAudioPayload ap{};
+        ap.enable_audio = enable_audio;
+        ap.audio_volume = std::clamp(audio_volume, 0.0f, 1.0f);
+        ap.auto_mute_other_audio = auto_mute_other_audio;
+        ap.mute_when_paused = mute_when_paused;
+        ap.persist = true;
+        const auto p = slw::ipc::serialize_set_audio(ap);
+        const auto resp = client.send_request(slw::ipc::MsgType::SetAudio, p);
+        if (resp && resp->msg_type == slw::ipc::MsgType::Ack) {
+            config.enable_audio = ap.enable_audio;
+            config.audio_volume = ap.audio_volume;
+            config.auto_mute_other_audio = ap.auto_mute_other_audio;
+            config.mute_when_paused = ap.mute_when_paused;
+        }
+        handle_ack_response(resp);
     }
 };
 
@@ -921,7 +947,47 @@ void draw_ui(UiAppState& app) {
                 ImGui::EndTabItem();
             }
 
-            // --- Tab 4: Camera ---
+            // --- Tab 4: Audio ---
+            if (ImGui::BeginTabItem("Audio")) {
+                ImGui::Spacing();
+                ImGui::TextColored(k_vgui_gold, "SOURCE MAP AUDIO");
+                ImGui::BeginChild("VguiAudioGroup", ImVec2(0, 185.0f), ImGuiChildFlags_Borders);
+                ImGui::Checkbox("Enable Audio (Half-Life 2 Soundscapes & Ambient Entities)", &app.enable_audio);
+
+                if (!app.enable_audio) ImGui::BeginDisabled();
+                float vol_pct = app.audio_volume * 100.0f;
+                if (ImGui::SliderFloat("Master Volume", &vol_pct, 0.0f, 100.0f, "%.0f%%")) {
+                    app.audio_volume = std::clamp(vol_pct / 100.0f, 0.0f, 1.0f);
+                }
+                ImGui::Checkbox("Auto-mute when other apps play audio (WASAPI)", &app.auto_mute_other_audio);
+                ImGui::Checkbox("Auto-mute when wallpaper is paused", &app.mute_when_paused);
+                if (!app.enable_audio) ImGui::EndDisabled();
+                ImGui::EndChild();
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                const float btn_strip_w = 130.0f + 8.0f + 110.0f;
+                const float avail_w = ImGui::GetContentRegionAvail().x;
+                if (avail_w > btn_strip_w) {
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail_w - btn_strip_w));
+                }
+                if (ImGui::Button("Use Defaults", ImVec2(130.0f, 28.0f))) {
+                    app.enable_audio = true;
+                    app.audio_volume = 0.5f;
+                    app.auto_mute_other_audio = true;
+                    app.mute_when_paused = true;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Apply", ImVec2(110.0f, 28.0f))) {
+                    app.send_apply_audio();
+                }
+
+                ImGui::EndTabItem();
+            }
+
+            // --- Tab 5: Camera ---
             if (ImGui::BeginTabItem("Camera")) {
                 ImGui::Spacing();
                 int cam_mode = app.use_camera_override ? 1 : 0;

@@ -1,0 +1,1117 @@
+#include <doctest/doctest.h>
+
+#include "slw/audio/audio_engine.hpp"
+#include "slw/core/binary_reader.hpp"
+#include "slw/core/string_util.hpp"
+#include "slw/formats/audio_scripts.hpp"
+#include "slw/formats/bsp.hpp"
+#include "slw/formats/entity.hpp"
+#include "slw/formats/keyvalues.hpp"
+#include "slw/sim/nav_collision.hpp"
+#include "slw/sim/sim_world.hpp"
+#include "slw/vfs/steam.hpp"
+#include "slw/vfs/vfs.hpp"
+#ifdef _WIN32
+#include "slw/host/audio_mute_watcher.hpp"
+#endif
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+namespace {
+
+// Helper to synthesize a minimal RIFF/WAVE PCM16 buffer with optional extra chunks (smpl / cue ).
+std::vector<std::byte> build_synthetic_wav(uint32_t sample_rate, uint16_t channels,
+                                           const std::vector<int16_t>& samples,
+                                           const std::vector<std::byte>& extra_chunks = {}) {
+    slw::util::BinaryWriter w;
+    w.write_bytes("RIFF", 4);
+    const uint32_t placeholder_size = 0;
+    w.write_pod(placeholder_size);
+    w.write_bytes("WAVE", 4);
+
+    // fmt chunk
+    w.write_bytes("fmt ", 4);
+    const uint32_t fmt_size = 16;
+    const uint16_t audio_fmt = 1; // PCM
+    const uint16_t bits_per_sample = 16;
+    const uint16_t block_align = static_cast<uint16_t>(channels * (bits_per_sample / 8));
+    const uint32_t byte_rate = sample_rate * block_align;
+    w.write_pod(fmt_size);
+    w.write_pod(audio_fmt);
+    w.write_pod(channels);
+    w.write_pod(sample_rate);
+    w.write_pod(byte_rate);
+    w.write_pod(block_align);
+    w.write_pod(bits_per_sample);
+
+    // data chunk
+    w.write_bytes("data", 4);
+    const uint32_t data_size = static_cast<uint32_t>(samples.size() * sizeof(int16_t));
+    w.write_pod(data_size);
+    if (!samples.empty()) {
+        w.write_bytes(samples.data(), data_size);
+    }
+    if ((data_size & 1u) != 0u) {
+        const uint8_t pad = 0;
+        w.write_pod(pad);
+    }
+
+    if (!extra_chunks.empty()) {
+        w.write_bytes(extra_chunks.data(), extra_chunks.size());
+    }
+
+    std::vector<std::byte> bytes = w.take_bytes();
+    const uint32_t riff_size = static_cast<uint32_t>(bytes.size() - 8u);
+    std::memcpy(bytes.data() + 4, &riff_size, sizeof(riff_size));
+    return bytes;
+}
+
+std::vector<std::byte> build_smpl_chunk(uint32_t loop_start, uint32_t loop_end) {
+    slw::util::BinaryWriter w;
+    w.write_bytes("smpl", 4);
+    const uint32_t chunk_size = 36u + 24u; // 9 u32 header + 1 loop (6 u32)
+    w.write_pod(chunk_size);
+    const uint32_t hdr[9] = { 0, 0, 0, 60, 0, 0, 0, 1, 0 }; // cSampleLoops = 1
+    w.write_bytes(hdr, sizeof(hdr));
+    const uint32_t loop[6] = { 0, 0, loop_start, loop_end, 0, 0 };
+    w.write_bytes(loop, sizeof(loop));
+    return w.take_bytes();
+}
+
+std::vector<std::byte> build_cue_chunk(uint32_t sample_offset) {
+    slw::util::BinaryWriter w;
+    w.write_bytes("cue ", 4);
+    const uint32_t chunk_size = 4u + 24u; // dwCuePoints + 1 cue point (6 u32)
+    w.write_pod(chunk_size);
+    const uint32_t count = 1u;
+    w.write_pod(count);
+    const uint32_t pt[6] = { 1u, sample_offset, 0x61746164u, 0u, 0u, sample_offset };
+    w.write_bytes(pt, sizeof(pt));
+    return w.take_bytes();
+}
+
+} // namespace
+
+TEST_CASE("Audio Formats: normalize_sound_path") {
+    auto p1 = slw::formats::normalize_sound_path("*#ambient\\Machines\\Combine_Shield_Loop3.WAV");
+    REQUIRE(p1.has_value());
+    CHECK(*p1 == "sound/ambient/machines/combine_shield_loop3.wav");
+
+    auto p2 = slw::formats::normalize_sound_path("sound/music/HL2_song16.mp3");
+    REQUIRE(p2.has_value());
+    CHECK(*p2 == "sound/music/hl2_song16.mp3");
+
+    auto p3 = slw::formats::normalize_sound_path("^@()><!~$?&npc/crow/alert2.wav");
+    REQUIRE(p3.has_value());
+    CHECK(*p3 == "sound/npc/crow/alert2.wav");
+
+    CHECK(!slw::formats::normalize_sound_path("").has_value());
+    CHECK(!slw::formats::normalize_sound_path("*#").has_value());
+    CHECK(!slw::formats::normalize_sound_path("C:/Windows/win.wav").has_value());
+    CHECK(!slw::formats::normalize_sound_path("/etc/passwd").has_value());
+    CHECK(!slw::formats::normalize_sound_path("ambient/../../secret.wav").has_value());
+}
+
+TEST_CASE("Audio Formats: parse_wav_loop_points smpl, cue, non-looping, and malformed") {
+    std::vector<int16_t> samples(1000, 0);
+
+    // Non-looping
+    {
+        auto wav = build_synthetic_wav(44100, 1, samples);
+        auto info = slw::formats::parse_wav_loop_points(wav);
+        CHECK(!info.has_loop);
+        CHECK(info.loop_start_frame == 0u);
+        CHECK(info.loop_end_frame == 0u);
+    }
+
+    // smpl chunk
+    {
+        auto smpl = build_smpl_chunk(100u, 500u);
+        auto wav = build_synthetic_wav(44100, 1, samples, smpl);
+        auto info = slw::formats::parse_wav_loop_points(wav);
+        CHECK(info.has_loop);
+        CHECK(info.loop_start_frame == 100u);
+        CHECK(info.loop_end_frame == 500u);
+    }
+
+    // cue chunk
+    {
+        auto cue = build_cue_chunk(64u);
+        auto wav = build_synthetic_wav(44100, 1, samples, cue);
+        auto info = slw::formats::parse_wav_loop_points(wav);
+        CHECK(info.has_loop);
+        CHECK(info.loop_start_frame == 64u);
+        CHECK(info.loop_end_frame == 0u);
+    }
+
+    // smpl takes precedence over cue
+    {
+        auto combined = build_cue_chunk(64u);
+        auto smpl = build_smpl_chunk(120u, 800u);
+        combined.insert(combined.end(), smpl.begin(), smpl.end());
+        auto wav = build_synthetic_wav(44100, 1, samples, combined);
+        auto info = slw::formats::parse_wav_loop_points(wav);
+        CHECK(info.has_loop);
+        CHECK(info.loop_start_frame == 120u);
+        CHECK(info.loop_end_frame == 800u);
+    }
+
+    // Malformed / truncated / overflow chunk size
+    {
+        std::vector<std::byte> junk(16, std::byte{ 0xFF });
+        auto info = slw::formats::parse_wav_loop_points(junk);
+        CHECK(!info.has_loop);
+
+        auto wav = build_synthetic_wav(44100, 1, samples);
+        // Append chunk claiming 0xFFFFFFF0 bytes
+        slw::util::BinaryWriter w;
+        w.write_bytes(wav.data(), wav.size());
+        w.write_bytes("smpl", 4);
+        const uint32_t huge = 0xFFFFFFF0u;
+        w.write_pod(huge);
+        auto bad = w.take_bytes();
+        auto info2 = slw::formats::parse_wav_loop_points(bad);
+        CHECK(!info2.has_loop);
+    }
+}
+
+TEST_CASE("Audio Formats: parse_key_values_multi sibling roots and duplicate keys") {
+    constexpr std::string_view text = R"(
+"First.Sound"
+{
+    "precache_file" "scripts/a.txt"
+    "precache_file" "scripts/b.txt"
+}
+"Second.Sound"
+{
+    "volume" "VOL_NORM"
+}
+)";
+    auto roots = slw::formats::parse_key_values_multi(text);
+    REQUIRE(roots.has_value());
+    REQUIRE(roots->size() == 2u);
+    CHECK((*roots)[0].key == "First.Sound");
+    REQUIRE((*roots)[0].children.size() == 2u);
+    CHECK((*roots)[0].children[0].value == "scripts/a.txt");
+    CHECK((*roots)[0].children[1].value == "scripts/b.txt");
+    CHECK((*roots)[1].key == "Second.Sound");
+}
+
+TEST_CASE("Audio Formats: parse_soundscript_file") {
+    constexpr std::string_view script = R"(
+"d1_trainstation.CourtyardMusic"
+{
+    "channel"       "CHAN_STATIC"
+    "volume"        "VOL_NORM"
+    "soundlevel"    "SNDLVL_NONE"
+    "pitch"         "PITCH_NORM"
+    "wave"          "#music/HL2_song12_long.mp3"
+}
+
+"Town.WoodCreak"
+{
+    "channel"       "CHAN_AUTO"
+    "volume"        "0.4, 0.8"
+    "soundlevel"    "SNDLVL_85dB"
+    "pitch"         "95, 105"
+    "rndwave"
+    {
+        "wave" "ambient/materials/wood_creak1.wav"
+        "wave" "ambient/materials/wood_creak2.wav"
+    }
+}
+
+"PitchNamed"
+{
+    "pitch" "PITCH_LOW"
+    "soundlevel" "SNDLVL_NORM"
+    "wave" "ambient/test.wav"
+}
+)";
+
+    slw::formats::SoundScriptTable table;
+    auto res = slw::formats::parse_soundscript_file(script, table);
+    REQUIRE(res.has_value());
+    REQUIRE(table.size() == 3u);
+
+    auto it1 = table.find(std::string_view("d1_trainstation.courtyardmusic"));
+    REQUIRE(it1 != table.end());
+    CHECK(it1->second.channel == "CHAN_STATIC");
+    CHECK(it1->second.volume_min == doctest::Approx(1.0f));
+    CHECK(it1->second.volume_max == doctest::Approx(1.0f));
+    CHECK(it1->second.soundlevel_db == doctest::Approx(0.0f));
+    CHECK(it1->second.pitch_min == doctest::Approx(100.0f));
+    REQUIRE(it1->second.waves.size() == 1u);
+    CHECK(it1->second.waves[0] == "sound/music/hl2_song12_long.mp3");
+
+    auto it2 = table.find(std::string_view("town.woodcreak"));
+    REQUIRE(it2 != table.end());
+    CHECK(it2->second.volume_min == doctest::Approx(0.4f));
+    CHECK(it2->second.volume_max == doctest::Approx(0.8f));
+    CHECK(it2->second.soundlevel_db == doctest::Approx(85.0f));
+    CHECK(it2->second.pitch_min == doctest::Approx(95.0f));
+    CHECK(it2->second.pitch_max == doctest::Approx(105.0f));
+    REQUIRE(it2->second.waves.size() == 2u);
+    CHECK(it2->second.waves[0] == "sound/ambient/materials/wood_creak1.wav");
+    CHECK(it2->second.waves[1] == "sound/ambient/materials/wood_creak2.wav");
+
+    auto it3 = table.find(std::string_view("pitchnamed"));
+    REQUIRE(it3 != table.end());
+    CHECK(it3->second.pitch_min == doctest::Approx(95.0f));
+    CHECK(it3->second.soundlevel_db == doctest::Approx(75.0f));
+
+    // Malformed KeyValues returns error
+    slw::formats::SoundScriptTable bad_table;
+    auto bad_res = slw::formats::parse_soundscript_file("{{{", bad_table);
+    CHECK(!bad_res.has_value());
+}
+
+TEST_CASE("Audio Formats: parse_soundscape_file") {
+    constexpr std::string_view script = R"(
+"d1_trainstation.TerminalSquare"
+{
+    "dsp" "1"
+
+    "playlooping"
+    {
+        "volume"        "0.5, 0.7"
+        "pitch"         "100"
+        "soundlevel"    "SNDLVL_75dB"
+        "position"      "0"
+        "wave"          "ambient/wind/wind_rooftop1.wav"
+    }
+
+    "playrandom"
+    {
+        "time"          "2, 6"
+        "volume"        "0.3, 0.6"
+        "pitch"         "90, 110"
+        "soundlevel"    "SNDLVL_NONE"
+        "rndwave"
+        {
+            "wave" "ambient/levels/citadel/citadel_ambient_scream_loop1.wav"
+            "wave" "ambient/levels/streetwar/city_battle1.wav"
+        }
+    }
+
+    "playsoundscape"
+    {
+        "name"      "city.base_ambience"
+        "volume"    "0.8"
+    }
+}
+)";
+    slw::formats::SoundscapeTable table;
+    auto res = slw::formats::parse_soundscape_file(script, table);
+    REQUIRE(res.has_value());
+    REQUIRE(table.size() == 1u);
+
+    auto it = table.find(std::string_view("d1_trainstation.terminalsquare"));
+    REQUIRE(it != table.end());
+    CHECK(it->second.dsp == 1);
+    REQUIRE(it->second.looping.size() == 1u);
+    CHECK(it->second.looping[0].wave == "sound/ambient/wind/wind_rooftop1.wav");
+    CHECK(it->second.looping[0].volume_min == doctest::Approx(0.5f));
+    CHECK(it->second.looping[0].volume_max == doctest::Approx(0.7f));
+    CHECK(it->second.looping[0].position_index == 0);
+    CHECK(it->second.looping[0].soundlevel_db == doctest::Approx(75.0f));
+
+    REQUIRE(it->second.random.size() == 1u);
+    CHECK(it->second.random[0].time_min == doctest::Approx(2.0f));
+    CHECK(it->second.random[0].time_max == doctest::Approx(6.0f));
+    CHECK(it->second.random[0].soundlevel_db == doctest::Approx(0.0f));
+    REQUIRE(it->second.random[0].waves.size() == 2u);
+
+    REQUIRE(it->second.sub_soundscapes.size() == 1u);
+    CHECK(it->second.sub_soundscapes[0].name == "city.base_ambience");
+    CHECK(it->second.sub_soundscapes[0].volume == doctest::Approx(0.8f));
+}
+
+TEST_CASE("Audio Formats: extract_ambient_generics and extract_soundscapes with proxy resolution") {
+    constexpr std::string_view lump = R"(
+{
+"classname" "ambient_generic"
+"targetname" "plaza_music"
+"message" "d1_trainstation.CourtyardMusic"
+"health" "8"
+"radius" "1500"
+"fadein" "1.5"
+"fadeout" "2.0"
+"pitch" "110"
+"pitchstart" "95"
+"spawnflags" "49"
+"SourceEntityName" "speaker_prop"
+"origin" "10 20 30"
+}
+{
+"classname" "env_soundscape"
+"targetname" "main_sc"
+"soundscape" "d1_trainstation.TerminalSquare"
+"radius" "256"
+"position0" "pos_a"
+"position1" "pos_b"
+"origin" "0 0 0"
+}
+{
+"classname" "env_soundscape_proxy"
+"targetname" "proxy_1"
+"MainSoundscapeName" "main_sc"
+"radius" "300"
+"position1" "pos_override"
+"origin" "100 0 0"
+}
+{
+"classname" "env_soundscape_proxy"
+"targetname" "proxy_2"
+"MainSoundscapeName" "proxy_1"
+"radius" "320"
+"origin" "200 0 0"
+}
+{
+"classname" "env_soundscape_proxy"
+"targetname" "cycle_a"
+"MainSoundscapeName" "cycle_b"
+"radius" "128"
+}
+{
+"classname" "env_soundscape_proxy"
+"targetname" "cycle_b"
+"MainSoundscapeName" "cycle_a"
+"radius" "128"
+}
+{
+"classname" "env_soundscape_proxy"
+"targetname" "dangling_proxy"
+"MainSoundscapeName" "does_not_exist"
+"radius" "128"
+}
+)";
+    auto list = slw::formats::parse_entity_lump(lump);
+    REQUIRE(list.has_value());
+
+    auto ambs = slw::formats::extract_ambient_generics(*list);
+    REQUIRE(ambs.size() == 1u);
+    CHECK(ambs[0].target_name == "plaza_music");
+    CHECK(ambs[0].message == "d1_trainstation.CourtyardMusic");
+    CHECK(ambs[0].volume == doctest::Approx(0.8f));
+    CHECK(ambs[0].radius == doctest::Approx(1500.0f));
+    CHECK(ambs[0].fade_in_secs == doctest::Approx(1.5f));
+    CHECK(ambs[0].fade_out_secs == doctest::Approx(2.0f));
+    CHECK(ambs[0].pitch == doctest::Approx(110.0f));
+    CHECK(ambs[0].pitch_start == doctest::Approx(95.0f));
+    CHECK(ambs[0].spawnflags == 49u);
+    CHECK(ambs[0].source_entity_name == "speaker_prop");
+    CHECK(ambs[0].origin.x == doctest::Approx(10.0f));
+
+    auto scs = slw::formats::extract_soundscapes(*list);
+    // main_sc + proxy_1 + proxy_2 should resolve; cycle_a, cycle_b, dangling_proxy should be dropped cleanly
+    REQUIRE(scs.size() == 3u);
+    CHECK(scs[0].target_name == "main_sc");
+    CHECK(scs[0].soundscape_name == "d1_trainstation.TerminalSquare");
+    CHECK(!scs[0].is_proxy);
+
+    CHECK(scs[1].target_name == "proxy_1");
+    CHECK(scs[1].is_proxy);
+    CHECK(scs[1].soundscape_name == "d1_trainstation.TerminalSquare");
+    CHECK(scs[1].position_targets[0] == "pos_a");
+    CHECK(scs[1].position_targets[1] == "pos_override");
+
+    CHECK(scs[2].target_name == "proxy_2");
+    CHECK(scs[2].is_proxy);
+    CHECK(scs[2].soundscape_name == "d1_trainstation.TerminalSquare");
+    CHECK(scs[2].position_targets[0] == "pos_a");
+    CHECK(scs[2].position_targets[1] == "pos_override");
+}
+
+TEST_CASE("Audio Sim: ambient_generic spawnflags, Entity I/O, and SourceEntityName fallback") {
+    constexpr std::string_view lump = R"(
+{
+"classname" "point_viewcontrol"
+"origin" "0 0 64"
+"angles" "0 0 0"
+}
+{
+"classname" "info_target"
+"targetname" "speaker_target"
+"origin" "250 100 50"
+}
+{
+"classname" "ambient_generic"
+"targetname" "amb_auto"
+"message" "ambient/machines/combine_shield_loop3.wav"
+"health" "8"
+"radius" "500"
+"spawnflags" "0"
+"SourceEntityName" "speaker_target"
+"origin" "10 20 30"
+}
+{
+"classname" "ambient_generic"
+"targetname" "amb_silent"
+"message" "d1_trainstation.CourtyardMusic"
+"health" "10"
+"radius" "1250"
+"spawnflags" "49"
+"origin" "0 0 0"
+}
+)";
+    auto list = slw::formats::parse_entity_lump(lump);
+    REQUIRE(list.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list);
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    REQUIRE(snap.ambient_generics.size() == 2u);
+
+    auto find_amb = [&](uint32_t id) -> const slw::sim::AmbientGenericSnapshot* {
+        for (const auto& a : snap.ambient_generics) {
+            if (a.entity_id == id) return &a;
+        }
+        return nullptr;
+    };
+
+    const uint32_t id_auto = world.find_first_entity_by_target("amb_auto");
+    const uint32_t id_silent = world.find_first_entity_by_target("amb_silent");
+    REQUIRE(id_auto != slw::sim::k_invalid_entity_id);
+    REQUIRE(id_silent != slw::sim::k_invalid_entity_id);
+
+    const auto* a0 = find_amb(id_auto);
+    const auto* a1 = find_amb(id_silent);
+    REQUIRE(a0 != nullptr);
+    REQUIRE(a1 != nullptr);
+
+    // amb_auto starts playing at SourceEntityName's position
+    CHECK(a0->playing == true);
+    CHECK(a0->play_seq == 1u);
+    CHECK(a0->volume == doctest::Approx(0.8f));
+    CHECK(a0->is_looped == true);
+    CHECK(a0->is_global == false);
+    CHECK(a0->pos.x == doctest::Approx(250.0f));
+    CHECK(a0->pos.y == doctest::Approx(100.0f));
+    CHECK(a0->pos.z == doctest::Approx(50.0f));
+
+    // amb_silent starts silent, global, non-looped (spawnflags = 1 | 16 | 32 = 49)
+    CHECK(a1->playing == false);
+    CHECK(a1->play_seq == 0u);
+    CHECK(a1->is_global == true);
+    CHECK(a1->is_looped == false);
+
+    // Entity I/O: PlaySound, Volume, Pitch, StopSound, ToggleSound, FadeIn, FadeOut
+    world.dispatch_input("amb_silent", "PlaySound");
+    world.dispatch_input("amb_silent", "Volume", "5");
+    world.dispatch_input("amb_silent", "Pitch", "125");
+    world.step();
+    world.write_snapshot(snap);
+    a1 = find_amb(id_silent);
+    REQUIRE(a1 != nullptr);
+    CHECK(a1->playing == true);
+    CHECK(a1->play_seq == 1u);
+    CHECK(a1->volume == doctest::Approx(0.5f));
+    CHECK(a1->pitch == doctest::Approx(125.0f));
+
+    world.dispatch_input("amb_silent", "StopSound");
+    world.step();
+    world.write_snapshot(snap);
+    a1 = find_amb(id_silent);
+    CHECK(a1->playing == false);
+
+    world.dispatch_input("amb_silent", "ToggleSound");
+    world.step();
+    world.write_snapshot(snap);
+    a1 = find_amb(id_silent);
+    CHECK(a1->playing == true);
+    CHECK(a1->play_seq == 2u);
+
+    world.dispatch_input("amb_silent", "FadeOut", "0.8");
+    world.step();
+    world.write_snapshot(snap);
+    a1 = find_amb(id_silent);
+    CHECK(a1->playing == false);
+    CHECK(a1->fade_out_secs == doctest::Approx(0.8f));
+
+    world.dispatch_input("amb_silent", "FadeIn", "1.5");
+    world.step();
+    world.write_snapshot(snap);
+    a1 = find_amb(id_silent);
+    CHECK(a1->playing == true);
+    CHECK(a1->play_seq == 3u);
+    CHECK(a1->fade_in_secs == doctest::Approx(1.5f));
+
+    // Kill SourceEntityName target -> amb_auto falls back cleanly to its own origin (Review Focus #4)
+    world.dispatch_input("speaker_target", "Kill");
+    world.step();
+    world.write_snapshot(snap);
+    a0 = find_amb(id_auto);
+    REQUIRE(a0 != nullptr);
+    CHECK(a0->pos.x == doctest::Approx(10.0f));
+    CHECK(a0->pos.y == doctest::Approx(20.0f));
+    CHECK(a0->pos.z == doctest::Approx(30.0f));
+}
+
+TEST_CASE("Audio Sim: env_soundscape radius, Enable/Disable/Toggle, positions, and LOS preference") {
+    constexpr std::string_view lump = R"(
+{
+"classname" "point_viewcontrol"
+"origin" "0 0 0"
+"angles" "0 0 0"
+}
+{
+"classname" "info_target"
+"targetname" "pt0"
+"origin" "10 0 0"
+}
+{
+"classname" "env_soundscape"
+"targetname" "sc_near"
+"soundscape" "near.sc"
+"radius" "200"
+"position0" "pt0"
+"origin" "50 0 0"
+}
+{
+"classname" "env_soundscape"
+"targetname" "sc_far"
+"soundscape" "far.sc"
+"radius" "-1"
+"origin" "0 100 0"
+}
+)";
+    auto list = slw::formats::parse_entity_lump(lump);
+    REQUIRE(list.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list);
+    const uint32_t id_near = world.find_first_entity_by_target("sc_near");
+    const uint32_t id_far = world.find_first_entity_by_target("sc_far");
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    CHECK(snap.soundscape.active == true);
+    CHECK(snap.soundscape.entity_id == static_cast<int32_t>(id_near));
+    CHECK((snap.soundscape.position_valid_mask & 1u) != 0u);
+    CHECK(snap.soundscape.positions[0].x == doctest::Approx(10.0f));
+
+    // Disable sc_near -> switches to sc_far (infinite radius)
+    world.dispatch_input("sc_near", "Disable");
+    world.step();
+    world.write_snapshot(snap);
+    CHECK(snap.soundscape.active == true);
+    CHECK(snap.soundscape.entity_id == static_cast<int32_t>(id_far));
+
+    // Toggle sc_near back on -> selects sc_near again
+    world.dispatch_input("sc_near", "Toggle");
+    world.step();
+    world.write_snapshot(snap);
+    CHECK(snap.soundscape.entity_id == static_cast<int32_t>(id_near));
+
+    // Place a solid wall at x=25 blocking LOS from (0,0,0) to sc_near (50,0,0), while sc_far (0,100,0) is visible.
+    const std::vector<glm::vec3> wall_verts = {
+        { 25.0f, -50.0f, -50.0f }, { 25.0f, 50.0f, -50.0f }, { 25.0f, 50.0f, 50.0f },
+        { 25.0f, -50.0f, -50.0f }, { 25.0f, 50.0f, 50.0f },  { 25.0f, -50.0f, 50.0f },
+    };
+    slw::sim::NavCollisionBvh bvh;
+    bvh.build_from_triangles(wall_verts);
+    slw::formats::AinGraph empty_ain{};
+    world.set_navigation_data(empty_ain, std::move(bvh));
+    world.step();
+    world.write_snapshot(snap);
+    // LOS preference chooses visible sc_far over occluded closer sc_near
+    CHECK(snap.soundscape.entity_id == static_cast<int32_t>(id_far));
+}
+
+namespace {
+
+struct AudioTempDir {
+    std::filesystem::path path;
+    explicit AudioTempDir(std::string_view tag) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path =
+            std::filesystem::temp_directory_path() / ("slw_audio_" + std::string(tag) + "_" + std::to_string(stamp));
+        std::filesystem::create_directories(path);
+    }
+    ~AudioTempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+    void write_bytes(std::string_view rel, std::span<const std::byte> data) const {
+        const auto full = path / rel;
+        std::filesystem::create_directories(full.parent_path());
+        std::ofstream ofs(full, std::ios::out | std::ios::binary);
+        REQUIRE(ofs.is_open());
+        if (!data.empty()) {
+            ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        }
+    }
+    void write_text(std::string_view rel, std::string_view text) const {
+        write_bytes(rel, std::span<const std::byte>(reinterpret_cast<const std::byte*>(text.data()), text.size()));
+    }
+};
+
+std::vector<int16_t> make_sine_pcm16(uint32_t sample_rate, uint32_t frames, float freq_hz, float amp = 0.5f) {
+    std::vector<int16_t> out(frames);
+    constexpr float k_two_pi = 6.28318530718f;
+    for (uint32_t i = 0; i < frames; ++i) {
+        const float s = std::sin(k_two_pi * freq_hz * (static_cast<float>(i) / static_cast<float>(sample_rate)));
+        out[i] = static_cast<int16_t>(std::clamp(s * amp, -1.0f, 1.0f) * 32767.0f);
+    }
+    return out;
+}
+
+std::pair<float, float> compute_stereo_rms(const std::vector<float>& interleaved) {
+    double sum_l = 0.0;
+    double sum_r = 0.0;
+    const size_t frames = interleaved.size() / 2u;
+    for (size_t i = 0; i < frames; ++i) {
+        sum_l += static_cast<double>(interleaved[i * 2u]) * interleaved[i * 2u];
+        sum_r += static_cast<double>(interleaved[i * 2u + 1u]) * interleaved[i * 2u + 1u];
+    }
+    const float rms_l = frames > 0 ? static_cast<float>(std::sqrt(sum_l / static_cast<double>(frames))) : 0.0f;
+    const float rms_r = frames > 0 ? static_cast<float>(std::sqrt(sum_r / static_cast<double>(frames))) : 0.0f;
+    return { rms_l, rms_r };
+}
+
+} // namespace
+
+TEST_CASE("Audio Engine: hybrid PCM16 + streaming cache, loop points, bogus loop safety, and missing assets") {
+    AudioTempDir tmp("hybrid");
+
+    // 1. Short looping WAV with smpl chunk (4800 frames = 0.1s at 48kHz, ~9.6 KB -> PCM16)
+    auto tone_short = make_sine_pcm16(48000, 4800, 440.0f, 0.8f);
+    auto wav_loop = build_synthetic_wav(48000, 1, tone_short, build_smpl_chunk(1000u, 3000u));
+    tmp.write_bytes("sound/test/loop_short.wav", wav_loop);
+
+    // 2. Bogus loop WAV whose smpl loop_start/end exceed frame count (Review Focus #2)
+    auto wav_bogus = build_synthetic_wav(48000, 1, tone_short, build_smpl_chunk(999999u, 2000000u));
+    tmp.write_bytes("sound/test/bogus_loop.wav", wav_bogus);
+
+    // 3. Larger WAV exceeding a small custom threshold (24000 frames = 48 KB > 16 KB threshold -> streamed)
+    auto tone_long = make_sine_pcm16(48000, 24000, 330.0f, 0.7f);
+    auto wav_stream = build_synthetic_wav(48000, 1, tone_long);
+    tmp.write_bytes("sound/test/long_stream.wav", wav_stream);
+
+    // 4. Zero-byte corrupt file (Review Focus #3)
+    tmp.write_bytes("sound/test/empty.wav", {});
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_user_override_dir(tmp.path);
+
+    constexpr std::string_view lump = R"(
+{ "classname" "point_viewcontrol" "origin" "0 0 0" "angles" "0 0 0" }
+{ "classname" "ambient_generic" "targetname" "a_loop" "message" "test/loop_short.wav" "health" "10" "spawnflags" "1" }
+{ "classname" "ambient_generic" "targetname" "a_bogus" "message" "test/bogus_loop.wav" "health" "10" "spawnflags" "1" }
+{ "classname" "ambient_generic" "targetname" "a_stream" "message" "test/long_stream.wav" "health" "10" "spawnflags" "1" }
+{ "classname" "ambient_generic" "targetname" "a_missing" "message" "test/does_not_exist.wav" "health" "10" "spawnflags" "1" }
+{ "classname" "ambient_generic" "targetname" "a_empty" "message" "test/empty.wav" "health" "10" "spawnflags" "1" }
+)";
+    auto entities = slw::formats::parse_entity_lump(lump);
+    REQUIRE(entities.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+
+    slw::audio::AudioConfig acfg{};
+    acfg.open_device = false;
+    acfg.volume = 1.0f;
+    acfg.pcm_decode_threshold_bytes = 16u * 1024u; // Forces long_stream.wav onto streaming decoder
+
+    slw::audio::AudioEngine engine;
+    REQUIRE(engine.init(acfg).has_value());
+    REQUIRE(engine.load_map_audio(vfs, *entities).has_value());
+
+    const auto st_after_load = engine.stats();
+    CHECK(st_after_load.loaded_clips == 3u);
+    CHECK(st_after_load.missing_assets == 2u); // missing + empty skipped cleanly
+
+    slw::audio::ListenerState listener{};
+    engine.sync_snapshot(snap, listener);
+    CHECK(engine.stats().active_voices == 3u);
+
+    // Mix 0.3 seconds (14400 frames) — well past 4800-frame short clip to prove looping + streaming
+    std::vector<float> buf(4800u * 2u, 0.0f);
+    engine.mix_frames(buf.data(), 4800u, 48000u);
+    engine.mix_frames(buf.data(), 4800u, 48000u);
+    engine.mix_frames(buf.data(), 4800u, 48000u);
+    auto [rms_l, rms_r] = compute_stereo_rms(buf);
+    CHECK(rms_l > 0.05f);
+    CHECK(rms_r > 0.05f);
+    CHECK(rms_l == doctest::Approx(rms_r).epsilon(0.02f)); // All global -> equal L/R
+
+    // Pause mute ramps smoothly down to silence within ~50 ms (2400 frames)
+    engine.set_paused_mute(true);
+    std::vector<float> ramp_buf(3000u * 2u, 0.0f);
+    engine.mix_frames(ramp_buf.data(), 3000u, 48000u);
+    // Tail after 50 ms must be silent
+    float tail_peak = 0.0f;
+    for (size_t i = 2600u * 2u; i < ramp_buf.size(); ++i) {
+        tail_peak = std::max(tail_peak, std::abs(ramp_buf[i]));
+    }
+    CHECK(tail_peak == doctest::Approx(0.0f));
+
+    engine.unload_map();
+    CHECK(engine.stats().active_voices == 0u);
+    engine.shutdown();
+}
+
+TEST_CASE("Audio Engine: stereo panning, soundscript precedence, soundscape crossfade/cycle, and voice cap") {
+    AudioTempDir tmp("spatial");
+
+    auto tone = make_sine_pcm16(48000, 9600, 500.0f, 0.8f);
+    tmp.write_bytes("sound/test/tone.wav", build_synthetic_wav(48000, 1, tone));
+    tmp.write_text("scripts/game_sounds_manifest.txt", R"(
+"game_sounds_manifest"
+{
+    "precache_file" "scripts/game_sounds_test.txt"
+}
+)");
+    tmp.write_text("scripts/game_sounds_test.txt", R"(
+"Test.GlobalHalf"
+{
+    "volume" "0.5"
+    "soundlevel" "SNDLVL_NONE"
+    "pitch" "100"
+    "wave" "test/tone.wav"
+}
+)");
+    tmp.write_text("scripts/soundscapes_manifest.txt", R"(
+"soundscapes_manifest"
+{
+    "file" "scripts/soundscapes_test.txt"
+}
+)");
+    // Cyclic soundscapes A <-> B must stop at depth 8 without hanging (Review Focus #1)
+    tmp.write_text("scripts/soundscapes_test.txt", R"(
+"sc.cycle_a"
+{
+    "playlooping" { "volume" "0.4" "wave" "test/tone.wav" }
+    "playsoundscape" { "name" "sc.cycle_b" "volume" "0.9" }
+}
+"sc.cycle_b"
+{
+    "playsoundscape" { "name" "sc.cycle_a" "volume" "0.9" }
+}
+"sc.two"
+{
+    "playlooping" { "volume" "0.6" "wave" "test/tone.wav" }
+}
+)");
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_user_override_dir(tmp.path);
+
+    // Test 1: Spatial panning to listener's right (Source +X forward, -Y right -> source at (0, -200, 0))
+    {
+        constexpr std::string_view lump = R"(
+{ "classname" "point_viewcontrol" "origin" "0 0 0" "angles" "0 0 0" }
+{ "classname" "ambient_generic" "targetname" "right_src" "message" "test/tone.wav" "health" "10" "radius" "1000" "spawnflags" "0" "origin" "0 -200 0" }
+)";
+        auto entities = slw::formats::parse_entity_lump(lump);
+        REQUIRE(entities.has_value());
+        slw::sim::SimWorld world;
+        world.load(*entities);
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+
+        slw::audio::AudioConfig acfg{};
+        acfg.open_device = false;
+        acfg.volume = 1.0f;
+        slw::audio::AudioEngine engine;
+        REQUIRE(engine.init(acfg).has_value());
+        REQUIRE(engine.load_map_audio(vfs, *entities).has_value());
+
+        slw::audio::ListenerState listener{};
+        listener.origin = { 0.0f, 0.0f, 0.0f };
+        listener.forward = { 1.0f, 0.0f, 0.0f };
+        listener.right = { 0.0f, -1.0f, 0.0f };
+        engine.sync_snapshot(snap, listener);
+
+        std::vector<float> buf(4800u * 2u, 0.0f);
+        engine.mix_frames(buf.data(), 4800u, 48000u);
+        auto [rms_l, rms_r] = compute_stereo_rms(buf);
+        CHECK(rms_r > rms_l * 3.0f);
+        engine.shutdown();
+    }
+
+    // Test 2: Soundscript SNDLVL_NONE overrides spatial ambient_generic even far away (> radius)
+    {
+        constexpr std::string_view lump = R"(
+{ "classname" "point_viewcontrol" "origin" "0 0 0" "angles" "0 0 0" }
+{ "classname" "ambient_generic" "targetname" "far_music" "message" "Test.GlobalHalf" "health" "10" "radius" "100" "spawnflags" "0" "origin" "9000 0 0" }
+)";
+        auto entities = slw::formats::parse_entity_lump(lump);
+        REQUIRE(entities.has_value());
+        slw::sim::SimWorld world;
+        world.load(*entities);
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+
+        slw::audio::AudioConfig acfg{};
+        acfg.open_device = false;
+        acfg.volume = 1.0f;
+        slw::audio::AudioEngine engine;
+        REQUIRE(engine.init(acfg).has_value());
+        REQUIRE(engine.load_map_audio(vfs, *entities).has_value());
+        engine.sync_snapshot(snap, slw::audio::ListenerState{});
+
+        std::vector<float> buf(4800u * 2u, 0.0f);
+        engine.mix_frames(buf.data(), 4800u, 48000u);
+        auto [rms_l, rms_r] = compute_stereo_rms(buf);
+        CHECK(rms_l > 0.05f);
+        CHECK(rms_l == doctest::Approx(rms_r).epsilon(0.01f));
+        engine.shutdown();
+    }
+
+    // Test 3: Cyclic soundscape + crossfade + voice cap <= 64
+    {
+        std::string lump = R"({ "classname" "point_viewcontrol" "origin" "0 0 0" "angles" "0 0 0" }
+{ "classname" "env_soundscape" "targetname" "sc1" "soundscape" "sc.cycle_a" "radius" "200" "origin" "10 0 0" }
+{ "classname" "env_soundscape" "targetname" "sc2" "soundscape" "sc.two" "radius" "200" "origin" "50 0 0" }
+)";
+        for (int i = 0; i < 80; ++i) {
+            lump += R"({ "classname" "ambient_generic" "message" "test/tone.wav" "health" "10" "spawnflags" "1" })" "\n";
+        }
+        auto entities = slw::formats::parse_entity_lump(lump);
+        REQUIRE(entities.has_value());
+        slw::sim::SimWorld world;
+        world.load(*entities);
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+
+        slw::audio::AudioConfig acfg{};
+        acfg.open_device = false;
+        acfg.volume = 1.0f;
+        slw::audio::AudioEngine engine;
+        REQUIRE(engine.init(acfg).has_value());
+        REQUIRE(engine.load_map_audio(vfs, *entities).has_value());
+        engine.sync_snapshot(snap, slw::audio::ListenerState{});
+        CHECK(engine.stats().active_voices <= slw::audio::k_max_voices);
+
+        // Switch soundscape sc1 -> sc2 and verify crossfade progresses cleanly
+        world.dispatch_input("sc1", "Disable");
+        world.step();
+        world.write_snapshot(snap);
+        engine.sync_snapshot(snap, slw::audio::ListenerState{});
+        std::vector<float> buf(4800u * 2u, 0.0f);
+        engine.mix_frames(buf.data(), 4800u, 48000u);
+        CHECK(engine.stats().active_voices <= slw::audio::k_max_voices);
+        engine.shutdown();
+    }
+}
+
+TEST_CASE("Audio Engine: review fixes — staged prepare/commit, streaming loop/pitch, 1-frame smpl, and NaN safety") {
+    AudioTempDir tmp("review_fixes");
+
+    // Map A tone (48 kHz, short PCM16)
+    auto tone_a = make_sine_pcm16(48000, 4800, 440.0f, 0.8f);
+    tmp.write_bytes("sound/test/map_a.wav", build_synthetic_wav(48000, 1, tone_a));
+
+    // Streaming WAV at 22050 Hz (10000 frames = 20 KB > 8 KB threshold) with smpl loop [1000, 2000]:
+    // Frames [0..2000) have a loud 440 Hz tone; frames [2000..10000) are pure silence (0).
+    // If loop_end_frame (2000) is honored at source rate, mixing 0.5 s at 48 kHz stays continuously loud;
+    // if loop_end_frame is ignored, it plays into the silent tail [2000..10000) and goes silent!
+    std::vector<int16_t> stream_samples(10000, 0);
+    auto head_tone = make_sine_pcm16(22050, 2000, 440.0f, 0.9f);
+    std::copy(head_tone.begin(), head_tone.end(), stream_samples.begin());
+    tmp.write_bytes("sound/test/stream_22k_subloop.wav",
+                    build_synthetic_wav(22050, 1, stream_samples, build_smpl_chunk(1000u, 2000u)));
+
+    // 1-frame smpl loop [0, 1] on a 48000-frame WAV (Review Finding #5: O(1) wrap, no unbounded while loop)
+    auto tone_big = make_sine_pcm16(48000, 48000, 440.0f, 0.5f);
+    tmp.write_bytes("sound/test/one_frame_loop.wav",
+                    build_synthetic_wav(48000, 1, tone_big, build_smpl_chunk(0u, 1u)));
+
+    tmp.write_text("scripts/soundscapes_manifest.txt", R"(
+"soundscapes_manifest"
+{
+    "file" "scripts/soundscapes_rf.txt"
+}
+)");
+    tmp.write_text("scripts/soundscapes_rf.txt", R"(
+"sc.one_frame"
+{
+    "playlooping" { "volume" "nan" "pitch" "inf" "wave" "test/one_frame_loop.wav" }
+}
+)");
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_user_override_dir(tmp.path);
+
+    // 1. Staged prepare_map_audio must NOT disturb Map A until commit_prepared_map_audio is called (Findings #1 & #2)
+    constexpr std::string_view lump_a = R"(
+{ "classname" "point_viewcontrol" "origin" "0 0 0" "angles" "0 0 0" }
+{ "classname" "ambient_generic" "targetname" "a" "message" "test/map_a.wav" "health" "10" "spawnflags" "1" }
+)";
+    constexpr std::string_view lump_b = R"(
+{ "classname" "point_viewcontrol" "origin" "0 0 0" "angles" "0 0 0" }
+{ "classname" "ambient_generic" "targetname" "b" "message" "test/stream_22k_subloop.wav" "health" "10" "pitch" "200" "spawnflags" "1" }
+)";
+    auto ents_a = slw::formats::parse_entity_lump(lump_a);
+    auto ents_b = slw::formats::parse_entity_lump(lump_b);
+    REQUIRE(ents_a.has_value());
+    REQUIRE(ents_b.has_value());
+
+    slw::audio::AudioConfig acfg{};
+    acfg.open_device = false;
+    acfg.volume = 1.0f;
+    acfg.pcm_decode_threshold_bytes = 8u * 1024u; // Forces stream_22k_subloop.wav onto streaming path
+
+    slw::audio::AudioEngine engine;
+    REQUIRE(engine.init(acfg).has_value());
+    REQUIRE(engine.load_map_audio(vfs, *ents_a).has_value());
+
+    slw::sim::SimWorld world_a;
+    world_a.load(*ents_a);
+    slw::sim::SimSnapshot snap_a{};
+    world_a.write_snapshot(snap_a);
+    engine.sync_snapshot(snap_a, slw::audio::ListenerState{});
+    CHECK(engine.stats().active_voices == 1u);
+
+    // Prepare Map B off-commit; Map A must still have its active voice and keep mixing cleanly!
+    auto prepared_b = engine.prepare_map_audio(vfs, *ents_b);
+    REQUIRE(prepared_b.has_value());
+    CHECK(engine.stats().active_voices == 1u);
+    std::vector<float> buf(4800u * 2u, 0.0f);
+    engine.mix_frames(buf.data(), 4800u, 48000u);
+    auto [rl_a, rr_a] = compute_stereo_rms(buf);
+    CHECK(rl_a > 0.05f);
+
+    // Now commit Map B and verify 22.05 kHz streaming voice honors source-rate smpl [1000, 2000] & pitch=200
+    engine.commit_prepared_map_audio(std::move(*prepared_b));
+    CHECK(engine.stats().active_voices == 0u);
+
+    slw::sim::SimWorld world_b;
+    world_b.load(*ents_b);
+    slw::sim::SimSnapshot snap_b{};
+    world_b.write_snapshot(snap_b);
+    engine.sync_snapshot(snap_b, slw::audio::ListenerState{});
+    CHECK(engine.stats().active_voices == 1u);
+
+    // Mix 0.4 s at 48 kHz (at 22050 Hz * 2.0 pitch = 44100 src frames/sec -> ~17640 src frames).
+    // Because frames [2000..10000) are silent, the last block is ONLY non-silent if [1000, 2000) looped properly!
+    for (int i = 0; i < 4; ++i) {
+        engine.mix_frames(buf.data(), 4800u, 48000u);
+    }
+    auto [rl_b, rr_b] = compute_stereo_rms(buf);
+    CHECK(rl_b > 0.05f);
+    CHECK(rr_b > 0.05f);
+
+    // 2. 1-frame smpl loop + NaN/Inf script tokens must complete fast and emit only finite samples (Findings #5 & #6)
+    constexpr std::string_view lump_sc = R"(
+{ "classname" "point_viewcontrol" "origin" "0 0 0" "angles" "0 0 0" }
+{ "classname" "env_soundscape" "targetname" "sc_one" "soundscape" "sc.one_frame" "radius" "200" "origin" "0 0 0" }
+)";
+    auto ents_sc = slw::formats::parse_entity_lump(lump_sc);
+    REQUIRE(ents_sc.has_value());
+    slw::audio::AudioConfig acfg_pcm = acfg;
+    acfg_pcm.pcm_decode_threshold_bytes = 2u * 1024u * 1024u;
+    slw::audio::AudioEngine engine_sc;
+    REQUIRE(engine_sc.init(acfg_pcm).has_value());
+    REQUIRE(engine_sc.load_map_audio(vfs, *ents_sc).has_value());
+
+    slw::sim::SimWorld world_sc;
+    world_sc.load(*ents_sc);
+    slw::sim::SimSnapshot snap_sc{};
+    world_sc.write_snapshot(snap_sc);
+    engine_sc.sync_snapshot(snap_sc, slw::audio::ListenerState{});
+    engine_sc.mix_frames(buf.data(), 4800u, 48000u);
+    for (float s : buf) {
+        CHECK(std::isfinite(s));
+    }
+
+    engine_sc.shutdown();
+    engine.shutdown();
+}
+
+TEST_CASE("Audio HL2 Integration: soundscripts, soundscapes, and background01..07 audio assets") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
+        MESSAGE("Skipping HL2 audio integration test (Half-Life 2 not installed)");
+        return;
+    }
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+
+    slw::audio::AudioConfig acfg{};
+    acfg.open_device = false;
+    acfg.volume = 0.5f;
+    slw::audio::AudioEngine engine;
+    REQUIRE(engine.init(acfg).has_value());
+    engine.set_game_mount_key(hl2_dir->string());
+
+    for (int i = 1; i <= 7; ++i) {
+        const std::string map_path = "maps/background0" + std::to_string(i) + ".bsp";
+        auto bsp_bytes = vfs.read_file(map_path);
+        REQUIRE(bsp_bytes.has_value());
+        auto bsp = slw::formats::parse_bsp(bsp_bytes->data);
+        REQUIRE(bsp.has_value());
+
+        REQUIRE(engine.load_map_audio(vfs, bsp->entities).has_value());
+        CHECK(!engine.soundscripts().empty());
+        CHECK(!engine.soundscapes().empty());
+
+        // Every env_soundscape in background01..07 should exist in soundscapes table
+        const auto scs = slw::formats::extract_soundscapes(bsp->entities);
+        CHECK(!scs.empty());
+        for (const auto& sc : scs) {
+            const std::string key = slw::util::to_lower_ascii(sc.soundscape_name);
+            CHECK_MESSAGE(engine.soundscapes().contains(key),
+                          "Missing soundscape '", sc.soundscape_name, "' in ", map_path);
+        }
+
+        // Run a few sim ticks and mix 0.5s headlessly to ensure active soundscape + audible output on real HL2 maps
+        slw::sim::SimWorld world;
+        world.load(bsp->entities);
+        world.step();
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+        CHECK_MESSAGE(snap.soundscape.active, "Expected active soundscape on ", map_path);
+        slw::audio::ListenerState listener{};
+        listener.origin = snap.camera.curr_origin;
+        engine.sync_snapshot(snap, listener);
+
+        std::vector<float> buf(4800u * 2u, 0.0f);
+        float max_rms = 0.0f;
+        // Mix up to 8 seconds (0.1s per block) so playrandom-only soundscapes (e.g. background04 coast) fire too.
+        for (int b = 0; b < 80; ++b) {
+            engine.mix_frames(buf.data(), 4800u, 48000u);
+            auto [rl, rr] = compute_stereo_rms(buf);
+            max_rms = std::max(max_rms, std::max(rl, rr));
+            if (max_rms > 0.0f && b >= 4) break;
+        }
+        CHECK_MESSAGE(max_rms > 0.0f, "Expected non-silent mixed audio on ", map_path);
+    }
+
+    engine.unload_map();
+    engine.shutdown();
+}
+
+#ifdef _WIN32
+TEST_CASE("Audio Mute: Win32 WASAPI AudioMuteWatcher lifecycle") {
+    slw::host::AudioMuteWatcher watcher;
+    std::atomic<int> cb_count{ 0 };
+    auto r = watcher.start([&](bool /*active*/) { cb_count.fetch_add(1, std::memory_order_relaxed); });
+    REQUIRE(r.has_value());
+    watcher.set_enabled(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    watcher.set_enabled(true);
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    (void)watcher.is_external_audio_active();
+    watcher.stop();
+    // Idempotent second stop
+    watcher.stop();
+}
+#endif

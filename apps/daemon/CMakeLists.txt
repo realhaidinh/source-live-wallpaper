@@ -18,6 +18,7 @@ target_link_libraries(slw-daemon
         slw_formats
         slw_scene
         slw_sim
+        slw_audio
         slw_ipc
         slw_rhi_vulkan
         slw_renderer

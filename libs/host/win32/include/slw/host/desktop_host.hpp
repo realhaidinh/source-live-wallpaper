@@ -85,6 +85,7 @@ public:
 
 struct TrayCallbacks {
     std::function<void(bool paused)> on_pause_toggled;
+    std::function<void(bool muted)> on_audio_mute_toggled;
     std::function<void()> on_settings_requested;
     std::function<void()> on_reload_requested;
     std::function<void()> on_exit_requested;
@@ -116,6 +117,7 @@ public:
     [[nodiscard]] VoidResult create(TrayCallbacks callbacks);
     void destroy();
     void set_paused_state(bool paused, std::wstring_view reason_text = {});
+    void set_audio_muted_state(bool muted);
     void show_balloon(std::wstring_view title, std::wstring_view message, bool is_error = false);
     void wake_main_thread();
     void request_quit(int exit_code = 0);

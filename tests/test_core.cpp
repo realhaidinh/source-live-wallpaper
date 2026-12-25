@@ -551,3 +551,32 @@ TEST_CASE("TOML [graphics] round-trip, legacy defaults, and invalid value reject
         }
     }
 }
+
+TEST_CASE("Config audio fields round-trip, defaults, and invalid value rejection") {
+    // Legacy TOML without audio fields uses defaults
+    auto legacy = slw::parse_config(R"(map = "background01")");
+    REQUIRE(legacy.has_value());
+    CHECK(legacy->enable_audio == true);
+    CHECK(legacy->audio_volume == doctest::Approx(0.5f));
+    CHECK(legacy->auto_mute_other_audio == true);
+    CHECK(legacy->mute_when_paused == true);
+
+    slw::Config cfg{};
+    cfg.enable_audio = false;
+    cfg.audio_volume = 0.75f;
+    cfg.auto_mute_other_audio = false;
+    cfg.mute_when_paused = false;
+
+    const std::string text = slw::serialize_config(cfg);
+    auto reparsed = slw::parse_config(text);
+    REQUIRE(reparsed.has_value());
+    CHECK(reparsed->enable_audio == false);
+    CHECK(reparsed->audio_volume == doctest::Approx(0.75f));
+    CHECK(reparsed->auto_mute_other_audio == false);
+    CHECK(reparsed->mute_when_paused == false);
+
+    // Out-of-range / non-finite audio_volume rejected
+    CHECK(!slw::parse_config("audio_volume = -0.1\n").has_value());
+    CHECK(!slw::parse_config("audio_volume = 1.5\n").has_value());
+    CHECK(!slw::parse_config("audio_volume = nan\n").has_value());
+}

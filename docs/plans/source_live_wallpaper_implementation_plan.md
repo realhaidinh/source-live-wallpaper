@@ -180,7 +180,13 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 
 ## Post-v0.3 & Risk Register
 
-- **Post-v0.3 (evaluate individually):** Linux (Wayland/X11), ambient audio (`miniaudio` + WASAPI auto-mute), DX12, Source 2.
+- [x] **Source Map Audio System — COMPLETED:**
+  - Added portable `libs/audio` (`slw_audio`) on `miniaudio` `0.11.26` with deterministic stereo float32 mixer (`AudioEngine::mix_frames`), hybrid `int16_t` PCM (`<= 2 MiB`) + compressed in-memory `ma_decoder` streaming (`> 2 MiB`) under a `64 MiB` LRU budget, `64`-voice cap with quietest-oneshot eviction, Source distance attenuation, equal-power stereo panning, `1.5 s` soundscape crossfades, and `~50 ms` click-free mute/volume ramps.
+  - Added multi-root KeyValues (`parse_key_values_multi`), Source soundscript (`scripts/game_sounds_manifest.txt`, 5,140 entries in HL2), soundscape (`scripts/soundscapes_manifest.txt`, 247 definitions in HL2), RIFF `smpl`/`cue ` loop-point parser, and `ambient_generic` / `env_soundscape` / `env_soundscape_proxy` extraction (`libs/formats/src/audio_scripts.cpp`, `entity.cpp`).
+  - Integrated `ambient_generic` Entity I/O (`PlaySound`, `StopSound`, `ToggleSound`, `Volume`, `Pitch`, `FadeIn`, `FadeOut`, `SourceEntityName`) and LOS-preferring `env_soundscape` selection (`position0..7`, `Enable`/`Disable`/`Toggle`) into pure EnTT `SimWorld` & `SimSnapshot`.
+  - Added Win32 WASAPI `AudioMuteWatcher` (`libs/host/win32`, `1.5 s` release hysteresis), tray **Mute Audio** toggle, `Config` audio fields, backward-compatible IPC (`MsgType::SetAudio` + `ConfigData`), VGUI2 **Audio** tab in `slw-ui`, live `slw-daemon` integration, and opt-in `slw-viewer --enable-audio`.
+  - Verified Debug & Release builds (`/W4` warning-free) and `ctest` 100% pass (including real-HL2 integration across all 7 `background01..07.bsp` maps with 0 missing assets and audible output), `VK_LAYER_VALIDATE_SYNC=1` (`0` errors), and live Release `slw-daemon` smoke test (`259.5 ms` cached load, `48000 Hz` stereo playback, clean exit & wallpaper restore).
+- **Post-v0.3 (evaluate individually):** Linux (Wayland/X11), DSP reverb / `.vcd` / MDL animation sound events, DX12, Source 2.
 - **Key Risks:**
   - _Windows 11 24H2+ Raised Desktop untested in P0:_ Verify on a 24H2+ VM/machine before v0.1 release; `IDesktopHost` isolates any required fallback.
   - _Untrusted game/mod files:_ Mitigated via bounds-checked `std::span` parsers, ASan, and `libFuzzer`.

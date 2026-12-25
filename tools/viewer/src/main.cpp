@@ -1,3 +1,4 @@
+#include "slw/audio/audio_engine.hpp"
 #include "slw/core/config.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
@@ -58,6 +59,7 @@ struct CliOptions {
     bool debug_clusters = false;
     bool use_thread_pool = true;
     bool test_graphics_switch = false;
+    bool enable_audio = false;
     slw::GraphicsConfig graphics{};
     float sim_time = 0.0f;
     std::optional<glm::vec2> cursor_norm;
@@ -98,6 +100,7 @@ void print_usage() {
                 "  --test-graphics-switch Exercise live in-place 4x->1x->2x->1440p switching offscreen\n"
                 "  --stress-lights <n>   Spawn N animated dynamic point/spot lights (0..1024)\n"
                 "  --stress-entities <m> Spawn M animated stress ECS entities (0..4096)\n"
+                "  --enable-audio        Enable live HL2 map audio during interactive playback\n"
                 "  -h, --help            Show this help message and exit\n");
 }
 
@@ -234,6 +237,8 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             opt.debug_clusters = true;
         } else if (arg == "--test-graphics-switch") {
             opt.test_graphics_switch = true;
+        } else if (arg == "--enable-audio") {
+            opt.enable_audio = true;
         } else if (arg == "--graphics-preset") {
             const char* val = require_value(i, arg);
             if (!val) return false;
@@ -819,9 +824,24 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time / M11 interaction
+    // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time / M11 interaction / --enable-audio
+    const bool enable_viewer_audio =
+        opt.enable_audio && opt.screenshot_path.empty() && opt.bench_frames == 0u && !opt.test_graphics_switch;
     const bool use_local_sim = (opt.stress_lights > 0u || opt.stress_entities > 0u || opt.sim_time > 0.0f ||
-                                opt.cursor_norm.has_value() || opt.click_norm.has_value());
+                                opt.cursor_norm.has_value() || opt.click_norm.has_value() || enable_viewer_audio);
+    slw::audio::AudioEngine audio_engine;
+    if (enable_viewer_audio) {
+        slw::audio::AudioConfig acfg{};
+        acfg.enabled = true;
+        acfg.volume = cfg.audio_volume;
+        acfg.open_device = true;
+        if (auto ar = audio_engine.init(acfg); ar) {
+            audio_engine.set_game_mount_key(mount_dir.string());
+            if (auto lr = audio_engine.load_map_audio(vfs, scene_res->entities); !lr) {
+                slw::log::warn("Viewer audio load warning: {}", lr.error().message);
+            }
+        }
+    }
     slw::sim::SimWorld sim_world;
     slw::sim::SimSnapshot sim_snap{};
     std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
@@ -1362,6 +1382,11 @@ int main(int argc, char** argv) {
             }
             sim_world.step(dt);
             sim_world.write_snapshot(sim_snap);
+            if (enable_viewer_audio) {
+                const auto basis = slw::math::qangle_to_basis(camera.angles);
+                audio_engine.sync_snapshot(sim_snap,
+                                           slw::audio::ListenerState{ camera.origin, basis.forward, -basis.left });
+            }
             fill_from_snapshot(sim_snap);
             atmo.sprites = dynamic_sprites;
             atmo.has_lights_override = true;
@@ -1394,6 +1419,7 @@ int main(int argc, char** argv) {
                    frame_count, st.draw_calls, st.visible_world_opaque, st.visible_world_alpha_test,
                    st.visible_world_translucent, st.visible_sky3d);
 
+    audio_engine.shutdown();
     renderer.shutdown();
     rhi.shutdown();
     return 0;

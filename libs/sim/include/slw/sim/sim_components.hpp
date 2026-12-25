@@ -45,6 +45,8 @@ enum class SimEntityKind : uint8_t {
     ScriptedSequence,
     AiScriptedSchedule,
     AiGoalActBusy,
+    AmbientGeneric,
+    EnvSoundscape,
 };
 
 struct EntityKindTag {
@@ -373,6 +375,28 @@ struct AiGoalActBusyComponent {
     std::string actor_name;
     float search_range = 2048.0f;
     bool active = false;
+};
+
+struct AmbientGenericComponent {
+    entt::entity source_entity = entt::null;
+    glm::vec3 resolved_pos{ 0.0f };
+    float radius = 1250.0f;
+    float volume = 1.0f;
+    float pitch = 100.0f;
+    float fade_in_secs = 0.0f;
+    float fade_out_secs = 0.0f;
+    float default_fade_in_secs = 0.0f;
+    float default_fade_out_secs = 0.0f;
+    uint32_t play_seq = 0;
+    bool playing = false;
+    bool is_global = false;
+    bool is_looped = true;
+};
+
+struct SoundscapeComponent {
+    float radius = 128.0f;
+    std::array<entt::entity, 8> position_entities{ entt::null, entt::null, entt::null, entt::null,
+                                                   entt::null, entt::null, entt::null, entt::null };
 };
 
 } // namespace slw::sim

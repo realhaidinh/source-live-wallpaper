@@ -124,6 +124,7 @@ private:
     void run_bird_system(float fdt);
     void run_npc_navigation_system(float fdt);
     void run_head_tracking_system(float fdt);
+    void run_audio_system();
     [[nodiscard]] bool compute_screen_ray(float norm_x, float norm_y, float aspect, glm::vec3& out_origin,
                                           glm::vec3& out_dir) const noexcept;
     void update_cursor_world_target() noexcept;
@@ -200,6 +201,7 @@ private:
     CameraSnapshot m_camera{};
     FogSnapshot m_fog{};
     TonemapSnapshot m_tonemap{};
+    SoundscapeSnapshot m_soundscape{};
     entt::entity m_active_cam = entt::null;
     entt::entity m_active_zoom = entt::null;
     entt::entity m_active_fog = entt::null;

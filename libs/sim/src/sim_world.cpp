@@ -71,6 +71,10 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "scripted_sequence")) return SimEntityKind::ScriptedSequence;
     if (util::equals_ignore_case(cls, "aiscripted_schedule")) return SimEntityKind::AiScriptedSchedule;
     if (util::equals_ignore_case(cls, "ai_goal_actbusy")) return SimEntityKind::AiGoalActBusy;
+    if (util::equals_ignore_case(cls, "ambient_generic")) return SimEntityKind::AmbientGeneric;
+    if (util::equals_ignore_case(cls, "env_soundscape") || util::equals_ignore_case(cls, "env_soundscape_proxy")) {
+        return SimEntityKind::EnvSoundscape;
+    }
     if (cls.size() > 4u && util::starts_with_ignore_case(cls, "npc_") &&
         !util::equals_ignore_case(cls, "npc_heli_avoidsphere")) {
         return SimEntityKind::Npc;
@@ -123,6 +127,7 @@ void SimWorld::clear() {
     m_camera = {};
     m_fog = {};
     m_tonemap = {};
+    m_soundscape = {};
     m_active_cam = entt::null;
     m_active_zoom = entt::null;
     m_active_fog = entt::null;
@@ -709,6 +714,42 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
     m_camera.prev_fov43 = m_camera.curr_fov43;
     update_fog_snapshot();
     update_tonemap_snapshot();
+
+    // Attach audio components after all entities & target indices are populated.
+    for (const auto& info : formats::extract_ambient_generics(list)) {
+        const entt::entity h = find_entity(info.entity_index);
+        if (h == entt::null || !m_registry.valid(h)) continue;
+        AmbientGenericComponent ag{};
+        if (!info.source_entity_name.empty()) {
+            ag.source_entity = find_first_handle_by_target(info.source_entity_name);
+        }
+        ag.resolved_pos = info.origin;
+        ag.radius = info.radius;
+        ag.volume = info.volume;
+        ag.pitch = info.pitch_start;
+        ag.default_fade_in_secs = info.fade_in_secs;
+        ag.default_fade_out_secs = info.fade_out_secs;
+        ag.fade_in_secs = info.fade_in_secs;
+        ag.fade_out_secs = info.fade_out_secs;
+        ag.is_global = (info.spawnflags & formats::k_ambient_sf_play_everywhere) != 0u;
+        ag.is_looped = (info.spawnflags & formats::k_ambient_sf_is_not_looped) == 0u;
+        ag.playing = (info.spawnflags & formats::k_ambient_sf_start_silent) == 0u;
+        ag.play_seq = ag.playing ? 1u : 0u;
+        m_registry.emplace_or_replace<AmbientGenericComponent>(h, ag);
+    }
+    for (const auto& info : formats::extract_soundscapes(list)) {
+        const entt::entity h = find_entity(info.entity_index);
+        if (h == entt::null || !m_registry.valid(h)) continue;
+        SoundscapeComponent sc{};
+        sc.radius = info.radius;
+        for (size_t p = 0; p < 8; ++p) {
+            if (!info.position_targets[p].empty()) {
+                sc.position_entities[p] = find_first_handle_by_target(info.position_targets[p]);
+            }
+        }
+        m_registry.emplace_or_replace<SoundscapeComponent>(h, sc);
+    }
+    run_audio_system();
 }
 
 void SimWorld::attach_parent(entt::entity child_handle, entt::entity parent_handle) {
@@ -1360,6 +1401,43 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                     wt.rot = qangle_to_quat(lt.angles);
                     wt.prev_rot = wt.rot;
                 }
+            }
+        }
+        break;
+
+    case SimEntityKind::AmbientGeneric:
+        if (auto* ag = m_registry.try_get<AmbientGenericComponent>(handle)) {
+            if (util::equals_ignore_case(ev.input, "PlaySound")) {
+                ag->playing = true;
+                ag->play_seq += 1u;
+                ag->fade_in_secs = ag->default_fade_in_secs;
+            } else if (util::equals_ignore_case(ev.input, "StopSound")) {
+                ag->playing = false;
+                ag->fade_out_secs = ag->default_fade_out_secs;
+            } else if (util::equals_ignore_case(ev.input, "ToggleSound")) {
+                if (ag->playing) {
+                    ag->playing = false;
+                    ag->fade_out_secs = ag->default_fade_out_secs;
+                } else {
+                    ag->playing = true;
+                    ag->play_seq += 1u;
+                    ag->fade_in_secs = ag->default_fade_in_secs;
+                }
+            } else if (util::equals_ignore_case(ev.input, "Volume")) {
+                if (auto v = util::parse_float(ev.parameter)) {
+                    ag->volume = std::clamp(*v / 10.0f, 0.0f, 1.0f);
+                }
+            } else if (util::equals_ignore_case(ev.input, "Pitch")) {
+                if (auto p = util::parse_float(ev.parameter)) {
+                    ag->pitch = std::clamp(*p, 1.0f, 255.0f);
+                }
+            } else if (util::equals_ignore_case(ev.input, "FadeIn")) {
+                ag->fade_in_secs = std::max(0.0f, util::parse_float(ev.parameter).value_or(ag->default_fade_in_secs));
+                ag->playing = true;
+                ag->play_seq += 1u;
+            } else if (util::equals_ignore_case(ev.input, "FadeOut")) {
+                ag->fade_out_secs = std::max(0.0f, util::parse_float(ev.parameter).value_or(ag->default_fade_out_secs));
+                ag->playing = false;
             }
         }
         break;
@@ -2025,6 +2103,73 @@ void SimWorld::step(double dt) {
     update_fog_snapshot();
     update_tonemap_snapshot();
     update_cursor_world_target();
+    run_audio_system();
+}
+
+void SimWorld::run_audio_system() {
+    // 1. Update ambient_generic resolved world positions (following SourceEntityName safely)
+    auto ag_view = m_registry.view<const ecs::WorldTransform, const ecs::Visibility, AmbientGenericComponent>();
+    for (auto [h, wt, vis, ag] : ag_view.each()) {
+        if (!vis.alive) continue;
+        glm::vec3 pos = wt.pos;
+        if (ag.source_entity != entt::null && m_registry.valid(ag.source_entity)) {
+            const auto* src_vis = m_registry.try_get<ecs::Visibility>(ag.source_entity);
+            const auto* src_wt = m_registry.try_get<ecs::WorldTransform>(ag.source_entity);
+            if (src_vis && src_vis->alive && src_wt) {
+                pos = src_wt->pos;
+            }
+        }
+        ag.resolved_pos = pos;
+    }
+
+    // 2. Select active env_soundscape based on listener position, radius, and LOS preference
+    const glm::vec3 listener_pos = m_has_camera_override ? m_camera_override_origin : m_camera.curr_origin;
+    entt::entity best_los = entt::null;
+    float best_los_dist = std::numeric_limits<float>::infinity();
+    entt::entity best_any = entt::null;
+    float best_any_dist = std::numeric_limits<float>::infinity();
+
+    auto sc_view =
+        m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const SoundscapeComponent>();
+    for (auto [h, id, wt, vis, sc] : sc_view.each()) {
+        if (!vis.alive || !vis.enabled) continue;
+        const float dist = glm::length(wt.pos - listener_pos);
+        if (sc.radius >= 0.0f && dist > sc.radius) {
+            continue;
+        }
+        if (dist < best_any_dist) {
+            best_any_dist = dist;
+            best_any = h;
+        }
+        bool has_los = true;
+        if (!m_collision_bvh.empty() && dist > 1e-2f) {
+            has_los = !m_collision_bvh.trace_segment(listener_pos, wt.pos).has_value();
+        }
+        if (has_los && dist < best_los_dist) {
+            best_los_dist = dist;
+            best_los = h;
+        }
+    }
+
+    const entt::entity chosen = (best_los != entt::null) ? best_los : best_any;
+    m_soundscape = {};
+    if (chosen != entt::null && m_registry.valid(chosen)) {
+        const auto& id = m_registry.get<ecs::EntityId>(chosen);
+        const auto& sc = m_registry.get<SoundscapeComponent>(chosen);
+        m_soundscape.entity_id = static_cast<int32_t>(id.value);
+        m_soundscape.active = true;
+        for (size_t p = 0; p < 8; ++p) {
+            const entt::entity pe = sc.position_entities[p];
+            if (pe != entt::null && m_registry.valid(pe)) {
+                const auto* p_vis = m_registry.try_get<ecs::Visibility>(pe);
+                const auto* p_wt = m_registry.try_get<ecs::WorldTransform>(pe);
+                if (p_vis && p_vis->alive && p_wt) {
+                    m_soundscape.positions[p] = p_wt->pos;
+                    m_soundscape.position_valid_mask |= static_cast<uint8_t>(1u << p);
+                }
+            }
+        }
+    }
 }
 
 void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
@@ -2128,6 +2273,26 @@ void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
                                    : false;
         out_snapshot.anims.push_back(dst);
     }
+
+    out_snapshot.ambient_generics.clear();
+    auto ag_view = m_registry.view<const ecs::EntityId, const ecs::Visibility, const AmbientGenericComponent>();
+    for (auto [handle, id, vis, ag] : ag_view.each()) {
+        if (!vis.alive) continue;
+        AmbientGenericSnapshot dst{};
+        dst.entity_id = id.value;
+        dst.pos = ag.resolved_pos;
+        dst.volume = ag.volume;
+        dst.pitch = ag.pitch;
+        dst.fade_in_secs = ag.fade_in_secs;
+        dst.fade_out_secs = ag.fade_out_secs;
+        dst.radius = ag.radius;
+        dst.play_seq = ag.play_seq;
+        dst.playing = ag.playing;
+        dst.is_global = ag.is_global;
+        dst.is_looped = ag.is_looped;
+        out_snapshot.ambient_generics.push_back(dst);
+    }
+    out_snapshot.soundscape = m_soundscape;
 }
 
 void SimWorld::run_light_style_system() {

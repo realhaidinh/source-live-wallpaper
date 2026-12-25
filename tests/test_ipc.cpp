@@ -86,23 +86,25 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
 
-    // Legacy ConfigData without trailing 8 graphics bytes defaults to High
-    REQUIRE(cfg_bytes.size() > 8u);
-    auto legacy_cfg =
-        slw::ipc::deserialize_config_data(std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 8u));
+    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes defaults to High + default audio
+    constexpr size_t k_audio_tail = 7u;
+    REQUIRE(cfg_bytes.size() > 8u + k_audio_tail);
+    auto legacy_cfg = slw::ipc::deserialize_config_data(
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (8u + k_audio_tail)));
     REQUIRE(legacy_cfg.has_value());
     CHECK(legacy_cfg->graphics == slw::graphics_preset_config(slw::QualityPreset::High));
+    CHECK(legacy_cfg->enable_audio == true);
 
-    // Legacy 7-byte GraphicsConfig defaults water_reflection_quality to High
-    auto legacy7_cfg =
-        slw::ipc::deserialize_config_data(std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 1u));
+    // Legacy 7-byte GraphicsConfig (no water_reflection_quality or audio) defaults water_reflection_quality to High
+    auto legacy7_cfg = slw::ipc::deserialize_config_data(
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (1u + k_audio_tail)));
     REQUIRE(legacy7_cfg.has_value());
     CHECK(legacy7_cfg->graphics.water_detail == cfg.graphics.water_detail);
     CHECK(legacy7_cfg->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
 
-    // Corrupted trailing graphics enum byte is rejected
+    // Corrupted graphics enum byte is rejected
     auto bad_cfg_bytes = cfg_bytes;
-    bad_cfg_bytes.back() = std::byte{ 99 };
+    bad_cfg_bytes[cfg_bytes.size() - 1u - k_audio_tail] = std::byte{ 99 };
     auto bad_cfg = slw::ipc::deserialize_config_data(bad_cfg_bytes);
     CHECK(!bad_cfg.has_value());
     if (!bad_cfg.has_value()) {
@@ -237,4 +239,60 @@ TEST_CASE("IPC list deserializers reject truncated huge counts") {
     const uint32_t huge_mons = 200u;
     std::memcpy(buf.data(), &huge_mons, sizeof(huge_mons));
     CHECK(!slw::ipc::deserialize_monitor_list(buf).has_value());
+}
+
+TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigData") {
+    slw::ipc::SetAudioPayload in{};
+    in.enable_audio = false;
+    in.audio_volume = 0.35f;
+    in.auto_mute_other_audio = false;
+    in.mute_when_paused = true;
+    in.persist = false;
+
+    auto encoded = slw::ipc::serialize_set_audio(in);
+    auto decoded = slw::ipc::deserialize_set_audio(encoded);
+    REQUIRE(decoded.has_value());
+    CHECK(decoded->enable_audio == false);
+    CHECK(decoded->audio_volume == doctest::Approx(0.35f));
+    CHECK(decoded->auto_mute_other_audio == false);
+    CHECK(decoded->mute_when_paused == true);
+    CHECK(decoded->persist == false);
+
+    // Invalid volume rejected
+    slw::ipc::SetAudioPayload bad = in;
+    bad.audio_volume = 1.5f;
+    CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad)).has_value());
+    bad.audio_volume = -0.01f;
+    CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad)).has_value());
+    bad.audio_volume = std::numeric_limits<float>::quiet_NaN();
+    CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad)).has_value());
+
+    // Truncated payload rejected
+    CHECK(!slw::ipc::deserialize_set_audio(std::span<const std::byte>(encoded.data(), 3)).has_value());
+
+    // Full ConfigData round-trip with audio fields
+    slw::Config cfg{};
+    cfg.map = "background02";
+    cfg.enable_audio = false;
+    cfg.audio_volume = 0.8f;
+    cfg.auto_mute_other_audio = false;
+    cfg.mute_when_paused = false;
+    auto cfg_bytes = slw::ipc::serialize_config_data(cfg);
+    auto cfg_dec = slw::ipc::deserialize_config_data(cfg_bytes);
+    REQUIRE(cfg_dec.has_value());
+    CHECK(cfg_dec->enable_audio == false);
+    CHECK(cfg_dec->audio_volume == doctest::Approx(0.8f));
+    CHECK(cfg_dec->auto_mute_other_audio == false);
+    CHECK(cfg_dec->mute_when_paused == false);
+
+    // Backward-compatible legacy ConfigData without trailing 7-byte audio section
+    REQUIRE(cfg_bytes.size() > 7u);
+    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 7u);
+    auto legacy_dec = slw::ipc::deserialize_config_data(legacy_span);
+    REQUIRE(legacy_dec.has_value());
+    CHECK(legacy_dec->map == "background02");
+    CHECK(legacy_dec->enable_audio == true);
+    CHECK(legacy_dec->audio_volume == doctest::Approx(0.5f));
+    CHECK(legacy_dec->auto_mute_other_audio == true);
+    CHECK(legacy_dec->mute_when_paused == true);
 }

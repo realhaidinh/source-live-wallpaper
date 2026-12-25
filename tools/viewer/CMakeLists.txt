@@ -19,5 +19,6 @@ target_link_libraries(slw-viewer
         slw_rhi_vulkan
         slw_renderer
         slw_sim
+        slw_audio
         user32
 )

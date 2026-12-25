@@ -343,4 +343,47 @@ Result<KvNode> parse_key_values(std::string_view text, uint32_t max_depth) {
     return root;
 }
 
+Result<std::vector<KvNode>> parse_key_values_multi(std::string_view text, uint32_t max_depth) {
+    if (text.starts_with("\xEF\xBB\xBF")) {
+        text.remove_prefix(3);
+    }
+
+    KvLexer lex{ text, 0 };
+    std::vector<KvNode> roots;
+
+    std::string root_key;
+    bool root_quoted = false;
+    while (lex.next_token(root_key, root_quoted)) {
+        if (!root_quoted && (root_key == "{" || root_key == "}")) {
+            return make_error(ErrorCode::InvalidFormat, "Expected root key in KeyValues document");
+        }
+
+        bool cond_pass = true;
+        if (lex.peek_conditional()) {
+            std::string cond_tag;
+            if (lex.read_conditional_tag(cond_tag)) {
+                cond_pass = eval_conditional_tag(cond_tag);
+            }
+        }
+
+        std::string open_brace;
+        bool brace_quoted = false;
+        if (!lex.next_token(open_brace, brace_quoted) || brace_quoted || open_brace != "{") {
+            return make_error(ErrorCode::InvalidFormat, "Expected '{{' after KeyValues root key '{}'", root_key);
+        }
+
+        KvNode root{};
+        root.key = std::move(root_key);
+        root.is_section = true;
+        if (auto res = parse_section_body(lex, root, 1, max_depth); !res) {
+            return std::unexpected(res.error());
+        }
+        if (cond_pass) {
+            roots.push_back(std::move(root));
+        }
+    }
+
+    return roots;
+}
+
 } // namespace slw::formats

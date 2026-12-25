@@ -123,6 +123,27 @@ struct AnimSnapshot {
     bool prev_seq_looping = true;
 };
 
+struct AmbientGenericSnapshot {
+    uint32_t entity_id = 0;
+    glm::vec3 pos{ 0.0f };
+    float volume = 1.0f;
+    float pitch = 100.0f;
+    float fade_in_secs = 0.0f;
+    float fade_out_secs = 0.0f;
+    float radius = 1250.0f;
+    uint32_t play_seq = 0;
+    bool playing = false;
+    bool is_global = false;
+    bool is_looped = true;
+};
+
+struct SoundscapeSnapshot {
+    int32_t entity_id = -1;
+    bool active = false;
+    std::array<glm::vec3, 8> positions{};
+    uint8_t position_valid_mask = 0;
+};
+
 // Published from Sim thread -> Render thread via TripleBuffer<SimSnapshot>.
 struct SimSnapshot {
     double prev_sim_time = 0.0;
@@ -136,6 +157,8 @@ struct SimSnapshot {
     std::vector<SpriteSnapshot> sprites;
     std::vector<LightSnapshot> lights;
     std::vector<AnimSnapshot> anims;
+    std::vector<AmbientGenericSnapshot> ambient_generics;
+    SoundscapeSnapshot soundscape{};
 };
 
 // Converts Source QAngle (pitch, yaw, roll degrees, Rz(yaw) * Ry(pitch) * Rx(roll)) to unit quaternion.

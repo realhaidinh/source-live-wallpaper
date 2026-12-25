@@ -1,5 +1,7 @@
 #include "slw/formats/entity.hpp"
 
+#include "slw/core/hash.hpp"
+#include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/string_util.hpp"
 
@@ -9,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <unordered_map>
 
 namespace slw::formats {
 
@@ -538,6 +541,144 @@ std::vector<StaticBrushEntity> collect_renderable_brush_entities(const EntityLis
         brush.render_amt = ent.find_int("renderamt").value_or(255);
         out.push_back(std::move(brush));
     }
+    return out;
+}
+
+std::vector<AmbientGenericInfo> extract_ambient_generics(const EntityList& list) {
+    std::vector<AmbientGenericInfo> out;
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& ent = list.entities[i];
+        if (!util::equals_ignore_case(ent.class_name(), "ambient_generic")) {
+            continue;
+        }
+        auto msg = ent.find_string("message");
+        if (!msg || util::trim_ascii(*msg).empty()) {
+            continue;
+        }
+
+        AmbientGenericInfo info{};
+        info.entity_index = static_cast<uint32_t>(i);
+        info.target_name = std::string(ent.target_name());
+        info.message = std::string(util::trim_ascii(*msg));
+        if (auto src = ent.find_string("SourceEntityName")) {
+            info.source_entity_name = std::string(util::trim_ascii(*src));
+        }
+        info.origin = ent.origin();
+        info.radius = ent.find_float("radius").value_or(1250.0f);
+        if (info.radius < 0.0f) info.radius = 0.0f;
+
+        const float health = ent.find_float("health").value_or(10.0f);
+        info.volume = std::clamp(health / 10.0f, 0.0f, 1.0f);
+
+        info.fade_in_secs = std::max(0.0f, ent.find_float("fadein").value_or(0.0f));
+        info.fade_out_secs = std::max(0.0f, ent.find_float("fadeout").value_or(0.0f));
+        info.pitch = std::clamp(ent.find_float("pitch").value_or(100.0f), 1.0f, 255.0f);
+        info.pitch_start = std::clamp(ent.find_float("pitchstart").value_or(info.pitch), 1.0f, 255.0f);
+        info.spawnflags = static_cast<uint32_t>(std::max(0, ent.find_int("spawnflags").value_or(0)));
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+std::vector<SoundscapeEntityInfo> extract_soundscapes(const EntityList& list) {
+    std::vector<SoundscapeEntityInfo> raw;
+    std::unordered_map<std::string, size_t, util::TransparentStringHash, std::equal_to<>> by_target;
+
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& ent = list.entities[i];
+        const std::string_view cls = ent.class_name();
+        const bool is_sc = util::equals_ignore_case(cls, "env_soundscape");
+        const bool is_proxy = util::equals_ignore_case(cls, "env_soundscape_proxy");
+        if (!is_sc && !is_proxy) {
+            continue;
+        }
+
+        SoundscapeEntityInfo info{};
+        info.entity_index = static_cast<uint32_t>(i);
+        info.target_name = std::string(ent.target_name());
+        info.is_proxy = is_proxy;
+        info.origin = ent.origin();
+        info.radius = ent.find_float("radius").value_or(128.0f);
+        info.start_disabled = ent.find_int("StartDisabled").value_or(0) != 0;
+
+        if (is_sc) {
+            if (auto sc = ent.find_string("soundscape")) {
+                info.soundscape_name = std::string(util::trim_ascii(*sc));
+            }
+        } else {
+            if (auto main_sc = ent.find_string("MainSoundscapeName")) {
+                info.main_soundscape_target = std::string(util::trim_ascii(*main_sc));
+            }
+        }
+
+        for (size_t p = 0; p < 8; ++p) {
+            char key_buf[16];
+            std::snprintf(key_buf, sizeof(key_buf), "position%zu", p);
+            if (auto pt = ent.find_string(key_buf)) {
+                info.position_targets[p] = std::string(util::trim_ascii(*pt));
+            }
+        }
+
+        const size_t idx = raw.size();
+        if (!info.target_name.empty()) {
+            by_target.emplace(util::to_lower_ascii(info.target_name), idx);
+        }
+        raw.push_back(std::move(info));
+    }
+
+    // Second pass: resolve env_soundscape_proxy chains (max depth 8) and inherit unset position0..7.
+    constexpr uint32_t k_max_proxy_depth = 8u;
+    std::vector<SoundscapeEntityInfo> out;
+    out.reserve(raw.size());
+
+    for (size_t i = 0; i < raw.size(); ++i) {
+        SoundscapeEntityInfo cur = raw[i];
+        if (!cur.is_proxy) {
+            if (!cur.soundscape_name.empty()) {
+                out.push_back(std::move(cur));
+            }
+            continue;
+        }
+
+        if (cur.main_soundscape_target.empty()) {
+            log::warn("Soundscape proxy '{}' has empty MainSoundscapeName; skipping", cur.target_name);
+            continue;
+        }
+
+        std::string next_target = util::to_lower_ascii(cur.main_soundscape_target);
+        bool resolved = false;
+        for (uint32_t depth = 0; depth < k_max_proxy_depth; ++depth) {
+            auto it = by_target.find(next_target);
+            if (it == by_target.end()) {
+                break;
+            }
+            const SoundscapeEntityInfo& tgt = raw[it->second];
+            for (size_t p = 0; p < 8; ++p) {
+                if (cur.position_targets[p].empty() && !tgt.position_targets[p].empty()) {
+                    cur.position_targets[p] = tgt.position_targets[p];
+                }
+            }
+            if (!tgt.is_proxy) {
+                if (!tgt.soundscape_name.empty()) {
+                    cur.soundscape_name = tgt.soundscape_name;
+                    resolved = true;
+                }
+                break;
+            }
+            if (tgt.main_soundscape_target.empty()) {
+                break;
+            }
+            next_target = util::to_lower_ascii(tgt.main_soundscape_target);
+        }
+
+        if (resolved) {
+            out.push_back(std::move(cur));
+        } else {
+            log::warn("Soundscape proxy '{}' could not resolve MainSoundscapeName '{}'; skipping", cur.target_name,
+                      cur.main_soundscape_target);
+        }
+    }
+
     return out;
 }
 

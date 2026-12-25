@@ -41,6 +41,7 @@ enum class MsgType : uint16_t {
     ClearCache = 27,
     ReloadConfig = 28,
     SetGraphics = 29,
+    SetAudio = 30,
     Ack = 100,
     Error = 101,
 };
@@ -115,6 +116,14 @@ struct SetGraphicsPayload {
     bool persist = true;
 };
 
+struct SetAudioPayload {
+    bool enable_audio = true;
+    float audio_volume = 0.5f;
+    bool auto_mute_other_audio = true;
+    bool mute_when_paused = true;
+    bool persist = true;
+};
+
 struct TelemetryPayload {
     double fps = 0.0;
     uint32_t fps_cap = 30;
@@ -174,6 +183,9 @@ struct ErrorPayload {
 
 [[nodiscard]] std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p);
 [[nodiscard]] Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes);
+
+[[nodiscard]] std::vector<std::byte> serialize_set_audio(const SetAudioPayload& p);
+[[nodiscard]] Result<SetAudioPayload> deserialize_set_audio(std::span<const std::byte> bytes);
 
 [[nodiscard]] std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p);
 [[nodiscard]] Result<TelemetryPayload> deserialize_telemetry(std::span<const std::byte> bytes);

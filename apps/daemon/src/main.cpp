@@ -1,8 +1,11 @@
+#include "slw/audio/audio_engine.hpp"
 #include "slw/core/config.hpp"
 #include "slw/core/log.hpp"
+#include "slw/core/math.hpp"
 #include "slw/core/pause_state.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/core/thread_pool.hpp"
+#include "slw/host/audio_mute_watcher.hpp"
 #include "slw/host/desktop_host.hpp"
 #include "slw/ipc/pipe_win32.hpp"
 #include "slw/ipc/protocol.hpp"
@@ -311,6 +314,7 @@ struct AsyncLoadResult {
     slw::Config config;
     slw::Result<slw::scene::WorldScene> scene_res = slw::make_error(slw::ErrorCode::IoError, "Not loaded");
     slw::sim::NavCollisionBvh nav_bvh;
+    slw::audio::PreparedMapAudioPtr prepared_audio;
     slw::scene::SceneCacheStats cache_stats{};
     std::optional<std::vector<std::string>> available_maps;
     std::filesystem::path mounted_game_dir;
@@ -325,8 +329,8 @@ class AsyncMapLoader {
 public:
     using ReadyCallback = std::function<void()>;
 
-    AsyncMapLoader(slw::ThreadPool* pool, ReadyCallback on_ready)
-        : m_pool(pool), m_on_ready(std::move(on_ready)) {}
+    AsyncMapLoader(slw::ThreadPool* pool, ReadyCallback on_ready, slw::audio::AudioEngine* audio = nullptr)
+        : m_pool(pool), m_on_ready(std::move(on_ready)), m_audio(audio) {}
 
     ~AsyncMapLoader() { stop(); }
 
@@ -459,6 +463,14 @@ private:
             std::vector<uint32_t> col_idx;
             slw::scene::extract_solid_world_triangles(*result.scene_res, col_pos, col_idx);
             result.nav_bvh.build(col_pos, col_idx);
+            if (m_audio) {
+                auto prep = m_audio->prepare_map_audio(m_vfs, result.scene_res->entities, m_mounted_game_dir.string());
+                if (prep) {
+                    result.prepared_audio = std::move(*prep);
+                } else {
+                    slw::log::warn("Audio map prepare warning: {}", prep.error().message);
+                }
+            }
         }
 
         result.load_ms =
@@ -501,6 +513,7 @@ private:
 
     slw::ThreadPool* m_pool = nullptr;
     ReadyCallback m_on_ready;
+    slw::audio::AudioEngine* m_audio = nullptr;
 
     // Owned exclusively by the Loader thread (or sync caller when stopped).
     slw::vfs::FileSystem m_vfs;
@@ -546,20 +559,24 @@ struct RenderRuntime {
     std::chrono::steady_clock::time_point anim_start_time = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point last_frame_time = std::chrono::steady_clock::now();
     DaemonSharedState* shared_state = nullptr;
+    slw::audio::AudioEngine* audio_engine = nullptr;
     bool gpu_ready = false;
     uint32_t retry_count = 0;
     uint32_t successful_frames_since_recovery = 0;
 
     void ensure_loader() {
         if (map_loader) return;
-        map_loader = std::make_unique<AsyncMapLoader>(&thread_pool, [this]() {
-            if (!shared_state) return;
-            {
-                std::scoped_lock lock(shared_state->mutex);
-                shared_state->async_load_ready = true;
-            }
-            shared_state->cv.notify_all();
-        });
+        map_loader = std::make_unique<AsyncMapLoader>(
+            &thread_pool,
+            [this]() {
+                if (!shared_state) return;
+                {
+                    std::scoped_lock lock(shared_state->mutex);
+                    shared_state->async_load_ready = true;
+                }
+                shared_state->cv.notify_all();
+            },
+            audio_engine);
     }
 
     void clear_in_flight() noexcept {
@@ -622,6 +639,9 @@ struct RenderRuntime {
             shared_state->async_load_ready = false;
         }
         stop_sim();
+        if (audio_engine) {
+            audio_engine->unload_map();
+        }
         sim_world.clear();
         dynamic_transforms.clear();
         dynamic_sprites.clear();
@@ -702,6 +722,9 @@ struct RenderRuntime {
             sim_world.set_skeleton_data(scene.skeletons, skel_bindings);
         }
         sim_world.set_navigation_data(scene.nav_graph, std::move(loaded.nav_bvh));
+        if (audio_engine && loaded.prepared_audio) {
+            audio_engine->commit_prepared_map_audio(std::move(loaded.prepared_audio));
+        }
         dynamic_transforms.clear();
         dynamic_sprites.clear();
         dynamic_lights.clear();
@@ -797,9 +820,11 @@ struct RenderRuntime {
     }
 };
 
-void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tray) {
+void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tray,
+                       slw::audio::AudioEngine& audio_engine) {
     RenderRuntime rt;
     rt.shared_state = &shared;
+    rt.audio_engine = &audio_engine;
     HighResFrameTimer frame_timer;
 
     auto window_start = std::chrono::steady_clock::now();
@@ -1255,6 +1280,12 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             frame_cam.fov43 = glm::mix(snap.camera.prev_fov43, snap.camera.curr_fov43, sim_alpha);
         }
 
+        if (rt.audio_engine) {
+            const auto basis = slw::math::qangle_to_basis(frame_cam.angles);
+            const slw::audio::ListenerState listener{ frame_cam.origin, basis.forward, -basis.left };
+            rt.audio_engine->sync_snapshot(snap, listener);
+        }
+
         if (auto rec = rt.renderer.record_frame(frame.cmd, rtv, frame_cam, cfg_copy.exposure, rt.dynamic_transforms,
                                                 nullptr, &atmo);
             !rec) {
@@ -1436,14 +1467,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     slw::host::TrayWatcherWindow tray;
     slw::host::AutoPauseWatcher auto_pause;
     slw::host::DesktopInteractionWatcher desktop_interaction;
+    slw::host::AudioMuteWatcher audio_mute_watcher;
+    slw::audio::AudioEngine audio_engine;
     slw::ipc::PipeServer ipc_server;
     std::jthread render_thread;
     bool shutdown_done = false;
+
+    {
+        slw::audio::AudioConfig acfg{};
+        acfg.enabled = config.enable_audio;
+        acfg.volume = config.audio_volume;
+        acfg.open_device = true;
+        if (auto ar = audio_engine.init(acfg); !ar) {
+            slw::log::warn("AudioEngine init warning: {}", ar.error().message);
+        }
+    }
 
     auto perform_shutdown = [&]() {
         if (shutdown_done) return;
         shutdown_done = true;
         desktop_interaction.stop();
+        audio_mute_watcher.stop();
         ipc_server.stop();
         {
             std::scoped_lock lock(shared.mutex);
@@ -1453,9 +1497,32 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (render_thread.joinable()) {
             render_thread.join();
         }
+        audio_engine.shutdown();
         auto_pause.stop();
         desktop_host->detach();
         tray.destroy();
+    };
+
+    auto sync_audio_settings = [&]() {
+        bool en_audio = true;
+        float vol = 0.5f;
+        bool auto_mute = true;
+        bool mute_paused = true;
+        {
+            std::scoped_lock lock(shared.mutex);
+            en_audio = shared.config.enable_audio;
+            vol = shared.config.audio_volume;
+            auto_mute = shared.config.auto_mute_other_audio;
+            mute_paused = shared.config.mute_when_paused;
+        }
+        audio_engine.set_enabled(en_audio);
+        audio_engine.set_volume(vol);
+        audio_engine.set_paused_mute(mute_paused && shared.pause_state.is_paused());
+        audio_mute_watcher.set_enabled(auto_mute);
+        if (!auto_mute) {
+            audio_engine.set_external_mute(false);
+        }
+        tray.set_audio_muted_state(!en_audio);
     };
 
     auto sync_interaction_enabled = [&]() {
@@ -1479,6 +1546,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
             tray.set_paused_state(is_paused, utf8_to_wide(reason_str));
             sync_interaction_enabled();
+            sync_audio_settings();
             {
                 std::scoped_lock lock(shared.mutex);
                 if (shared.active_sim_thread) shared.active_sim_thread->notify_state_changed();
@@ -1563,6 +1631,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         auto_pause.evaluate_now();
         sync_interaction_enabled();
+        sync_audio_settings();
         shared.cv.notify_all();
         slw::log::info("Config reloaded: map='{}', fps_cap={}, monitor='{}'", reloaded.map, reloaded.fps_cap,
                        reloaded.monitor.empty() ? "primary" : reloaded.monitor);
@@ -1574,6 +1643,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     };
     callbacks.on_pause_toggled = [&](bool should_pause) {
         update_pause(slw::PauseReason::Manual, should_pause);
+    };
+    callbacks.on_audio_mute_toggled = [&](bool should_mute) {
+        slw::Config snap_cfg;
+        {
+            std::scoped_lock lock(shared.mutex);
+            shared.config.enable_audio = !should_mute;
+            snap_cfg = shared.config;
+        }
+        sync_audio_settings();
+        if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
+            slw::log::warn("Tray Mute Audio: failed to save config: {}", sr.error().message);
+        }
     };
     callbacks.on_reload_requested = [&]() {
         reload_config_from_disk();
@@ -1842,6 +1923,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             shared.cv.notify_all();
             return make_ack("Graphics settings updated");
         }
+        case slw::ipc::MsgType::SetAudio: {
+            auto p = slw::ipc::deserialize_set_audio(req.payload);
+            if (!p) {
+                return make_err(slw::ErrorCode::InvalidFormat, "Invalid SetAudio payload");
+            }
+            slw::Config snap_cfg;
+            {
+                std::scoped_lock lock(shared.mutex);
+                shared.config.enable_audio = p->enable_audio;
+                shared.config.audio_volume = p->audio_volume;
+                shared.config.auto_mute_other_audio = p->auto_mute_other_audio;
+                shared.config.mute_when_paused = p->mute_when_paused;
+                snap_cfg = shared.config;
+            }
+            sync_audio_settings();
+            if (p->persist) {
+                if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
+                    slw::log::warn("IPC SetAudio: failed to save config: {}", sr.error().message);
+                }
+            }
+            return make_ack("Audio settings updated");
+        }
         case slw::ipc::MsgType::ListMaps: {
             std::vector<std::string> maps;
             std::filesystem::path game_dir_snap;
@@ -1956,7 +2059,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                  });
     }
 
-    render_thread = std::jthread([&](std::stop_token) { run_render_thread(shared, tray); });
+    if (auto am_res = audio_mute_watcher.start([&](bool external_active) {
+            audio_engine.set_external_mute(external_active);
+        });
+        !am_res) {
+        slw::log::warn("AudioMuteWatcher failed to start: {}", am_res.error().message);
+    }
+    sync_audio_settings();
+
+    render_thread = std::jthread([&](std::stop_token) { run_render_thread(shared, tray, audio_engine); });
 
     const int exit_code = tray.run_message_loop();
     perform_shutdown();

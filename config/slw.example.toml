@@ -28,6 +28,18 @@ enable_head_tracking = true
 # Enable empty-desktop click interaction (UI Automation hit-test -> SoundStimulus / FlyAway birds)
 enable_desktop_click = true
 
+# Enable Half-Life 2 map audio (env_soundscape + ambient_generic)
+enable_audio = true
+
+# Master audio volume in [0.0, 1.0]
+audio_volume = 0.5
+
+# Automatically mute wallpaper audio when another application is outputting sound (WASAPI)
+auto_mute_other_audio = true
+
+# Automatically mute wallpaper audio while rendering is paused
+mute_when_paused = true
+
 # Optional custom cache directory (leave empty for portable <exe_dir>/cache)
 # cache_dir = ""
 

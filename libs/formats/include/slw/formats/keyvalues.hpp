@@ -42,4 +42,8 @@ struct KvNode {
 // Guards against excessive nesting depth for untrusted/fuzzed input.
 [[nodiscard]] Result<KvNode> parse_key_values(std::string_view text, uint32_t max_depth = 64);
 
+// Parses a Valve KeyValues1 document containing zero or more sibling root sections
+// (e.g. soundscripts, soundscapes, manifests).
+[[nodiscard]] Result<std::vector<KvNode>> parse_key_values_multi(std::string_view text, uint32_t max_depth = 64);
+
 } // namespace slw::formats

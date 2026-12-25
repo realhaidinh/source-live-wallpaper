@@ -81,7 +81,22 @@ FetchContent_Declare(
     GIT_SHALLOW    TRUE
 )
 
-FetchContent_MakeAvailable(glm miniz xz tomlplusplus entt lz4)
+# miniaudio (header-only WAV/MP3 decoder + cross-platform audio playback backend)
+FetchContent_Declare(
+    miniaudio
+    GIT_REPOSITORY https://github.com/mackron/miniaudio.git
+    GIT_TAG        0.11.26
+    GIT_SHALLOW    TRUE
+)
+
+FetchContent_MakeAvailable(glm miniz xz tomlplusplus entt lz4 miniaudio)
+
+if(NOT TARGET slw_miniaudio_headers)
+    add_library(slw_miniaudio_headers INTERFACE)
+    target_include_directories(slw_miniaudio_headers SYSTEM INTERFACE
+        "${miniaudio_SOURCE_DIR}"
+    )
+endif()
 
 if(NOT TARGET LZ4::lz4)
     add_library(slw_lz4 STATIC

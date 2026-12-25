@@ -90,6 +90,10 @@ struct Config {
     std::filesystem::path cache_dir; // Empty = <exe_dir>/cache
     bool enable_head_tracking = true;
     bool enable_desktop_click = true;
+    bool enable_audio = true;
+    float audio_volume = 0.5f;
+    bool auto_mute_other_audio = true;
+    bool mute_when_paused = true;
     std::optional<CameraOverride> camera_override;
     GraphicsConfig graphics{};
 };

@@ -1,4 +1,5 @@
 add_library(slw_host_win32 STATIC
+    src/audio_mute_watcher.cpp
     src/desktop_host_win32.cpp
     src/desktop_interaction_win32.cpp
     src/tray_watcher.cpp

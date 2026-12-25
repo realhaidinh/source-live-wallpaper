@@ -1,6 +1,7 @@
 add_library(slw_formats STATIC
     src/ain.cpp
     src/ani.cpp
+    src/audio_scripts.cpp
     src/entity.cpp
     src/bsp.cpp
     src/mdl.cpp

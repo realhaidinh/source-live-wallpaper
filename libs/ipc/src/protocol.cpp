@@ -2,6 +2,8 @@
 
 #include "slw/core/binary_reader.hpp"
 
+#include <cmath>
+
 namespace slw::ipc {
 
 namespace {
@@ -232,6 +234,29 @@ Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> b
     return p;
 }
 
+std::vector<std::byte> serialize_set_audio(const SetAudioPayload& p) {
+    util::BinaryWriter w(8u);
+    w.write_bool(p.enable_audio);
+    w.write_pod(p.audio_volume);
+    w.write_bool(p.auto_mute_other_audio);
+    w.write_bool(p.mute_when_paused);
+    w.write_bool(p.persist);
+    return w.take_bytes();
+}
+
+Result<SetAudioPayload> deserialize_set_audio(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
+    SetAudioPayload p{};
+    if (!r.read_bool(p.enable_audio) || !r.read_pod(p.audio_volume) || !r.read_bool(p.auto_mute_other_audio) ||
+        !r.read_bool(p.mute_when_paused) || !r.read_bool(p.persist) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetAudio payload");
+    }
+    if (!std::isfinite(p.audio_volume) || p.audio_volume < 0.0f || p.audio_volume > 1.0f) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in SetAudio payload");
+    }
+    return p;
+}
+
 std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p) {
     util::BinaryWriter w;
     w.write_pod(p.fps);
@@ -285,6 +310,10 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     w.write_bool(cfg.enable_head_tracking);
     w.write_bool(cfg.enable_desktop_click);
     write_graphics_config(w, cfg.graphics);
+    w.write_bool(cfg.enable_audio);
+    w.write_pod(cfg.audio_volume);
+    w.write_bool(cfg.auto_mute_other_audio);
+    w.write_bool(cfg.mute_when_paused);
     return w.take_bytes();
 }
 
@@ -314,8 +343,18 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
             return make_error(ErrorCode::InvalidFormat, "Trailing bytes in ConfigData");
         }
         if (!r.at_end()) {
-            if (!read_graphics_config(r, cfg.graphics) || !r.at_end()) {
+            const bool has_gfx_ext = (r.remaining() >= 8u);
+            if (!read_graphics_config(r, cfg.graphics, has_gfx_ext)) {
                 return make_error(ErrorCode::InvalidFormat, "Invalid graphics config in ConfigData");
+            }
+            if (!r.at_end()) {
+                if (!r.read_bool(cfg.enable_audio) || !r.read_pod(cfg.audio_volume) ||
+                    !r.read_bool(cfg.auto_mute_other_audio) || !r.read_bool(cfg.mute_when_paused) || !r.at_end()) {
+                    return make_error(ErrorCode::InvalidFormat, "Invalid audio config in ConfigData");
+                }
+                if (!std::isfinite(cfg.audio_volume) || cfg.audio_volume < 0.0f || cfg.audio_volume > 1.0f) {
+                    return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in ConfigData");
+                }
             }
         }
     }

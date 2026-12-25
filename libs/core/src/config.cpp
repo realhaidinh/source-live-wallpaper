@@ -6,6 +6,7 @@
 #endif
 #include <toml++/toml.hpp>
 
+#include <cmath>
 #include <fstream>
 #include <sstream>
 
@@ -280,6 +281,26 @@ Result<Config> parse_config(std::string_view toml_text) {
         cfg.enable_desktop_click = *desktop_click;
     }
 
+    if (auto en_audio = tbl["enable_audio"].value<bool>()) {
+        cfg.enable_audio = *en_audio;
+    }
+
+    if (const toml::node* vol_node = tbl.get("audio_volume")) {
+        auto vol = vol_node->value<double>();
+        if (!vol || !std::isfinite(*vol) || *vol < 0.0 || *vol > 1.0) {
+            return make_error(ErrorCode::ConfigError, "'audio_volume' must be a finite number in [0.0, 1.0]");
+        }
+        cfg.audio_volume = static_cast<float>(*vol);
+    }
+
+    if (auto auto_mute = tbl["auto_mute_other_audio"].value<bool>()) {
+        cfg.auto_mute_other_audio = *auto_mute;
+    }
+
+    if (auto mute_paused = tbl["mute_when_paused"].value<bool>()) {
+        cfg.mute_when_paused = *mute_paused;
+    }
+
     if (const toml::table* cam_tbl = tbl["camera_override"].as_table()) {
         CameraOverride cam{};
         auto origin = parse_vec3((*cam_tbl)["origin"].as_array(), "camera_override.origin");
@@ -394,6 +415,10 @@ std::string serialize_config(const Config& cfg) {
     root.insert("enable_disk_cache", cfg.enable_disk_cache);
     root.insert("enable_head_tracking", cfg.enable_head_tracking);
     root.insert("enable_desktop_click", cfg.enable_desktop_click);
+    root.insert("enable_audio", cfg.enable_audio);
+    root.insert("audio_volume", static_cast<double>(cfg.audio_volume));
+    root.insert("auto_mute_other_audio", cfg.auto_mute_other_audio);
+    root.insert("mute_when_paused", cfg.mute_when_paused);
     if (!cfg.cache_dir.empty()) {
         root.insert("cache_dir", cfg.cache_dir.generic_string());
     }

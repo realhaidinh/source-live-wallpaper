@@ -4,6 +4,7 @@
 
 #include <glm/vec3.hpp>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -146,5 +147,44 @@ struct MapLightInfo {
 // Extracts brush entities referencing LUMP_MODELS (*1..*N).
 // Excludes non-rendered volume classes (trigger_*, func_areaportal*, func_occluder, func_clip*).
 [[nodiscard]] std::vector<StaticBrushEntity> collect_renderable_brush_entities(const EntityList& list);
+
+inline constexpr uint32_t k_ambient_sf_play_everywhere = 1u;
+inline constexpr uint32_t k_ambient_sf_start_silent = 16u;
+inline constexpr uint32_t k_ambient_sf_is_not_looped = 32u;
+
+struct AmbientGenericInfo {
+    uint32_t entity_index = 0; // Index into EntityList::entities
+    std::string target_name;
+    std::string message; // Soundscript name or raw wave path
+    std::string source_entity_name;
+    glm::vec3 origin{ 0.0f };
+    float radius = 1250.0f;
+    float volume = 1.0f; // Normalized from Hammer 'health' (0..10 -> 0..1)
+    float fade_in_secs = 0.0f;
+    float fade_out_secs = 0.0f;
+    float pitch = 100.0f;
+    float pitch_start = 100.0f;
+    uint32_t spawnflags = 0;
+};
+
+struct SoundscapeEntityInfo {
+    uint32_t entity_index = 0; // Index into EntityList::entities
+    std::string target_name;
+    std::string soundscape_name;        // Resolved script name (even for env_soundscape_proxy)
+    std::string main_soundscape_target; // Original MainSoundscapeName for proxies
+    bool is_proxy = false;
+    glm::vec3 origin{ 0.0f };
+    float radius = 128.0f; // < 0 means infinite
+    bool start_disabled = false;
+    std::array<std::string, 8> position_targets{};
+};
+
+// Extracts all ambient_generic entities.
+[[nodiscard]] std::vector<AmbientGenericInfo> extract_ambient_generics(const EntityList& list);
+
+// Extracts env_soundscape and env_soundscape_proxy entities.
+// Dereferences proxy MainSoundscapeName chains (depth <= 8), inherits unset position0..7 slots,
+// and drops cyclic or dangling proxies with a warning.
+[[nodiscard]] std::vector<SoundscapeEntityInfo> extract_soundscapes(const EntityList& list);
 
 } // namespace slw::formats

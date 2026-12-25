@@ -27,6 +27,7 @@ constexpr UINT k_cmd_pause = 1001;
 constexpr UINT k_cmd_reload = 1002;
 constexpr UINT k_cmd_exit = 1003;
 constexpr UINT k_cmd_settings = 1004;
+constexpr UINT k_cmd_mute_audio = 1005;
 constexpr wchar_t k_class_name[] = L"SlwHiddenWatcherClass";
 
 // GUID_CONSOLE_DISPLAY_STATE ({6fe69556-704a-47a0-8f24-c28d936fda47})
@@ -52,6 +53,7 @@ struct TrayWatcherWindow::Impl {
     bool tray_added = false;
 
     std::atomic<bool> paused{ false };
+    std::atomic<bool> audio_muted{ false };
     std::mutex state_mutex;
     std::wstring reason_suffix;
     bool has_pending_balloon = false;
@@ -135,9 +137,11 @@ struct TrayWatcherWindow::Impl {
         if (!menu) return;
 
         const bool is_paused = paused.load(std::memory_order_acquire);
+        const bool is_muted = audio_muted.load(std::memory_order_acquire);
         AppendMenuW(menu, MF_STRING, k_cmd_settings, L"Settings...");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | (is_paused ? MF_CHECKED : 0), k_cmd_pause, L"Pause");
+        AppendMenuW(menu, MF_STRING | (is_muted ? MF_CHECKED : 0), k_cmd_mute_audio, L"Mute Audio");
         AppendMenuW(menu, MF_STRING, k_cmd_reload, L"Reload Config");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING, k_cmd_exit, L"Exit");
@@ -195,6 +199,11 @@ struct TrayWatcherWindow::Impl {
             case k_cmd_pause:
                 if (callbacks.on_pause_toggled) {
                     callbacks.on_pause_toggled(!paused.load(std::memory_order_acquire));
+                }
+                return 0;
+            case k_cmd_mute_audio:
+                if (callbacks.on_audio_mute_toggled) {
+                    callbacks.on_audio_mute_toggled(!audio_muted.load(std::memory_order_acquire));
                 }
                 return 0;
             case k_cmd_reload:
@@ -382,6 +391,11 @@ void TrayWatcherWindow::set_paused_state(bool paused, std::wstring_view reason_t
     if (IsWindow(m_impl->hwnd)) {
         PostMessageW(m_impl->hwnd, k_msg_tray_update, 0, 0);
     }
+}
+
+void TrayWatcherWindow::set_audio_muted_state(bool muted) {
+    if (!m_impl) return;
+    m_impl->audio_muted.store(muted, std::memory_order_release);
 }
 
 void TrayWatcherWindow::show_balloon(std::wstring_view title, std::wstring_view message, bool is_error) {
