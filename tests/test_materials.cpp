@@ -22,8 +22,7 @@ struct TempDirGuard {
     std::filesystem::path path;
     explicit TempDirGuard(std::string_view tag) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() /
-               ("slw_mat_" + std::string(tag) + "_" + std::to_string(stamp));
+        path = std::filesystem::temp_directory_path() / ("slw_mat_" + std::string(tag) + "_" + std::to_string(stamp));
         std::filesystem::create_directories(path);
     }
     ~TempDirGuard() {
@@ -32,7 +31,7 @@ struct TempDirGuard {
     }
 };
 
-void WriteTextFile(const std::filesystem::path& path, std::string_view text) {
+void write_text_file(const std::filesystem::path& path, std::string_view text) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream ofs(path, std::ios::out | std::ios::binary);
     REQUIRE(ofs.is_open());
@@ -40,57 +39,53 @@ void WriteTextFile(const std::filesystem::path& path, std::string_view text) {
 }
 
 // Builds a minimal valid VTF v7.1 or v7.3 binary buffer in memory.
-std::vector<std::byte> BuildSyntheticVtf(
-    uint32_t minorVer,
-    uint16_t width,
-    uint16_t height,
-    uint8_t mipCount,
-    slw::formats::VtfImageFormat fmt,
-    const std::vector<std::byte>& highResSmallestFirst) {
+std::vector<std::byte> build_synthetic_vtf(uint32_t minor_ver, uint16_t width, uint16_t height, uint8_t mip_count,
+                                           slw::formats::VtfImageFormat fmt,
+                                           const std::vector<std::byte>& high_res_smallest_first) {
 
-    const uint32_t headerSize = (minorVer >= 3u) ? 88u : 64u;
-    std::vector<std::byte> out(headerSize, std::byte{ 0 });
+    const uint32_t header_size = (minor_ver >= 3u) ? 88u : 64u;
+    std::vector<std::byte> out(header_size, std::byte{ 0 });
 
     std::memcpy(out.data() + 0, "VTF\0", 4);
     const uint32_t major = 7u;
     std::memcpy(out.data() + 4, &major, 4);
-    std::memcpy(out.data() + 8, &minorVer, 4);
-    std::memcpy(out.data() + 12, &headerSize, 4);
+    std::memcpy(out.data() + 8, &minor_ver, 4);
+    std::memcpy(out.data() + 12, &header_size, 4);
     std::memcpy(out.data() + 16, &width, 2);
     std::memcpy(out.data() + 18, &height, 2);
-    const uint32_t flags = slw::formats::kVtfSrgb;
+    const uint32_t flags = slw::formats::k_vtf_srgb;
     std::memcpy(out.data() + 20, &flags, 4);
     const uint16_t frames = 1u;
     std::memcpy(out.data() + 24, &frames, 2);
-    const int32_t hiFmt = static_cast<int32_t>(fmt);
-    std::memcpy(out.data() + 52, &hiFmt, 4);
-    out[56] = static_cast<std::byte>(mipCount);
-    const int32_t loFmt = static_cast<int32_t>(slw::formats::VtfImageFormat::None);
-    std::memcpy(out.data() + 57, &loFmt, 4);
+    const int32_t hi_fmt = static_cast<int32_t>(fmt);
+    std::memcpy(out.data() + 52, &hi_fmt, 4);
+    out[56] = static_cast<std::byte>(mip_count);
+    const int32_t lo_fmt = static_cast<int32_t>(slw::formats::VtfImageFormat::None);
+    std::memcpy(out.data() + 57, &lo_fmt, 4);
 
-    if (minorVer >= 2u) {
+    if (minor_ver >= 2u) {
         const uint16_t depth = 1u;
         std::memcpy(out.data() + 63, &depth, 2);
     }
-    if (minorVer >= 3u) {
-        const uint32_t numRes = 1u;
-        std::memcpy(out.data() + 76, &numRes, 4);
-        // Resource 0: tag 0x30 0x00 0x00 (high-res image), flags 0, offset = headerSize
+    if (minor_ver >= 3u) {
+        const uint32_t num_res = 1u;
+        std::memcpy(out.data() + 76, &num_res, 4);
+        // Resource 0: tag 0x30 0x00 0x00 (high-res image), flags 0, offset = header_size
         out[80] = std::byte{ 0x30 };
         out[81] = std::byte{ 0x00 };
         out[82] = std::byte{ 0x00 };
         out[83] = std::byte{ 0x00 };
-        std::memcpy(out.data() + 84, &headerSize, 4);
+        std::memcpy(out.data() + 84, &header_size, 4);
     }
 
-    out.insert(out.end(), highResSmallestFirst.begin(), highResSmallestFirst.end());
+    out.insert(out.end(), high_res_smallest_first.begin(), high_res_smallest_first.end());
     return out;
 }
 
 } // namespace
 
 TEST_CASE("KeyValues1 parser: comments, Windows backslashes, colors, conditionals, nesting cap") {
-    constexpr std::string_view kVmt = R"(
+    constexpr std::string_view k_vmt = R"(
         // Leading comment
         "LightmappedGeneric"
         {
@@ -110,16 +105,16 @@ TEST_CASE("KeyValues1 parser: comments, Windows backslashes, colors, conditional
         }
     )";
 
-    auto kv = slw::formats::ParseKeyValues(kVmt);
+    auto kv = slw::formats::parse_key_values(k_vmt);
     REQUIRE(kv.has_value());
     CHECK(kv->key == "LightmappedGeneric");
-    CHECK(kv->FindString("$basetexture").value_or("") == R"(Brick\BrickWall001a)");
-    CHECK(kv->FindBool("$alphatest").value_or(false) == true);
-    CHECK(kv->FindFloat("$alphatestreference").value_or(0.0f) == doctest::Approx(0.35f));
-    CHECK(!kv->FindString("$x360_only").has_value());
-    CHECK(kv->FindString("$pc_only").value_or("") == "good");
+    CHECK(kv->find_string("$basetexture").value_or("") == R"(Brick\BrickWall001a)");
+    CHECK(kv->find_bool("$alphatest").value_or(false) == true);
+    CHECK(kv->find_float("$alphatestreference").value_or(0.0f) == doctest::Approx(0.35f));
+    CHECK(!kv->find_string("$x360_only").has_value());
+    CHECK(kv->find_string("$pc_only").value_or("") == "good");
 
-    auto col = kv->FindColorOrVec3("$color");
+    auto col = kv->find_color_or_vec3("$color");
     REQUIRE(col.has_value());
     CHECK(col->r == doctest::Approx(1.0f));
     CHECK(col->g == doctest::Approx(128.0f / 255.0f));
@@ -127,16 +122,18 @@ TEST_CASE("KeyValues1 parser: comments, Windows backslashes, colors, conditional
 
     // Deep nesting guard
     std::string deep = "A { ";
-    for (int i = 0; i < 80; ++i) deep += "B { ";
-    for (int i = 0; i < 81; ++i) deep += "} ";
-    auto deepRes = slw::formats::ParseKeyValues(deep, 32);
-    CHECK(!deepRes.has_value());
-    CHECK(deepRes.error().code == slw::ErrorCode::InvalidFormat);
+    for (int i = 0; i < 80; ++i)
+        deep += "B { ";
+    for (int i = 0; i < 81; ++i)
+        deep += "} ";
+    auto deep_res = slw::formats::parse_key_values(deep, 32);
+    CHECK(!deep_res.has_value());
+    CHECK(deep_res.error().code == slw::ErrorCode::InvalidFormat);
 }
 
 TEST_CASE("VMT recursive Patch resolution (include/replace/insert), cycle detection, and shader fallback") {
     TempDirGuard tmp("vmt_patch");
-    WriteTextFile(tmp.path / "materials" / "brick" / "base.vmt", R"(
+    write_text_file(tmp.path / "materials" / "brick" / "base.vmt", R"(
         "LightmappedGeneric"
         {
             "$basetexture" "brick/base_albedo"
@@ -146,7 +143,7 @@ TEST_CASE("VMT recursive Patch resolution (include/replace/insert), cycle detect
     )");
 
     // Layer 1 patch: replaces $envmap (exists), tries to replace $nonexistent (ignored), inserts $alphatest
-    WriteTextFile(tmp.path / "materials" / "maps" / "m1" / "brick" / "base_patch1.vmt", R"(
+    write_text_file(tmp.path / "materials" / "maps" / "m1" / "brick" / "base_patch1.vmt", R"(
         "patch"
         {
             "include" "materials/brick/base.vmt"
@@ -164,7 +161,7 @@ TEST_CASE("VMT recursive Patch resolution (include/replace/insert), cycle detect
     )");
 
     // Layer 2 patch: patches patch1 and overrides $basetexture via insert
-    WriteTextFile(tmp.path / "materials" / "maps" / "m1" / "brick" / "base_patch2.vmt", R"(
+    write_text_file(tmp.path / "materials" / "maps" / "m1" / "brick" / "base_patch2.vmt", R"(
         "Patch"
         {
             "include" "materials/maps/m1/brick/base_patch1.vmt"
@@ -176,11 +173,11 @@ TEST_CASE("VMT recursive Patch resolution (include/replace/insert), cycle detect
     )");
 
     // Circular patch A -> B -> A
-    WriteTextFile(tmp.path / "materials" / "cycle_a.vmt", R"("patch" { "include" "materials/cycle_b.vmt" })");
-    WriteTextFile(tmp.path / "materials" / "cycle_b.vmt", R"("patch" { "include" "materials/cycle_a.vmt" })");
+    write_text_file(tmp.path / "materials" / "cycle_a.vmt", R"("patch" { "include" "materials/cycle_b.vmt" })");
+    write_text_file(tmp.path / "materials" / "cycle_b.vmt", R"("patch" { "include" "materials/cycle_a.vmt" })");
 
     // Unsupported shader -> fallback to LightmappedGeneric
-    WriteTextFile(tmp.path / "materials" / "custom_shader.vmt", R"(
+    write_text_file(tmp.path / "materials" / "custom_shader.vmt", R"(
         "RefractFancyCustom"
         {
             "$basetexture" "dev/graygrid"
@@ -188,49 +185,49 @@ TEST_CASE("VMT recursive Patch resolution (include/replace/insert), cycle detect
     )");
 
     slw::vfs::FileSystem vfs;
-    vfs.AddGameLooseDir(tmp.path);
+    vfs.add_game_loose_dir(tmp.path);
 
-    auto mat = slw::formats::LoadAndResolveVmt(vfs, "maps/m1/brick/base_patch2");
+    auto mat = slw::formats::load_and_resolve_vmt(vfs, "maps/m1/brick/base_patch2");
     REQUIRE(mat.has_value());
-    CHECK(mat->wasPatched == true);
-    CHECK(mat->patchDepth == 2);
+    CHECK(mat->was_patched == true);
+    CHECK(mat->patch_depth == 2);
     CHECK(mat->shader == slw::formats::ShaderKind::LightmappedGeneric);
-    CHECK(mat->usedFallback == false);
-    CHECK(mat->baseTexture == "materials/brick/override_albedo.vtf");
-    CHECK(mat->bumpMap == "materials/brick/base_normal.vtf");
-    CHECK(mat->envMap == "maps/m1/c0_0_0");
-    CHECK(mat->alphaTest == true);
-    CHECK(mat->alphaTestReference == doctest::Approx(0.6f));
+    CHECK(mat->used_fallback == false);
+    CHECK(mat->base_texture == "materials/brick/override_albedo.vtf");
+    CHECK(mat->bump_map == "materials/brick/base_normal.vtf");
+    CHECK(mat->env_map == "maps/m1/c0_0_0");
+    CHECK(mat->alpha_test == true);
+    CHECK(mat->alpha_test_reference == doctest::Approx(0.6f));
     CHECK(mat->translucent == false); // replace must NOT insert keys missing in base
 
-    auto cycleRes = slw::formats::LoadAndResolveVmt(vfs, "cycle_a");
-    CHECK(!cycleRes.has_value());
-    CHECK(cycleRes.error().code == slw::ErrorCode::InvalidFormat);
+    auto cycle_res = slw::formats::load_and_resolve_vmt(vfs, "cycle_a");
+    CHECK(!cycle_res.has_value());
+    CHECK(cycle_res.error().code == slw::ErrorCode::InvalidFormat);
 
-    auto fallbackMat = slw::formats::LoadAndResolveVmt(vfs, "custom_shader");
-    REQUIRE(fallbackMat.has_value());
-    CHECK(fallbackMat->usedFallback == true);
-    CHECK(fallbackMat->shader == slw::formats::ShaderKind::LightmappedGeneric);
-    CHECK(fallbackMat->rawShaderName == "refractfancycustom");
-    CHECK(fallbackMat->baseTexture == "materials/dev/graygrid.vtf");
+    auto fallback_mat = slw::formats::load_and_resolve_vmt(vfs, "custom_shader");
+    REQUIRE(fallback_mat.has_value());
+    CHECK(fallback_mat->used_fallback == true);
+    CHECK(fallback_mat->shader == slw::formats::ShaderKind::LightmappedGeneric);
+    CHECK(fallback_mat->raw_shader_name == "refractfancycustom");
+    CHECK(fallback_mat->base_texture == "materials/dev/graygrid.vtf");
 }
 
 TEST_CASE("VTF v7.1 & v7.3 decoding: DXT1 mip reversal, BGR888/BGRA8888 conversion, UV88, RGBA16F") {
     // 1. VTF v7.1 DXT1 8x8 with 3 mips (8x8=32B, 4x4=8B, 2x2=8B -> stored smallest first: 2x2, 4x4, 8x8)
-    std::vector<std::byte> dxtPayload;
-    dxtPayload.insert(dxtPayload.end(), 8, std::byte{ 0x22 });  // mip 2 (2x2)
-    dxtPayload.insert(dxtPayload.end(), 8, std::byte{ 0x44 });  // mip 1 (4x4)
-    dxtPayload.insert(dxtPayload.end(), 32, std::byte{ 0x88 }); // mip 0 (8x8)
+    std::vector<std::byte> dxt_payload;
+    dxt_payload.insert(dxt_payload.end(), 8, std::byte{ 0x22 });  // mip 2 (2x2)
+    dxt_payload.insert(dxt_payload.end(), 8, std::byte{ 0x44 });  // mip 1 (4x4)
+    dxt_payload.insert(dxt_payload.end(), 32, std::byte{ 0x88 }); // mip 0 (8x8)
 
-    auto vtfDxt = BuildSyntheticVtf(1, 8, 8, 3, slw::formats::VtfImageFormat::Dxt1, dxtPayload);
-    auto parsedDxt = slw::formats::ParseVtf(vtfDxt);
-    REQUIRE(parsedDxt.has_value());
-    CHECK(parsedDxt->gpuFormat == slw::formats::GpuTextureFormat::Bc1Rgb);
-    REQUIRE(parsedDxt->slices.size() == 3);
+    auto vtf_dxt = build_synthetic_vtf(1, 8, 8, 3, slw::formats::VtfImageFormat::Dxt1, dxt_payload);
+    auto parsed_dxt = slw::formats::parse_vtf(vtf_dxt);
+    REQUIRE(parsed_dxt.has_value());
+    CHECK(parsed_dxt->gpu_format == slw::formats::GpuTextureFormat::Bc1Rgb);
+    REQUIRE(parsed_dxt->slices.size() == 3);
     // Verify GPU order: mip 0 is 8x8 filled with 0x88, mip 2 is 2x2 filled with 0x22
-    auto m0 = parsedDxt->SliceData(0);
-    auto m1 = parsedDxt->SliceData(1);
-    auto m2 = parsedDxt->SliceData(2);
+    auto m0 = parsed_dxt->slice_data(0);
+    auto m1 = parsed_dxt->slice_data(1);
+    auto m2 = parsed_dxt->slice_data(2);
     REQUIRE(m0.size() == 32);
     REQUIRE(m1.size() == 8);
     REQUIRE(m2.size() == 8);
@@ -239,15 +236,15 @@ TEST_CASE("VTF v7.1 & v7.3 decoding: DXT1 mip reversal, BGR888/BGRA8888 conversi
     CHECK(m2[0] == std::byte{ 0x22 });
 
     // 2. VTF v7.3 BGR888 2x1 -> RGBA8 expansion
-    std::vector<std::byte> bgrPixels = {
+    std::vector<std::byte> bgr_pixels = {
         std::byte{ 10 }, std::byte{ 20 }, std::byte{ 30 }, // B=10, G=20, R=30
         std::byte{ 40 }, std::byte{ 50 }, std::byte{ 60 },
     };
-    auto vtfBgr = BuildSyntheticVtf(3, 2, 1, 1, slw::formats::VtfImageFormat::Bgr888, bgrPixels);
-    auto parsedBgr = slw::formats::ParseVtf(vtfBgr);
-    REQUIRE(parsedBgr.has_value());
-    CHECK(parsedBgr->gpuFormat == slw::formats::GpuTextureFormat::Rgba8);
-    auto rgba = parsedBgr->SliceData(0);
+    auto vtf_bgr = build_synthetic_vtf(3, 2, 1, 1, slw::formats::VtfImageFormat::Bgr888, bgr_pixels);
+    auto parsed_bgr = slw::formats::parse_vtf(vtf_bgr);
+    REQUIRE(parsed_bgr.has_value());
+    CHECK(parsed_bgr->gpu_format == slw::formats::GpuTextureFormat::Rgba8);
+    auto rgba = parsed_bgr->slice_data(0);
     REQUIRE(rgba.size() == 8);
     CHECK(rgba[0] == std::byte{ 30 });
     CHECK(rgba[1] == std::byte{ 20 });
@@ -255,20 +252,20 @@ TEST_CASE("VTF v7.1 & v7.3 decoding: DXT1 mip reversal, BGR888/BGRA8888 conversi
     CHECK(rgba[3] == std::byte{ 255 });
 
     // 3. VTF v7.3 UV88 2x2 -> RG8_SNORM pass-through
-    std::vector<std::byte> uvPixels(2 * 2 * 2, std::byte{ 0x7F });
-    auto vtfUv = BuildSyntheticVtf(3, 2, 2, 1, slw::formats::VtfImageFormat::Uv88, uvPixels);
-    auto parsedUv = slw::formats::ParseVtf(vtfUv);
-    REQUIRE(parsedUv.has_value());
-    CHECK(parsedUv->gpuFormat == slw::formats::GpuTextureFormat::Rg8Snorm);
-    CHECK(parsedUv->SliceData(0).size() == 8);
+    std::vector<std::byte> uv_pixels(2 * 2 * 2, std::byte{ 0x7F });
+    auto vtf_uv = build_synthetic_vtf(3, 2, 2, 1, slw::formats::VtfImageFormat::Uv88, uv_pixels);
+    auto parsed_uv = slw::formats::parse_vtf(vtf_uv);
+    REQUIRE(parsed_uv.has_value());
+    CHECK(parsed_uv->gpu_format == slw::formats::GpuTextureFormat::Rg8Snorm);
+    CHECK(parsed_uv->slice_data(0).size() == 8);
 
     // 4. Truncated VTF rejected cleanly
-    std::vector<std::byte> truncated(vtfDxt.begin(), vtfDxt.end() - 5);
-    CHECK(!slw::formats::ParseVtf(truncated).has_value());
+    std::vector<std::byte> truncated(vtf_dxt.begin(), vtf_dxt.end() - 5);
+    CHECK(!slw::formats::parse_vtf(truncated).has_value());
 }
 
 TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, TextureScroll proxies") {
-    const std::string waterVmt = R"(
+    const std::string water_vmt = R"(
         "Water"
         {
             "$abovewater" "1"
@@ -291,22 +288,22 @@ TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, T
             }
         }
     )";
-    auto wm = slw::formats::ParseVmtRaw(waterVmt, "materials/test/water.vmt");
+    auto wm = slw::formats::parse_vmt_raw(water_vmt, "materials/test/water.vmt");
     REQUIRE(wm.has_value());
     CHECK(wm->shader == slw::formats::ShaderKind::Water);
-    CHECK(wm->isWaterAbove);
-    CHECK(wm->waterFogEnable);
-    CHECK(wm->bumpMap == "materials/dev/water_dudv.vtf");
-    CHECK(wm->normalMap == "materials/dev/water_normal.vtf");
-    CHECK(wm->waterRefractAmount == doctest::Approx(0.75f));
-    CHECK(wm->waterReflectAmount == doctest::Approx(0.4f));
-    CHECK(wm->waterFogStart == doctest::Approx(4.0f));
-    CHECK(wm->waterFogEnd == doctest::Approx(250.0f));
-    CHECK(wm->waterFogColor.r == doctest::Approx(10.0f / 255.0f).epsilon(0.01));
-    CHECK(wm->bumpTexScroll.x == doctest::Approx(0.0f).epsilon(0.001));
-    CHECK(wm->bumpTexScroll.y == doctest::Approx(0.1f).epsilon(0.001));
+    CHECK(wm->is_water_above);
+    CHECK(wm->water_fog_enable);
+    CHECK(wm->bump_map == "materials/dev/water_dudv.vtf");
+    CHECK(wm->normal_map == "materials/dev/water_normal.vtf");
+    CHECK(wm->water_refract_amount == doctest::Approx(0.75f));
+    CHECK(wm->water_reflect_amount == doctest::Approx(0.4f));
+    CHECK(wm->water_fog_start == doctest::Approx(4.0f));
+    CHECK(wm->water_fog_end == doctest::Approx(250.0f));
+    CHECK(wm->water_fog_color.r == doctest::Approx(10.0f / 255.0f).epsilon(0.01));
+    CHECK(wm->bump_tex_scroll.x == doctest::Approx(0.0f).epsilon(0.001));
+    CHECK(wm->bump_tex_scroll.y == doctest::Approx(0.1f).epsilon(0.001));
 
-    const std::string twoTexVmt = R"(
+    const std::string two_tex_vmt = R"(
         "UnlitTwoTexture"
         {
             "$basetexture" "effects/combinedisplay002a"
@@ -323,14 +320,14 @@ TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, T
             }
         }
     )";
-    auto tm = slw::formats::ParseVmtRaw(twoTexVmt, "materials/effects/display.vmt");
+    auto tm = slw::formats::parse_vmt_raw(two_tex_vmt, "materials/effects/display.vmt");
     REQUIRE(tm.has_value());
     CHECK(tm->shader == slw::formats::ShaderKind::UnlitTwoTexture);
-    CHECK(tm->baseTexture2 == "materials/models/props_combine/combinescanline.vtf");
+    CHECK(tm->base_texture2 == "materials/models/props_combine/combinescanline.vtf");
     CHECK(tm->mod2x);
-    CHECK(tm->tex2Scroll.y == doctest::Approx(-1.0f).epsilon(0.001));
+    CHECK(tm->tex2_scroll.y == doctest::Approx(-1.0f).epsilon(0.001));
 
-    const std::string envVmt = R"(
+    const std::string env_vmt = R"(
         "LightmappedGeneric"
         {
             "$basetexture" "metal/panel01"
@@ -351,21 +348,21 @@ TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, T
             }
         }
     )";
-    auto em = slw::formats::ParseVmtRaw(envVmt, "materials/metal/panel01.vmt");
+    auto em = slw::formats::parse_vmt_raw(env_vmt, "materials/metal/panel01.vmt");
     REQUIRE(em.has_value());
-    CHECK(em->envMap == "env_cubemap");
-    CHECK(em->envMapTint.r == doctest::Approx(0.5f));
-    CHECK(em->envMapTint.g == doctest::Approx(0.75f));
-    CHECK(em->envMapTint.b == doctest::Approx(1.0f));
-    CHECK(em->envMapMask == "materials/metal/panel01_mask.vtf");
-    CHECK(em->baseAlphaEnvMapMask);
-    CHECK(em->normalMapAlphaEnvMapMask);
-    CHECK(em->noSrgb);
-    CHECK(em->baseTexScroll.x == doctest::Approx(0.25f).epsilon(0.001));
-    CHECK(em->baseTexScroll.y == doctest::Approx(0.0f).epsilon(0.001));
+    CHECK(em->env_map == "env_cubemap");
+    CHECK(em->env_map_tint.r == doctest::Approx(0.5f));
+    CHECK(em->env_map_tint.g == doctest::Approx(0.75f));
+    CHECK(em->env_map_tint.b == doctest::Approx(1.0f));
+    CHECK(em->env_map_mask == "materials/metal/panel01_mask.vtf");
+    CHECK(em->base_alpha_env_map_mask);
+    CHECK(em->normal_map_alpha_env_map_mask);
+    CHECK(em->no_srgb);
+    CHECK(em->base_tex_scroll.x == doctest::Approx(0.25f).epsilon(0.001));
+    CHECK(em->base_tex_scroll.y == doctest::Approx(0.0f).epsilon(0.001));
 
     // Phase 1-3: srgb?$fogcolor preference, $scroll1/$scroll2 parsing, and zero default scroll on still water
-    const std::string srgbScrollWaterVmt = R"(
+    const std::string srgb_scroll_water_vmt = R"(
         "Water"
         {
             "$abovewater" "1"
@@ -377,34 +374,34 @@ TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, T
             "$scroll2" "[-.025 .025 .075]"
         }
     )";
-    auto swm = slw::formats::ParseVmtRaw(srgbScrollWaterVmt, "materials/nature/water_coast03.vmt");
+    auto swm = slw::formats::parse_vmt_raw(srgb_scroll_water_vmt, "materials/nature/water_coast03.vmt");
     REQUIRE(swm.has_value());
-    CHECK(swm->waterFogColor.r == doctest::Approx(74.0f / 255.0f).epsilon(0.005));
-    CHECK(swm->waterFogColor.g == doctest::Approx(93.0f / 255.0f).epsilon(0.005));
-    CHECK(swm->waterFogColor.b == doctest::Approx(102.0f / 255.0f).epsilon(0.005));
-    CHECK(swm->hasWaterScroll);
-    CHECK(swm->waterScroll1.x == doctest::Approx(0.01f).epsilon(0.0001));
-    CHECK(swm->waterScroll1.y == doctest::Approx(-0.02f).epsilon(0.0001));
-    CHECK(swm->waterScroll2.x == doctest::Approx(-0.025f).epsilon(0.0001));
-    CHECK(swm->waterScroll2.y == doctest::Approx(0.025f).epsilon(0.0001));
+    CHECK(swm->water_fog_color.r == doctest::Approx(74.0f / 255.0f).epsilon(0.005));
+    CHECK(swm->water_fog_color.g == doctest::Approx(93.0f / 255.0f).epsilon(0.005));
+    CHECK(swm->water_fog_color.b == doctest::Approx(102.0f / 255.0f).epsilon(0.005));
+    CHECK(swm->has_water_scroll);
+    CHECK(swm->water_scroll1.x == doctest::Approx(0.01f).epsilon(0.0001));
+    CHECK(swm->water_scroll1.y == doctest::Approx(-0.02f).epsilon(0.0001));
+    CHECK(swm->water_scroll2.x == doctest::Approx(-0.025f).epsilon(0.0001));
+    CHECK(swm->water_scroll2.y == doctest::Approx(0.025f).epsilon(0.0001));
 
-    const std::string stillWaterVmt = R"(
+    const std::string still_water_vmt = R"(
         "Water"
         {
             "$abovewater" "1"
             "$normalmap" "dev/water_normal"
         }
     )";
-    auto stillWm = slw::formats::ParseVmtRaw(stillWaterVmt, "materials/test/still_water.vmt");
-    REQUIRE(stillWm.has_value());
-    CHECK(!stillWm->hasWaterScroll);
-    CHECK(stillWm->waterScroll1.x == doctest::Approx(0.0f));
-    CHECK(stillWm->waterScroll1.y == doctest::Approx(0.0f));
-    CHECK(stillWm->waterScroll2.x == doctest::Approx(0.0f));
-    CHECK(stillWm->waterScroll2.y == doctest::Approx(0.0f));
+    auto still_wm = slw::formats::parse_vmt_raw(still_water_vmt, "materials/test/still_water.vmt");
+    REQUIRE(still_wm.has_value());
+    CHECK(!still_wm->has_water_scroll);
+    CHECK(still_wm->water_scroll1.x == doctest::Approx(0.0f));
+    CHECK(still_wm->water_scroll1.y == doctest::Approx(0.0f));
+    CHECK(still_wm->water_scroll2.x == doctest::Approx(0.0f));
+    CHECK(still_wm->water_scroll2.y == doctest::Approx(0.0f));
 
     // Explicit $scroll1/$scroll2 take precedence over TextureScroll proxy on $bumptransform
-    const std::string precedenceWaterVmt = R"(
+    const std::string precedence_water_vmt = R"(
         "Water"
         {
             "$abovewater" "1"
@@ -422,17 +419,17 @@ TEST_CASE("M7 VMT parsing: Water parameters, UnlitTwoTexture $texture2/$mod2x, T
             }
         }
     )";
-    auto pwm = slw::formats::ParseVmtRaw(precedenceWaterVmt, "materials/test/prec_water.vmt");
+    auto pwm = slw::formats::parse_vmt_raw(precedence_water_vmt, "materials/test/prec_water.vmt");
     REQUIRE(pwm.has_value());
-    CHECK(pwm->hasWaterScroll);
-    CHECK(pwm->waterScroll1.x == doctest::Approx(0.03f).epsilon(0.0001));
-    CHECK(pwm->waterScroll1.y == doctest::Approx(0.04f).epsilon(0.0001));
-    CHECK(pwm->waterScroll2.x == doctest::Approx(-0.05f).epsilon(0.0001));
-    CHECK(pwm->waterScroll2.y == doctest::Approx(0.06f).epsilon(0.0001));
+    CHECK(pwm->has_water_scroll);
+    CHECK(pwm->water_scroll1.x == doctest::Approx(0.03f).epsilon(0.0001));
+    CHECK(pwm->water_scroll1.y == doctest::Approx(0.04f).epsilon(0.0001));
+    CHECK(pwm->water_scroll2.x == doctest::Approx(-0.05f).epsilon(0.0001));
+    CHECK(pwm->water_scroll2.y == doctest::Approx(0.06f).epsilon(0.0001));
 }
 
 TEST_CASE("ExtractMapLights parses light, light_spot, light_dynamic, point_spotlight safely") {
-    constexpr std::string_view kEnts = R"(
+    constexpr std::string_view k_ents = R"(
     {
         "classname" "light"
         "origin" "10 20 30"
@@ -478,97 +475,97 @@ TEST_CASE("ExtractMapLights parses light, light_spot, light_dynamic, point_spotl
         "spawnflags" "1"
     }
     )";
-    auto list = slw::formats::ParseEntityLump(kEnts);
+    auto list = slw::formats::parse_entity_lump(k_ents);
     REQUIRE(list.has_value());
-    auto lights = slw::formats::ExtractMapLights(*list);
+    auto lights = slw::formats::extract_map_lights(*list);
     REQUIRE(lights.size() == 5);
 
     // Unnamed style==0 light is baked into lightmap
     CHECK(lights[0].kind == 0);
-    CHECK(lights[0].bakedInLightmap);
-    CHECK(lights[0].startsOn);
+    CHECK(lights[0].baked_in_lightmap);
+    CHECK(lights[0].starts_on);
     CHECK(lights[0].intensity == doctest::Approx(2.0f).epsilon(0.01));
     CHECK(lights[0].radius >= 64.0f);
     CHECK(lights[0].radius <= 4096.0f);
 
     // Named style==1 light with SF_START_OFF=1 and zero-attenuation default
-    CHECK(!lights[1].bakedInLightmap);
-    CHECK(!lights[1].startsOn);
-    CHECK(lights[1].styleIndex == 1);
-    CHECK(lights[1].quadraticAttn == doctest::Approx(1.0f));
+    CHECK(!lights[1].baked_in_lightmap);
+    CHECK(!lights[1].starts_on);
+    CHECK(lights[1].style_index == 1);
+    CHECK(lights[1].quadratic_attn == doctest::Approx(1.0f));
 
-    // Spotlight with _inner_cone (60) >= _cone (45) guarded so stopDot > stopDot2
+    // Spotlight with _inner_cone (60) >= _cone (45) guarded so stop_dot > stop_dot2
     CHECK(lights[2].kind == 1);
-    CHECK(lights[2].stopDot > lights[2].stopDot2);
+    CHECK(lights[2].stop_dot > lights[2].stop_dot2);
     CHECK(lights[2].dir.z == doctest::Approx(-1.0f).epsilon(0.01)); // pitch=-90 => straight down
 
     // light_dynamic never baked
-    CHECK(!lights[3].bakedInLightmap);
+    CHECK(!lights[3].baked_in_lightmap);
     CHECK(lights[3].kind == 0);
     CHECK(lights[3].radius == doctest::Approx(320.0f));
 
     // point_spotlight SF_START_ON=1
-    CHECK(!lights[4].bakedInLightmap);
+    CHECK(!lights[4].baked_in_lightmap);
     CHECK(lights[4].kind == 1);
-    CHECK(lights[4].startsOn);
+    CHECK(lights[4].starts_on);
     CHECK(lights[4].radius == doctest::Approx(400.0f));
 }
 
 TEST_CASE("Optional real HL2 background05 & background01 full material + Patch + VTF decode check") {
-    auto hl2Dir = slw::vfs::FindHl2GameDir();
-    if (!hl2Dir) {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
         return; // Clean skip if HL2 is not installed
     }
 
     slw::vfs::FileSystem vfs;
-    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
 
-    for (std::string_view mapPath : { "maps/background05.bsp", "maps/background01.bsp" }) {
-        CAPTURE(mapPath);
-        auto bspRaw = vfs.ReadFile(mapPath);
-        REQUIRE(bspRaw.has_value());
-        auto bsp = slw::formats::ParseBsp(bspRaw->data);
+    for (std::string_view map_path : { "maps/background05.bsp", "maps/background01.bsp" }) {
+        CAPTURE(map_path);
+        auto bsp_raw = vfs.read_file(map_path);
+        REQUIRE(bsp_raw.has_value());
+        auto bsp = slw::formats::parse_bsp(bsp_raw->data);
         REQUIRE(bsp.has_value());
 
-        auto pak = slw::formats::ExtractBspPakfile(bspRaw->data);
+        auto pak = slw::formats::extract_bsp_pakfile(bsp_raw->data);
         REQUIRE(pak.has_value());
-        REQUIRE(vfs.MountPakfile(std::move(*pak)).has_value());
+        REQUIRE(vfs.mount_pakfile(std::move(*pak)).has_value());
 
-        std::set<std::string> uniqueMats(bsp->texDataStrings.begin(), bsp->texDataStrings.end());
-        size_t resolvedPatchCount = 0;
-        std::set<std::string> vtfPaths;
+        std::set<std::string> unique_mats(bsp->tex_data_strings.begin(), bsp->tex_data_strings.end());
+        size_t resolved_patch_count = 0;
+        std::set<std::string> vtf_paths;
 
-        for (const auto& matName : uniqueMats) {
-            if (matName.empty()) continue;
-            auto mat = slw::formats::LoadAndResolveVmt(vfs, matName);
+        for (const auto& mat_name : unique_mats) {
+            if (mat_name.empty()) continue;
+            auto mat = slw::formats::load_and_resolve_vmt(vfs, mat_name);
             REQUIRE(mat.has_value());
             CHECK(mat->shader != slw::formats::ShaderKind::Patch);
-            if (mat->wasPatched) ++resolvedPatchCount;
-            if (!mat->baseTexture.empty()) vtfPaths.insert(mat->baseTexture);
-            if (!mat->bumpMap.empty()) vtfPaths.insert(mat->bumpMap);
+            if (mat->was_patched) ++resolved_patch_count;
+            if (!mat->base_texture.empty()) vtf_paths.insert(mat->base_texture);
+            if (!mat->bump_map.empty()) vtf_paths.insert(mat->bump_map);
         }
 
         // Phase 0 S3 found 43 Patch VMTs in background05 and 199 Patch VMTs in background01
-        CHECK(resolvedPatchCount > 30);
+        CHECK(resolved_patch_count > 30);
 
-        size_t decodedVtfs = 0;
-        for (const auto& vtfPath : vtfPaths) {
-            auto rawVtf = vfs.ReadFile(vtfPath);
-            if (!rawVtf) continue; // Some tool/fallback textures may not exist on disk
-            auto parsed = slw::formats::ParseVtf(rawVtf->data);
+        size_t decoded_vtfs = 0;
+        for (const auto& vtf_path : vtf_paths) {
+            auto raw_vtf = vfs.read_file(vtf_path);
+            if (!raw_vtf) continue; // Some tool/fallback textures may not exist on disk
+            auto parsed = slw::formats::parse_vtf(raw_vtf->data);
             REQUIRE(parsed.has_value());
             CHECK(!parsed->slices.empty());
-            CHECK(!parsed->pixelData.empty());
-            ++decodedVtfs;
+            CHECK(!parsed->pixel_data.empty());
+            ++decoded_vtfs;
         }
-        CHECK(decodedVtfs >= 20);
+        CHECK(decoded_vtfs >= 20);
 
-        vfs.UnmountPakfile();
+        vfs.unmount_pakfile();
     }
 }
 
 TEST_CASE("VMT parses $nofog flag (Citadel 3D skybox regression)") {
-    constexpr std::string_view kCitadelVmt = R"(
+    constexpr std::string_view k_citadel_vmt = R"(
 "VertexLitGeneric"
 {
     "$basetexture" "Models/props_combine/Combine_Citadel001b"
@@ -576,18 +573,18 @@ TEST_CASE("VMT parses $nofog flag (Citadel 3D skybox regression)") {
     "$nofog" 1
 }
 )";
-    auto mat = slw::formats::ParseVmtRaw(kCitadelVmt);
+    auto mat = slw::formats::parse_vmt_raw(k_citadel_vmt);
     REQUIRE(mat.has_value());
     CHECK(mat->translucent == true);
-    CHECK(mat->noFog == true);
+    CHECK(mat->no_fog == true);
 
-    constexpr std::string_view kDefaultVmt = R"(
+    constexpr std::string_view k_default_vmt = R"(
 "LightmappedGeneric"
 {
     "$basetexture" "brick/brickwall001a"
 }
 )";
-    auto mat2 = slw::formats::ParseVmtRaw(kDefaultVmt);
+    auto mat2 = slw::formats::parse_vmt_raw(k_default_vmt);
     REQUIRE(mat2.has_value());
-    CHECK(mat2->noFog == false);
+    CHECK(mat2->no_fog == false);
 }

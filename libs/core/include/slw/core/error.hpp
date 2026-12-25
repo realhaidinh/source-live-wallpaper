@@ -31,34 +31,41 @@ using Result = std::expected<T, Error>;
 
 using VoidResult = std::expected<void, Error>;
 
-constexpr std::string_view ErrorCodeName(ErrorCode code) noexcept {
+constexpr std::string_view error_code_name(ErrorCode code) noexcept {
     switch (code) {
-    case ErrorCode::IoError:            return "IoError";
-    case ErrorCode::InvalidFormat:      return "InvalidFormat";
-    case ErrorCode::OutOfBounds:        return "OutOfBounds";
-    case ErrorCode::UnsupportedFeature: return "UnsupportedFeature";
-    case ErrorCode::ConfigError:        return "ConfigError";
-    case ErrorCode::RhiError:           return "RhiError";
-    case ErrorCode::DeviceLost:         return "DeviceLost";
-    case ErrorCode::SurfaceLost:        return "SurfaceLost";
-    case ErrorCode::HostError:          return "HostError";
-    case ErrorCode::Cancelled:          return "Cancelled";
-    case ErrorCode::Internal:           return "Internal";
+    case ErrorCode::IoError:
+        return "IoError";
+    case ErrorCode::InvalidFormat:
+        return "InvalidFormat";
+    case ErrorCode::OutOfBounds:
+        return "OutOfBounds";
+    case ErrorCode::UnsupportedFeature:
+        return "UnsupportedFeature";
+    case ErrorCode::ConfigError:
+        return "ConfigError";
+    case ErrorCode::RhiError:
+        return "RhiError";
+    case ErrorCode::DeviceLost:
+        return "DeviceLost";
+    case ErrorCode::SurfaceLost:
+        return "SurfaceLost";
+    case ErrorCode::HostError:
+        return "HostError";
+    case ErrorCode::Cancelled:
+        return "Cancelled";
+    case ErrorCode::Internal:
+        return "Internal";
     }
     return "Unknown";
 }
 
-inline std::unexpected<Error> MakeError(ErrorCode code, std::string message) {
+inline std::unexpected<Error> make_error(ErrorCode code, std::string message) {
     return std::unexpected<Error>(Error{ code, std::move(message) });
 }
 
 template <typename... Args>
-inline std::unexpected<Error> MakeError(
-    ErrorCode code,
-    std::format_string<Args...> fmt,
-    Args&&... args) {
-    return std::unexpected<Error>(
-        Error{ code, std::format(fmt, std::forward<Args>(args)...) });
+inline std::unexpected<Error> make_error(ErrorCode code, std::format_string<Args...> fmt, Args&&... args) {
+    return std::unexpected<Error>(Error{ code, std::format(fmt, std::forward<Args>(args)...) });
 }
 
 } // namespace slw

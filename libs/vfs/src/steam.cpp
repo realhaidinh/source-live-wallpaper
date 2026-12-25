@@ -1,10 +1,8 @@
 #include "slw/vfs/steam.hpp"
+#include "slw/core/string_util.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdlib>
-#include <fstream>
-#include <sstream>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -14,24 +12,8 @@ namespace slw::vfs {
 
 namespace {
 
-std::string ToLowerAscii(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
-}
-
-bool IsAllDigits(std::string_view sv) noexcept {
-    if (sv.empty()) return false;
-    for (char c : sv) {
-        if (c < '0' || c > '9') return false;
-    }
-    return true;
-}
-
 // Simple quoted-string VDF/ACF tokenizer handling \\ and \" escapes and // comments.
-bool NextVdfToken(std::string_view src, size_t& pos, std::string& out, bool& quoted) {
+bool next_vdf_token(std::string_view src, size_t& pos, std::string& out, bool& quoted) {
     out.clear();
     quoted = false;
     while (pos < src.size()) {
@@ -42,7 +24,8 @@ bool NextVdfToken(std::string_view src, size_t& pos, std::string& out, bool& quo
         }
         if (c == '/' && pos + 1 < src.size() && src[pos + 1] == '/') {
             pos += 2;
-            while (pos < src.size() && src[pos] != '\n') ++pos;
+            while (pos < src.size() && src[pos] != '\n')
+                ++pos;
             continue;
         }
         break;
@@ -57,8 +40,7 @@ bool NextVdfToken(std::string_view src, size_t& pos, std::string& out, bool& quo
         quoted = true;
         ++pos;
         while (pos < src.size() && src[pos] != '"') {
-            if (src[pos] == '\\' && pos + 1 < src.size() &&
-                (src[pos + 1] == '\\' || src[pos + 1] == '"')) {
+            if (src[pos] == '\\' && pos + 1 < src.size() && (src[pos + 1] == '\\' || src[pos + 1] == '"')) {
                 out.push_back(src[pos + 1]);
                 pos += 2;
             } else {
@@ -80,16 +62,8 @@ bool NextVdfToken(std::string_view src, size_t& pos, std::string& out, bool& quo
     return !out.empty();
 }
 
-std::string ReadSmallTextFile(const std::filesystem::path& path) {
-    std::ifstream ifs(path, std::ios::in | std::ios::binary);
-    if (!ifs.is_open()) return {};
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    return ss.str();
-}
-
 #ifdef _WIN32
-std::filesystem::path QuerySteamRegistryPath() {
+std::filesystem::path query_steam_registry_path() {
     struct RegEntry {
         HKEY root;
         const wchar_t* subkey;
@@ -102,13 +76,14 @@ std::filesystem::path QuerySteamRegistryPath() {
     };
 
     for (const auto& c : candidates) {
-        DWORD byteSize = 0;
-        LSTATUS st = RegGetValueW(c.root, c.subkey, c.value, RRF_RT_REG_SZ, nullptr, nullptr, &byteSize);
-        if (st == ERROR_SUCCESS && byteSize > sizeof(wchar_t)) {
-            std::wstring buf(byteSize / sizeof(wchar_t), L'\0');
-            st = RegGetValueW(c.root, c.subkey, c.value, RRF_RT_REG_SZ, nullptr, buf.data(), &byteSize);
+        DWORD byte_size = 0;
+        LSTATUS st = RegGetValueW(c.root, c.subkey, c.value, RRF_RT_REG_SZ, nullptr, nullptr, &byte_size);
+        if (st == ERROR_SUCCESS && byte_size > sizeof(wchar_t)) {
+            std::wstring buf(byte_size / sizeof(wchar_t), L'\0');
+            st = RegGetValueW(c.root, c.subkey, c.value, RRF_RT_REG_SZ, nullptr, buf.data(), &byte_size);
             if (st == ERROR_SUCCESS) {
-                while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+                while (!buf.empty() && buf.back() == L'\0')
+                    buf.pop_back();
                 if (!buf.empty()) {
                     return std::filesystem::path(buf);
                 }
@@ -119,19 +94,17 @@ std::filesystem::path QuerySteamRegistryPath() {
 }
 #endif
 
-std::vector<std::filesystem::path> FindSteamRoots() {
+std::vector<std::filesystem::path> find_steam_roots() {
     std::vector<std::filesystem::path> roots;
 #ifdef _WIN32
-    if (auto p = QuerySteamRegistryPath(); !p.empty()) {
+    if (auto p = query_steam_registry_path(); !p.empty()) {
         roots.push_back(std::move(p));
     }
 #else
     if (const char* home = std::getenv("HOME"); home && *home) {
-        std::filesystem::path h(home);
-        for (const auto& rel : {
-                 std::filesystem::path(".steam/steam"),
-                 std::filesystem::path(".local/share/Steam"),
-                 std::filesystem::path(".var/app/com.valvesoftware.Steam/.local/share/Steam") }) {
+        const std::filesystem::path h(home);
+        for (const auto& rel : { std::filesystem::path(".steam/steam"), std::filesystem::path(".local/share/Steam"),
+                                 std::filesystem::path(".var/app/com.valvesoftware.Steam/.local/share/Steam") }) {
             std::error_code ec;
             auto cand = h / rel;
             if (std::filesystem::is_directory(cand, ec)) {
@@ -145,14 +118,14 @@ std::vector<std::filesystem::path> FindSteamRoots() {
 
 } // namespace
 
-std::vector<std::filesystem::path> ParseLibraryFoldersVdf(std::string_view vdfText) {
+std::vector<std::filesystem::path> parse_library_folders_vdf(std::string_view vdf_text) {
     std::vector<std::filesystem::path> paths;
     size_t pos = 0;
     std::string tok;
     bool quoted = false;
     int depth = 0;
 
-    while (NextVdfToken(vdfText, pos, tok, quoted)) {
+    while (next_vdf_token(vdf_text, pos, tok, quoted)) {
         if (!quoted && tok == "{") {
             ++depth;
             continue;
@@ -162,23 +135,23 @@ std::vector<std::filesystem::path> ParseLibraryFoldersVdf(std::string_view vdfTe
             continue;
         }
 
-        const std::string lowerKey = ToLowerAscii(tok);
-        std::string nextTok;
-        bool nextQuoted = false;
-        if (!NextVdfToken(vdfText, pos, nextTok, nextQuoted)) {
+        const std::string lower_key = util::to_lower_ascii(tok);
+        std::string next_tok;
+        bool next_quoted = false;
+        if (!next_vdf_token(vdf_text, pos, next_tok, next_quoted)) {
             break;
         }
 
-        if (!nextQuoted && nextTok == "{") {
+        if (!next_quoted && next_tok == "{") {
             ++depth;
             continue;
         }
 
         // Modern format (depth 2): "path" "D:\\SteamLibrary"
         // Legacy format (depth 1): "1" "D:\\SteamLibrary"
-        if ((depth == 2 && lowerKey == "path") || (depth == 1 && IsAllDigits(lowerKey))) {
-            if (!nextTok.empty()) {
-                std::filesystem::path p(nextTok);
+        if ((depth == 2 && lower_key == "path") || (depth == 1 && util::is_all_digits(lower_key))) {
+            if (!next_tok.empty()) {
+                std::filesystem::path p(next_tok);
                 if (std::find(paths.begin(), paths.end(), p) == paths.end()) {
                     paths.push_back(std::move(p));
                 }
@@ -189,13 +162,13 @@ std::vector<std::filesystem::path> ParseLibraryFoldersVdf(std::string_view vdfTe
     return paths;
 }
 
-Result<std::string> ParseAppManifestInstallDir(std::string_view acfText) {
+Result<std::string> parse_app_manifest_install_dir(std::string_view acf_text) {
     size_t pos = 0;
     std::string tok;
     bool quoted = false;
     int depth = 0;
 
-    while (NextVdfToken(acfText, pos, tok, quoted)) {
+    while (next_vdf_token(acf_text, pos, tok, quoted)) {
         if (!quoted && tok == "{") {
             ++depth;
             continue;
@@ -205,39 +178,38 @@ Result<std::string> ParseAppManifestInstallDir(std::string_view acfText) {
             continue;
         }
 
-        const std::string lowerKey = ToLowerAscii(tok);
+        const std::string lower_key = util::to_lower_ascii(tok);
         std::string val;
-        bool valQuoted = false;
-        if (!NextVdfToken(acfText, pos, val, valQuoted)) {
+        bool val_quoted = false;
+        if (!next_vdf_token(acf_text, pos, val, val_quoted)) {
             break;
         }
 
-        if (!valQuoted && val == "{") {
+        if (!val_quoted && val == "{") {
             ++depth;
             continue;
         }
 
-        if (depth == 1 && lowerKey == "installdir" && !val.empty()) {
+        if (depth == 1 && lower_key == "installdir" && !val.empty()) {
             return val;
         }
     }
 
-    return MakeError(ErrorCode::InvalidFormat, "appmanifest missing 'installdir' field");
+    return make_error(ErrorCode::InvalidFormat, "appmanifest missing 'installdir' field");
 }
 
-Result<std::filesystem::path> FindHl2GameDir() {
-    auto steamRoots = FindSteamRoots();
-    if (steamRoots.empty()) {
-        return MakeError(ErrorCode::IoError, "Steam installation not found");
+Result<std::filesystem::path> find_hl2_game_dir() {
+    auto steam_roots = find_steam_roots();
+    if (steam_roots.empty()) {
+        return make_error(ErrorCode::IoError, "Steam installation not found");
     }
 
     std::vector<std::filesystem::path> libraries;
-    for (const auto& root : steamRoots) {
+    for (const auto& root : steam_roots) {
         libraries.push_back(root);
-        const auto vdfPath = root / "steamapps" / "libraryfolders.vdf";
-        const std::string vdfText = ReadSmallTextFile(vdfPath);
-        if (!vdfText.empty()) {
-            for (auto& lib : ParseLibraryFoldersVdf(vdfText)) {
+        const auto vdf_path = root / "steamapps" / "libraryfolders.vdf";
+        if (auto vdf_text = util::read_text_file(vdf_path); vdf_text && !vdf_text->empty()) {
+            for (auto& lib : parse_library_folders_vdf(*vdf_text)) {
                 if (std::find(libraries.begin(), libraries.end(), lib) == libraries.end()) {
                     libraries.push_back(std::move(lib));
                 }
@@ -248,13 +220,14 @@ Result<std::filesystem::path> FindHl2GameDir() {
     std::error_code ec;
     // Pass 1: authoritative check via appmanifest_220.acf
     for (const auto& lib : libraries) {
-        const auto acfPath = lib / "steamapps" / "appmanifest_220.acf";
-        if (std::filesystem::is_regular_file(acfPath, ec)) {
-            const std::string acfText = ReadSmallTextFile(acfPath);
-            if (auto installDir = ParseAppManifestInstallDir(acfText)) {
-                const auto candidate = lib / "steamapps" / "common" / *installDir / "hl2";
-                if (std::filesystem::is_regular_file(candidate / "gameinfo.txt", ec)) {
-                    return candidate;
+        const auto acf_path = lib / "steamapps" / "appmanifest_220.acf";
+        if (std::filesystem::is_regular_file(acf_path, ec)) {
+            if (auto acf_text = util::read_text_file(acf_path)) {
+                if (auto install_dir = parse_app_manifest_install_dir(*acf_text)) {
+                    const auto candidate = lib / "steamapps" / "common" / *install_dir / "hl2";
+                    if (std::filesystem::is_regular_file(candidate / "gameinfo.txt", ec)) {
+                        return candidate;
+                    }
                 }
             }
         }
@@ -268,7 +241,7 @@ Result<std::filesystem::path> FindHl2GameDir() {
         }
     }
 
-    return MakeError(ErrorCode::IoError, "Half-Life 2 (app 220) installation not found in Steam libraries");
+    return make_error(ErrorCode::IoError, "Half-Life 2 (app 220) installation not found in Steam libraries");
 }
 
 } // namespace slw::vfs

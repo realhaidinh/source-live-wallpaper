@@ -22,113 +22,112 @@
 
 namespace slw::sim {
 
-inline constexpr double kSimTickRateHz = 20.0;
-inline constexpr double kSimDt         = 1.0 / kSimTickRateHz; // 0.05 s (50 ms)
-inline constexpr uint32_t kMaxEventsPerTick = 256u;
+inline constexpr double k_sim_tick_rate_hz = 20.0;
+inline constexpr double k_sim_dt = 1.0 / k_sim_tick_rate_hz; // 0.05 s (50 ms)
+inline constexpr uint32_t k_max_events_per_tick = 256u;
 
 struct EntityBounds {
-    uint32_t entityId = 0; // Matches external EntityList index
-    glm::vec3 localMins{ 0.0f };
-    glm::vec3 localMaxs{ 0.0f };
+    uint32_t entity_id = 0; // Matches external EntityList index
+    glm::vec3 local_mins{ 0.0f };
+    glm::vec3 local_maxs{ 0.0f };
 };
 
 struct EntitySkeletonBinding {
-    uint32_t entityId = 0;
-    uint32_t skeletonIndex = UINT32_MAX;
-    int32_t initialSequence = 0;
-    bool holdAnimation = false;
-    bool randomAnimation = false;
-    float playbackRate = 1.0f;
+    uint32_t entity_id = 0;
+    uint32_t skeleton_index = UINT32_MAX;
+    int32_t initial_sequence = 0;
+    bool hold_animation = false;
+    bool random_animation = false;
+    float playback_rate = 1.0f;
 };
 
 // Fixed 20 Hz deterministic Source Entity I/O & rigid-motion simulation world (pure EnTT SimRegistry).
 class SimWorld {
 public:
-    void Clear();
+    void clear();
 
     // Loads BSP entities into SimRegistry, attaches optional brush bounds (keyed by entity index in list.entities),
     // builds parent hierarchy, and schedules logic_auto OnMapSpawn events at t = 0.
-    void Load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds = {});
+    void load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds = {});
 
     // Attaches lightweight skeleton sequence/pose-parameter metadata for animated prop_dynamic / NPC entities.
-    void SetSkeletonData(
-        std::span<const formats::ParsedSkeleton> skeletons,
-        std::span<const EntitySkeletonBinding> bindings);
+    void set_skeleton_data(std::span<const formats::ParsedSkeleton> skeletons,
+                           std::span<const EntitySkeletonBinding> bindings);
 
     // Attaches M10 navigation nodegraph (.ain) and brush/displacement grounding BVH.
-    void SetNavigationData(const formats::AinGraph& ain, NavCollisionBvh collisionBvh);
+    void set_navigation_data(const formats::AinGraph& ain, NavCollisionBvh collision_bvh);
 
-    // Advances simulation by exactly one fixed tick (dt defaults to kSimDt = 0.05 s).
-    void Step(double dt = kSimDt);
+    // Advances simulation by exactly one fixed tick (dt defaults to k_sim_dt = 0.05 s).
+    void step(double dt = k_sim_dt);
 
     // Manually triggers an Entity I/O input (used by tests & scripted events).
-    void DispatchInput(
-        std::string_view target,
-        std::string_view input,
-        std::string_view parameter = {},
-        double delay = 0.0,
-        uint32_t activatorId = kInvalidEntityId,
-        uint32_t callerId = kInvalidEntityId);
+    void dispatch_input(std::string_view target, std::string_view input, std::string_view parameter = {},
+                        double delay = 0.0, uint32_t activator_id = k_invalid_entity_id,
+                        uint32_t caller_id = k_invalid_entity_id);
 
-    // Writes the current interpolated-pair state into outSnapshot (reusing vector capacity).
-    void WriteSnapshot(SimSnapshot& outSnapshot) const;
+    // Writes the current interpolated-pair state into out_snapshot (reusing vector capacity).
+    void write_snapshot(SimSnapshot& out_snapshot) const;
 
     // Stress / benchmark spawners into the EnTT SimRegistry.
-    void SpawnStressLights(uint32_t count, const glm::vec3& center);
-    void SpawnStressEntities(uint32_t count, const glm::vec3& center);
+    void spawn_stress_lights(uint32_t count, const glm::vec3& center);
+    void spawn_stress_entities(uint32_t count, const glm::vec3& center);
 
-    [[nodiscard]] double SimTime() const noexcept { return m_simTime; }
-    [[nodiscard]] uint64_t TickIndex() const noexcept { return m_tickIndex; }
-    [[nodiscard]] entt::registry& Registry() noexcept { return m_registry; }
-    [[nodiscard]] const entt::registry& Registry() const noexcept { return m_registry; }
-    [[nodiscard]] entt::entity FindEntity(uint32_t externalId) const noexcept;
-    [[nodiscard]] entt::entity FindFirstHandleByTarget(std::string_view targetName) const noexcept;
-    [[nodiscard]] uint32_t FindFirstEntityByTarget(std::string_view targetName) const noexcept;
-    [[nodiscard]] size_t PendingEventCount() const noexcept { return m_ioQueue.Size(); }
-    [[nodiscard]] const NavGraph& NavigationGraph() const noexcept { return m_navGraph; }
-    [[nodiscard]] const NavCollisionBvh& CollisionBvh() const noexcept { return m_collisionBvh; }
-    [[nodiscard]] uint32_t ActiveNpcCount() const noexcept;
+    [[nodiscard]] double sim_time() const noexcept { return m_sim_time; }
+    [[nodiscard]] uint64_t tick_index() const noexcept { return m_tick_index; }
+    [[nodiscard]] entt::registry& registry() noexcept { return m_registry; }
+    [[nodiscard]] const entt::registry& registry() const noexcept { return m_registry; }
+    [[nodiscard]] entt::entity find_entity(uint32_t external_id) const noexcept;
+    [[nodiscard]] entt::entity find_first_handle_by_target(std::string_view target_name) const noexcept;
+    [[nodiscard]] uint32_t find_first_entity_by_target(std::string_view target_name) const noexcept;
+    [[nodiscard]] size_t pending_event_count() const noexcept { return m_io_queue.size(); }
+    [[nodiscard]] const NavGraph& navigation_graph() const noexcept { return m_nav_graph; }
+    [[nodiscard]] const NavCollisionBvh& collision_bvh() const noexcept { return m_collision_bvh; }
+    [[nodiscard]] uint32_t active_npc_count() const noexcept;
 
 private:
-    void DrainReadyEvents(uint32_t& ioProcessed);
-    void ApplyInput(entt::entity handle, const SimIoEvent& ev);
-    void AttachParent(entt::entity childHandle, entt::entity parentHandle);
-    void UpdateEntityWorldTransform(entt::entity handle, uint32_t visitingStamp, uint32_t doneStamp);
-    void ResolveHierarchy();
-    void RunTimerSystem();
-    void RunDoorSystem(float fdt);
-    void RunRotatingSystem(float fdt);
-    void RunTrackTrainSystem(float fdt);
-    void RunFogLerpSystem();
-    void RunAnimSystem(float fdt);
-    void RunStressMotionSystem(double dt);
-    void RunLightStyleSystem();
-    void RunNpcMakerSystem();
-    void RunActBusySystem();
-    void RunScriptedSequenceSystem();
-    void RunNpcNavigationSystem(float fdt);
-    void ResolveNpcSequences(entt::entity handle, NpcComponent& npc, const AnimComponent& ac);
-    int32_t FindSequenceForActivityOrName(uint32_t skeletonIndex, std::string_view nameOrActivity, int32_t fallbackSeq) const;
-    entt::entity SpawnNpcFromMaker(entt::entity makerHandle, bool forced, uint32_t activatorId);
-    void DespawnNpc(entt::entity npcHandle);
-    void ReleaseNpcHint(entt::entity npcHandle);
-    bool AssignNpcMoveGoal(entt::entity npcHandle, const glm::vec3& goalPos, bool run, bool alignYaw, float yawDeg);
-    bool StartActBusyForNpc(entt::entity goalHandle, entt::entity npcHandle, std::string_view forcedHintName = {});
-    bool StartActBusyLeaveForNpc(entt::entity goalHandle, entt::entity npcHandle);
-    bool StartScriptedSequence(entt::entity seqHandle, bool moveOnly, uint32_t activatorId);
-    void CancelScriptedSequence(entt::entity seqHandle);
-    bool StartScriptedSchedule(entt::entity schedHandle, uint32_t activatorId);
-    void StartSequenceOnEntity(entt::entity handle, AnimComponent& ac, int32_t newSeq, bool resetCycle, uint32_t activatorId);
-    void UpdateCameraSnapshot();
-    void UpdateFogSnapshot();
-    void UpdateTonemapSnapshot();
-    void SeedRandom(uint64_t seed) noexcept { m_rngState = seed; }
-    uint32_t NextRandom() noexcept;
+    void drain_ready_events(uint32_t& io_processed);
+    void apply_input(entt::entity handle, const SimIoEvent& ev);
+    void attach_parent(entt::entity child_handle, entt::entity parent_handle);
+    void update_entity_world_transform(entt::entity handle, uint32_t visiting_stamp, uint32_t done_stamp);
+    void resolve_hierarchy();
+    void run_timer_system();
+    void run_door_system(float fdt);
+    void run_rotating_system(float fdt);
+    void run_track_train_system(float fdt);
+    void run_fog_lerp_system();
+    void run_anim_system(float fdt);
+    void run_stress_motion_system(double dt);
+    void run_light_style_system();
+    void run_npc_maker_system();
+    void run_act_busy_system();
+    void run_scripted_sequence_system();
+    void run_npc_navigation_system(float fdt);
+    void resolve_npc_sequences(entt::entity handle, NpcComponent& npc, const AnimComponent& ac);
+    int32_t find_sequence_for_activity_or_name(uint32_t skeleton_index, std::string_view name_or_activity,
+                                               int32_t fallback_seq) const;
+    entt::entity spawn_npc_from_maker(entt::entity maker_handle, bool forced, uint32_t activator_id);
+    void despawn_npc(entt::entity npc_handle);
+    void release_npc_hint(entt::entity npc_handle);
+    bool assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& goal_pos, bool run, bool align_yaw,
+                              float yaw_deg);
+    bool start_act_busy_for_npc(entt::entity goal_handle, entt::entity npc_handle,
+                                std::string_view forced_hint_name = {});
+    bool start_act_busy_leave_for_npc(entt::entity goal_handle, entt::entity npc_handle);
+    bool start_scripted_sequence(entt::entity seq_handle, bool move_only, uint32_t activator_id);
+    void cancel_scripted_sequence(entt::entity seq_handle);
+    bool start_scripted_schedule(entt::entity sched_handle, uint32_t activator_id);
+    void start_sequence_on_entity(entt::entity handle, AnimComponent& ac, int32_t new_seq, bool reset_cycle,
+                                  uint32_t activator_id);
+    void update_camera_snapshot();
+    void update_fog_snapshot();
+    void update_tonemap_snapshot();
+    void seed_random(uint64_t seed) noexcept { m_rng_state = seed; }
+    uint32_t next_random() noexcept;
 
     struct SimSequenceMeta {
         std::string name;
         float duration = 0.0f;
-        float fadeInTime = 0.2f;
+        float fade_in_time = 0.2f;
         bool looping = false;
     };
     struct SimPoseParamMeta {
@@ -138,35 +137,35 @@ private:
     };
     struct SimSkeletonMeta {
         std::vector<SimSequenceMeta> sequences;
-        std::vector<SimPoseParamMeta> poseParams;
+        std::vector<SimPoseParamMeta> pose_params;
     };
 
     std::vector<SimSkeletonMeta> m_skeletons;
     entt::registry m_registry;
-    std::unordered_map<uint32_t, entt::entity> m_entityHandles;
-    std::unordered_map<std::string, std::vector<entt::entity>> m_targetIndex;
-    EntityIoQueue m_ioQueue;
+    std::unordered_map<uint32_t, entt::entity> m_entity_handles;
+    std::unordered_map<std::string, std::vector<entt::entity>> m_target_index;
+    EntityIoQueue m_io_queue;
 
-    double m_prevSimTime = 0.0;
-    double m_simTime = 0.0;
-    uint64_t m_tickIndex = 0;
-    uint32_t m_hierarchyStamp = 0;
+    double m_prev_sim_time = 0.0;
+    double m_sim_time = 0.0;
+    uint64_t m_tick_index = 0;
+    uint32_t m_hierarchy_stamp = 0;
 
     CameraSnapshot m_camera{};
     FogSnapshot m_fog{};
     TonemapSnapshot m_tonemap{};
-    entt::entity m_activeCam = entt::null;
-    entt::entity m_activeZoom = entt::null;
-    entt::entity m_activeFog = entt::null;
-    entt::entity m_activeTonemap = entt::null;
-    float m_defaultFov43 = 75.0f;
-    uint32_t m_nextStressEntityId = 0x80000000u;
-    uint32_t m_nextDynamicNpcId = 500000u;
+    entt::entity m_active_cam = entt::null;
+    entt::entity m_active_zoom = entt::null;
+    entt::entity m_active_fog = entt::null;
+    entt::entity m_active_tonemap = entt::null;
+    float m_default_fov43 = 75.0f;
+    uint32_t m_next_stress_entity_id = 0x80000000u;
+    uint32_t m_next_dynamic_npc_id = 500000u;
 
-    NavGraph m_navGraph;
-    NavCollisionBvh m_collisionBvh;
+    NavGraph m_nav_graph;
+    NavCollisionBvh m_collision_bvh;
 
-    uint64_t m_rngState = 0x9E3779B97F4A7C15ull; // Deterministic xorshift64* seed
+    uint64_t m_rng_state = 0x9E3779B97F4A7C15ull; // Deterministic xorshift64* seed
 };
 
 } // namespace slw::sim

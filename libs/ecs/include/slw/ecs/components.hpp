@@ -10,59 +10,59 @@
 
 namespace slw::ecs {
 
-inline constexpr uint32_t kInvalidExternalId = UINT32_MAX;
+inline constexpr uint32_t k_invalid_external_id = UINT32_MAX;
 
 // Light flags shared between CPU ECS, Scene IR, and HLSL shaders (types.hlsli).
-inline constexpr uint32_t kLightFlagEnabled         = 1u << 0u;
-inline constexpr uint32_t kLightFlagBakedInLightmap = 1u << 1u; // Skip in world.hlsl (baked into BSP lightmap)
-inline constexpr uint32_t kLightFlagDynamic         = 1u << 2u; // Eligible for dynamic specular glints in water.hlsl
+inline constexpr uint32_t k_light_flag_enabled = 1u << 0u;
+inline constexpr uint32_t k_light_flag_baked_in_lightmap = 1u << 1u; // Skip in world.hlsl (baked into BSP lightmap)
+inline constexpr uint32_t k_light_flag_dynamic = 1u << 2u; // Eligible for dynamic specular glints in water.hlsl
 
 enum class LightKind : uint8_t {
-    Point       = 0,
-    Spot        = 1,
+    Point = 0,
+    Spot = 1,
     Directional = 2,
 };
 
 // Stable external entity ID matching BSP EntityList::entities index / SimSnapshot keys.
 struct EntityId {
-    uint32_t value = kInvalidExternalId;
+    uint32_t value = k_invalid_external_id;
 };
 
 struct NameTag {
-    std::string className;
-    std::string targetName;
-    std::string parentName;
+    std::string class_name;
+    std::string target_name;
+    std::string parent_name;
 };
 
 struct LocalTransform {
     glm::vec3 origin{ 0.0f };
     glm::vec3 angles{ 0.0f }; // Source QAngle: (pitch, yaw, roll) degrees
-    glm::quat localQuat{ 1.0f, 0.0f, 0.0f, 0.0f };
-    bool useLocalQuat = false;
+    glm::quat local_quat{ 1.0f, 0.0f, 0.0f, 0.0f };
+    bool use_local_quat = false;
 };
 
 struct WorldTransform {
     glm::vec3 pos{ 0.0f };
     glm::vec3 angles{ 0.0f };
-    glm::vec3 prevPos{ 0.0f };
+    glm::vec3 prev_pos{ 0.0f };
     glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
-    glm::quat prevRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+    glm::quat prev_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
     glm::mat4 matrix{ 1.0f };
 };
 
 struct ParentLink {
     entt::entity parent = entt::null;
-    uint32_t parentExternalId = kInvalidExternalId;
-    glm::vec3 localPosOffset{ 0.0f };
-    glm::quat localRotOffset{ 1.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t parent_external_id = k_invalid_external_id;
+    glm::vec3 local_pos_offset{ 0.0f };
+    glm::quat local_rot_offset{ 1.0f, 0.0f, 0.0f, 0.0f };
 };
 
 struct Visibility {
     bool alive = true;
     bool enabled = true;
     bool visible = true;
-    bool renderTracked = false;
-    uint32_t bodyGroup = 0;
+    bool render_tracked = false;
+    uint32_t body_group = 0;
 };
 
 struct LocalBounds {
@@ -72,34 +72,34 @@ struct LocalBounds {
 
 struct LightComponent {
     LightKind kind = LightKind::Point;
-    glm::vec3 linearColor{ 1.0f }; // Normalized or pre-scaled linear HDR RGB
-    float intensity = 1.0f;        // Linear HDR brightness scalar
-    float radius = 256.0f;         // Finite culling sphere radius (0 for directional)
-    float constantAttn = 0.0f;
-    float linearAttn = 0.0f;
-    float quadraticAttn = 1.0f;
-    float stopDot = 0.0f;          // Inner cone cosine (Spot)
-    float stopDot2 = 0.0f;         // Outer cone cosine (Spot)
-    float spotExponent = 1.0f;
-    uint32_t flags = kLightFlagEnabled;
+    glm::vec3 linear_color{ 1.0f }; // Normalized or pre-scaled linear HDR RGB
+    float intensity = 1.0f;         // Linear HDR brightness scalar
+    float radius = 256.0f;          // Finite culling sphere radius (0 for directional)
+    float constant_attn = 0.0f;
+    float linear_attn = 0.0f;
+    float quadratic_attn = 1.0f;
+    float stop_dot = 0.0f;          // Inner cone cosine (Spot)
+    float stop_dot2 = 0.0f;         // Outer cone cosine (Spot)
+    float spot_exponent = 1.0f;
+    uint32_t flags = k_light_flag_enabled;
     bool on = true;
 };
 
 struct LightStyle {
-    int32_t styleIndex = 0;
-    std::string customPattern;
-    float currentMultiplier = 1.0f;
-    float prevEffectiveIntensity = 0.0f;
+    int32_t style_index = 0;
+    std::string custom_pattern;
+    float current_multiplier = 1.0f;
+    float prev_effective_intensity = 0.0f;
 };
 
 // Optional motion/flicker component for --stress-lights / --stress-entities benchmarking.
 struct StressOrbitComponent {
     glm::vec3 center{ 0.0f };
-    float orbitRadius = 128.0f;
-    float angularSpeed = 0.8f; // rad/sec
-    float verticalAmp = 24.0f;
+    float orbit_radius = 128.0f;
+    float angular_speed = 0.8f; // rad/sec
+    float vertical_amp = 24.0f;
     float phase = 0.0f;
-    float baseIntensity = 1.0f;
+    float base_intensity = 1.0f;
     bool flicker = false;
 };
 

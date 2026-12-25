@@ -18,61 +18,56 @@
 namespace {
 
 template <typename T>
-void AppendLE(std::vector<std::byte>& buf, const T& v) {
+void append_le(std::vector<std::byte>& buf, const T& v) {
     const size_t off = buf.size();
     buf.resize(off + sizeof(T));
     std::memcpy(buf.data() + off, &v, sizeof(T));
 }
 
-std::vector<std::byte> BuildSyntheticAin(
-    int32_t version,
-    int32_t mapVersion,
-    const std::vector<slw::formats::AinNode>& nodes,
-    const std::vector<slw::formats::AinLink>& links,
-    bool includeWcTable = true) {
+std::vector<std::byte> build_synthetic_ain(int32_t version, int32_t map_version,
+                                           const std::vector<slw::formats::AinNode>& nodes,
+                                           const std::vector<slw::formats::AinLink>& links,
+                                           bool include_wc_table = true) {
     std::vector<std::byte> out;
-    AppendLE(out, version);
-    AppendLE(out, mapVersion);
-    AppendLE(out, static_cast<int32_t>(nodes.size()));
+    append_le(out, version);
+    append_le(out, map_version);
+    append_le(out, static_cast<int32_t>(nodes.size()));
     for (const auto& n : nodes) {
-        AppendLE(out, n.origin.x);
-        AppendLE(out, n.origin.y);
-        AppendLE(out, n.origin.z);
-        AppendLE(out, n.yaw);
-        for (float f : n.offsets) AppendLE(out, f);
-        AppendLE(out, static_cast<uint8_t>(n.type));
-        AppendLE(out, n.info);
-        AppendLE(out, n.zone);
+        append_le(out, n.origin.x);
+        append_le(out, n.origin.y);
+        append_le(out, n.origin.z);
+        append_le(out, n.yaw);
+        for (float f : n.offsets)
+            append_le(out, f);
+        append_le(out, static_cast<uint8_t>(n.type));
+        append_le(out, n.info);
+        append_le(out, n.zone);
     }
-    AppendLE(out, static_cast<int32_t>(links.size()));
+    append_le(out, static_cast<int32_t>(links.size()));
     for (const auto& l : links) {
-        AppendLE(out, l.srcId);
-        AppendLE(out, l.destId);
-        for (uint8_t m : l.moves) AppendLE(out, m);
+        append_le(out, l.src_id);
+        append_le(out, l.dest_id);
+        for (uint8_t m : l.moves)
+            append_le(out, m);
     }
-    if (includeWcTable) {
+    if (include_wc_table) {
         for (const auto& n : nodes) {
-            AppendLE(out, n.wcId);
+            append_le(out, n.wc_id);
         }
     }
     return out;
 }
 
-slw::formats::Entity MakeEntity(
-    std::string className,
-    std::string targetName,
-    glm::vec3 origin,
-    std::vector<std::pair<std::string, std::string>> props = {},
-    std::vector<slw::formats::EntityOutput> outputs = {}) {
+slw::formats::Entity make_entity(std::string class_name, std::string target_name, glm::vec3 origin,
+                                 std::vector<std::pair<std::string, std::string>> props = {},
+                                 std::vector<slw::formats::EntityOutput> outputs = {}) {
     slw::formats::Entity e{};
-    e.properties.push_back({ "classname", std::move(className) });
-    if (!targetName.empty()) {
-        e.properties.push_back({ "targetname", std::move(targetName) });
+    e.properties.push_back({ "classname", std::move(class_name) });
+    if (!target_name.empty()) {
+        e.properties.push_back({ "targetname", std::move(target_name) });
     }
-    e.properties.push_back({
-        "origin",
-        std::to_string(origin.x) + " " + std::to_string(origin.y) + " " + std::to_string(origin.z)
-    });
+    e.properties.push_back(
+        { "origin", std::to_string(origin.x) + " " + std::to_string(origin.y) + " " + std::to_string(origin.z) });
     for (auto& [k, v] : props) {
         e.properties.push_back({ std::move(k), std::move(v) });
     }
@@ -80,16 +75,16 @@ slw::formats::Entity MakeEntity(
     return e;
 }
 
-slw::sim::NavCollisionBvh MakeFlatFloorBvh(float z = 0.0f, float halfExtent = 2000.0f) {
+slw::sim::NavCollisionBvh make_flat_floor_bvh(float z = 0.0f, float half_extent = 2000.0f) {
     std::vector<glm::vec3> verts = {
-        { -halfExtent, -halfExtent, z },
-        {  halfExtent, -halfExtent, z },
-        {  halfExtent,  halfExtent, z },
-        { -halfExtent,  halfExtent, z },
+        { -half_extent, -half_extent, z },
+        { half_extent, -half_extent, z },
+        { half_extent, half_extent, z },
+        { -half_extent, half_extent, z },
     };
     std::vector<uint32_t> idx = { 0, 1, 2, 0, 2, 3 };
     slw::sim::NavCollisionBvh bvh;
-    bvh.Build(verts, idx);
+    bvh.build(verts, idx);
     return bvh;
 }
 
@@ -103,99 +98,108 @@ TEST_CASE("M10: ParseAin synthetic v37 round-trip and malformed rejection") {
     nodes[0].yaw = 90.0f;
     nodes[0].type = AinNodeType::Ground;
     nodes[0].zone = 4;
-    nodes[0].wcId = 101;
+    nodes[0].wc_id = 101;
 
     nodes[1].origin = { 128.0f, 0.0f, 0.0f };
     nodes[1].yaw = 180.0f;
     nodes[1].offsets[0] = 4.0f;
     nodes[1].type = AinNodeType::Ground;
     nodes[1].zone = 4;
-    nodes[1].wcId = 102;
+    nodes[1].wc_id = 102;
 
     nodes[2].origin = { 256.0f, 0.0f, 120.0f };
     nodes[2].type = AinNodeType::Air;
     nodes[2].zone = 4;
-    nodes[2].wcId = 103;
+    nodes[2].wc_id = 103;
 
     std::vector<AinLink> links(1);
-    links[0].srcId = 0;
-    links[0].destId = 1;
-    links[0].moves.fill(kAinMoveGround);
+    links[0].src_id = 0;
+    links[0].dest_id = 1;
+    links[0].moves.fill(k_ain_move_ground);
 
-    const auto bytes = BuildSyntheticAin(kAinVersion, 4048, nodes, links, true);
-    auto res = ParseAin(bytes);
+    const auto bytes = build_synthetic_ain(k_ain_version, 4048, nodes, links, true);
+    auto res = parse_ain(bytes);
     REQUIRE(res.has_value());
     CHECK(res->version == 37);
-    CHECK(res->mapVersion == 4048);
+    CHECK(res->map_version == 4048);
     REQUIRE(res->nodes.size() == 3u);
     REQUIRE(res->links.size() == 1u);
-    CHECK(res->nodes[0].wcId == 101);
+    CHECK(res->nodes[0].wc_id == 101);
     CHECK(res->nodes[1].offsets[0] == doctest::Approx(4.0f));
     CHECK(res->nodes[2].type == AinNodeType::Air);
-    CHECK(res->FindNodeByWcId(102) == 1);
-    CHECK(res->FindNodeByWcId(999) == -1);
+    CHECK(res->find_node_by_wc_id(102) == 1);
+    CHECK(res->find_node_by_wc_id(999) == -1);
 
     // Reject wrong version
-    const auto badVer = BuildSyntheticAin(36, 1, nodes, links);
-    CHECK_FALSE(ParseAin(badVer).has_value());
+    const auto bad_ver = build_synthetic_ain(36, 1, nodes, links);
+    CHECK_FALSE(parse_ain(bad_ver).has_value());
 
     // Reject truncated header / body
-    CHECK_FALSE(ParseAin(std::span<const std::byte>(bytes.data(), 8)).has_value());
-    CHECK_FALSE(ParseAin(std::span<const std::byte>(bytes.data(), 30)).has_value());
+    CHECK_FALSE(parse_ain(std::span<const std::byte>(bytes.data(), 8)).has_value());
+    CHECK_FALSE(parse_ain(std::span<const std::byte>(bytes.data(), 30)).has_value());
 
     // Reject non-finite (NaN) node origin
-    auto nanNodes = nodes;
-    nanNodes[0].origin.x = std::numeric_limits<float>::quiet_NaN();
-    const auto nanAin = BuildSyntheticAin(kAinVersion, 4048, nanNodes, links);
-    CHECK_FALSE(ParseAin(nanAin).has_value());
+    auto nan_nodes = nodes;
+    nan_nodes[0].origin.x = std::numeric_limits<float>::quiet_NaN();
+    const auto nan_ain = build_synthetic_ain(k_ain_version, 4048, nan_nodes, links);
+    CHECK_FALSE(parse_ain(nan_ain).has_value());
 }
 
 TEST_CASE("M10: NavCollisionBvh grounding raycast and 3D segment trace") {
     // Two stacked floors (z=0 and z=100) plus a vertical wall at x=50 and a sloped ramp
     std::vector<glm::vec3> verts = {
         // Ground floor z=0
-        { -200, -200, 0 }, { 200, -200, 0 }, { 200, 200, 0 }, { -200, 200, 0 },
+        { -200, -200, 0 },
+        { 200, -200, 0 },
+        { 200, 200, 0 },
+        { -200, 200, 0 },
         // Upper bridge z=100 (over x in [0, 100], y in [-50, 50])
-        { 0, -50, 100 }, { 100, -50, 100 }, { 100, 50, 100 }, { 0, 50, 100 },
-        // Vertical wall at x=50 (normal along -X -> normal.z = 0, must be ignored by TraceGround)
-        { 50, -50, 0 }, { 50, 50, 0 }, { 50, 50, 120 }, { 50, -50, 120 },
+        { 0, -50, 100 },
+        { 100, -50, 100 },
+        { 100, 50, 100 },
+        { 0, 50, 100 },
+        // Vertical wall at x=50 (normal along -X -> normal.z = 0, must be ignored by trace_ground)
+        { 50, -50, 0 },
+        { 50, 50, 0 },
+        { 50, 50, 120 },
+        { 50, -50, 120 },
         // Sloped ramp x in [-100, 0], z rises from 0 to 50
-        { -100, -50, 0 }, { 0, -50, 50 }, { 0, 50, 50 }, { -100, 50, 0 },
+        { -100, -50, 0 },
+        { 0, -50, 50 },
+        { 0, 50, 50 },
+        { -100, 50, 0 },
     };
     std::vector<uint32_t> indices = {
-        0, 1, 2, 0, 2, 3,
-        4, 5, 6, 4, 6, 7,
-        8, 9, 10, 8, 10, 11,
-        12, 13, 14, 12, 14, 15,
+        0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11, 12, 13, 14, 12, 14, 15,
     };
 
     slw::sim::NavCollisionBvh bvh;
-    bvh.Build(verts, indices);
-    REQUIRE_FALSE(bvh.Empty());
-    CHECK(bvh.TriangleCount() == 8u);
+    bvh.build(verts, indices);
+    REQUIRE_FALSE(bvh.empty());
+    CHECK(bvh.triangle_count() == 8u);
 
     // Standing on upper bridge picks z=100 (not z=0 underneath)
-    auto hitBridge = bvh.TraceGround({ 25.0f, 0.0f, 105.0f }, 28.0f, 128.0f);
-    REQUIRE(hitBridge.has_value());
-    CHECK(hitBridge->z == doctest::Approx(100.0f));
+    auto hit_bridge = bvh.trace_ground({ 25.0f, 0.0f, 105.0f }, 28.0f, 128.0f);
+    REQUIRE(hit_bridge.has_value());
+    CHECK(hit_bridge->z == doctest::Approx(100.0f));
 
-    // Standing underneath bridge picks z=0 (z=100 is above pos.z + stepUp)
-    auto hitUnder = bvh.TraceGround({ 25.0f, 0.0f, 10.0f }, 28.0f, 128.0f);
-    REQUIRE(hitUnder.has_value());
-    CHECK(hitUnder->z == doctest::Approx(0.0f));
+    // Standing underneath bridge picks z=0 (z=100 is above pos.z + step_up)
+    auto hit_under = bvh.trace_ground({ 25.0f, 0.0f, 10.0f }, 28.0f, 128.0f);
+    REQUIRE(hit_under.has_value());
+    CHECK(hit_under->z == doctest::Approx(0.0f));
 
     // Standing on sloped ramp at x=-50 picks z=25
-    auto hitRamp = bvh.TraceGround({ -50.0f, 0.0f, 30.0f }, 28.0f, 128.0f);
-    REQUIRE(hitRamp.has_value());
-    CHECK(hitRamp->z == doctest::Approx(25.0f).epsilon(0.1f));
+    auto hit_ramp = bvh.trace_ground({ -50.0f, 0.0f, 30.0f }, 28.0f, 128.0f);
+    REQUIRE(hit_ramp.has_value());
+    CHECK(hit_ramp->z == doctest::Approx(25.0f).epsilon(0.1f));
 
     // Outside geometry returns nullopt
-    CHECK_FALSE(bvh.TraceGround({ 500.0f, 500.0f, 10.0f }).has_value());
+    CHECK_FALSE(bvh.trace_ground({ 500.0f, 500.0f, 10.0f }).has_value());
 
     // 3D segment trace hits vertical wall at x=50
-    auto segHit = bvh.TraceSegment({ 10.0f, 0.0f, 50.0f }, { 90.0f, 0.0f, 50.0f });
-    REQUIRE(segHit.has_value());
-    CHECK(segHit->point.x == doctest::Approx(50.0f).epsilon(0.1f));
+    auto seg_hit = bvh.trace_segment({ 10.0f, 0.0f, 50.0f }, { 90.0f, 0.0f, 50.0f });
+    REQUIRE(seg_hit.has_value());
+    CHECK(seg_hit->point.x == doctest::Approx(50.0f).epsilon(0.1f));
 }
 
 TEST_CASE("M10: NavGraph A* shortest path and hull capability filtering") {
@@ -209,17 +213,21 @@ TEST_CASE("M10: NavGraph A* shortest path and hull capability filtering") {
     ain.nodes[3].origin = { 100.0f, 500.0f, 0.0f };
 
     // 0->1->2 (total cost 200) vs 0->3->2 (total cost ~1020)
-    AinLink l01{ 0, 1, {} }; l01.moves.fill(kAinMoveGround);
-    AinLink l12{ 1, 2, {} }; l12.moves.fill(kAinMoveGround);
-    AinLink l03{ 0, 3, {} }; l03.moves.fill(kAinMoveGround);
-    AinLink l32{ 3, 2, {} }; l32.moves.fill(kAinMoveGround);
+    AinLink l01{ 0, 1, {} };
+    l01.moves.fill(k_ain_move_ground);
+    AinLink l12{ 1, 2, {} };
+    l12.moves.fill(k_ain_move_ground);
+    AinLink l03{ 0, 3, {} };
+    l03.moves.fill(k_ain_move_ground);
+    AinLink l32{ 3, 2, {} };
+    l32.moves.fill(k_ain_move_ground);
     ain.links = { l01, l12, l03, l32 };
 
     slw::sim::NavGraph nav;
-    nav.Load(ain);
+    nav.load(ain);
 
     std::vector<glm::vec3> path;
-    REQUIRE(nav.FindPathNodes(0, 2, AinHull::Human, kAinMoveGround, path));
+    REQUIRE(nav.find_path_nodes(0, 2, AinHull::Human, k_ain_move_ground, path));
     REQUIRE(path.size() == 3u);
     CHECK(path[0].x == doctest::Approx(0.0f));
     CHECK(path[1].x == doctest::Approx(100.0f));
@@ -227,364 +235,397 @@ TEST_CASE("M10: NavGraph A* shortest path and hull capability filtering") {
     CHECK(path[2].x == doctest::Approx(200.0f));
 
     // Flying move mask cannot traverse ground-only links
-    CHECK_FALSE(nav.FindPathNodes(0, 2, AinHull::TinyCentered, kAinMoveFly, path));
+    CHECK_FALSE(nav.find_path_nodes(0, 2, AinHull::TinyCentered, k_ain_move_fly, path));
 }
 
 TEST_CASE("M10: npc_template_maker, info_npc_spawn_destination, ai_goal_actbusy, and local separation") {
     slw::formats::EntityList list{};
 
     // Template citizen
-    list.entities.push_back(MakeEntity("npc_citizen", "cit_tpl", { -500, -500, 0 }, {
-        { "spawnflags", "2048" },
-    }));
+    list.entities.push_back(make_entity("npc_citizen", "cit_tpl", { -500, -500, 0 },
+                                        {
+                                            { "spawnflags", "2048" },
+                                        }));
 
     // Spawn destination with ReuseDelay = 0.5s
-    list.entities.push_back(MakeEntity("info_npc_spawn_destination", "spawn_pt", { 0, 0, 0 }, {
-        { "ReuseDelay", "0.5" },
-    }));
+    list.entities.push_back(make_entity("info_npc_spawn_destination", "spawn_pt", { 0, 0, 0 },
+                                        {
+                                            { "ReuseDelay", "0.5" },
+                                        }));
 
     // ActBusy hint node (hinttype = 12) + Exit node (hinttype = 903)
-    list.entities.push_back(MakeEntity("info_node_hint", "hint_bench", { 120, 0, 0 }, {
-        { "hinttype", "12" },
-        { "hintactivity", "ACT_BUSY_SIT_GROUND" },
-        { "angles", "0 180 0" },
-    }));
-    list.entities.push_back(MakeEntity("info_node_hint", "hint_exit", { -120, 0, 0 }, {
-        { "hinttype", "903" },
-    }));
+    list.entities.push_back(make_entity("info_node_hint", "hint_bench", { 120, 0, 0 },
+                                        {
+                                            { "hinttype", "12" },
+                                            { "hintactivity", "ACT_BUSY_SIT_GROUND" },
+                                            { "angles", "0 180 0" },
+                                        }));
+    list.entities.push_back(make_entity("info_node_hint", "hint_exit", { -120, 0, 0 },
+                                        {
+                                            { "hinttype", "903" },
+                                        }));
 
     // Counter to verify OnNPCFinishedBusy -> ForceThisNPCToLeave -> OnNPCLeft
-    list.entities.push_back(MakeEntity("math_counter", "left_counter", { 0, 0, 0 }, {
-        { "startvalue", "0" },
-    }));
+    list.entities.push_back(make_entity("math_counter", "left_counter", { 0, 0, 0 },
+                                        {
+                                            { "startvalue", "0" },
+                                        }));
 
     // ai_goal_actbusy
-    list.entities.push_back(MakeEntity("ai_goal_actbusy", "goal_busy", { 0, 0, 0 }, {
-        { "actor", "cit_tpl" },
-        { "busysearchrange", "2048" },
-        { "StartActive", "0" },
-    }, {
-        { "OnNPCFinishedBusy", "goal_busy", "ForceThisNPCToLeave", "", 0.0f, -1 },
-        { "OnNPCLeft", "left_counter", "Add", "1", 0.0f, -1 },
-    }));
+    list.entities.push_back(make_entity("ai_goal_actbusy", "goal_busy", { 0, 0, 0 },
+                                        {
+                                            { "actor", "cit_tpl" },
+                                            { "busysearchrange", "2048" },
+                                            { "StartActive", "0" },
+                                        },
+                                        {
+                                            { "OnNPCFinishedBusy", "goal_busy", "ForceThisNPCToLeave", "", 0.0f, -1 },
+                                            { "OnNPCLeft", "left_counter", "Add", "1", 0.0f, -1 },
+                                        }));
 
     // npc_template_maker
-    list.entities.push_back(MakeEntity("npc_template_maker", "maker_1", { 0, 0, 0 }, {
-        { "TemplateName", "cit_tpl" },
-        { "DestinationGroup", "spawn_pt" },
-        { "MaxNPCCount", "1" },
-        { "MaxLiveChildren", "1" },
-        { "SpawnFrequency", "0.2" },
-        { "StartDisabled", "0" },
-    }, {
-        { "OnSpawnNPC", "goal_busy", "ForceThisNPCToActBusy", "", 0.0f, -1 },
-    }));
+    list.entities.push_back(make_entity("npc_template_maker", "maker_1", { 0, 0, 0 },
+                                        {
+                                            { "TemplateName", "cit_tpl" },
+                                            { "DestinationGroup", "spawn_pt" },
+                                            { "MaxNPCCount", "1" },
+                                            { "MaxLiveChildren", "1" },
+                                            { "SpawnFrequency", "0.2" },
+                                            { "StartDisabled", "0" },
+                                        },
+                                        {
+                                            { "OnSpawnNPC", "goal_busy", "ForceThisNPCToActBusy", "", 0.0f, -1 },
+                                        }));
 
     slw::sim::SimWorld world;
-    world.Load(list);
-    world.SetNavigationData(slw::formats::BuildFallbackAinFromEntities(list), MakeFlatFloorBvh(0.0f));
+    world.load(list);
+    world.set_navigation_data(slw::formats::build_fallback_ain_from_entities(list), make_flat_floor_bvh(0.0f));
 
     // Step 25 seconds (500 ticks): citizen spawns, walks to bench, sits, finishes busy, walks to exit, despawns & increments counter
-    bool sawSpawnedTemplateClone = false;
+    bool saw_spawned_template_clone = false;
     for (int i = 0; i < 500; ++i) {
-        world.Step(slw::sim::kSimDt);
-        if (world.ActiveNpcCount() == 1u) {
+        world.step(slw::sim::k_sim_dt);
+        if (world.active_npc_count() == 1u) {
             slw::sim::SimSnapshot snap;
-            world.WriteSnapshot(snap);
+            world.write_snapshot(snap);
             for (const auto& t : snap.transforms) {
-                if (t.templateEntityId != UINT32_MAX && t.visible) {
-                    sawSpawnedTemplateClone = true;
+                if (t.template_entity_id != UINT32_MAX && t.visible) {
+                    saw_spawned_template_clone = true;
                 }
             }
         }
     }
 
-    CHECK(sawSpawnedTemplateClone);
-    const entt::entity ctrH = world.FindFirstHandleByTarget("left_counter");
-    REQUIRE((ctrH != entt::null));
-    CHECK(world.Registry().get<slw::sim::MathCounterComponent>(ctrH).value == doctest::Approx(1.0f));
-    CHECK(world.ActiveNpcCount() == 0u); // Despawned cleanly upon reaching exit
+    CHECK(saw_spawned_template_clone);
+    const entt::entity ctr_h = world.find_first_handle_by_target("left_counter");
+    REQUIRE((ctr_h != entt::null));
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(ctr_h).value == doctest::Approx(1.0f));
+    CHECK(world.active_npc_count() == 0u); // Despawned cleanly upon reaching exit
 
     // Verify zero entity leak across repeated spawn/despawn cycles (24h soak safety)
-    const size_t baseNpcPoolSize = world.Registry().storage<slw::sim::NpcComponent>().size();
+    const size_t base_npc_pool_size = world.registry().storage<slw::sim::NpcComponent>().size();
     for (int cycle = 0; cycle < 15; ++cycle) {
-        world.DispatchInput("maker_1", "ForceSpawn");
-        world.Step(slw::sim::kSimDt);
-        REQUIRE(world.ActiveNpcCount() == 1u);
-        world.DispatchInput("cit_tpl", "Kill");
-        world.Step(slw::sim::kSimDt);
-        REQUIRE(world.ActiveNpcCount() == 0u);
+        world.dispatch_input("maker_1", "ForceSpawn");
+        world.step(slw::sim::k_sim_dt);
+        REQUIRE(world.active_npc_count() == 1u);
+        world.dispatch_input("cit_tpl", "Kill");
+        world.step(slw::sim::k_sim_dt);
+        REQUIRE(world.active_npc_count() == 0u);
     }
-    CHECK(world.Registry().storage<slw::sim::NpcComponent>().size() == baseNpcPoolSize);
+    CHECK(world.registry().storage<slw::sim::NpcComponent>().size() == base_npc_pool_size);
 }
 
 TEST_CASE("M10: Local separation prevents two head-on ground NPCs from overlapping") {
     slw::formats::EntityList list{};
-    list.entities.push_back(MakeEntity("npc_citizen", "npc_a", { -120, 0, 0 }, { { "target", "goal_b" } }));
-    list.entities.push_back(MakeEntity("npc_citizen", "npc_b", {  120, 2, 0 }, { { "target", "goal_a" } }));
-    list.entities.push_back(MakeEntity("path_corner", "goal_a", { -120, 0, 0 }));
-    list.entities.push_back(MakeEntity("path_corner", "goal_b", {  120, 0, 0 }));
+    list.entities.push_back(make_entity("npc_citizen", "npc_a", { -120, 0, 0 }, { { "target", "goal_b" } }));
+    list.entities.push_back(make_entity("npc_citizen", "npc_b", { 120, 2, 0 }, { { "target", "goal_a" } }));
+    list.entities.push_back(make_entity("path_corner", "goal_a", { -120, 0, 0 }));
+    list.entities.push_back(make_entity("path_corner", "goal_b", { 120, 0, 0 }));
 
     slw::sim::SimWorld world;
-    world.Load(list);
-    world.SetNavigationData({}, MakeFlatFloorBvh(0.0f));
+    world.load(list);
+    world.set_navigation_data({}, make_flat_floor_bvh(0.0f));
 
-    const entt::entity aH = world.FindFirstHandleByTarget("npc_a");
-    const entt::entity bH = world.FindFirstHandleByTarget("npc_b");
-    REQUIRE((aH != entt::null));
-    REQUIRE((bH != entt::null));
+    const entt::entity a_h = world.find_first_handle_by_target("npc_a");
+    const entt::entity b_h = world.find_first_handle_by_target("npc_b");
+    REQUIRE((a_h != entt::null));
+    REQUIRE((b_h != entt::null));
 
-    float maxLateralOffset = 0.0f;
+    float max_lateral_offset = 0.0f;
     for (int i = 0; i < 100; ++i) {
-        world.Step(slw::sim::kSimDt);
-        const glm::vec3 pa = world.Registry().get<slw::ecs::LocalTransform>(aH).origin;
-        const glm::vec3 pb = world.Registry().get<slw::ecs::LocalTransform>(bH).origin;
-        maxLateralOffset = std::max(maxLateralOffset, std::abs(pa.y - pb.y));
+        world.step(slw::sim::k_sim_dt);
+        const glm::vec3 pa = world.registry().get<slw::ecs::LocalTransform>(a_h).origin;
+        const glm::vec3 pb = world.registry().get<slw::ecs::LocalTransform>(b_h).origin;
+        max_lateral_offset = std::max(max_lateral_offset, std::abs(pa.y - pb.y));
     }
     // Local separation pushes the two NPCs laterally apart as they pass each other
-    CHECK(maxLateralOffset > 8.0f);
-    CHECK(world.Registry().get<slw::ecs::LocalTransform>(aH).origin.x > 80.0f);
-    CHECK(world.Registry().get<slw::ecs::LocalTransform>(bH).origin.x < -80.0f);
+    CHECK(max_lateral_offset > 8.0f);
+    CHECK(world.registry().get<slw::ecs::LocalTransform>(a_h).origin.x > 80.0f);
+    CHECK(world.registry().get<slw::ecs::LocalTransform>(b_h).origin.x < -80.0f);
 }
 
 TEST_CASE("M10: scripted_sequence, aiscripted_schedule, and path_corner") {
     slw::formats::EntityList list{};
 
-    list.entities.push_back(MakeEntity("npc_citizen", "bob", { 0, 0, 0 }));
-    list.entities.push_back(MakeEntity("path_corner", "pc_1", { 80, 0, 0 }, {
-        { "target", "pc_2" },
-        { "wait", "0.1" },
-    }, {
-        { "OnPass", "pass_ctr", "Add", "1", 0.0f, -1 },
-    }));
-    list.entities.push_back(MakeEntity("path_corner", "pc_2", { 80, 80, 0 }));
-    list.entities.push_back(MakeEntity("math_counter", "pass_ctr", { 0, 0, 0 }));
-    list.entities.push_back(MakeEntity("math_counter", "seq_ctr", { 0, 0, 0 }));
+    list.entities.push_back(make_entity("npc_citizen", "bob", { 0, 0, 0 }));
+    list.entities.push_back(make_entity("path_corner", "pc_1", { 80, 0, 0 },
+                                        {
+                                            { "target", "pc_2" },
+                                            { "wait", "0.1" },
+                                        },
+                                        {
+                                            { "OnPass", "pass_ctr", "Add", "1", 0.0f, -1 },
+                                        }));
+    list.entities.push_back(make_entity("path_corner", "pc_2", { 80, 80, 0 }));
+    list.entities.push_back(make_entity("math_counter", "pass_ctr", { 0, 0, 0 }));
+    list.entities.push_back(make_entity("math_counter", "seq_ctr", { 0, 0, 0 }));
 
-    list.entities.push_back(MakeEntity("aiscripted_schedule", "sched_1", { 0, 0, 0 }, {
-        { "m_iszEntity", "bob" },
-        { "goalent", "pc_1" },
-        { "schedule", "2" },
-    }));
+    list.entities.push_back(make_entity("aiscripted_schedule", "sched_1", { 0, 0, 0 },
+                                        {
+                                            { "m_iszEntity", "bob" },
+                                            { "goalent", "pc_1" },
+                                            { "schedule", "2" },
+                                        }));
 
-    list.entities.push_back(MakeEntity("scripted_sequence", "ss_1", { 0, 80, 0 }, {
-        { "m_iszEntity", "bob" },
-        { "m_fMoveTo", "2" }, // Run to sequence origin
-        { "angles", "0 90 0" },
-    }, {
-        { "OnBeginSequence", "seq_ctr", "Add", "1", 0.0f, -1 },
-        { "OnEndSequence", "seq_ctr", "Add", "10", 0.0f, -1 },
-    }));
+    list.entities.push_back(make_entity("scripted_sequence", "ss_1", { 0, 80, 0 },
+                                        {
+                                            { "m_iszEntity", "bob" },
+                                            { "m_fMoveTo", "2" }, // Run to sequence origin
+                                            { "angles", "0 90 0" },
+                                        },
+                                        {
+                                            { "OnBeginSequence", "seq_ctr", "Add", "1", 0.0f, -1 },
+                                            { "OnEndSequence", "seq_ctr", "Add", "10", 0.0f, -1 },
+                                        }));
 
     slw::sim::SimWorld world;
-    world.Load(list);
-    world.SetNavigationData({}, MakeFlatFloorBvh(0.0f));
+    world.load(list);
+    world.set_navigation_data({}, make_flat_floor_bvh(0.0f));
 
     // Trigger aiscripted_schedule -> bob walks to pc_1 (fires OnPass) -> walks to pc_2
-    world.DispatchInput("sched_1", "StartSchedule");
-    for (int i = 0; i < 80; ++i) world.Step(slw::sim::kSimDt); // 4 s
+    world.dispatch_input("sched_1", "StartSchedule");
+    for (int i = 0; i < 80; ++i)
+        world.step(slw::sim::k_sim_dt); // 4 s
 
-    const entt::entity passCtr = world.FindFirstHandleByTarget("pass_ctr");
-    REQUIRE((passCtr != entt::null));
-    CHECK(world.Registry().get<slw::sim::MathCounterComponent>(passCtr).value >= 1.0f);
+    const entt::entity pass_ctr = world.find_first_handle_by_target("pass_ctr");
+    REQUIRE((pass_ctr != entt::null));
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(pass_ctr).value >= 1.0f);
 
     // MoveToPosition should move bob without firing OnBeginSequence or blocking BeginSequence
-    world.DispatchInput("ss_1", "MoveToPosition");
-    for (int i = 0; i < 60; ++i) world.Step(slw::sim::kSimDt);
-    const entt::entity seqCtr = world.FindFirstHandleByTarget("seq_ctr");
-    REQUIRE((seqCtr != entt::null));
-    CHECK(world.Registry().get<slw::sim::MathCounterComponent>(seqCtr).value == doctest::Approx(0.0f));
+    world.dispatch_input("ss_1", "MoveToPosition");
+    for (int i = 0; i < 60; ++i)
+        world.step(slw::sim::k_sim_dt);
+    const entt::entity seq_ctr = world.find_first_handle_by_target("seq_ctr");
+    REQUIRE((seq_ctr != entt::null));
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(seq_ctr).value == doctest::Approx(0.0f));
 
     // Trigger scripted_sequence -> bob is already at (0,80,0) and fires OnBeginSequence + OnEndSequence
-    world.DispatchInput("ss_1", "BeginSequence");
-    for (int i = 0; i < 40; ++i) world.Step(slw::sim::kSimDt); // 2 s
+    world.dispatch_input("ss_1", "BeginSequence");
+    for (int i = 0; i < 40; ++i)
+        world.step(slw::sim::k_sim_dt); // 2 s
 
-    CHECK(world.Registry().get<slw::sim::MathCounterComponent>(seqCtr).value == doctest::Approx(11.0f));
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(seq_ctr).value == doctest::Approx(11.0f));
 }
 
-TEST_CASE("M10: Review regressions - ForceThisNPCToActBusy hint param, maker cooldown deferral, looping scripted_sequence") {
+TEST_CASE(
+    "M10: Review regressions - ForceThisNPCToActBusy hint param, maker cooldown deferral, looping scripted_sequence") {
     // 1. ForceThisNPCToActBusy with explicit hint name directs !activator to that exact hint
     {
         slw::formats::EntityList list{};
-        list.entities.push_back(MakeEntity("npc_citizen", "cit_tpl", { -900, -900, 0 }, { { "spawnflags", "2048" } }));
-        list.entities.push_back(MakeEntity("info_npc_spawn_destination", "dest_a", { 0, 0, 0 }, { { "ReuseDelay", "10.0" } }));
-        list.entities.push_back(MakeEntity("info_node_hint", "hint_wrong", { 0, 200, 0 }, { { "hinttype", "12" } }));
-        list.entities.push_back(MakeEntity("info_node_hint", "hint_exact", { 120, 0, 0 }, { { "hinttype", "12" } }));
-        list.entities.push_back(MakeEntity("ai_goal_actbusy", "goal_b", { 0, 0, 0 }, {
-            { "actor", "cit_tpl" }, { "busysearchrange", "2048" }, { "StartActive", "0" },
-        }));
-        list.entities.push_back(MakeEntity("npc_template_maker", "mk_cd", { -800, -800, 0 }, {
-            { "TemplateName", "cit_tpl" },
-            { "DestinationGroup", "dest_a" },
-            { "MaxNPCCount", "2" },
-            { "MaxLiveChildren", "2" },
-            { "SpawnFrequency", "0.2" },
-            { "StartDisabled", "0" },
-        }, {
-            { "OnSpawnNPC", "goal_b", "ForceThisNPCToActBusy", "hint_exact", 0.0f, -1 },
-        }));
+        list.entities.push_back(make_entity("npc_citizen", "cit_tpl", { -900, -900, 0 }, { { "spawnflags", "2048" } }));
+        list.entities.push_back(
+            make_entity("info_npc_spawn_destination", "dest_a", { 0, 0, 0 }, { { "ReuseDelay", "10.0" } }));
+        list.entities.push_back(make_entity("info_node_hint", "hint_wrong", { 0, 200, 0 }, { { "hinttype", "12" } }));
+        list.entities.push_back(make_entity("info_node_hint", "hint_exact", { 120, 0, 0 }, { { "hinttype", "12" } }));
+        list.entities.push_back(make_entity("ai_goal_actbusy", "goal_b", { 0, 0, 0 },
+                                            {
+                                                { "actor", "cit_tpl" },
+                                                { "busysearchrange", "2048" },
+                                                { "StartActive", "0" },
+                                            }));
+        list.entities.push_back(
+            make_entity("npc_template_maker", "mk_cd", { -800, -800, 0 },
+                        {
+                            { "TemplateName", "cit_tpl" },
+                            { "DestinationGroup", "dest_a" },
+                            { "MaxNPCCount", "2" },
+                            { "MaxLiveChildren", "2" },
+                            { "SpawnFrequency", "0.2" },
+                            { "StartDisabled", "0" },
+                        },
+                        {
+                            { "OnSpawnNPC", "goal_b", "ForceThisNPCToActBusy", "hint_exact", 0.0f, -1 },
+                        }));
 
         slw::sim::SimWorld world;
-        world.Load(list);
-        world.SetNavigationData({}, MakeFlatFloorBvh(0.0f));
+        world.load(list);
+        world.set_navigation_data({}, make_flat_floor_bvh(0.0f));
 
         // Step 1.0s: first NPC spawns at dest_a (0,0,0) and targets hint_exact (120,0,0);
         // second periodic spawn is deferred because dest_a ReuseDelay=10.0s (must NOT spawn at mk_cd (-800,-800,0)!)
-        for (int i = 0; i < 20; ++i) world.Step(slw::sim::kSimDt);
-        CHECK(world.ActiveNpcCount() == 1u);
+        for (int i = 0; i < 20; ++i)
+            world.step(slw::sim::k_sim_dt);
+        CHECK(world.active_npc_count() == 1u);
 
-        const entt::entity exactHint = world.FindFirstHandleByTarget("hint_exact");
-        REQUIRE((exactHint != entt::null));
-        CHECK((world.Registry().get<slw::sim::HintNodeComponent>(exactHint).reservedBy != entt::null));
+        const entt::entity exact_hint = world.find_first_handle_by_target("hint_exact");
+        REQUIRE((exact_hint != entt::null));
+        CHECK((world.registry().get<slw::sim::HintNodeComponent>(exact_hint).reserved_by != entt::null));
     }
 
-    // 2. Looping entry/play/postIdle scripted_sequence completes cleanly and resets holdAnimation
+    // 2. Looping entry/play/post_idle scripted_sequence completes cleanly and resets hold_animation
     {
         slw::formats::EntityList list{};
-        list.entities.push_back(MakeEntity("npc_citizen", "actor_loop", { 0, 0, 0 }));
-        list.entities.push_back(MakeEntity("math_counter", "loop_ctr", { 0, 0, 0 }));
-        list.entities.push_back(MakeEntity("scripted_sequence", "ss_loop", { 0, 0, 0 }, {
-            { "m_iszEntity", "actor_loop" },
-            { "m_iszEntry", "loop_anim" },
-            { "m_iszPlay", "loop_anim" },
-            { "m_iszPostIdle", "loop_anim" },
-            { "m_fMoveTo", "0" },
-            { "spawnflags", "0" }, // loopInPostIdle = false
-        }, {
-            { "OnBeginSequence", "loop_ctr", "Add", "1", 0.0f, -1 },
-            { "OnEndSequence", "loop_ctr", "Add", "10", 0.0f, -1 },
-            { "OnPostIdleEndSequence", "loop_ctr", "Add", "100", 0.0f, -1 },
-        }));
+        list.entities.push_back(make_entity("npc_citizen", "actor_loop", { 0, 0, 0 }));
+        list.entities.push_back(make_entity("math_counter", "loop_ctr", { 0, 0, 0 }));
+        list.entities.push_back(make_entity("scripted_sequence", "ss_loop", { 0, 0, 0 },
+                                            {
+                                                { "m_iszEntity", "actor_loop" },
+                                                { "m_iszEntry", "loop_anim" },
+                                                { "m_iszPlay", "loop_anim" },
+                                                { "m_iszPostIdle", "loop_anim" },
+                                                { "m_fMoveTo", "0" },
+                                                { "spawnflags", "0" }, // loop_in_post_idle = false
+                                            },
+                                            {
+                                                { "OnBeginSequence", "loop_ctr", "Add", "1", 0.0f, -1 },
+                                                { "OnEndSequence", "loop_ctr", "Add", "10", 0.0f, -1 },
+                                                { "OnPostIdleEndSequence", "loop_ctr", "Add", "100", 0.0f, -1 },
+                                            }));
 
         slw::formats::ParsedSkeleton skel{};
         slw::formats::AnimClip clip{};
         clip.name = "loop_anim";
         clip.fps = 30.0f;
-        clip.numFrames = 30;
-        clip.flags = slw::formats::kStudioLooping;
+        clip.num_frames = 30;
+        clip.flags = slw::formats::k_studio_looping;
         skel.anims.push_back(clip);
         slw::formats::SequenceDesc seq{};
         seq.name = "loop_anim";
-        seq.flags = slw::formats::kStudioLooping;
-        seq.animIndices = { 0 };
+        seq.flags = slw::formats::k_studio_looping;
+        seq.anim_indices = { 0 };
         skel.sequences.push_back(seq);
 
         slw::sim::SimWorld world;
-        world.Load(list);
+        world.load(list);
         std::vector<slw::formats::ParsedSkeleton> skels{ skel };
         std::vector<slw::sim::EntitySkeletonBinding> binds{ { 0u, 0u, 0, false, false, 1.0f } };
-        world.SetSkeletonData(skels, binds);
+        world.set_skeleton_data(skels, binds);
 
-        world.DispatchInput("ss_loop", "BeginSequence");
+        world.dispatch_input("ss_loop", "BeginSequence");
         // 3 looping phases * 2.0s each = 6.0s; step 8.0s (160 ticks) -> must finish all phases without hanging
-        for (int i = 0; i < 160; ++i) world.Step(slw::sim::kSimDt);
+        for (int i = 0; i < 160; ++i)
+            world.step(slw::sim::k_sim_dt);
 
-        const entt::entity ctr = world.FindFirstHandleByTarget("loop_ctr");
+        const entt::entity ctr = world.find_first_handle_by_target("loop_ctr");
         REQUIRE((ctr != entt::null));
-        CHECK(world.Registry().get<slw::sim::MathCounterComponent>(ctr).value == doctest::Approx(111.0f));
-        const entt::entity actH = world.FindFirstHandleByTarget("actor_loop");
-        REQUIRE((actH != entt::null));
-        CHECK_FALSE(world.Registry().get<slw::sim::AnimComponent>(actH).holdAnimation);
+        CHECK(world.registry().get<slw::sim::MathCounterComponent>(ctr).value == doctest::Approx(111.0f));
+        const entt::entity act_h = world.find_first_handle_by_target("actor_loop");
+        REQUIRE((act_h != entt::null));
+        CHECK_FALSE(world.registry().get<slw::sim::AnimComponent>(act_h).hold_animation);
     }
 }
 
 TEST_CASE("M10: Real HL2 background01.bsp AIN, grounding, 15-20 NPC soak, and < 1ms tick SLO") {
-    auto hl2Dir = slw::vfs::FindHl2GameDir();
-    if (!hl2Dir) {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
         MESSAGE("Skipping real HL2 M10 test (HL2 not installed)");
         return;
     }
 
     slw::vfs::FileSystem vfs;
-    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
 
     // 1. Verify real background01.ain parsing directly from VFS
-    auto ainRes = slw::formats::LoadAinFromVfs(vfs, "background01");
-    REQUIRE(ainRes.has_value());
-    CHECK(ainRes->version == 37);
-    CHECK(ainRes->nodes.size() == 142u);
-    CHECK(ainRes->links.size() == 420u);
+    auto ain_res = slw::formats::load_ain_from_vfs(vfs, "background01");
+    REQUIRE(ain_res.has_value());
+    CHECK(ain_res->version == 37);
+    CHECK(ain_res->nodes.size() == 142u);
+    CHECK(ain_res->links.size() == 420u);
 
-    // 2. Load WorldScene (decodeTextures=false for speed) and verify SceneCache v4 round-trip
+    // 2. Load WorldScene (decode_textures=false for speed) and verify SceneCache v4 round-trip
     slw::scene::SceneBuildOptions opt{};
-    opt.decodeTextures = false;
-    auto sceneRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background01", opt);
-    REQUIRE(sceneRes.has_value());
-    CHECK(sceneRes->npcCount >= 8u);
-    CHECK(sceneRes->navGraph.nodes.size() == 142u);
+    opt.decode_textures = false;
+    auto scene_res = slw::scene::load_world_scene_from_vfs(vfs, "background01", opt);
+    REQUIRE(scene_res.has_value());
+    CHECK(scene_res->npc_count >= 8u);
+    CHECK(scene_res->nav_graph.nodes.size() == 142u);
 
-    const std::filesystem::path tmpCache = std::filesystem::temp_directory_path() / "slw_m10_bg01_test.slwcache";
-    REQUIRE(slw::scene::SaveSceneCache(tmpCache, *sceneRes, 0x12345678ull, opt).has_value());
-    auto cachedRes = slw::scene::LoadSceneCache(tmpCache, 0x12345678ull, opt);
+    const std::filesystem::path tmp_cache = std::filesystem::temp_directory_path() / "slw_m10_bg01_test.slwcache";
+    REQUIRE(slw::scene::save_scene_cache(tmp_cache, *scene_res, 0x12345678ull, opt).has_value());
+    auto cached_res = slw::scene::load_scene_cache(tmp_cache, 0x12345678ull, opt);
     std::error_code ec;
-    std::filesystem::remove(tmpCache, ec);
-    REQUIRE(cachedRes.has_value());
-    CHECK(cachedRes->navGraph.nodes.size() == 142u);
-    CHECK(cachedRes->navGraph.links.size() == 420u);
-    CHECK(cachedRes->npcCount == sceneRes->npcCount);
+    std::filesystem::remove(tmp_cache, ec);
+    REQUIRE(cached_res.has_value());
+    CHECK(cached_res->nav_graph.nodes.size() == 142u);
+    CHECK(cached_res->nav_graph.links.size() == 420u);
+    CHECK(cached_res->npc_count == scene_res->npc_count);
 
     // 3. Build NavCollisionBvh + SimWorld
-    slw::sim::NavCollisionBvh navBvh;
-    std::vector<glm::vec3> colPos;
-    std::vector<uint32_t> colIdx;
-    slw::scene::ExtractSolidWorldTriangles(*sceneRes, colPos, colIdx);
-    navBvh.Build(colPos, colIdx);
-    REQUIRE_FALSE(navBvh.Empty());
+    slw::sim::NavCollisionBvh nav_bvh;
+    std::vector<glm::vec3> col_pos;
+    std::vector<uint32_t> col_idx;
+    slw::scene::extract_solid_world_triangles(*scene_res, col_pos, col_idx);
+    nav_bvh.build(col_pos, col_idx);
+    REQUIRE_FALSE(nav_bvh.empty());
 
     slw::sim::SimWorld sim;
-    std::vector<slw::sim::EntityBounds> entBounds;
-    std::vector<slw::sim::EntitySkeletonBinding> skelBindings;
-    for (const auto& de : sceneRes->dynamicEntities) {
-        entBounds.push_back({ de.entityId, de.localMins, de.localMaxs });
-        if (de.skeletonIndex != slw::scene::kInvalidIndex) {
-            skelBindings.push_back({ de.entityId, de.skeletonIndex, de.initialSequence, de.holdAnimation, de.randomAnimation, de.playbackRate });
+    std::vector<slw::sim::EntityBounds> ent_bounds;
+    std::vector<slw::sim::EntitySkeletonBinding> skel_bindings;
+    for (const auto& de : scene_res->dynamic_entities) {
+        ent_bounds.push_back({ de.entity_id, de.local_mins, de.local_maxs });
+        if (de.skeleton_index != slw::scene::k_invalid_index) {
+            skel_bindings.push_back({ de.entity_id, de.skeleton_index, de.initial_sequence, de.hold_animation,
+                                      de.random_animation, de.playback_rate });
         }
     }
-    sim.Load(sceneRes->entities, entBounds);
-    sim.SetSkeletonData(sceneRes->skeletons, skelBindings);
-    sim.SetNavigationData(sceneRes->navGraph, std::move(navBvh));
+    sim.load(scene_res->entities, ent_bounds);
+    sim.set_skeleton_data(scene_res->skeletons, skel_bindings);
+    sim.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
 
     // Spawn 12 additional plaza citizens via ForceSpawn to reach 15-20 active NPCs
     for (int k = 0; k < 12; ++k) {
-        sim.DispatchInput("maker_random_individuals_1", "ForceSpawn");
+        sim.dispatch_input("maker_random_individuals_1", "ForceSpawn");
     }
-    sim.Step(slw::sim::kSimDt);
-    const uint32_t activeCount = sim.ActiveNpcCount();
-    MESSAGE("background01 active NPCs during M10 benchmark: " << activeCount);
-    CHECK(activeCount >= 15u);
+    sim.step(slw::sim::k_sim_dt);
+    const uint32_t active_count = sim.active_npc_count();
+    MESSAGE("background01 active NPCs during M10 benchmark: " << active_count);
+    CHECK(active_count >= 15u);
 
     // Step 400 ticks (20 simulated seconds) and measure tick time + grounding + stuck timer
-    double totalMs = 0.0;
-    float maxStuck = 0.0f;
-    float maxFloorDelta = 0.0f;
-    const int kTicks = 400;
-    for (int t = 0; t < kTicks; ++t) {
+    double total_ms = 0.0;
+    float max_stuck = 0.0f;
+    float max_floor_delta = 0.0f;
+    const int k_ticks = 400;
+    for (int t = 0; t < k_ticks; ++t) {
         const auto t0 = std::chrono::steady_clock::now();
-        sim.Step(slw::sim::kSimDt);
+        sim.step(slw::sim::k_sim_dt);
         const auto t1 = std::chrono::steady_clock::now();
-        totalMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        total_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
 
-        auto npcView = sim.Registry().view<const slw::ecs::LocalTransform, const slw::ecs::Visibility, const slw::sim::NpcComponent>();
-        for (auto [h, lt, vis, npc] : npcView.each()) {
-            if (!vis.alive || npc.isTemplate) continue;
-            maxStuck = std::max(maxStuck, npc.stuckTimer);
+        auto npc_view =
+            sim.registry()
+                .view<const slw::ecs::LocalTransform, const slw::ecs::Visibility, const slw::sim::NpcComponent>();
+        for (auto [h, lt, vis, npc] : npc_view.each()) {
+            if (!vis.alive || npc.is_template) continue;
+            max_stuck = std::max(max_stuck, npc.stuck_timer);
             if (npc.hull == slw::sim::NpcHullKind::Ground) {
-                if (auto hit = sim.CollisionBvh().TraceGround(lt.origin, 28.0f, 128.0f)) {
-                    maxFloorDelta = std::max(maxFloorDelta, std::abs(lt.origin.z - hit->z));
+                if (auto hit = sim.collision_bvh().trace_ground(lt.origin, 28.0f, 128.0f)) {
+                    max_floor_delta = std::max(max_floor_delta, std::abs(lt.origin.z - hit->z));
                 }
             }
         }
     }
 
-    const double avgMs = totalMs / static_cast<double>(kTicks);
-    MESSAGE("background01 M10 SimWorld avg tick (" << activeCount << " NPCs): " << avgMs
-            << " ms | maxStuck=" << maxStuck << "s | maxFloorDelta=" << maxFloorDelta << " units");
+    const double avg_ms = total_ms / static_cast<double>(k_ticks);
+    MESSAGE("background01 M10 SimWorld avg tick (" << active_count << " NPCs): " << avg_ms
+                                                   << " ms | max_stuck=" << max_stuck
+                                                   << "s | max_floor_delta=" << max_floor_delta << " units");
 
-    CHECK(maxStuck < 10.0f);
-    CHECK(maxFloorDelta <= 2.0f);
+    CHECK(max_stuck < 10.0f);
+    CHECK(max_floor_delta <= 2.0f);
 #ifdef NDEBUG
-    CHECK(avgMs < 1.0);
+    CHECK(avg_ms < 1.0);
 #else
-    CHECK(avgMs < 5.0);
+    CHECK(avg_ms < 5.0);
 #endif
 }

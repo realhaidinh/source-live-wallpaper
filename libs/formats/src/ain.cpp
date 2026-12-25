@@ -1,247 +1,196 @@
 #include "slw/formats/ain.hpp"
 
+#include "slw/core/binary_reader.hpp"
+#include "slw/core/string_util.hpp"
+
 #include <glm/geometric.hpp>
 
-#include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <string>
 
 namespace slw::formats {
 
 namespace {
 
-template <typename T>
-[[nodiscard]] bool ReadLE(std::span<const std::byte> data, size_t& offset, T& out) noexcept {
-    if (offset > data.size() || sizeof(T) > data.size() - offset) {
-        return false;
-    }
-    std::memcpy(&out, data.data() + offset, sizeof(T));
-    offset += sizeof(T);
-    return true;
-}
-
-[[nodiscard]] bool EqualsIgnoreCase(std::string_view a, std::string_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        const unsigned char ca = static_cast<unsigned char>(a[i]);
-        const unsigned char cb = static_cast<unsigned char>(b[i]);
-        const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
-        const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
-        if (la != lb) return false;
-    }
-    return true;
-}
-
-[[nodiscard]] std::string NormalizeAinPath(std::string_view mapNameOrPath) {
-    std::string s(mapNameOrPath);
-    std::replace(s.begin(), s.end(), '\\', '/');
+[[nodiscard]] std::string normalize_ain_path(std::string_view map_name_or_path) {
+    std::string s(map_name_or_path);
+    util::normalize_slashes_in_place(s);
     // Strip leading "maps/" if present
-    if (s.size() >= 5u) {
-        std::string prefix = s.substr(0, 5);
-        for (char& c : prefix) {
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-        }
-        if (prefix == "maps/") {
-            s.erase(0, 5);
-        }
+    if (util::starts_with_ignore_case(s, "maps/")) {
+        s.erase(0, 5);
     }
     // Strip leading "graphs/" if already passed
-    if (s.size() >= 7u) {
-        std::string prefix = s.substr(0, 7);
-        for (char& c : prefix) {
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-        }
-        if (prefix == "graphs/") {
-            s.erase(0, 7);
-        }
+    if (util::starts_with_ignore_case(s, "graphs/")) {
+        s.erase(0, 7);
     }
     // Strip trailing ".bsp" or ".ain"
-    if (s.size() >= 4u) {
-        std::string ext = s.substr(s.size() - 4u);
-        for (char& c : ext) {
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-        }
-        if (ext == ".bsp" || ext == ".ain") {
-            s.erase(s.size() - 4u);
-        }
+    if (util::ends_with_ignore_case(s, ".bsp") || util::ends_with_ignore_case(s, ".ain")) {
+        s.erase(s.size() - 4u);
     }
     return "maps/graphs/" + s + ".ain";
 }
 
 } // namespace
 
-int32_t AinGraph::FindNodeByWcId(int32_t wcId) const noexcept {
-    if (wcId < 0) return -1;
+int32_t AinGraph::find_node_by_wc_id(int32_t wc_id) const noexcept {
+    if (wc_id < 0) return -1;
     for (size_t i = 0; i < nodes.size(); ++i) {
-        if (nodes[i].wcId == wcId) {
+        if (nodes[i].wc_id == wc_id) {
             return static_cast<int32_t>(i);
         }
     }
     return -1;
 }
 
-Result<AinGraph> ParseAin(std::span<const std::byte> data) {
-    // Header: int32 version, int32 mapVersion, int32 numNodes (12 bytes)
+Result<AinGraph> parse_ain(std::span<const std::byte> data) {
+    // Header: int32 version, int32 map_version, int32 num_nodes (12 bytes)
     if (data.size() < 12u) {
-        return MakeError(ErrorCode::OutOfBounds, "AIN file too small for header");
+        return make_error(ErrorCode::OutOfBounds, "AIN file too small for header");
     }
 
     size_t off = 0u;
     int32_t version = 0;
-    int32_t mapVersion = 0;
-    int32_t numNodesSigned = 0;
-    if (!ReadLE(data, off, version) ||
-        !ReadLE(data, off, mapVersion) ||
-        !ReadLE(data, off, numNodesSigned)) {
-        return MakeError(ErrorCode::OutOfBounds, "AIN header truncated");
+    int32_t map_version = 0;
+    int32_t num_nodes_signed = 0;
+    if (!util::read_le_checked(data, off, version) || !util::read_le_checked(data, off, map_version) ||
+        !util::read_le_checked(data, off, num_nodes_signed)) {
+        return make_error(ErrorCode::OutOfBounds, "AIN header truncated");
     }
 
-    if (version != kAinVersion) {
-        return MakeError(ErrorCode::UnsupportedFeature,
-            "Unsupported AIN version {} (expected 37)", version);
+    if (version != k_ain_version) {
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported AIN version {} (expected 37)", version);
     }
-    if (numNodesSigned < 0 || static_cast<uint32_t>(numNodesSigned) > kMaxAinNodes) {
-        return MakeError(ErrorCode::InvalidFormat, "AIN numNodes out of valid range");
+    if (num_nodes_signed < 0 || static_cast<uint32_t>(num_nodes_signed) > k_max_ain_nodes) {
+        return make_error(ErrorCode::InvalidFormat, "AIN numNodes out of valid range");
     }
 
-    const uint32_t numNodes = static_cast<uint32_t>(numNodesSigned);
+    const uint32_t num_nodes = static_cast<uint32_t>(num_nodes_signed);
     // Each v37 node record is 61 bytes:
     // vec3(12) + yaw(4) + offsets[10](40) + nodeType(1) + nodeInfo(2) + zone(2)
-    constexpr size_t kNodeRecordBytes = 61u;
-    const size_t nodesByteCount = static_cast<size_t>(numNodes) * kNodeRecordBytes;
-    if (nodesByteCount > data.size() - off) {
-        return MakeError(ErrorCode::OutOfBounds, "AIN node array exceeds file bounds");
+    constexpr size_t k_node_record_bytes = 61u;
+    const size_t nodes_byte_count = static_cast<size_t>(num_nodes) * k_node_record_bytes;
+    if (nodes_byte_count > data.size() - off) {
+        return make_error(ErrorCode::OutOfBounds, "AIN node array exceeds file bounds");
     }
 
     AinGraph graph{};
     graph.version = version;
-    graph.mapVersion = mapVersion;
-    graph.nodes.resize(numNodes);
+    graph.map_version = map_version;
+    graph.nodes.resize(num_nodes);
 
-    for (uint32_t i = 0; i < numNodes; ++i) {
+    for (uint32_t i = 0; i < num_nodes; ++i) {
         AinNode& n = graph.nodes[i];
-        uint8_t rawType = 0;
-        if (!ReadLE(data, off, n.origin.x) ||
-            !ReadLE(data, off, n.origin.y) ||
-            !ReadLE(data, off, n.origin.z) ||
-            !ReadLE(data, off, n.yaw)) {
-            return MakeError(ErrorCode::OutOfBounds, "AIN node header truncated");
+        uint8_t raw_type = 0;
+        if (!util::read_le_checked(data, off, n.origin.x) || !util::read_le_checked(data, off, n.origin.y) ||
+            !util::read_le_checked(data, off, n.origin.z) || !util::read_le_checked(data, off, n.yaw)) {
+            return make_error(ErrorCode::OutOfBounds, "AIN node header truncated");
         }
         if (!std::isfinite(n.origin.x) || !std::isfinite(n.origin.y) || !std::isfinite(n.origin.z)) {
-            return MakeError(ErrorCode::InvalidFormat, "AIN node contains non-finite origin");
+            return make_error(ErrorCode::InvalidFormat, "AIN node contains non-finite origin");
         }
         if (!std::isfinite(n.yaw)) n.yaw = 0.0f;
-        for (uint32_t h = 0; h < kAinNumHulls; ++h) {
-            if (!ReadLE(data, off, n.offsets[h])) {
-                return MakeError(ErrorCode::OutOfBounds, "AIN node hull offsets truncated");
+        for (uint32_t h = 0; h < k_ain_num_hulls; ++h) {
+            if (!util::read_le_checked(data, off, n.offsets[h])) {
+                return make_error(ErrorCode::OutOfBounds, "AIN node hull offsets truncated");
             }
             if (!std::isfinite(n.offsets[h])) n.offsets[h] = 0.0f;
         }
-        if (!ReadLE(data, off, rawType) ||
-            !ReadLE(data, off, n.info) ||
-            !ReadLE(data, off, n.zone)) {
-            return MakeError(ErrorCode::OutOfBounds, "AIN node trailer truncated");
+        if (!util::read_le_checked(data, off, raw_type) || !util::read_le_checked(data, off, n.info) ||
+            !util::read_le_checked(data, off, n.zone)) {
+            return make_error(ErrorCode::OutOfBounds, "AIN node trailer truncated");
         }
-        n.type = (rawType <= static_cast<uint8_t>(AinNodeType::Water))
-            ? static_cast<AinNodeType>(rawType)
-            : AinNodeType::Any;
+        n.type = (raw_type <= static_cast<uint8_t>(AinNodeType::Water)) ? static_cast<AinNodeType>(raw_type)
+                                                                        : AinNodeType::Any;
     }
 
-    int32_t numLinksSigned = 0;
-    if (!ReadLE(data, off, numLinksSigned)) {
-        return MakeError(ErrorCode::OutOfBounds, "AIN missing numLinks");
+    int32_t num_links_signed = 0;
+    if (!util::read_le_checked(data, off, num_links_signed)) {
+        return make_error(ErrorCode::OutOfBounds, "AIN missing numLinks");
     }
-    if (numLinksSigned < 0 || static_cast<uint32_t>(numLinksSigned) > kMaxAinLinks) {
-        return MakeError(ErrorCode::InvalidFormat, "AIN numLinks out of valid range");
-    }
-
-    const uint32_t numLinks = static_cast<uint32_t>(numLinksSigned);
-    // Each v37 link record is 14 bytes: int16 srcId + int16 destId + uint8 moves[10]
-    constexpr size_t kLinkRecordBytes = 14u;
-    const size_t linksByteCount = static_cast<size_t>(numLinks) * kLinkRecordBytes;
-    if (linksByteCount > data.size() - off) {
-        return MakeError(ErrorCode::OutOfBounds, "AIN link array exceeds file bounds");
+    if (num_links_signed < 0 || static_cast<uint32_t>(num_links_signed) > k_max_ain_links) {
+        return make_error(ErrorCode::InvalidFormat, "AIN numLinks out of valid range");
     }
 
-    graph.links.reserve(numLinks);
-    for (uint32_t i = 0; i < numLinks; ++i) {
+    const uint32_t num_links = static_cast<uint32_t>(num_links_signed);
+    // Each v37 link record is 14 bytes: int16 src_id + int16 dest_id + uint8 moves[10]
+    constexpr size_t k_link_record_bytes = 14u;
+    const size_t links_byte_count = static_cast<size_t>(num_links) * k_link_record_bytes;
+    if (links_byte_count > data.size() - off) {
+        return make_error(ErrorCode::OutOfBounds, "AIN link array exceeds file bounds");
+    }
+
+    graph.links.reserve(num_links);
+    for (uint32_t i = 0; i < num_links; ++i) {
         AinLink link{};
-        if (!ReadLE(data, off, link.srcId) ||
-            !ReadLE(data, off, link.destId)) {
-            return MakeError(ErrorCode::OutOfBounds, "AIN link endpoints truncated");
+        if (!util::read_le_checked(data, off, link.src_id) || !util::read_le_checked(data, off, link.dest_id)) {
+            return make_error(ErrorCode::OutOfBounds, "AIN link endpoints truncated");
         }
-        for (uint32_t h = 0; h < kAinNumHulls; ++h) {
-            if (!ReadLE(data, off, link.moves[h])) {
-                return MakeError(ErrorCode::OutOfBounds, "AIN link moves truncated");
+        for (uint32_t h = 0; h < k_ain_num_hulls; ++h) {
+            if (!util::read_le_checked(data, off, link.moves[h])) {
+                return make_error(ErrorCode::OutOfBounds, "AIN link moves truncated");
             }
         }
         // Validate endpoint indices against node table
-        if (link.srcId >= 0 && link.destId >= 0 &&
-            static_cast<uint32_t>(link.srcId) < numNodes &&
-            static_cast<uint32_t>(link.destId) < numNodes &&
-            link.srcId != link.destId) {
+        if (link.src_id >= 0 && link.dest_id >= 0 && static_cast<uint32_t>(link.src_id) < num_nodes &&
+            static_cast<uint32_t>(link.dest_id) < num_nodes && link.src_id != link.dest_id) {
             graph.links.push_back(link);
         }
     }
 
-    // Optional trailing WC lookup table (numNodes * int32_t)
-    const size_t lookupBytes = static_cast<size_t>(numNodes) * sizeof(int32_t);
-    if (lookupBytes <= data.size() - off) {
-        for (uint32_t i = 0; i < numNodes; ++i) {
-            int32_t wcId = -1;
-            if (!ReadLE(data, off, wcId)) break;
-            graph.nodes[i].wcId = wcId;
+    // Optional trailing WC lookup table (num_nodes * int32_t)
+    const size_t lookup_bytes = static_cast<size_t>(num_nodes) * sizeof(int32_t);
+    if (lookup_bytes <= data.size() - off) {
+        for (uint32_t i = 0; i < num_nodes; ++i) {
+            int32_t wc_id = -1;
+            if (!util::read_le_checked(data, off, wc_id)) break;
+            graph.nodes[i].wc_id = wc_id;
         }
     }
 
     return graph;
 }
 
-Result<AinGraph> LoadAinFromVfs(
-    const vfs::FileSystem& vfs,
-    std::string_view mapNameOrPath) {
-    const std::string ainPath = NormalizeAinPath(mapNameOrPath);
-    auto fileRes = vfs.ReadFile(ainPath);
-    if (!fileRes) {
-        return std::unexpected(fileRes.error());
+Result<AinGraph> load_ain_from_vfs(const vfs::FileSystem& vfs, std::string_view map_name_or_path) {
+    const std::string ain_path = normalize_ain_path(map_name_or_path);
+    auto file_res = vfs.read_file(ain_path);
+    if (!file_res) {
+        return std::unexpected(file_res.error());
     }
-    return ParseAin(fileRes->data);
+    return parse_ain(file_res->data);
 }
 
-AinGraph BuildFallbackAinFromEntities(
-    const EntityList& entities,
-    float maxGroundLinkDist,
-    float maxAirLinkDist) {
+AinGraph build_fallback_ain_from_entities(const EntityList& entities, float max_ground_link_dist,
+                                          float max_air_link_dist) {
     AinGraph graph{};
-    graph.version = kAinVersion;
-    graph.mapVersion = 0;
+    graph.version = k_ain_version;
+    graph.map_version = 0;
 
     for (const Entity& ent : entities.entities) {
-        const std::string_view cls = ent.ClassName();
+        const std::string_view cls = ent.class_name();
         AinNodeType type = AinNodeType::Any;
-        if (EqualsIgnoreCase(cls, "info_node") || EqualsIgnoreCase(cls, "info_node_hint")) {
+        if (util::equals_ignore_case(cls, "info_node") || util::equals_ignore_case(cls, "info_node_hint")) {
             type = AinNodeType::Ground;
-        } else if (EqualsIgnoreCase(cls, "info_node_air") || EqualsIgnoreCase(cls, "info_node_air_hint")) {
+        } else if (util::equals_ignore_case(cls, "info_node_air") ||
+                   util::equals_ignore_case(cls, "info_node_air_hint")) {
             type = AinNodeType::Air;
-        } else if (EqualsIgnoreCase(cls, "info_node_climb")) {
+        } else if (util::equals_ignore_case(cls, "info_node_climb")) {
             type = AinNodeType::Climb;
         } else {
             continue;
         }
 
         AinNode node{};
-        node.origin = ent.Origin();
-        node.yaw = ent.Angles().y;
+        node.origin = ent.origin();
+        node.yaw = ent.angles().y;
         node.type = type;
-        node.wcId = ent.FindInt("nodeid").value_or(-1);
+        node.wc_id = ent.find_int("nodeid").value_or(-1);
         graph.nodes.push_back(node);
-        if (graph.nodes.size() >= kMaxAinNodes) break;
+        if (graph.nodes.size() >= k_max_ain_nodes) break;
     }
 
     const size_t count = graph.nodes.size();
-    const float maxGroundSq = maxGroundLinkDist * maxGroundLinkDist;
-    const float maxAirSq = maxAirLinkDist * maxAirLinkDist;
+    const float max_ground_sq = max_ground_link_dist * max_ground_link_dist;
+    const float max_air_sq = max_air_link_dist * max_air_link_dist;
 
     for (size_t i = 0; i < count; ++i) {
         const AinNode& a = graph.nodes[i];
@@ -249,21 +198,21 @@ AinGraph BuildFallbackAinFromEntities(
             const AinNode& b = graph.nodes[j];
             if (a.type != b.type) continue;
             const glm::vec3 d = b.origin - a.origin;
-            const float distSq = glm::dot(d, d);
+            const float dist_sq = glm::dot(d, d);
 
-            if (a.type == AinNodeType::Ground && distSq <= maxGroundSq && std::abs(d.z) <= 96.0f) {
-                if (graph.links.size() >= kMaxAinLinks) return graph;
+            if (a.type == AinNodeType::Ground && dist_sq <= max_ground_sq && std::abs(d.z) <= 96.0f) {
+                if (graph.links.size() >= k_max_ain_links) return graph;
                 AinLink link{};
-                link.srcId = static_cast<int16_t>(i);
-                link.destId = static_cast<int16_t>(j);
-                link.moves.fill(kAinMoveGround);
+                link.src_id = static_cast<int16_t>(i);
+                link.dest_id = static_cast<int16_t>(j);
+                link.moves.fill(k_ain_move_ground);
                 graph.links.push_back(link);
-            } else if (a.type == AinNodeType::Air && distSq <= maxAirSq) {
-                if (graph.links.size() >= kMaxAinLinks) return graph;
+            } else if (a.type == AinNodeType::Air && dist_sq <= max_air_sq) {
+                if (graph.links.size() >= k_max_ain_links) return graph;
                 AinLink link{};
-                link.srcId = static_cast<int16_t>(i);
-                link.destId = static_cast<int16_t>(j);
-                link.moves.fill(kAinMoveFly);
+                link.src_id = static_cast<int16_t>(i);
+                link.dest_id = static_cast<int16_t>(j);
+                link.moves.fill(k_ain_move_fly);
                 graph.links.push_back(link);
             }
         }

@@ -11,23 +11,18 @@
 namespace slw::scene {
 
 struct SceneBuildOptions {
-    bool decodeTextures = true;
-    uint32_t initialLightmapAtlasSize = 1024;
-    uint32_t maxLightmapAtlasSize = 4096;
-    bool hideWindowImposter = true; // windowimposter proxies in background04 are portal stand-ins
+    bool decode_textures = true;
+    uint32_t initial_lightmap_atlas_size = 1024;
+    uint32_t max_lightmap_atlas_size = 4096;
+    bool hide_window_imposter = true; // windowimposter proxies in background04 are portal stand-ins
 };
 
 // Builds a GPU-ready WorldScene IR from a parsed BspFile and mounted VFS (with map pakfile mounted).
-[[nodiscard]] Result<WorldScene> BuildWorldScene(
-    const formats::BspFile& bsp,
-    const vfs::FileSystem& vfs,
-    std::string_view mapName,
-    const SceneBuildOptions& options = {});
+[[nodiscard]] Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::FileSystem& vfs,
+                                                   std::string_view map_name, const SceneBuildOptions& options = {});
 
 // Convenience pipeline: reads BSP from VFS, mounts its Lump 40 pakfile, parses BSP, and builds WorldScene.
-[[nodiscard]] Result<WorldScene> LoadWorldSceneFromVfs(
-    vfs::FileSystem& vfs,
-    std::string_view mapNameOrPath,
-    const SceneBuildOptions& options = {});
+[[nodiscard]] Result<WorldScene> load_world_scene_from_vfs(vfs::FileSystem& vfs, std::string_view map_name_or_path,
+                                                           const SceneBuildOptions& options = {});
 
 } // namespace slw::scene

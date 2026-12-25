@@ -4,10 +4,10 @@
 
 namespace slw::rhi::vk {
 
-VoidResult ProbeVulkanLoader() {
+VoidResult probe_vulkan_loader() {
     const VkResult res = volkInitialize();
     if (res != VK_SUCCESS) {
-        return MakeError(ErrorCode::RhiError, "volkInitialize failed with VkResult {}", static_cast<int>(res));
+        return make_error(ErrorCode::RhiError, "volkInitialize failed with VkResult {}", static_cast<int>(res));
     }
     return {};
 }

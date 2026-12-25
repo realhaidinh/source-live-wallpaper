@@ -1,5 +1,7 @@
 #pragma once
 
+#include "slw/core/math.hpp"
+
 #include <glm/gtc/quaternion.hpp>
 #include <glm/vec3.hpp>
 
@@ -9,27 +11,27 @@
 
 namespace slw::sim {
 
-inline constexpr uint32_t kMaxAnimPoseParams = 8u;
+inline constexpr uint32_t k_max_anim_pose_params = 8u;
 
 // Per-entity rigid transform interpolated between previous and current 20 Hz sim ticks.
 struct EntityRenderTransform {
-    uint32_t entityId = 0;
-    uint32_t templateEntityId = UINT32_MAX; // Non-invalid for runtime-cloned NPCs (M10)
-    glm::vec3 prevPos{ 0.0f };
-    glm::vec3 currPos{ 0.0f };
-    glm::quat prevRot{ 1.0f, 0.0f, 0.0f, 0.0f };
-    glm::quat currRot{ 1.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t entity_id = 0;
+    uint32_t template_entity_id = UINT32_MAX; // Non-invalid for runtime-cloned NPCs (M10)
+    glm::vec3 prev_pos{ 0.0f };
+    glm::vec3 curr_pos{ 0.0f };
+    glm::quat prev_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+    glm::quat curr_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
     bool visible = true;
-    uint32_t bodyGroup = 0;
+    uint32_t body_group = 0;
 };
 
 struct CameraSnapshot {
-    glm::vec3 prevOrigin{ 0.0f };
-    glm::vec3 currOrigin{ 0.0f };
-    glm::vec3 prevAngles{ 0.0f }; // Source QAngle (pitch, yaw, roll) in degrees
-    glm::vec3 currAngles{ 0.0f };
-    float prevFov43 = 75.0f;
-    float currFov43 = 75.0f;
+    glm::vec3 prev_origin{ 0.0f };
+    glm::vec3 curr_origin{ 0.0f };
+    glm::vec3 prev_angles{ 0.0f }; // Source QAngle (pitch, yaw, roll) in degrees
+    glm::vec3 curr_angles{ 0.0f };
+    float prev_fov43 = 75.0f;
+    float curr_fov43 = 75.0f;
     bool active = false;
 };
 
@@ -43,75 +45,75 @@ struct FogSnapshot {
     glm::vec3 dir{ 1.0f, 0.0f, 0.0f };
     float start = 512.0f;
     float end = 20000.0f;
-    float maxDensity = 1.0f;
-    float farZ = -1.0f;
+    float max_density = 1.0f;
+    float far_z = -1.0f;
 };
 
 struct TonemapSnapshot {
     bool active = false;
-    float autoExposureMin = 0.5f;
-    float autoExposureMax = 2.0f;
-    float tonemapRate = 1.0f;
-    float bloomScale = 1.0f;
+    float auto_exposure_min = 0.5f;
+    float auto_exposure_max = 2.0f;
+    float tonemap_rate = 1.0f;
+    float bloom_scale = 1.0f;
 };
 
 struct SpriteSnapshot {
-    uint32_t entityId = 0;
-    glm::vec3 prevPos{ 0.0f };
-    glm::vec3 currPos{ 0.0f };
+    uint32_t entity_id = 0;
+    glm::vec3 prev_pos{ 0.0f };
+    glm::vec3 curr_pos{ 0.0f };
     glm::vec3 color{ 1.0f }; // sRGB 0..1
     float alpha = 1.0f;
     float scale = 1.0f;
     bool visible = true;
-    int32_t renderMode = 5;
+    int32_t render_mode = 5;
 };
 
 struct LightSnapshot {
-    uint32_t entityId = 0;
+    uint32_t entity_id = 0;
     uint8_t kind = 0; // 0=Point, 1=Spot, 2=Directional
     uint32_t flags = 0;
-    glm::vec3 prevPos{ 0.0f };
-    glm::vec3 currPos{ 0.0f };
-    glm::vec3 prevDir{ 0.0f, 0.0f, -1.0f };
-    glm::vec3 currDir{ 0.0f, 0.0f, -1.0f };
-    glm::vec3 linearColor{ 1.0f };
-    float prevIntensity = 0.0f;
-    float currIntensity = 0.0f;
+    glm::vec3 prev_pos{ 0.0f };
+    glm::vec3 curr_pos{ 0.0f };
+    glm::vec3 prev_dir{ 0.0f, 0.0f, -1.0f };
+    glm::vec3 curr_dir{ 0.0f, 0.0f, -1.0f };
+    glm::vec3 linear_color{ 1.0f };
+    float prev_intensity = 0.0f;
+    float curr_intensity = 0.0f;
     float radius = 256.0f;
-    float constantAttn = 0.0f;
-    float linearAttn = 0.0f;
-    float quadraticAttn = 1.0f;
-    float stopDot = 0.0f;
-    float stopDot2 = 0.0f;
-    float spotExponent = 1.0f;
+    float constant_attn = 0.0f;
+    float linear_attn = 0.0f;
+    float quadratic_attn = 1.0f;
+    float stop_dot = 0.0f;
+    float stop_dot2 = 0.0f;
+    float spot_exponent = 1.0f;
 };
 
 // Per-entity skeletal animation state interpolated between prev and curr 20 Hz sim ticks
 // (Spec v3.1 Section 8.2: snapshots carry AnimState, never bone matrices).
 struct AnimSnapshot {
-    uint32_t entityId = 0;
-    uint32_t skeletonIndex = UINT32_MAX;
+    uint32_t entity_id = 0;
+    uint32_t skeleton_index = UINT32_MAX;
     int32_t seq = 0;
-    int32_t prevSeq = -1;
-    float prevCycle = 0.0f;
-    float currCycle = 0.0f;
-    float prevSeqPrevCycle = 0.0f;
-    float prevSeqCurrCycle = 0.0f;
-    float prevBlendWeight = 1.0f;
-    float currBlendWeight = 1.0f;
-    std::array<float, kMaxAnimPoseParams> prevPoseParams{};
-    std::array<float, kMaxAnimPoseParams> currPoseParams{};
-    uint8_t poseParamCount = 0;
+    int32_t prev_seq = -1;
+    float prev_cycle = 0.0f;
+    float curr_cycle = 0.0f;
+    float prev_seq_prev_cycle = 0.0f;
+    float prev_seq_curr_cycle = 0.0f;
+    float prev_blend_weight = 1.0f;
+    float curr_blend_weight = 1.0f;
+    std::array<float, k_max_anim_pose_params> prev_pose_params{};
+    std::array<float, k_max_anim_pose_params> curr_pose_params{};
+    uint8_t pose_param_count = 0;
     bool looping = true;
-    bool prevSeqLooping = true;
+    bool prev_seq_looping = true;
 };
 
 // Published from Sim thread -> Render thread via TripleBuffer<SimSnapshot>.
 struct SimSnapshot {
-    double prevSimTime = 0.0;
-    double simTime = 0.0;
-    double publishTime = 0.0; // Monotonic steady-clock seconds when Sim published this snapshot
-    uint64_t tickIndex = 0;
+    double prev_sim_time = 0.0;
+    double sim_time = 0.0;
+    double publish_time = 0.0; // Monotonic steady-clock seconds when Sim published this snapshot
+    uint64_t tick_index = 0;
     CameraSnapshot camera{};
     FogSnapshot fog{};
     TonemapSnapshot tonemap{};
@@ -122,12 +124,16 @@ struct SimSnapshot {
 };
 
 // Converts Source QAngle (pitch, yaw, roll degrees, Rz(yaw) * Ry(pitch) * Rx(roll)) to unit quaternion.
-[[nodiscard]] glm::quat QAngleToQuat(const glm::vec3& qangleDeg) noexcept;
+[[nodiscard]] inline glm::quat qangle_to_quat(const glm::vec3& qangle_deg) noexcept {
+    return math::qangle_to_quat(qangle_deg);
+}
 
 // Shortest-arc angle interpolation (degrees) for smooth camera yaw/pitch/roll blending.
-[[nodiscard]] glm::vec3 LerpQAngle(const glm::vec3& aDeg, const glm::vec3& bDeg, float alpha) noexcept;
+[[nodiscard]] inline glm::vec3 lerp_qangle(const glm::vec3& a_deg, const glm::vec3& b_deg, float alpha) noexcept {
+    return math::lerp_qangle(a_deg, b_deg, alpha);
+}
 
 // Computes interpolated model matrix (T * R) for a dynamic entity.
-[[nodiscard]] glm::mat4 InterpolateTransformMatrix(const EntityRenderTransform& t, float alpha) noexcept;
+[[nodiscard]] glm::mat4 interpolate_transform_matrix(const EntityRenderTransform& t, float alpha) noexcept;
 
 } // namespace slw::sim

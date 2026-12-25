@@ -14,86 +14,84 @@
 
 namespace slw::ipc {
 
-inline constexpr uint32_t kProtocolVersion = 1u;
-inline constexpr uint32_t kMaxPayloadBytes = 1024u * 1024u; // 1 MiB cap (Spec v3.1 Section 10)
-inline constexpr size_t   kFrameHeaderBytes = 8u;
-inline constexpr wchar_t  kDefaultPipeName[] = L"\\\\.\\pipe\\slw_ipc";
+inline constexpr uint32_t k_protocol_version = 1u;
+inline constexpr uint32_t k_max_payload_bytes = 1024u * 1024u; // 1 MiB cap (Spec v3.1 Section 10)
+inline constexpr size_t k_frame_header_bytes = 8u;
+inline constexpr wchar_t k_default_pipe_name[] = L"\\\\.\\pipe\\slw_ipc";
 
 enum class MsgType : uint16_t {
-    Hello          = 1,
-    HelloAck       = 2,
-    Ping           = 3,
-    Pong           = 4,
-    LoadMap        = 10,
-    SetFpsCap      = 11,
-    SetCameraMode  = 12,
-    Pause          = 13,
-    Resume         = 14,
+    Hello = 1,
+    HelloAck = 2,
+    Ping = 3,
+    Pong = 4,
+    LoadMap = 10,
+    SetFpsCap = 11,
+    SetCameraMode = 12,
+    Pause = 13,
+    Resume = 14,
     QueryTelemetry = 15,
-    Telemetry      = 16,
-    GetConfig      = 20,
-    ConfigData     = 21,
-    SetSettings    = 22,
-    ListMaps       = 23,
-    MapList        = 24,
-    ListMonitors   = 25,
-    MonitorList    = 26,
-    ClearCache     = 27,
-    ReloadConfig   = 28,
-    Ack            = 100,
-    Error          = 101,
+    Telemetry = 16,
+    GetConfig = 20,
+    ConfigData = 21,
+    SetSettings = 22,
+    ListMaps = 23,
+    MapList = 24,
+    ListMonitors = 25,
+    MonitorList = 26,
+    ClearCache = 27,
+    ReloadConfig = 28,
+    Ack = 100,
+    Error = 101,
 };
 
 enum MsgFlags : uint16_t {
-    kFlagNone     = 0x0000u,
-    kFlagResponse = 0x0001u,
-    kFlagError    = 0x0002u,
+    k_flag_none = 0x0000u,
+    k_flag_response = 0x0001u,
+    k_flag_error = 0x0002u,
 };
 
-// Little-endian wire header: [u32 length (max 1 MiB)][u16 msgType][u16 flags]
+// Little-endian wire header: [u32 length (max 1 MiB)][u16 msg_type][u16 flags]
 struct FrameHeader {
     uint32_t length = 0;
-    MsgType msgType = MsgType::Ping;
-    uint16_t flags = kFlagNone;
+    MsgType msg_type = MsgType::Ping;
+    uint16_t flags = k_flag_none;
 };
 
 struct Frame {
-    MsgType msgType = MsgType::Ping;
-    uint16_t flags = kFlagNone;
+    MsgType msg_type = MsgType::Ping;
+    uint16_t flags = k_flag_none;
     std::vector<std::byte> payload;
 };
 
 // Frame encoding / decoding (little-endian)
-[[nodiscard]] Result<std::vector<std::byte>> EncodeFrame(
-    MsgType type,
-    std::span<const std::byte> payload = {},
-    uint16_t flags = kFlagNone);
+[[nodiscard]] Result<std::vector<std::byte>> encode_frame(MsgType type, std::span<const std::byte> payload = {},
+                                                          uint16_t flags = k_flag_none);
 
-[[nodiscard]] Result<FrameHeader> DecodeFrameHeader(std::span<const std::byte> headerBytes);
-[[nodiscard]] Result<Frame> DecodeFrame(std::span<const std::byte> frameBytes);
+[[nodiscard]] Result<FrameHeader> decode_frame_header(std::span<const std::byte> header_bytes);
+[[nodiscard]] Result<Frame> decode_frame(std::span<const std::byte> frame_bytes);
 
 // Payload structs
 struct HelloPayload {
-    uint32_t protocolVersion = kProtocolVersion;
+    uint32_t protocol_version = k_protocol_version;
 };
 
 struct HelloAckPayload {
-    uint32_t protocolVersion = kProtocolVersion;
-    std::string daemonVersion;
+    uint32_t protocol_version = k_protocol_version;
+    std::string daemon_version;
 };
 
 struct LoadMapPayload {
-    std::string mapName;
+    std::string map_name;
     bool persist = true;
 };
 
 struct SetFpsCapPayload {
-    uint32_t fpsCap = 30;
+    uint32_t fps_cap = 30;
     bool persist = true;
 };
 
 struct SetCameraModePayload {
-    bool useOverride = false;
+    bool use_override = false;
     glm::vec3 origin{ 0.0f };
     glm::vec3 angles{ 0.0f };
     float fov = 75.0f;
@@ -102,40 +100,40 @@ struct SetCameraModePayload {
 
 struct SetSettingsPayload {
     float exposure = 1.0f;
-    bool pauseOnBattery = true;
+    bool pause_on_battery = true;
     std::string monitor;
-    bool enableDiskCache = true;
-    std::string gameDir;
+    bool enable_disk_cache = true;
+    std::string game_dir;
     bool persist = true;
 };
 
 struct TelemetryPayload {
     double fps = 0.0;
-    uint32_t fpsCap = 30;
-    double avgRecCpuMs = 0.0;
-    double avgWallMs = 0.0;
-    double ramMb = 0.0;
-    uint32_t drawCalls = 0;
-    uint64_t totalFrames = 0;
+    uint32_t fps_cap = 30;
+    double avg_rec_cpu_ms = 0.0;
+    double avg_wall_ms = 0.0;
+    double ram_mb = 0.0;
+    uint32_t draw_calls = 0;
+    uint64_t total_frames = 0;
     uint64_t recoveries = 0;
     bool paused = false;
-    std::string pauseReasons;
-    std::string currentMap;
-    std::string activeMonitor;
-    std::string desktopMode;
-    float lastLoadMs = 0.0f;
-    bool lastLoadCacheHit = false;
+    std::string pause_reasons;
+    std::string current_map;
+    std::string active_monitor;
+    std::string desktop_mode;
+    float last_load_ms = 0.0f;
+    bool last_load_cache_hit = false;
 };
 
 struct MonitorEntry {
     uint32_t index = 0;
-    std::string deviceName;
-    std::string friendlyName;
+    std::string device_name;
+    std::string friendly_name;
     int32_t x = 0;
     int32_t y = 0;
     uint32_t width = 0;
     uint32_t height = 0;
-    bool isPrimary = false;
+    bool is_primary = false;
 };
 
 struct AckPayload {
@@ -143,45 +141,45 @@ struct AckPayload {
 };
 
 struct ErrorPayload {
-    uint32_t errorCode = 0;
+    uint32_t error_code = 0;
     std::string message;
 };
 
 // Payload serializers / deserializers
-[[nodiscard]] std::vector<std::byte> SerializeHello(const HelloPayload& p);
-[[nodiscard]] Result<HelloPayload> DeserializeHello(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_hello(const HelloPayload& p);
+[[nodiscard]] Result<HelloPayload> deserialize_hello(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeHelloAck(const HelloAckPayload& p);
-[[nodiscard]] Result<HelloAckPayload> DeserializeHelloAck(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_hello_ack(const HelloAckPayload& p);
+[[nodiscard]] Result<HelloAckPayload> deserialize_hello_ack(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeLoadMap(const LoadMapPayload& p);
-[[nodiscard]] Result<LoadMapPayload> DeserializeLoadMap(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_load_map(const LoadMapPayload& p);
+[[nodiscard]] Result<LoadMapPayload> deserialize_load_map(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeSetFpsCap(const SetFpsCapPayload& p);
-[[nodiscard]] Result<SetFpsCapPayload> DeserializeSetFpsCap(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_set_fps_cap(const SetFpsCapPayload& p);
+[[nodiscard]] Result<SetFpsCapPayload> deserialize_set_fps_cap(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeSetCameraMode(const SetCameraModePayload& p);
-[[nodiscard]] Result<SetCameraModePayload> DeserializeSetCameraMode(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_set_camera_mode(const SetCameraModePayload& p);
+[[nodiscard]] Result<SetCameraModePayload> deserialize_set_camera_mode(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeSetSettings(const SetSettingsPayload& p);
-[[nodiscard]] Result<SetSettingsPayload> DeserializeSetSettings(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_set_settings(const SetSettingsPayload& p);
+[[nodiscard]] Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeTelemetry(const TelemetryPayload& p);
-[[nodiscard]] Result<TelemetryPayload> DeserializeTelemetry(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p);
+[[nodiscard]] Result<TelemetryPayload> deserialize_telemetry(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeConfigData(const Config& cfg);
-[[nodiscard]] Result<Config> DeserializeConfigData(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_config_data(const Config& cfg);
+[[nodiscard]] Result<Config> deserialize_config_data(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeMapList(const std::vector<std::string>& maps);
-[[nodiscard]] Result<std::vector<std::string>> DeserializeMapList(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_map_list(const std::vector<std::string>& maps);
+[[nodiscard]] Result<std::vector<std::string>> deserialize_map_list(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeMonitorList(const std::vector<MonitorEntry>& monitors);
-[[nodiscard]] Result<std::vector<MonitorEntry>> DeserializeMonitorList(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_monitor_list(const std::vector<MonitorEntry>& monitors);
+[[nodiscard]] Result<std::vector<MonitorEntry>> deserialize_monitor_list(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeAck(const AckPayload& p);
-[[nodiscard]] Result<AckPayload> DeserializeAck(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_ack(const AckPayload& p);
+[[nodiscard]] Result<AckPayload> deserialize_ack(std::span<const std::byte> bytes);
 
-[[nodiscard]] std::vector<std::byte> SerializeError(const ErrorPayload& p);
-[[nodiscard]] Result<ErrorPayload> DeserializeError(std::span<const std::byte> bytes);
+[[nodiscard]] std::vector<std::byte> serialize_error(const ErrorPayload& p);
+[[nodiscard]] Result<ErrorPayload> deserialize_error(std::span<const std::byte> bytes);
 
 } // namespace slw::ipc

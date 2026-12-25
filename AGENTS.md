@@ -21,11 +21,11 @@ apps/
   daemon/        slw-daemon (Win32 tray + desktop host + Render/Sim threads + Named Pipe IPC)
   ui/            slw-ui (standalone Dear ImGui + Win32/D3D11 settings app, launched on demand)
 libs/
-  core/          Error/std::expected, logging, TOML config, math (QAngle), thread pool, PauseState
+  core/          Error/std::expected, logging, TOML config, math (QAngle), thread pool, PauseState, slw::util (binary_reader, string_util, hash)
   vfs/           Steam discovery, gameinfo.txt, VPK v1/v2, BSP Pakfile (Stored/Deflate/LZMA), loose files
   formats/       Bounds-checked binary parsers: bsp, vmt (recursive Patch), vtf, entity, mdl, vhv, ani
   ecs/           Shared EnTT (ENTT_NOEXCEPTION) components & Source lightstyle evaluator
-  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v3), skeleton_pose
+  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v4), skeleton_pose
   sim/           Portable 20 Hz SimWorld (pure EnTT SimRegistry), EntityIoQueue, TripleBuffer, SimThread
   ipc/           Framed Named Pipe protocol (\\.\pipe\slw_ipc, user-SID restricted)
   rhi/           interface/ (handles/types) + vulkan/ (Vulkan 1.3 dynamic rendering, Sync2, bindless Set 0)
@@ -81,13 +81,26 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
 
 ## Coding Conventions & Hard Rules
 
-1. **C++23, No Exceptions in Runtime:**
+1. **C++23, Naming Conventions, Formatting, No Exceptions in Runtime:**
+   - Follow `.clang-format` at the repository root (`clang-format -i`). Keep `<windows.h>` separated ahead of dependent Win32 headers with a blank line so include sorting does not reorder it.
+   - **Naming convention (STL-style `snake_case`):**
+     - Types (`struct`, `class`, `enum`, `enum class`, aliases, template params) and scoped `enum class` enumerators: `PascalCase`.
+     - Functions, methods, variables, parameters, and public struct fields: `snake_case`.
+     - Private class members: `m_snake_case` (globals: `g_snake_case`, thread-local: `t_snake_case`).
+     - Constants (including unscoped flag enums): `k_snake_case`.
+     - Macros: `UPPER_SNAKE_CASE`.
+     - Acronym rule: insert `_` between `[a-z0-9]` and `[A-Z]`, and between `[A-Z]` and `[A-Z][a-z]`, then lowercase (`QAngle` → `qangle`).
+   - **Reuse shared `libs/core` utilities** instead of duplicating helpers locally:
+     - `slw/core/binary_reader.hpp` (`slw::util`): `has_range`, `has_array_range`, `read_u16_le`, `read_u32_le`, `read_le`, `read_le_checked`, `read_cstr_bounded`, `BinaryReader`, `BinaryWriter`.
+     - `slw/core/string_util.hpp` (`slw::util`): `to_lower_ascii`, `to_lower_ascii_char`, `equals_ignore_case`, `starts_with_ignore_case`, `ends_with_ignore_case`, `trim_ascii`, `is_all_digits`, `parse_int`, `parse_uint32`, `parse_float`, `normalize_slashes_in_place`, `normalize_map_virtual_path`, `strip_map_path_to_stem`, `file_exists_nothrow`, `read_text_file`.
+     - `slw/core/hash.hpp` (`slw::util`): `fnv1a_32`/`fnv1a_32_update`, `fnv1a_64`/`fnv1a_64_update`/`fnv1a_64_update_u64`, `TransparentStringHash`.
+     - `slw/core/math.hpp` (`slw::math`): `qangle_to_basis`, `wrap_angle_deg`, `move_yaw_toward`, `direction_to_qangle`, `qangle_to_quat`, `quat_to_qangle`, `lerp_qangle`, `srgb_to_linear`, `gamma22_byte_to_linear`, `transform_aabb`, `parse_vec3_ascii`.
    - Non-test targets link `slw_no_exceptions` (`_HAS_EXCEPTIONS=0`, `TOML_EXCEPTIONS=0`, `ENTT_NOEXCEPTION`, `/EHs-c-` / `-fno-exceptions`).
-   - Use `slw::Result<T>` / `slw::VoidResult` (`std::expected<T, Error>`) for fallible APIs.
+   - Use `slw::Result<T>` / `slw::VoidResult` (`std::expected<T, Error>`) and `slw::make_error` for fallible APIs.
    - Keep `/W4` (MSVC) and `-Wall -Wextra -Wpedantic` (GCC/Clang) warning-free on all project files.
 2. **Untrusted Binary Input:**
-   - Every parser in `libs/formats`, `libs/vfs`, `libs/scene/src/scene_cache.cpp`, and `libs/ipc` MUST use `std::span<const std::byte>` with overflow-safe bounds checks on every offset, count, and stride.
-   - When changing `WorldScene` serialized fields, bump `kSceneCacheVersion` in `libs/scene/include/slw/scene/scene_cache.hpp`.
+   - Every parser in `libs/formats`, `libs/vfs`, `libs/scene/src/scene_cache.cpp`, and `libs/ipc` MUST use `std::span<const std::byte>` with overflow-safe bounds checks on every offset, count, and stride (prefer `slw::util::read_le_checked`, `has_range`, `has_array_range`, and `BinaryReader`).
+   - When changing `WorldScene` serialized fields, bump `k_scene_cache_version` in `libs/scene/include/slw/scene/scene_cache.hpp`.
 3. **Architecture & Threading:**
    - `libs/core`, `libs/vfs`, `libs/formats`, `libs/ecs`, `libs/scene`, `libs/sim`, and `libs/ipc` are portable (zero Win32/Vulkan headers).
    - `SimRegistry` (Sim thread, 20 Hz) and `RenderRegistry` (Render thread) are strictly thread-isolated; communicate only via `TripleBuffer<SimSnapshot>` (carrying prev/curr transforms, lights, sprites, and `AnimState`—never bone matrices).
@@ -99,7 +112,7 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
    - Use negative-height viewport for Y-flip and Source right-handed Z-up coordinates (`QAngle` = `Rz(yaw) * Ry(pitch) * Rx(roll)`).
 5. **SIMD Optimization Guidelines (Apply Where Profiling Warrants):**
    - **High-ROI hotspots:**
-     - `libs/scene/src/skeleton_pose.cpp`: SoA bone TRS blending (`NlerpShortest` / `mix`) and `SkinMatrix3x4` forward kinematics (`ComputeSkinMatrices`) for 15–20+ active NPCs.
+     - `libs/scene/src/skeleton_pose.cpp`: SoA bone TRS blending (`nlerp_shortest` / `mix`) and `SkinMatrix3x4` forward kinematics (`compute_skin_matrices`) for 15–20+ active NPCs.
      - `libs/scene/src/lightmap_atlas.cpp`: F16C (`_mm_cvtps_ph` / `_mm256_cvtps_ph`) for `ColorRGBExp32` → `RGBA16F` cold-load packing.
      - `libs/formats/src/vtf.cpp`: SSSE3/AVX2 `pshufb` (`_mm_shuffle_epi8`) for uncompressed `BGRA8888`/`BGR888` swizzles.
      - `libs/scene/src/scene_ir.cpp` & M10 grounding: 4-wide/8-wide SoA frustum AABB culling and BVH ray-vs-AABB/triangle tests when entity/NPC counts scale up.

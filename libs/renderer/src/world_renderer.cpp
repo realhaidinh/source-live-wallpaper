@@ -1,8 +1,8 @@
-#include "slw/renderer/renderer.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
-#include "slw/scene/skeleton_pose.hpp"
 #include "slw/ecs/components.hpp"
+#include "slw/renderer/renderer.hpp"
+#include "slw/scene/skeleton_pose.hpp"
 
 #include <entt/entt.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -23,63 +23,63 @@ namespace slw::renderer {
 
 namespace {
 
-constexpr uint32_t kMatFlagUnlit           = 1u << 0u;
-constexpr uint32_t kMatFlagDisplacement    = 1u << 1u;
-constexpr uint32_t kMatFlagAlphaTest       = 1u << 2u;
-constexpr uint32_t kMatFlagHasBase2        = 1u << 3u;
-constexpr uint32_t kMatFlagTranslucent     = 1u << 4u;
-constexpr uint32_t kMatFlagSelfIllum       = 1u << 5u;
-constexpr uint32_t kMatFlagHasBump         = 1u << 6u;
-constexpr uint32_t kMatFlagPropVhv         = 1u << 7u;
-constexpr uint32_t kMatFlagBumpSnorm       = 1u << 8u;
-constexpr uint32_t kMatFlagUnlitTwoTex     = 1u << 9u;
-constexpr uint32_t kMatFlagMod2x           = 1u << 10u;
-constexpr uint32_t kMatFlagHasEnvMap       = 1u << 11u;
-constexpr uint32_t kMatFlagEnvMapMask      = 1u << 12u;
-constexpr uint32_t kMatFlagNormalAlphaMask = 1u << 13u;
-constexpr uint32_t kMatFlagBaseAlphaMask   = 1u << 14u;
-constexpr uint32_t kMatFlagAdditive        = 1u << 15u;
-constexpr uint32_t kMatFlagSky3D           = 1u << 16u;
-constexpr uint32_t kMatFlagWaterAbove      = 1u << 17u;
-constexpr uint32_t kMatFlagWaterFog        = 1u << 18u;
-constexpr uint32_t kMatFlagHasNormal       = 1u << 19u;
-constexpr uint32_t kMatFlagHasDepthTex     = 1u << 20u;
-constexpr uint32_t kMatFlagNormalSnorm     = 1u << 21u;
-constexpr uint32_t kMatFlagNoFog           = 1u << 22u;
+constexpr uint32_t k_mat_flag_unlit = 1u << 0u;
+constexpr uint32_t k_mat_flag_displacement = 1u << 1u;
+constexpr uint32_t k_mat_flag_alpha_test = 1u << 2u;
+constexpr uint32_t k_mat_flag_has_base2 = 1u << 3u;
+constexpr uint32_t k_mat_flag_translucent = 1u << 4u;
+constexpr uint32_t k_mat_flag_self_illum = 1u << 5u;
+constexpr uint32_t k_mat_flag_has_bump = 1u << 6u;
+constexpr uint32_t k_mat_flag_prop_vhv = 1u << 7u;
+constexpr uint32_t k_mat_flag_bump_snorm = 1u << 8u;
+constexpr uint32_t k_mat_flag_unlit_two_tex = 1u << 9u;
+constexpr uint32_t k_mat_flag_mod2x = 1u << 10u;
+constexpr uint32_t k_mat_flag_has_env_map = 1u << 11u;
+constexpr uint32_t k_mat_flag_env_map_mask = 1u << 12u;
+constexpr uint32_t k_mat_flag_normal_alpha_mask = 1u << 13u;
+constexpr uint32_t k_mat_flag_base_alpha_mask = 1u << 14u;
+constexpr uint32_t k_mat_flag_additive = 1u << 15u;
+constexpr uint32_t k_mat_flag_sky3d = 1u << 16u;
+constexpr uint32_t k_mat_flag_water_above = 1u << 17u;
+constexpr uint32_t k_mat_flag_water_fog = 1u << 18u;
+constexpr uint32_t k_mat_flag_has_normal = 1u << 19u;
+constexpr uint32_t k_mat_flag_has_depth_tex = 1u << 20u;
+constexpr uint32_t k_mat_flag_normal_snorm = 1u << 21u;
+constexpr uint32_t k_mat_flag_no_fog = 1u << 22u;
 
-constexpr uint32_t kMaxWaterMaterials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
-constexpr uint32_t kMaxBoneMatrices = 8192u; // 8192 * 48 B = 384 KiB (uploaded in <= 64 KiB chunks)
+constexpr uint32_t k_max_water_materials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
+constexpr uint32_t k_max_bone_matrices = 8192u; // 8192 * 48 B = 384 KiB (uploaded in <= 64 KiB chunks)
 
-constexpr uint32_t kClusterX = 16u;
-constexpr uint32_t kClusterY = 9u;
-constexpr uint32_t kClusterZ = 24u;
-constexpr uint32_t kClusterCount = kClusterX * kClusterY * kClusterZ; // 3456
-constexpr uint32_t kMaxGpuLights = 1024u;
-constexpr uint32_t kMaxDirectionalLights = 8u;
-constexpr uint32_t kMaxLightsPerCluster = 128u;
+constexpr uint32_t k_cluster_x = 16u;
+constexpr uint32_t k_cluster_y = 9u;
+constexpr uint32_t k_cluster_z = 24u;
+constexpr uint32_t k_cluster_count = k_cluster_x * k_cluster_y * k_cluster_z; // 3456
+constexpr uint32_t k_max_gpu_lights = 1024u;
+constexpr uint32_t k_max_directional_lights = 8u;
+constexpr uint32_t k_max_lights_per_cluster = 128u;
 
-constexpr uint32_t kLightTypePoint       = 0u;
-constexpr uint32_t kLightTypeSpot        = 1u;
-constexpr uint32_t kLightTypeDirectional = 2u;
+constexpr uint32_t k_light_type_point = 0u;
+constexpr uint32_t k_light_type_spot = 1u;
+constexpr uint32_t k_light_type_directional = 2u;
 
 struct GpuLightDataGpu {
     glm::vec3 position{ 0.0f };
     float radius = 0.0f;
     glm::vec3 color{ 0.0f };
-    uint32_t type = kLightTypePoint;
-    glm::vec3 spotDir{ 0.0f, 0.0f, -1.0f };
+    uint32_t type = k_light_type_point;
+    glm::vec3 spot_dir{ 0.0f, 0.0f, -1.0f };
     uint32_t flags = 0u;
-    float constantAttn = 0.0f;
-    float linearAttn = 0.0f;
-    float quadraticAttn = 1.0f;
-    uint32_t packedSpotDots = 0u;
+    float constant_attn = 0.0f;
+    float linear_attn = 0.0f;
+    float quadratic_attn = 1.0f;
+    uint32_t packed_spot_dots = 0u;
 };
 static_assert(sizeof(GpuLightDataGpu) == 64);
-static_assert(static_cast<uint64_t>(kMaxGpuLights) * sizeof(GpuLightDataGpu) == 65536ull);
+static_assert(static_cast<uint64_t>(k_max_gpu_lights) * sizeof(GpuLightDataGpu) == 65536ull);
 
 struct ClusterAabbGpu {
-    glm::vec4 minBounds{ 0.0f };
-    glm::vec4 maxBounds{ 0.0f };
+    glm::vec4 min_bounds{ 0.0f };
+    glm::vec4 max_bounds{ 0.0f };
 };
 static_assert(sizeof(ClusterAabbGpu) == 32);
 
@@ -90,347 +90,325 @@ struct ClusterGridEntryGpu {
 static_assert(sizeof(ClusterGridEntryGpu) == 8);
 
 struct ClusterBuildPushConstants {
-    glm::mat4 invProj{ 1.0f };
-    float zNear = 4.0f;
-    float zFar = 32768.0f;
-    float screenWidth = 1.0f;
-    float screenHeight = 1.0f;
+    glm::mat4 inv_proj{ 1.0f };
+    float z_near = 4.0f;
+    float z_far = 32768.0f;
+    float screen_width = 1.0f;
+    float screen_height = 1.0f;
 };
 static_assert(sizeof(ClusterBuildPushConstants) == 80);
 
 struct ClusterCullPushConstants {
     glm::mat4 view{ 1.0f };
-    uint32_t lightCount = 0u;
-    uint32_t maxLightsPerCluster = kMaxLightsPerCluster;
-    uint32_t clusterCount = kClusterCount;
+    uint32_t light_count = 0u;
+    uint32_t max_lights_per_cluster = k_max_lights_per_cluster;
+    uint32_t cluster_count = k_cluster_count;
     uint32_t _pad = 0u;
 };
 static_assert(sizeof(ClusterCullPushConstants) == 80);
 
 // Pure EnTT RenderRegistry components (own all culling & draw metadata directly)
 struct RenderWorldBatchComponent {
-    uint32_t firstIndex = 0u;
-    uint32_t indexCount = 0u;
-    uint32_t materialIndex = 0u;
-    uint32_t envCubemapBindless = rhi::kInvalidBindlessIndex;
-    scene::RenderPassKind passKind = scene::RenderPassKind::Opaque;
-    bool isDisplacement = false;
-    bool isWater = false;
-    bool isHorizontalWater = false;
-    float waterPlaneZ = 0.0f;
-    float waterApproxArea = 0.0f;
+    uint32_t first_index = 0u;
+    uint32_t index_count = 0u;
+    uint32_t material_index = 0u;
+    uint32_t env_cubemap_bindless = rhi::k_invalid_bindless_index;
+    scene::RenderPassKind pass_kind = scene::RenderPassKind::Opaque;
+    bool is_displacement = false;
+    bool is_water = false;
+    bool is_horizontal_water = false;
+    float water_plane_z = 0.0f;
+    float water_approx_area = 0.0f;
 };
 
 struct RenderPropBatchComponent {
-    uint32_t firstIndex = 0u;
-    uint32_t indexCount = 0u;
-    uint32_t materialIndex = 0u;
-    uint32_t lightEntryIndex = 0u;
-    scene::RenderPassKind passKind = scene::RenderPassKind::Opaque;
-    bool useVhv = false;
-    bool isSkinned = false;
-    uint32_t bodyPartIndex = scene::kInvalidIndex;
-    uint32_t subModelIndex = 0u;
-    uint32_t bodyPartBase = 1u;
-    uint32_t bodyPartModelCount = 1u;
+    uint32_t first_index = 0u;
+    uint32_t index_count = 0u;
+    uint32_t material_index = 0u;
+    uint32_t light_entry_index = 0u;
+    scene::RenderPassKind pass_kind = scene::RenderPassKind::Opaque;
+    bool use_vhv = false;
+    bool is_skinned = false;
+    uint32_t body_part_index = scene::k_invalid_index;
+    uint32_t sub_model_index = 0u;
+    uint32_t body_part_base = 1u;
+    uint32_t body_part_model_count = 1u;
 };
 
 struct RenderSpriteComponent {
-    uint32_t materialIndex = 0u;
-    float baseWidth = 1.0f;
-    float baseHeight = 1.0f;
-    float hdrColorScale = 1.0f;
-    glm::vec3 defaultPos{ 0.0f };
-    glm::vec3 defaultColor{ 1.0f };
-    float defaultAlpha = 1.0f;
-    float defaultScale = 1.0f;
-    bool defaultVisible = true;
-    int32_t defaultRenderMode = 5;
-    glm::vec3 activePos{ 0.0f };
-    glm::vec3 activeColor{ 1.0f };
-    float activeAlpha = 1.0f;
-    float activeScale = 1.0f;
-    bool activeVisible = true;
-    int32_t activeRenderMode = 5;
+    uint32_t material_index = 0u;
+    float base_width = 1.0f;
+    float base_height = 1.0f;
+    float hdr_color_scale = 1.0f;
+    glm::vec3 default_pos{ 0.0f };
+    glm::vec3 default_color{ 1.0f };
+    float default_alpha = 1.0f;
+    float default_scale = 1.0f;
+    bool default_visible = true;
+    int32_t default_render_mode = 5;
+    glm::vec3 active_pos{ 0.0f };
+    glm::vec3 active_color{ 1.0f };
+    float active_alpha = 1.0f;
+    float active_scale = 1.0f;
+    bool active_visible = true;
+    int32_t active_render_mode = 5;
     bool dirty = false;
 };
 
 struct RenderLightComponent {
     GpuLightDataGpu gpu{};
-    bool startsOn = true;
-    bool isDirectional = false;
+    bool starts_on = true;
+    bool is_directional = false;
 };
 
 struct StaticLightTag {};
 struct DynamicLightTag {};
 
 struct DynamicEntityStateComponent {
-    uint32_t entityId = scene::kInvalidIndex;
-    glm::mat4 defaultModel{ 1.0f };
-    glm::vec3 defaultPos{ 0.0f };
-    glm::vec4 defaultQuat{ 0.0f, 0.0f, 0.0f, 1.0f };
-    bool defaultVisible = true;
-    uint32_t defaultBodyGroup = 0u;
-    glm::mat4 activeModel{ 1.0f };
-    glm::vec3 activePos{ 0.0f };
-    glm::vec4 activeQuat{ 0.0f, 0.0f, 0.0f, 1.0f };
-    bool activeVisible = true;
-    uint32_t activeBodyGroup = 0u;
-    uint32_t skeletonIndex = scene::kInvalidIndex;
-    int32_t defaultSequence = 0;
-    uint32_t activeBoneOffset = 0u;
+    uint32_t entity_id = scene::k_invalid_index;
+    glm::mat4 default_model{ 1.0f };
+    glm::vec3 default_pos{ 0.0f };
+    glm::vec4 default_quat{ 0.0f, 0.0f, 0.0f, 1.0f };
+    bool default_visible = true;
+    uint32_t default_body_group = 0u;
+    glm::mat4 active_model{ 1.0f };
+    glm::vec3 active_pos{ 0.0f };
+    glm::vec4 active_quat{ 0.0f, 0.0f, 0.0f, 1.0f };
+    bool active_visible = true;
+    uint32_t active_body_group = 0u;
+    uint32_t skeleton_index = scene::k_invalid_index;
+    int32_t default_sequence = 0;
+    uint32_t active_bone_offset = 0u;
     bool dirty = false;
 };
 
 struct DynamicEntityLinkComponent {
-    entt::entity stateEntity = entt::null;
+    entt::entity state_entity = entt::null;
 };
 
 struct CullBoundsComponent {
-    glm::vec3 boundsMin{ 0.0f };
-    glm::vec3 boundsMax{ 0.0f };
-    glm::vec3 sortCenter{ 0.0f };
+    glm::vec3 bounds_min{ 0.0f };
+    glm::vec3 bounds_max{ 0.0f };
+    glm::vec3 sort_center{ 0.0f };
     int32_t cluster = -1;
-    bool is3DSkybox = false;
+    bool is_3d_skybox = false;
 };
 
 struct EntityBatchLists {
-    std::vector<entt::entity> sky3DOpaque;
-    std::vector<entt::entity> sky3DAlphaTest;
-    std::vector<entt::entity> sky3DTranslucent;
-    std::vector<entt::entity> worldOpaque;
-    std::vector<entt::entity> worldAlphaTest;
-    std::vector<entt::entity> worldTranslucent;
+    std::vector<entt::entity> sky3d_opaque;
+    std::vector<entt::entity> sky3d_alpha_test;
+    std::vector<entt::entity> sky3d_translucent;
+    std::vector<entt::entity> world_opaque;
+    std::vector<entt::entity> world_alpha_test;
+    std::vector<entt::entity> world_translucent;
 };
 
-inline uint32_t PackHalf2(float a, float b) noexcept {
-    return static_cast<uint32_t>(scene::FloatToHalf(a)) |
-           (static_cast<uint32_t>(scene::FloatToHalf(b)) << 16u);
+inline uint32_t pack_half2(float a, float b) noexcept {
+    return static_cast<uint32_t>(scene::float_to_half(a)) | (static_cast<uint32_t>(scene::float_to_half(b)) << 16u);
 }
 
-inline glm::vec3 SrgbToLinearColor(const glm::vec3& c) noexcept {
-    return glm::pow(glm::clamp(c, glm::vec3(0.0f), glm::vec3(1.0f)), glm::vec3(2.2f));
-}
-
-inline glm::mat4 MakeReflectZMatrix(float planeZ) noexcept {
+inline glm::mat4 make_reflect_z_matrix(float plane_z) noexcept {
     glm::mat4 m(1.0f);
     m[2][2] = -1.0f;
-    m[3][2] = 2.0f * planeZ;
+    m[3][2] = 2.0f * plane_z;
     return m;
 }
 
-inline float WrapUvOffset(double scroll, double timeSec) noexcept {
+inline float wrap_uv_offset(double scroll, double time_sec) noexcept {
     if (scroll == 0.0) return 0.0f;
-    double v = std::fmod(scroll * timeSec, 1.0);
+    double v = std::fmod(scroll * time_sec, 1.0);
     if (v < 0.0) v += 1.0;
     return static_cast<float>(v);
 }
 
 // 80 bytes (matches WaterMaterialData in shaders/common/types.hlsli)
 struct WaterMaterialGpu {
-    glm::vec4 fogColorAndStart{ 0.0f, 0.0f, 0.0f, 0.0f };
-    glm::vec4 refractTintAndEnd{ 1.0f, 1.0f, 1.0f, 512.0f };
-    glm::vec4 reflectTintAndReflAmt{ 1.0f, 1.0f, 1.0f, 1.0f };
-    glm::vec4 uvOffset0AndOffset1{ 0.0f };
-    uint32_t bumpTexIndex = 0;
-    uint32_t normalTexIndex = 0;
-    float refractAmount = 0.0f;
+    glm::vec4 fog_color_and_start{ 0.0f, 0.0f, 0.0f, 0.0f };
+    glm::vec4 refract_tint_and_end{ 1.0f, 1.0f, 1.0f, 512.0f };
+    glm::vec4 reflect_tint_and_refl_amt{ 1.0f, 1.0f, 1.0f, 1.0f };
+    glm::vec4 uv_offset0_and_offset1{ 0.0f };
+    uint32_t bump_tex_index = 0;
+    uint32_t normal_tex_index = 0;
+    float refract_amount = 0.0f;
     uint32_t flags = 0;
 };
 static_assert(sizeof(WaterMaterialGpu) == 80);
 
 struct CpuWaterMaterial {
-    WaterMaterialGpu staticGpu{};
+    WaterMaterialGpu static_gpu{};
     glm::dvec2 scroll1{ 0.0 };
     glm::dvec2 scroll2{ 0.0 };
 };
 
 // 448 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
 struct FrameGlobalsGpu {
-    glm::vec4 camPosAndTime{ 0.0f };
-    glm::vec4 camForwardAndDt{ 0.0f, 0.0f, 0.0f, 0.016f };
-    glm::vec4 viewportAndSkyScale{ 1.0f, 1.0f, 16.0f, 0.0f };
-    glm::vec4 skyCamPosAndFlags{ 0.0f };
-    glm::vec4 fogColorAndStart{ 0.0f, 0.0f, 0.0f, 512.0f };
-    glm::vec4 fogColor2AndEnd{ 0.0f, 0.0f, 0.0f, 20000.0f };
-    glm::vec4 fogDirAndMaxDensity{ 1.0f, 0.0f, 0.0f, 1.0f };
-    glm::vec4 fogFlags{ 0.0f, 0.0f, 0.0f, -1.0f };
-    glm::vec4 skyFogColorAndStart{ 0.0f, 0.0f, 0.0f, 0.0f };
-    glm::vec4 skyFogColor2AndEnd{ 0.0f, 0.0f, 0.0f, 20000.0f };
-    glm::vec4 skyFogDirAndMaxDens{ 1.0f, 0.0f, 0.0f, 1.0f };
-    glm::vec4 skyFogFlags{ 0.0f };
-    glm::vec4 tonemapParams{ 0.5f, 2.0f, 1.0f, 1.0f };
-    glm::vec4 planarReflParams{ 0.0f };
-    glm::uvec4 planarReflMeta{ 0u };
-    glm::mat4 planarReflViewProj{ 1.0f };
-    glm::vec4 sunDirAndIntensity{ 0.0f, 0.0f, 1.0f, 0.0f };
-    glm::vec4 sunColorAndRoughness{ 1.0f, 0.96f, 0.9f, 0.06f }; // 0.06f = deliberate crisp water sun glint tuning
-    glm::vec4 clipPlane{ 0.0f, 0.0f, 1.0f, 0.0f };
-    glm::vec4 skyClipPlane{ 0.0f, 0.0f, 1.0f, 1e6f };
-    glm::vec4 worldZRange{ 4.0f, 16384.0f, 1.0f, 16.0f };
-    glm::vec4 reflCamPosAndFlags{ 0.0f };
-    glm::uvec4 clusterDimsAndCounts{ kClusterX, kClusterY, kClusterZ, 0u };
-    glm::vec4 clusterZParams{ 4.0f, 32768.0f, 1.0f, 0.0f };
-    glm::uvec4 lightCountsAndFlags{ 0u, 0u, 0u, 0u };
+    glm::vec4 cam_pos_and_time{ 0.0f };
+    glm::vec4 cam_forward_and_dt{ 0.0f, 0.0f, 0.0f, 0.016f };
+    glm::vec4 viewport_and_sky_scale{ 1.0f, 1.0f, 16.0f, 0.0f };
+    glm::vec4 sky_cam_pos_and_flags{ 0.0f };
+    glm::vec4 fog_color_and_start{ 0.0f, 0.0f, 0.0f, 512.0f };
+    glm::vec4 fog_color2_and_end{ 0.0f, 0.0f, 0.0f, 20000.0f };
+    glm::vec4 fog_dir_and_max_density{ 1.0f, 0.0f, 0.0f, 1.0f };
+    glm::vec4 fog_flags{ 0.0f, 0.0f, 0.0f, -1.0f };
+    glm::vec4 sky_fog_color_and_start{ 0.0f, 0.0f, 0.0f, 0.0f };
+    glm::vec4 sky_fog_color2_and_end{ 0.0f, 0.0f, 0.0f, 20000.0f };
+    glm::vec4 sky_fog_dir_and_max_dens{ 1.0f, 0.0f, 0.0f, 1.0f };
+    glm::vec4 sky_fog_flags{ 0.0f };
+    glm::vec4 tonemap_params{ 0.5f, 2.0f, 1.0f, 1.0f };
+    glm::vec4 planar_refl_params{ 0.0f };
+    glm::uvec4 planar_refl_meta{ 0u };
+    glm::mat4 planar_refl_view_proj{ 1.0f };
+    glm::vec4 sun_dir_and_intensity{ 0.0f, 0.0f, 1.0f, 0.0f };
+    glm::vec4 sun_color_and_roughness{ 1.0f, 0.96f, 0.9f, 0.06f }; // 0.06f = deliberate crisp water sun glint tuning
+    glm::vec4 clip_plane{ 0.0f, 0.0f, 1.0f, 0.0f };
+    glm::vec4 sky_clip_plane{ 0.0f, 0.0f, 1.0f, 1e6f };
+    glm::vec4 world_z_range{ 4.0f, 16384.0f, 1.0f, 16.0f };
+    glm::vec4 refl_cam_pos_and_flags{ 0.0f };
+    glm::uvec4 cluster_dims_and_counts{ k_cluster_x, k_cluster_y, k_cluster_z, 0u };
+    glm::vec4 cluster_z_params{ 4.0f, 32768.0f, 1.0f, 0.0f };
+    glm::uvec4 light_counts_and_flags{ 0u, 0u, 0u, 0u };
 };
 static_assert(sizeof(FrameGlobalsGpu) == 448);
 
 struct WorldPushConstants {
-    glm::mat4 viewProj{ 1.0f };
-    uint32_t baseTexIndex = 0;
-    uint32_t baseTex2Index = 0;
-    uint32_t lightmapTexIndex = 0;
+    glm::mat4 view_proj{ 1.0f };
+    uint32_t base_tex_index = 0;
+    uint32_t base_tex2_index = 0;
+    uint32_t lightmap_tex_index = 0;
     uint32_t flags = 0;
-    glm::vec4 tintAndAlpha{ 1.0f, 1.0f, 1.0f, 1.0f };
-    float alphaTestRef = 0.5f;
-    uint32_t bumpTexIndex = 0;
-    uint32_t packedEnvIndices = 0;
-    uint32_t packedEnvTintRG = 0;
-    uint32_t packedEnvTintB_Pad = 0;
-    uint32_t packedBaseScroll = 0;
-    uint32_t packedTex2Scroll = 0;
+    glm::vec4 tint_and_alpha{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float alpha_test_ref = 0.5f;
+    uint32_t bump_tex_index = 0;
+    uint32_t packed_env_indices = 0;
+    uint32_t packed_env_tint_rg = 0;
+    uint32_t packed_env_tint_b_pad = 0;
+    uint32_t packed_base_scroll = 0;
+    uint32_t packed_tex2_scroll = 0;
     float _pad = 0.0f;
 };
 static_assert(sizeof(WorldPushConstants) == 128);
 
 // 112 bytes (matches WaterPushConstants in shaders/common/types.hlsli)
 struct WaterPushConstants {
-    glm::mat4 viewProj{ 1.0f };
-    glm::vec3 modelPos{ 0.0f };
-    uint32_t waterMatIndex = 0;
-    glm::vec4 modelQuat{ 0.0f, 0.0f, 0.0f, 1.0f };
-    uint32_t cubemapIndex = 0;
-    uint32_t refractTexIndex = 0;
+    glm::mat4 view_proj{ 1.0f };
+    glm::vec3 model_pos{ 0.0f };
+    uint32_t water_mat_index = 0;
+    glm::vec4 model_quat{ 0.0f, 0.0f, 0.0f, 1.0f };
+    uint32_t cubemap_index = 0;
+    uint32_t refract_tex_index = 0;
     uint32_t _pad = 0;
-    uint32_t drawFlags = 0;
+    uint32_t draw_flags = 0;
 };
 static_assert(sizeof(WaterPushConstants) == 112);
 
 struct SpritePushConstants {
-    glm::mat4 viewProj{ 1.0f };
-    glm::vec4 centerAndScale{ 0.0f };
-    glm::vec4 camRightAndHeight{ 0.0f };
-    glm::vec4 camUpAndTexFlags{ 0.0f };
-    glm::vec4 tintAndAlpha{ 1.0f };
+    glm::mat4 view_proj{ 1.0f };
+    glm::vec4 center_and_scale{ 0.0f };
+    glm::vec4 cam_right_and_height{ 0.0f };
+    glm::vec4 cam_up_and_tex_flags{ 0.0f };
+    glm::vec4 tint_and_alpha{ 1.0f };
 };
 static_assert(sizeof(SpritePushConstants) == 128);
 
 struct ExposurePushConstants {
-    uint32_t hdrTextureIndex = 0;
+    uint32_t hdr_texture_index = 0;
     uint32_t reset = 0;
-    float keyValue = 0.18f;
+    float key_value = 0.18f;
     float _pad = 0.0f;
 };
 static_assert(sizeof(ExposurePushConstants) == 16);
 
 struct PropPushConstants {
-    glm::mat4 viewProj{ 1.0f };
-    uint32_t baseTexIndex = 0;
+    glm::mat4 view_proj{ 1.0f };
+    uint32_t base_tex_index = 0;
     uint32_t flags = 0;
-    uint32_t lightEntryIndex = 0;
-    uint32_t boneOffset = 0;
-    glm::vec4 tintAndAlpha{ 1.0f, 1.0f, 1.0f, 1.0f };
-    float alphaTestRef = 0.5f;
-    glm::vec3 modelPos{ 0.0f };
-    glm::vec4 modelQuat{ 0.0f, 0.0f, 0.0f, 1.0f }; // (x, y, z, w) unit quaternion
+    uint32_t light_entry_index = 0;
+    uint32_t bone_offset = 0;
+    glm::vec4 tint_and_alpha{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float alpha_test_ref = 0.5f;
+    glm::vec3 model_pos{ 0.0f };
+    glm::vec4 model_quat{ 0.0f, 0.0f, 0.0f, 1.0f }; // (x, y, z, w) unit quaternion
 };
 static_assert(sizeof(PropPushConstants) == 128);
 
 struct PropLightingEntryGpu {
-    glm::vec4 ambientCube[6]{};
+    glm::vec4 ambient_cube[6]{};
 };
 static_assert(sizeof(PropLightingEntryGpu) == 96);
 
-void TransformAabb(
-    const glm::mat4& m,
-    const glm::vec3& localMin,
-    const glm::vec3& localMax,
-    glm::vec3& outMin,
-    glm::vec3& outMax) noexcept {
-    const glm::vec3 center = 0.5f * (localMin + localMax);
-    const glm::vec3 extents = 0.5f * (localMax - localMin);
-    const glm::vec3 worldCenter = glm::vec3(m * glm::vec4(center, 1.0f));
-    const glm::vec3 ax(std::abs(m[0][0]), std::abs(m[0][1]), std::abs(m[0][2]));
-    const glm::vec3 ay(std::abs(m[1][0]), std::abs(m[1][1]), std::abs(m[1][2]));
-    const glm::vec3 az(std::abs(m[2][0]), std::abs(m[2][1]), std::abs(m[2][2]));
-    const glm::vec3 worldExt = ax * extents.x + ay * extents.y + az * extents.z;
-    outMin = worldCenter - worldExt;
-    outMax = worldCenter + worldExt;
-}
-
 struct SortDrawKey {
-    float distSq = 0.0f;
-    uint32_t noCull = 0u;
+    float dist_sq = 0.0f;
+    uint32_t no_cull = 0u;
     entt::entity entity = entt::null;
 };
 
 struct TranslucentDrawItem {
-    float distSq = 0.0f;
+    float dist_sq = 0.0f;
     entt::entity entity = entt::null;
-    bool isProp = false;
+    bool is_prop = false;
 };
 
 struct SkyPushConstants {
-    glm::mat4 viewProj{ 1.0f };
-    uint32_t faceTexIndex = 0;
-    uint32_t faceIndex = 0;
-    uint32_t hdrMode = 0; // 0=LDR/sRGB, 1=RGBA16F linear HDR, 2=Compressed HDR (BGRA8 RGBM)
-    float vScale = 1.0f;
+    glm::mat4 view_proj{ 1.0f };
+    uint32_t face_tex_index = 0;
+    uint32_t face_index = 0;
+    uint32_t hdr_mode = 0; // 0=LDR/sRGB, 1=RGBA16F linear HDR, 2=Compressed HDR (BGRA8 RGBM)
+    float v_scale = 1.0f;
 };
 static_assert(sizeof(SkyPushConstants) == 80);
 
 struct TonemapPushConstants {
-    uint32_t hdrTextureIndex = 0;
+    uint32_t hdr_texture_index = 0;
     float exposure = 1.0f;
     uint32_t mode = 0;
     float _pad1 = 0.0f;
 };
 static_assert(sizeof(TonemapPushConstants) == 16);
 
-rhi::TextureFormat MapGpuFormat(formats::GpuTextureFormat fmt, bool isSrgb) noexcept {
+rhi::TextureFormat map_gpu_format(formats::GpuTextureFormat fmt, bool is_srgb) noexcept {
     switch (fmt) {
     case formats::GpuTextureFormat::Rgba8:
-        return isSrgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
+        return is_srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
     case formats::GpuTextureFormat::Rg8Snorm:
         return rhi::TextureFormat::Rg8Snorm;
     case formats::GpuTextureFormat::Rgba16Float:
         return rhi::TextureFormat::Rgba16Float;
     case formats::GpuTextureFormat::Bc1Rgb:
-        return isSrgb ? rhi::TextureFormat::Bc1RgbSrgb : rhi::TextureFormat::Bc1RgbUnorm;
+        return is_srgb ? rhi::TextureFormat::Bc1RgbSrgb : rhi::TextureFormat::Bc1RgbUnorm;
     case formats::GpuTextureFormat::Bc1Rgba:
-        return isSrgb ? rhi::TextureFormat::Bc1RgbaSrgb : rhi::TextureFormat::Bc1RgbaUnorm;
+        return is_srgb ? rhi::TextureFormat::Bc1RgbaSrgb : rhi::TextureFormat::Bc1RgbaUnorm;
     case formats::GpuTextureFormat::Bc2:
-        return isSrgb ? rhi::TextureFormat::Bc2Srgb : rhi::TextureFormat::Bc2Unorm;
+        return is_srgb ? rhi::TextureFormat::Bc2Srgb : rhi::TextureFormat::Bc2Unorm;
     case formats::GpuTextureFormat::Bc3:
-        return isSrgb ? rhi::TextureFormat::Bc3Srgb : rhi::TextureFormat::Bc3Unorm;
+        return is_srgb ? rhi::TextureFormat::Bc3Srgb : rhi::TextureFormat::Bc3Unorm;
     case formats::GpuTextureFormat::Bc4:
         return rhi::TextureFormat::Bc4Unorm;
     case formats::GpuTextureFormat::Bc5:
         return rhi::TextureFormat::Bc5Unorm;
     }
-    return isSrgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
+    return is_srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
 }
 
 struct GpuMaterial {
-    uint32_t baseTexBindless = 0;
-    uint32_t baseTex2Bindless = 0;
-    uint32_t bumpTexBindless = 0;
-    uint32_t normalTexBindless = 0;
-    uint32_t envCubemapBindless = 0;
-    uint32_t envMaskBindless = 0;
-    uint32_t baseFlags = 0;
-    glm::vec4 tintAndAlpha{ 1.0f };
-    float alphaTestRef = 0.5f;
-    bool noCull = false;
+    uint32_t base_tex_bindless = 0;
+    uint32_t base_tex2_bindless = 0;
+    uint32_t bump_tex_bindless = 0;
+    uint32_t normal_tex_bindless = 0;
+    uint32_t env_cubemap_bindless = 0;
+    uint32_t env_mask_bindless = 0;
+    uint32_t base_flags = 0;
+    glm::vec4 tint_and_alpha{ 1.0f };
+    float alpha_test_ref = 0.5f;
+    bool no_cull = false;
     bool additive = false;
-    bool isWater = false;
-    bool hasBaseTex = false;
-    scene::RenderPassKind passKind = scene::RenderPassKind::Opaque;
-    uint32_t packedEnvTintRG = 0;
-    uint32_t packedEnvTintB_Pad = 0;
-    uint32_t packedBaseScroll = 0;
-    uint32_t packedTex2Scroll = 0;
-    uint32_t waterMatIndex = 0;
+    bool is_water = false;
+    bool has_base_tex = false;
+    scene::RenderPassKind pass_kind = scene::RenderPassKind::Opaque;
+    uint32_t packed_env_tint_rg = 0;
+    uint32_t packed_env_tint_b_pad = 0;
+    uint32_t packed_base_scroll = 0;
+    uint32_t packed_tex2_scroll = 0;
+    uint32_t water_mat_index = 0;
 };
 
 } // namespace
@@ -439,1270 +417,1413 @@ struct WorldRenderer::Impl {
     rhi::vk::VkDeviceContext* rhi = nullptr;
 
     // Pipelines (handles + cached raw VkPipeline to avoid slot/generation lookup per draw)
-    rhi::PipelineHandle skyboxPipe{};
-    rhi::PipelineHandle worldOpaqueCullBackPipe{};
-    rhi::PipelineHandle worldOpaqueNoCullPipe{};
-    rhi::PipelineHandle worldAlphaTestCullBackPipe{};
-    rhi::PipelineHandle worldAlphaTestNoCullPipe{};
-    rhi::PipelineHandle worldTranslucentPipe{};
-    rhi::PipelineHandle worldAdditivePipe{};
-    rhi::PipelineHandle propOpaqueCullBackPipe{};
-    rhi::PipelineHandle propOpaqueNoCullPipe{};
-    rhi::PipelineHandle propAlphaTestCullBackPipe{};
-    rhi::PipelineHandle propAlphaTestNoCullPipe{};
-    rhi::PipelineHandle propTranslucentPipe{};
-    rhi::PipelineHandle propAdditivePipe{};
-    rhi::PipelineHandle skinnedPropOpaqueCullBackPipe{};
-    rhi::PipelineHandle skinnedPropOpaqueNoCullPipe{};
-    rhi::PipelineHandle skinnedPropAlphaTestCullBackPipe{};
-    rhi::PipelineHandle skinnedPropAlphaTestNoCullPipe{};
-    rhi::PipelineHandle skinnedPropTranslucentPipe{};
-    rhi::PipelineHandle skinnedPropAdditivePipe{};
-    rhi::PipelineHandle waterPipe{};
-    rhi::PipelineHandle waterDepthOnlyPipe{};
-    rhi::PipelineHandle spriteAlphaPipe{};
-    rhi::PipelineHandle spriteAdditivePipe{};
-    rhi::PipelineHandle exposurePipe{};
-    rhi::PipelineHandle clusterBuildPipe{};
-    rhi::PipelineHandle clusterCullPipe{};
-    rhi::PipelineHandle tonemapPipe{};
-    rhi::PipelineHandle reflWorldCullBackPipe{};
-    rhi::PipelineHandle reflWorldNoCullPipe{};
-    rhi::PipelineHandle reflPropCullBackPipe{};
-    rhi::PipelineHandle reflPropNoCullPipe{};
-    rhi::PipelineHandle reflSkinnedPropCullBackPipe{};
-    rhi::PipelineHandle reflSkinnedPropNoCullPipe{};
-    rhi::PipelineHandle reflSkyboxPipe{};
-    VkPipeline vkSkyboxPipe = VK_NULL_HANDLE;
-    VkPipeline vkWorldOpaqueCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkWorldOpaqueNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkWorldAlphaTestCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkWorldAlphaTestNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkWorldTranslucentPipe = VK_NULL_HANDLE;
-    VkPipeline vkWorldAdditivePipe = VK_NULL_HANDLE;
-    VkPipeline vkPropOpaqueCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkPropOpaqueNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkPropAlphaTestCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkPropAlphaTestNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkPropTranslucentPipe = VK_NULL_HANDLE;
-    VkPipeline vkPropAdditivePipe = VK_NULL_HANDLE;
-    VkPipeline vkSkinnedPropOpaqueCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkSkinnedPropOpaqueNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkSkinnedPropAlphaTestCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkSkinnedPropAlphaTestNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkSkinnedPropTranslucentPipe = VK_NULL_HANDLE;
-    VkPipeline vkSkinnedPropAdditivePipe = VK_NULL_HANDLE;
-    VkPipeline vkWaterPipe = VK_NULL_HANDLE;
-    VkPipeline vkWaterDepthOnlyPipe = VK_NULL_HANDLE;
-    VkPipeline vkSpriteAlphaPipe = VK_NULL_HANDLE;
-    VkPipeline vkSpriteAdditivePipe = VK_NULL_HANDLE;
-    VkPipeline vkExposurePipe = VK_NULL_HANDLE;
-    VkPipeline vkClusterBuildPipe = VK_NULL_HANDLE;
-    VkPipeline vkClusterCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkTonemapPipe = VK_NULL_HANDLE;
-    VkPipeline vkReflWorldCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkReflWorldNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkReflPropCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkReflPropNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkReflSkinnedPropCullBackPipe = VK_NULL_HANDLE;
-    VkPipeline vkReflSkinnedPropNoCullPipe = VK_NULL_HANDLE;
-    VkPipeline vkReflSkyboxPipe = VK_NULL_HANDLE;
+    rhi::PipelineHandle skybox_pipe{};
+    rhi::PipelineHandle world_opaque_cull_back_pipe{};
+    rhi::PipelineHandle world_opaque_no_cull_pipe{};
+    rhi::PipelineHandle world_alpha_test_cull_back_pipe{};
+    rhi::PipelineHandle world_alpha_test_no_cull_pipe{};
+    rhi::PipelineHandle world_translucent_pipe{};
+    rhi::PipelineHandle world_additive_pipe{};
+    rhi::PipelineHandle prop_opaque_cull_back_pipe{};
+    rhi::PipelineHandle prop_opaque_no_cull_pipe{};
+    rhi::PipelineHandle prop_alpha_test_cull_back_pipe{};
+    rhi::PipelineHandle prop_alpha_test_no_cull_pipe{};
+    rhi::PipelineHandle prop_translucent_pipe{};
+    rhi::PipelineHandle prop_additive_pipe{};
+    rhi::PipelineHandle skinned_prop_opaque_cull_back_pipe{};
+    rhi::PipelineHandle skinned_prop_opaque_no_cull_pipe{};
+    rhi::PipelineHandle skinned_prop_alpha_test_cull_back_pipe{};
+    rhi::PipelineHandle skinned_prop_alpha_test_no_cull_pipe{};
+    rhi::PipelineHandle skinned_prop_translucent_pipe{};
+    rhi::PipelineHandle skinned_prop_additive_pipe{};
+    rhi::PipelineHandle water_pipe{};
+    rhi::PipelineHandle water_depth_only_pipe{};
+    rhi::PipelineHandle sprite_alpha_pipe{};
+    rhi::PipelineHandle sprite_additive_pipe{};
+    rhi::PipelineHandle exposure_pipe{};
+    rhi::PipelineHandle cluster_build_pipe{};
+    rhi::PipelineHandle cluster_cull_pipe{};
+    rhi::PipelineHandle tonemap_pipe{};
+    rhi::PipelineHandle refl_world_cull_back_pipe{};
+    rhi::PipelineHandle refl_world_no_cull_pipe{};
+    rhi::PipelineHandle refl_prop_cull_back_pipe{};
+    rhi::PipelineHandle refl_prop_no_cull_pipe{};
+    rhi::PipelineHandle refl_skinned_prop_cull_back_pipe{};
+    rhi::PipelineHandle refl_skinned_prop_no_cull_pipe{};
+    rhi::PipelineHandle refl_skybox_pipe{};
+    VkPipeline vk_skybox_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_translucent_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_translucent_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_skinned_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_skinned_prop_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_skinned_prop_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_skinned_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_skinned_prop_translucent_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_skinned_prop_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_water_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_water_depth_only_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_sprite_alpha_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_sprite_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_exposure_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_cluster_build_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_cluster_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_tonemap_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_world_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_prop_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_prop_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_skinned_prop_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_skinned_prop_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_skybox_pipe = VK_NULL_HANDLE;
 
     // Fallback 1x1 white linear texture + persistent global buffers (prop lights, frame globals, exposure, water mats)
-    rhi::TextureHandle whiteFallbackTex{};
-    uint32_t whiteFallbackBindless = 0;
-    rhi::BufferHandle dummyPropLightBuffer{};
-    rhi::BufferHandle dummyWaterMatBuffer{};
-    rhi::BufferHandle frameGlobalsBuffer{};
-    rhi::BufferHandle exposureBuffer{};
-    rhi::BufferHandle lightsBuffer{};
-    rhi::BufferHandle clusterAabbBuffer{};
-    rhi::BufferHandle clusterGridBuffer{};
-    rhi::BufferHandle clusterIndicesBuffer{};
-    rhi::BufferHandle boneMatricesBuffer{};
-    bool boneMatricesInitialized = false;
-    bool exposureNeedsReset = true;
-    uint32_t lastClusterWidth = 0;
-    uint32_t lastClusterHeight = 0;
-    float lastClusterFov43 = 0.0f;
-    float lastClusterZNear = 0.0f;
-    float lastClusterZFar = 0.0f;
-    bool clusterAabbsDirty = true;
-    bool clusterBuffersInitialized = false;
-    entt::registry renderRegistry;
-    std::vector<GpuLightDataGpu> scratchGpuLights;
-    std::vector<GpuLightDataGpu> scratchDirLights;
+    rhi::TextureHandle white_fallback_tex{};
+    uint32_t white_fallback_bindless = 0;
+    rhi::BufferHandle dummy_prop_light_buffer{};
+    rhi::BufferHandle dummy_water_mat_buffer{};
+    rhi::BufferHandle frame_globals_buffer{};
+    rhi::BufferHandle exposure_buffer{};
+    rhi::BufferHandle lights_buffer{};
+    rhi::BufferHandle cluster_aabb_buffer{};
+    rhi::BufferHandle cluster_grid_buffer{};
+    rhi::BufferHandle cluster_indices_buffer{};
+    rhi::BufferHandle bone_matrices_buffer{};
+    bool bone_matrices_initialized = false;
+    bool exposure_needs_reset = true;
+    uint32_t last_cluster_width = 0;
+    uint32_t last_cluster_height = 0;
+    float last_cluster_fov43 = 0.0f;
+    float last_cluster_z_near = 0.0f;
+    float last_cluster_z_far = 0.0f;
+    bool cluster_aabbs_dirty = true;
+    bool cluster_buffers_initialized = false;
+    entt::registry render_registry;
+    std::vector<GpuLightDataGpu> scratch_gpu_lights;
+    std::vector<GpuLightDataGpu> scratch_dir_lights;
 
     // Offscreen HDR 4x MSAA + 1x resolve + 4x depth targets (+ lazy water targets when scene has water)
-    rhi::TextureFormat hdrFormat = rhi::TextureFormat::Rgba16Float;
-    uint32_t targetWidth = 0;
-    uint32_t targetHeight = 0;
-    uint32_t reflWidth = 0;
-    uint32_t reflHeight = 0;
-    rhi::TextureHandle hdrMsaaTex{};
-    rhi::TextureHandle hdrResolveTex{};
-    rhi::TextureHandle hdrRefractTex{};
-    rhi::TextureHandle depthMsaaTex{};
-    rhi::TextureHandle reflColorTex{};
-    rhi::TextureHandle reflDepthTex{};
-    uint32_t hdrResolveBindless = 0;
-    uint32_t hdrRefractBindless = 0;
-    uint32_t reflColorBindless = 0;
-    bool hdrResolveInitialized = false;
-    bool hdrRefractInitialized = false;
-    bool hdrMsaaInitialized = false;
-    VkImageLayout depthMsaaLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    bool reflColorInitialized = false;
-    bool reflDepthInitialized = false;
-    bool sceneHasWater = false;
+    rhi::TextureFormat hdr_format = rhi::TextureFormat::Rgba16Float;
+    uint32_t target_width = 0;
+    uint32_t target_height = 0;
+    uint32_t refl_width = 0;
+    uint32_t refl_height = 0;
+    rhi::TextureHandle hdr_msaa_tex{};
+    rhi::TextureHandle hdr_resolve_tex{};
+    rhi::TextureHandle hdr_refract_tex{};
+    rhi::TextureHandle depth_msaa_tex{};
+    rhi::TextureHandle refl_color_tex{};
+    rhi::TextureHandle refl_depth_tex{};
+    uint32_t hdr_resolve_bindless = 0;
+    uint32_t hdr_refract_bindless = 0;
+    uint32_t refl_color_bindless = 0;
+    bool hdr_resolve_initialized = false;
+    bool hdr_refract_initialized = false;
+    bool hdr_msaa_initialized = false;
+    VkImageLayout depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool refl_color_initialized = false;
+    bool refl_depth_initialized = false;
+    bool scene_has_water = false;
 
     // Active scene GPU resources
-    bool hasScene = false;
-    rhi::BufferHandle vertexBuffer{};
-    rhi::BufferHandle indexBuffer{};
-    uint32_t indexCount = 0;
-    rhi::BufferHandle propVertexBuffer{};
-    rhi::BufferHandle propIndexBuffer{};
-    rhi::BufferHandle skinnedVertexBuffer{};
-    rhi::BufferHandle skinnedIndexBuffer{};
-    rhi::BufferHandle propLightBuffer{};
+    bool has_scene = false;
+    rhi::BufferHandle vertex_buffer{};
+    rhi::BufferHandle index_buffer{};
+    uint32_t index_count = 0;
+    rhi::BufferHandle prop_vertex_buffer{};
+    rhi::BufferHandle prop_index_buffer{};
+    rhi::BufferHandle skinned_vertex_buffer{};
+    rhi::BufferHandle skinned_index_buffer{};
+    rhi::BufferHandle prop_light_buffer{};
     std::vector<formats::ParsedSkeleton> skeletons;
-    std::vector<scene::SkinMatrix3x4> scratchBoneMatrices;
-    std::vector<scene::BonePose> scratchBonePose;
-    std::vector<scene::SkinMatrix3x4> scratchEntitySkinMats;
-    std::unordered_map<uint32_t, const DynamicAnimState*> scratchAnimLookup;
-    rhi::BufferHandle waterMaterialsBuffer{};
-    rhi::TextureHandle lightmapTex{};
-    uint32_t lightmapBindless = 0;
-    std::vector<rhi::TextureHandle> sceneTextures;
-    std::vector<GpuMaterial> gpuMaterials;
-    std::vector<CpuWaterMaterial> cpuWaterMaterials;
-    std::vector<WaterMaterialGpu> scratchWaterMatsGpu;
-    std::unordered_map<uint32_t, entt::entity> dynamicEntityMap;
-    std::unordered_map<uint32_t, std::vector<entt::entity>> templatePropBatches;
-    std::unordered_map<uint32_t, std::vector<entt::entity>> dynamicCloneBatches;
-    std::vector<entt::entity> dirtyDynamicEntities;
-    std::unordered_map<uint32_t, entt::entity> spriteEntityMap;
-    std::vector<entt::entity> dirtySprites;
-    std::array<uint32_t, 6> skyFaceBindless{};
-    std::array<bool, 6> skyFacePresent{};
-    std::array<uint32_t, 6> skyFaceHdrMode{};
-    std::array<float, 6> skyFaceVScale{};
-    bool skyIsHdr = false;
-    bool skyIsComplete = false;
+    std::vector<scene::SkinMatrix3x4> scratch_bone_matrices;
+    std::vector<scene::BonePose> scratch_bone_pose;
+    std::vector<scene::SkinMatrix3x4> scratch_entity_skin_mats;
+    std::unordered_map<uint32_t, const DynamicAnimState*> scratch_anim_lookup;
+    rhi::BufferHandle water_materials_buffer{};
+    rhi::TextureHandle lightmap_tex{};
+    uint32_t lightmap_bindless = 0;
+    std::vector<rhi::TextureHandle> scene_textures;
+    std::vector<GpuMaterial> gpu_materials;
+    std::vector<CpuWaterMaterial> cpu_water_materials;
+    std::vector<WaterMaterialGpu> scratch_water_mats_gpu;
+    std::unordered_map<uint32_t, entt::entity> dynamic_entity_map;
+    std::unordered_map<uint32_t, std::vector<entt::entity>> template_prop_batches;
+    std::unordered_map<uint32_t, std::vector<entt::entity>> dynamic_clone_batches;
+    std::vector<entt::entity> dirty_dynamic_entities;
+    std::unordered_map<uint32_t, entt::entity> sprite_entity_map;
+    std::vector<entt::entity> dirty_sprites;
+    std::array<uint32_t, 6> sky_face_bindless{};
+    std::array<bool, 6> sky_face_present{};
+    std::array<uint32_t, 6> sky_face_hdr_mode{};
+    std::array<float, 6> sky_face_v_scale{};
+    bool sky_is_hdr = false;
+    bool sky_is_complete = false;
 
     // Reusable per-frame scratch buffers (zero steady-state heap allocations)
-    EntityBatchLists scratchVis;
-    std::vector<entt::entity> scratchSky3DWater;
-    std::vector<entt::entity> scratchWorldWater;
-    std::vector<entt::entity> scratchSky3DSprites;
-    std::vector<entt::entity> scratchWorldSprites;
-    std::vector<entt::entity> scratchSky3DPropOpaque;
-    std::vector<entt::entity> scratchSky3DPropAlphaTest;
-    std::vector<entt::entity> scratchSky3DPropTranslucent;
-    std::vector<entt::entity> scratchWorldPropOpaque;
-    std::vector<entt::entity> scratchWorldPropAlphaTest;
-    std::vector<entt::entity> scratchWorldPropTranslucent;
-    std::vector<entt::entity> scratchReflWorldOpaque;
-    std::vector<entt::entity> scratchReflWorldAlphaTest;
-    std::vector<entt::entity> scratchReflPropOpaque;
-    std::vector<entt::entity> scratchReflPropAlphaTest;
-    std::vector<entt::entity> scratchReflSky3DOpaque;
-    std::vector<entt::entity> scratchReflSky3DAlphaTest;
-    std::vector<entt::entity> scratchReflSky3DPropOpaque;
-    std::vector<entt::entity> scratchReflSky3DPropAlphaTest;
-    std::vector<TranslucentDrawItem> scratchTranslucentItems;
-    std::vector<SortDrawKey> scratchSortKeys;
+    EntityBatchLists scratch_vis;
+    std::vector<entt::entity> scratch_sky3d_water;
+    std::vector<entt::entity> scratch_world_water;
+    std::vector<entt::entity> scratch_sky3d_sprites;
+    std::vector<entt::entity> scratch_world_sprites;
+    std::vector<entt::entity> scratch_sky3d_prop_opaque;
+    std::vector<entt::entity> scratch_sky3d_prop_alpha_test;
+    std::vector<entt::entity> scratch_sky3d_prop_translucent;
+    std::vector<entt::entity> scratch_world_prop_opaque;
+    std::vector<entt::entity> scratch_world_prop_alpha_test;
+    std::vector<entt::entity> scratch_world_prop_translucent;
+    std::vector<entt::entity> scratch_refl_world_opaque;
+    std::vector<entt::entity> scratch_refl_world_alpha_test;
+    std::vector<entt::entity> scratch_refl_prop_opaque;
+    std::vector<entt::entity> scratch_refl_prop_alpha_test;
+    std::vector<entt::entity> scratch_refl_sky3d_opaque;
+    std::vector<entt::entity> scratch_refl_sky3d_alpha_test;
+    std::vector<entt::entity> scratch_refl_sky3d_prop_opaque;
+    std::vector<entt::entity> scratch_refl_sky3d_prop_alpha_test;
+    std::vector<TranslucentDrawItem> scratch_translucent_items;
+    std::vector<SortDrawKey> scratch_sort_keys;
 
     // Lightweight BSP visibility data (no duplicated batch/prop/sprite/light arrays)
-    scene::WorldScene cullScene;
+    scene::WorldScene cull_scene;
 
-    VoidResult EnsureWaterTargets() {
-        if (!rhi || targetWidth == 0 || targetHeight == 0) return {};
+    VoidResult ensure_water_targets() {
+        if (!rhi || target_width == 0 || target_height == 0) return {};
 
-        if (!hdrRefractTex.IsValid()) {
+        if (!hdr_refract_tex.is_valid()) {
             rhi::TextureDesc td{};
-            td.width = targetWidth;
-            td.height = targetHeight;
-            td.format = hdrFormat;
+            td.width = target_width;
+            td.height = target_height;
+            td.format = hdr_format;
             td.samples = rhi::SampleCount::Count1;
-            td.usage = rhi::kTextureUsageColorAttachment | rhi::kTextureUsageSampled;
-            td.registerBindless = true;
-            auto r = rhi->CreateTexture(td);
+            td.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
+            td.register_bindless = true;
+            auto r = rhi->create_texture(td);
             if (!r) return std::unexpected(r.error());
-            hdrRefractTex = *r;
-            hdrRefractBindless = rhi->GetBindlessIndex(*r);
-            if (hdrRefractBindless == rhi::kInvalidBindlessIndex) {
-                rhi->DestroyTexture(hdrRefractTex);
-                hdrRefractTex = {};
-                return MakeError(ErrorCode::RhiError, "HDR refraction target missing bindless slot");
+            hdr_refract_tex = *r;
+            hdr_refract_bindless = rhi->get_bindless_index(*r);
+            if (hdr_refract_bindless == rhi::k_invalid_bindless_index) {
+                rhi->destroy_texture(hdr_refract_tex);
+                hdr_refract_tex = {};
+                return make_error(ErrorCode::RhiError, "HDR refraction target missing bindless slot");
             }
-            hdrRefractInitialized = false;
+            hdr_refract_initialized = false;
         }
 
-        const uint32_t rw = std::max(1u, targetWidth / 2u);
-        const uint32_t rh = std::max(1u, targetHeight / 2u);
-        if (!reflColorTex.IsValid()) {
+        const uint32_t rw = std::max(1u, target_width / 2u);
+        const uint32_t rh = std::max(1u, target_height / 2u);
+        if (!refl_color_tex.is_valid()) {
             rhi::TextureDesc td{};
             td.width = rw;
             td.height = rh;
-            td.format = hdrFormat;
+            td.format = hdr_format;
             td.samples = rhi::SampleCount::Count1;
-            td.usage = rhi::kTextureUsageColorAttachment | rhi::kTextureUsageSampled;
-            td.registerBindless = true;
-            auto r = rhi->CreateTexture(td);
+            td.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
+            td.register_bindless = true;
+            auto r = rhi->create_texture(td);
             if (!r) return std::unexpected(r.error());
-            reflColorTex = *r;
-            reflColorBindless = rhi->GetBindlessIndex(*r);
-            if (reflColorBindless == rhi::kInvalidBindlessIndex) {
-                rhi->DestroyTexture(reflColorTex);
-                reflColorTex = {};
-                return MakeError(ErrorCode::RhiError, "Planar reflection color target missing bindless slot");
+            refl_color_tex = *r;
+            refl_color_bindless = rhi->get_bindless_index(*r);
+            if (refl_color_bindless == rhi::k_invalid_bindless_index) {
+                rhi->destroy_texture(refl_color_tex);
+                refl_color_tex = {};
+                return make_error(ErrorCode::RhiError, "Planar reflection color target missing bindless slot");
             }
-            reflColorInitialized = false;
+            refl_color_initialized = false;
         }
-        if (!reflDepthTex.IsValid()) {
+        if (!refl_depth_tex.is_valid()) {
             rhi::TextureDesc td{};
             td.width = rw;
             td.height = rh;
             td.format = rhi::TextureFormat::D32Float;
             td.samples = rhi::SampleCount::Count1;
-            td.usage = rhi::kTextureUsageDepthAttachment;
-            td.registerBindless = false;
-            auto r = rhi->CreateTexture(td);
+            td.usage = rhi::k_texture_usage_depth_attachment;
+            td.register_bindless = false;
+            auto r = rhi->create_texture(td);
             if (!r) return std::unexpected(r.error());
-            reflDepthTex = *r;
-            reflDepthInitialized = false;
+            refl_depth_tex = *r;
+            refl_depth_initialized = false;
         }
-        reflWidth = rw;
-        reflHeight = rh;
+        refl_width = rw;
+        refl_height = rh;
         return {};
     }
 
-    void DestroyWaterTargets() {
+    void destroy_water_targets() {
         if (!rhi) return;
-        if (hdrRefractTex.IsValid()) { rhi->DestroyTexture(hdrRefractTex); hdrRefractTex = {}; }
-        if (reflColorTex.IsValid()) { rhi->DestroyTexture(reflColorTex); reflColorTex = {}; }
-        if (reflDepthTex.IsValid()) { rhi->DestroyTexture(reflDepthTex); reflDepthTex = {}; }
-        hdrRefractBindless = 0;
-        reflColorBindless = 0;
-        reflWidth = 0;
-        reflHeight = 0;
-        hdrRefractInitialized = false;
-        reflColorInitialized = false;
-        reflDepthInitialized = false;
-    }
-
-    void DestroyTargets() {
-        if (!rhi) return;
-        if (hdrMsaaTex.IsValid()) { rhi->DestroyTexture(hdrMsaaTex); hdrMsaaTex = {}; }
-        if (hdrResolveTex.IsValid()) { rhi->DestroyTexture(hdrResolveTex); hdrResolveTex = {}; }
-        if (depthMsaaTex.IsValid()) { rhi->DestroyTexture(depthMsaaTex); depthMsaaTex = {}; }
-        DestroyWaterTargets();
-        targetWidth = 0;
-        targetHeight = 0;
-        hdrResolveBindless = 0;
-        hdrResolveInitialized = false;
-        hdrMsaaInitialized = false;
-        depthMsaaLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    }
-
-    void DestroySceneResources() {
-        if (!rhi) return;
-        rhi->WaitIdle();
-        for (auto& t : sceneTextures) {
-            if (t.IsValid()) rhi->DestroyTexture(t);
+        if (hdr_refract_tex.is_valid()) {
+            rhi->destroy_texture(hdr_refract_tex);
+            hdr_refract_tex = {};
         }
-        sceneTextures.clear();
-        if (lightmapTex.IsValid()) { rhi->DestroyTexture(lightmapTex); lightmapTex = {}; }
-        if (vertexBuffer.IsValid()) { rhi->DestroyBuffer(vertexBuffer); vertexBuffer = {}; }
-        if (indexBuffer.IsValid()) { rhi->DestroyBuffer(indexBuffer); indexBuffer = {}; }
-        if (propVertexBuffer.IsValid()) { rhi->DestroyBuffer(propVertexBuffer); propVertexBuffer = {}; }
-        if (propIndexBuffer.IsValid()) { rhi->DestroyBuffer(propIndexBuffer); propIndexBuffer = {}; }
-        if (skinnedVertexBuffer.IsValid()) { rhi->DestroyBuffer(skinnedVertexBuffer); skinnedVertexBuffer = {}; }
-        if (skinnedIndexBuffer.IsValid()) { rhi->DestroyBuffer(skinnedIndexBuffer); skinnedIndexBuffer = {}; }
+        if (refl_color_tex.is_valid()) {
+            rhi->destroy_texture(refl_color_tex);
+            refl_color_tex = {};
+        }
+        if (refl_depth_tex.is_valid()) {
+            rhi->destroy_texture(refl_depth_tex);
+            refl_depth_tex = {};
+        }
+        hdr_refract_bindless = 0;
+        refl_color_bindless = 0;
+        refl_width = 0;
+        refl_height = 0;
+        hdr_refract_initialized = false;
+        refl_color_initialized = false;
+        refl_depth_initialized = false;
+    }
+
+    void destroy_targets() {
+        if (!rhi) return;
+        if (hdr_msaa_tex.is_valid()) {
+            rhi->destroy_texture(hdr_msaa_tex);
+            hdr_msaa_tex = {};
+        }
+        if (hdr_resolve_tex.is_valid()) {
+            rhi->destroy_texture(hdr_resolve_tex);
+            hdr_resolve_tex = {};
+        }
+        if (depth_msaa_tex.is_valid()) {
+            rhi->destroy_texture(depth_msaa_tex);
+            depth_msaa_tex = {};
+        }
+        destroy_water_targets();
+        target_width = 0;
+        target_height = 0;
+        hdr_resolve_bindless = 0;
+        hdr_resolve_initialized = false;
+        hdr_msaa_initialized = false;
+        depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    }
+
+    void destroy_scene_resources() {
+        if (!rhi) return;
+        rhi->wait_idle();
+        for (auto& t : scene_textures) {
+            if (t.is_valid()) rhi->destroy_texture(t);
+        }
+        scene_textures.clear();
+        if (lightmap_tex.is_valid()) {
+            rhi->destroy_texture(lightmap_tex);
+            lightmap_tex = {};
+        }
+        if (vertex_buffer.is_valid()) {
+            rhi->destroy_buffer(vertex_buffer);
+            vertex_buffer = {};
+        }
+        if (index_buffer.is_valid()) {
+            rhi->destroy_buffer(index_buffer);
+            index_buffer = {};
+        }
+        if (prop_vertex_buffer.is_valid()) {
+            rhi->destroy_buffer(prop_vertex_buffer);
+            prop_vertex_buffer = {};
+        }
+        if (prop_index_buffer.is_valid()) {
+            rhi->destroy_buffer(prop_index_buffer);
+            prop_index_buffer = {};
+        }
+        if (skinned_vertex_buffer.is_valid()) {
+            rhi->destroy_buffer(skinned_vertex_buffer);
+            skinned_vertex_buffer = {};
+        }
+        if (skinned_index_buffer.is_valid()) {
+            rhi->destroy_buffer(skinned_index_buffer);
+            skinned_index_buffer = {};
+        }
         skeletons.clear();
-        scratchBoneMatrices.clear();
-        scratchBonePose.clear();
-        scratchEntitySkinMats.clear();
-        scratchAnimLookup.clear();
-        if (propLightBuffer.IsValid()) { rhi->DestroyBuffer(propLightBuffer); propLightBuffer = {}; }
-        if (dummyPropLightBuffer.IsValid()) {
-            rhi->BindGlobalStorageBuffer(dummyPropLightBuffer);
+        scratch_bone_matrices.clear();
+        scratch_bone_pose.clear();
+        scratch_entity_skin_mats.clear();
+        scratch_anim_lookup.clear();
+        if (prop_light_buffer.is_valid()) {
+            rhi->destroy_buffer(prop_light_buffer);
+            prop_light_buffer = {};
         }
-        if (waterMaterialsBuffer.IsValid()) { rhi->DestroyBuffer(waterMaterialsBuffer); waterMaterialsBuffer = {}; }
-        if (dummyWaterMatBuffer.IsValid()) {
-            rhi->BindGlobalWaterMaterialsBuffer(dummyWaterMatBuffer);
+        if (dummy_prop_light_buffer.is_valid()) {
+            rhi->bind_global_storage_buffer(dummy_prop_light_buffer);
         }
-        cpuWaterMaterials.clear();
-        scratchWaterMatsGpu.clear();
-        dynamicEntityMap.clear();
-        templatePropBatches.clear();
-        dynamicCloneBatches.clear();
-        dirtyDynamicEntities.clear();
-        spriteEntityMap.clear();
-        dirtySprites.clear();
-        DestroyWaterTargets();
-        sceneHasWater = false;
-        exposureNeedsReset = true;
-        gpuMaterials.clear();
-        skyFaceBindless.fill(whiteFallbackBindless);
-        skyFacePresent.fill(false);
-        skyFaceHdrMode.fill(0u);
-        skyFaceVScale.fill(1.0f);
-        skyIsHdr = false;
-        skyIsComplete = false;
-        lightmapBindless = whiteFallbackBindless;
-        indexCount = 0;
-        hasScene = false;
-        cullScene = {};
-        renderRegistry.clear();
-        scratchGpuLights.clear();
-        scratchDirLights.clear();
-        scratchVis.sky3DOpaque.clear();
-        scratchVis.sky3DAlphaTest.clear();
-        scratchVis.sky3DTranslucent.clear();
-        scratchVis.worldOpaque.clear();
-        scratchVis.worldAlphaTest.clear();
-        scratchVis.worldTranslucent.clear();
-        scratchSky3DWater.clear();
-        scratchWorldWater.clear();
-        scratchSky3DSprites.clear();
-        scratchWorldSprites.clear();
-        scratchSky3DPropOpaque.clear();
-        scratchSky3DPropAlphaTest.clear();
-        scratchSky3DPropTranslucent.clear();
-        scratchWorldPropOpaque.clear();
-        scratchWorldPropAlphaTest.clear();
-        scratchWorldPropTranslucent.clear();
-        scratchReflWorldOpaque.clear();
-        scratchReflWorldAlphaTest.clear();
-        scratchReflPropOpaque.clear();
-        scratchReflPropAlphaTest.clear();
-        scratchReflSky3DOpaque.clear();
-        scratchReflSky3DAlphaTest.clear();
-        scratchReflSky3DPropOpaque.clear();
-        scratchReflSky3DPropAlphaTest.clear();
-        scratchTranslucentItems.clear();
-        scratchSortKeys.clear();
+        if (water_materials_buffer.is_valid()) {
+            rhi->destroy_buffer(water_materials_buffer);
+            water_materials_buffer = {};
+        }
+        if (dummy_water_mat_buffer.is_valid()) {
+            rhi->bind_global_water_materials_buffer(dummy_water_mat_buffer);
+        }
+        cpu_water_materials.clear();
+        scratch_water_mats_gpu.clear();
+        dynamic_entity_map.clear();
+        template_prop_batches.clear();
+        dynamic_clone_batches.clear();
+        dirty_dynamic_entities.clear();
+        sprite_entity_map.clear();
+        dirty_sprites.clear();
+        destroy_water_targets();
+        scene_has_water = false;
+        exposure_needs_reset = true;
+        gpu_materials.clear();
+        sky_face_bindless.fill(white_fallback_bindless);
+        sky_face_present.fill(false);
+        sky_face_hdr_mode.fill(0u);
+        sky_face_v_scale.fill(1.0f);
+        sky_is_hdr = false;
+        sky_is_complete = false;
+        lightmap_bindless = white_fallback_bindless;
+        index_count = 0;
+        has_scene = false;
+        cull_scene = {};
+        render_registry.clear();
+        scratch_gpu_lights.clear();
+        scratch_dir_lights.clear();
+        scratch_vis.sky3d_opaque.clear();
+        scratch_vis.sky3d_alpha_test.clear();
+        scratch_vis.sky3d_translucent.clear();
+        scratch_vis.world_opaque.clear();
+        scratch_vis.world_alpha_test.clear();
+        scratch_vis.world_translucent.clear();
+        scratch_sky3d_water.clear();
+        scratch_world_water.clear();
+        scratch_sky3d_sprites.clear();
+        scratch_world_sprites.clear();
+        scratch_sky3d_prop_opaque.clear();
+        scratch_sky3d_prop_alpha_test.clear();
+        scratch_sky3d_prop_translucent.clear();
+        scratch_world_prop_opaque.clear();
+        scratch_world_prop_alpha_test.clear();
+        scratch_world_prop_translucent.clear();
+        scratch_refl_world_opaque.clear();
+        scratch_refl_world_alpha_test.clear();
+        scratch_refl_prop_opaque.clear();
+        scratch_refl_prop_alpha_test.clear();
+        scratch_refl_sky3d_opaque.clear();
+        scratch_refl_sky3d_alpha_test.clear();
+        scratch_refl_sky3d_prop_opaque.clear();
+        scratch_refl_sky3d_prop_alpha_test.clear();
+        scratch_translucent_items.clear();
+        scratch_sort_keys.clear();
     }
 
-    void DestroyPipelines() {
+    void destroy_pipelines() {
         if (!rhi) return;
         auto kill = [&](rhi::PipelineHandle& p, VkPipeline& raw) {
-            if (p.IsValid()) { rhi->DestroyPipeline(p); p = {}; }
+            if (p.is_valid()) {
+                rhi->destroy_pipeline(p);
+                p = {};
+            }
             raw = VK_NULL_HANDLE;
         };
-        kill(skyboxPipe, vkSkyboxPipe);
-        kill(worldOpaqueCullBackPipe, vkWorldOpaqueCullBackPipe);
-        kill(worldOpaqueNoCullPipe, vkWorldOpaqueNoCullPipe);
-        kill(worldAlphaTestCullBackPipe, vkWorldAlphaTestCullBackPipe);
-        kill(worldAlphaTestNoCullPipe, vkWorldAlphaTestNoCullPipe);
-        kill(worldTranslucentPipe, vkWorldTranslucentPipe);
-        kill(worldAdditivePipe, vkWorldAdditivePipe);
-        kill(propOpaqueCullBackPipe, vkPropOpaqueCullBackPipe);
-        kill(propOpaqueNoCullPipe, vkPropOpaqueNoCullPipe);
-        kill(propAlphaTestCullBackPipe, vkPropAlphaTestCullBackPipe);
-        kill(propAlphaTestNoCullPipe, vkPropAlphaTestNoCullPipe);
-        kill(propTranslucentPipe, vkPropTranslucentPipe);
-        kill(propAdditivePipe, vkPropAdditivePipe);
-        kill(skinnedPropOpaqueCullBackPipe, vkSkinnedPropOpaqueCullBackPipe);
-        kill(skinnedPropOpaqueNoCullPipe, vkSkinnedPropOpaqueNoCullPipe);
-        kill(skinnedPropAlphaTestCullBackPipe, vkSkinnedPropAlphaTestCullBackPipe);
-        kill(skinnedPropAlphaTestNoCullPipe, vkSkinnedPropAlphaTestNoCullPipe);
-        kill(skinnedPropTranslucentPipe, vkSkinnedPropTranslucentPipe);
-        kill(skinnedPropAdditivePipe, vkSkinnedPropAdditivePipe);
-        kill(waterPipe, vkWaterPipe);
-        kill(waterDepthOnlyPipe, vkWaterDepthOnlyPipe);
-        kill(spriteAlphaPipe, vkSpriteAlphaPipe);
-        kill(spriteAdditivePipe, vkSpriteAdditivePipe);
-        kill(exposurePipe, vkExposurePipe);
-        kill(clusterBuildPipe, vkClusterBuildPipe);
-        kill(clusterCullPipe, vkClusterCullPipe);
-        kill(tonemapPipe, vkTonemapPipe);
-        kill(reflWorldCullBackPipe, vkReflWorldCullBackPipe);
-        kill(reflWorldNoCullPipe, vkReflWorldNoCullPipe);
-        kill(reflPropCullBackPipe, vkReflPropCullBackPipe);
-        kill(reflPropNoCullPipe, vkReflPropNoCullPipe);
-        kill(reflSkinnedPropCullBackPipe, vkReflSkinnedPropCullBackPipe);
-        kill(reflSkinnedPropNoCullPipe, vkReflSkinnedPropNoCullPipe);
-        kill(reflSkyboxPipe, vkReflSkyboxPipe);
+        kill(skybox_pipe, vk_skybox_pipe);
+        kill(world_opaque_cull_back_pipe, vk_world_opaque_cull_back_pipe);
+        kill(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe);
+        kill(world_alpha_test_cull_back_pipe, vk_world_alpha_test_cull_back_pipe);
+        kill(world_alpha_test_no_cull_pipe, vk_world_alpha_test_no_cull_pipe);
+        kill(world_translucent_pipe, vk_world_translucent_pipe);
+        kill(world_additive_pipe, vk_world_additive_pipe);
+        kill(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe);
+        kill(prop_opaque_no_cull_pipe, vk_prop_opaque_no_cull_pipe);
+        kill(prop_alpha_test_cull_back_pipe, vk_prop_alpha_test_cull_back_pipe);
+        kill(prop_alpha_test_no_cull_pipe, vk_prop_alpha_test_no_cull_pipe);
+        kill(prop_translucent_pipe, vk_prop_translucent_pipe);
+        kill(prop_additive_pipe, vk_prop_additive_pipe);
+        kill(skinned_prop_opaque_cull_back_pipe, vk_skinned_prop_opaque_cull_back_pipe);
+        kill(skinned_prop_opaque_no_cull_pipe, vk_skinned_prop_opaque_no_cull_pipe);
+        kill(skinned_prop_alpha_test_cull_back_pipe, vk_skinned_prop_alpha_test_cull_back_pipe);
+        kill(skinned_prop_alpha_test_no_cull_pipe, vk_skinned_prop_alpha_test_no_cull_pipe);
+        kill(skinned_prop_translucent_pipe, vk_skinned_prop_translucent_pipe);
+        kill(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe);
+        kill(water_pipe, vk_water_pipe);
+        kill(water_depth_only_pipe, vk_water_depth_only_pipe);
+        kill(sprite_alpha_pipe, vk_sprite_alpha_pipe);
+        kill(sprite_additive_pipe, vk_sprite_additive_pipe);
+        kill(exposure_pipe, vk_exposure_pipe);
+        kill(cluster_build_pipe, vk_cluster_build_pipe);
+        kill(cluster_cull_pipe, vk_cluster_cull_pipe);
+        kill(tonemap_pipe, vk_tonemap_pipe);
+        kill(refl_world_cull_back_pipe, vk_refl_world_cull_back_pipe);
+        kill(refl_world_no_cull_pipe, vk_refl_world_no_cull_pipe);
+        kill(refl_prop_cull_back_pipe, vk_refl_prop_cull_back_pipe);
+        kill(refl_prop_no_cull_pipe, vk_refl_prop_no_cull_pipe);
+        kill(refl_skinned_prop_cull_back_pipe, vk_refl_skinned_prop_cull_back_pipe);
+        kill(refl_skinned_prop_no_cull_pipe, vk_refl_skinned_prop_no_cull_pipe);
+        kill(refl_skybox_pipe, vk_refl_skybox_pipe);
     }
 
-    void DrawBatchList(
-        VkCommandBuffer cmd,
-        std::vector<entt::entity>& batchEntities,
-        const glm::mat4& viewProj,
-        const glm::vec3& sortRefPos,
-        scene::RenderPassKind passKind,
-        const CameraParams& camera,
-        uint32_t& ioDrawCalls,
-        uint32_t& ioPipeBinds,
-        uint32_t& ioPushBytes,
-        bool useReflPipes = false) {
+    void draw_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, const glm::mat4& view_proj,
+                         const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind, const CameraParams& camera,
+                         uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes,
+                         bool use_refl_pipes = false) {
 
-        if (batchEntities.empty()) return;
+        if (batch_entities.empty()) return;
 
         // Sort opaque/alpha-test front-to-back to maximize hardware early-Z rejection on 4x MSAA iGPU.
         // Group by pipeline variant (CullBack vs NoCull) first to keep pipeline binds minimal.
-        if (passKind != scene::RenderPassKind::Translucent) {
+        if (pass_kind != scene::RenderPassKind::Translucent) {
             // Precompute sort keys once (avoids O(N log N) EnTT sparse-set lookups inside std::sort).
-            scratchSortKeys.clear();
-            scratchSortKeys.reserve(batchEntities.size());
-            const auto& cbPool = renderRegistry.storage<CullBoundsComponent>();
-            const auto& wbPool = renderRegistry.storage<RenderWorldBatchComponent>();
-            const auto& linkPool = renderRegistry.storage<DynamicEntityLinkComponent>();
-            const auto& stPool = renderRegistry.storage<DynamicEntityStateComponent>();
-            for (entt::entity e : batchEntities) {
-                const auto& cb = cbPool.get(e);
-                const uint32_t matIdx = wbPool.get(e).materialIndex;
-                const bool noCull = camera.debugNoCull || (matIdx < gpuMaterials.size() && gpuMaterials[matIdx].noCull);
-                glm::vec3 sc = cb.sortCenter;
-                if (linkPool.contains(e)) {
-                    const entt::entity stEnt = linkPool.get(e).stateEntity;
-                    if (stEnt != entt::null && stPool.contains(stEnt)) {
-                        sc = glm::vec3(stPool.get(stEnt).activeModel * glm::vec4(sc, 1.0f));
+            scratch_sort_keys.clear();
+            scratch_sort_keys.reserve(batch_entities.size());
+            const auto& cb_pool = render_registry.storage<CullBoundsComponent>();
+            const auto& wb_pool = render_registry.storage<RenderWorldBatchComponent>();
+            const auto& link_pool = render_registry.storage<DynamicEntityLinkComponent>();
+            const auto& st_pool = render_registry.storage<DynamicEntityStateComponent>();
+            for (entt::entity e : batch_entities) {
+                const auto& cb = cb_pool.get(e);
+                const uint32_t mat_idx = wb_pool.get(e).material_index;
+                const bool no_cull =
+                    camera.debug_no_cull || (mat_idx < gpu_materials.size() && gpu_materials[mat_idx].no_cull);
+                glm::vec3 sc = cb.sort_center;
+                if (link_pool.contains(e)) {
+                    const entt::entity st_ent = link_pool.get(e).state_entity;
+                    if (st_ent != entt::null && st_pool.contains(st_ent)) {
+                        sc = glm::vec3(st_pool.get(st_ent).active_model * glm::vec4(sc, 1.0f));
                     }
                 }
-                const glm::vec3 d = sc - sortRefPos;
-                scratchSortKeys.push_back(SortDrawKey{ glm::dot(d, d), noCull ? 1u : 0u, e });
+                const glm::vec3 d = sc - sort_ref_pos;
+                scratch_sort_keys.push_back(SortDrawKey{ glm::dot(d, d), no_cull ? 1u : 0u, e });
             }
-            std::sort(scratchSortKeys.begin(), scratchSortKeys.end(), [](const SortDrawKey& a, const SortDrawKey& b) {
-                if (a.noCull != b.noCull) return a.noCull < b.noCull;
-                if (a.distSq != b.distSq) return a.distSq < b.distSq;
-                return entt::to_integral(a.entity) < entt::to_integral(b.entity);
-            });
-            for (size_t i = 0; i < scratchSortKeys.size(); ++i) {
-                batchEntities[i] = scratchSortKeys[i].entity;
+            std::sort(scratch_sort_keys.begin(), scratch_sort_keys.end(),
+                      [](const SortDrawKey& a, const SortDrawKey& b) {
+                          if (a.no_cull != b.no_cull) return a.no_cull < b.no_cull;
+                          if (a.dist_sq != b.dist_sq) return a.dist_sq < b.dist_sq;
+                          return entt::to_integral(a.entity) < entt::to_integral(b.entity);
+                      });
+            for (size_t i = 0; i < scratch_sort_keys.size(); ++i) {
+                batch_entities[i] = scratch_sort_keys[i].entity;
             }
         }
 
-        VkPipeline activePipe = VK_NULL_HANDLE;
-        const VkPipelineLayout layout = rhi->SharedPipelineLayout();
+        VkPipeline active_pipe = VK_NULL_HANDLE;
+        const VkPipelineLayout layout = rhi->shared_pipeline_layout();
 
-        for (entt::entity e : batchEntities) {
-            const auto& batch = renderRegistry.get<RenderWorldBatchComponent>(e);
-            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
-            if (batch.indexCount == 0 || batch.materialIndex >= gpuMaterials.size()) continue;
-            const GpuMaterial& mat = gpuMaterials[batch.materialIndex];
+        for (entt::entity e : batch_entities) {
+            const auto& batch = render_registry.get<RenderWorldBatchComponent>(e);
+            const auto& cb = render_registry.get<CullBoundsComponent>(e);
+            if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
+            const GpuMaterial& mat = gpu_materials[batch.material_index];
 
-            const bool forceNoCull = mat.noCull || camera.debugNoCull;
-            VkPipeline desiredPipe = VK_NULL_HANDLE;
-            if (useReflPipes) {
-                desiredPipe = forceNoCull ? vkReflWorldNoCullPipe : vkReflWorldCullBackPipe;
-            } else if (passKind == scene::RenderPassKind::Opaque) {
-                desiredPipe = forceNoCull ? vkWorldOpaqueNoCullPipe : vkWorldOpaqueCullBackPipe;
-            } else if (passKind == scene::RenderPassKind::AlphaTest) {
-                desiredPipe = forceNoCull ? vkWorldAlphaTestNoCullPipe : vkWorldAlphaTestCullBackPipe;
+            const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
+            VkPipeline desired_pipe = VK_NULL_HANDLE;
+            if (use_refl_pipes) {
+                desired_pipe = force_no_cull ? vk_refl_world_no_cull_pipe : vk_refl_world_cull_back_pipe;
+            } else if (pass_kind == scene::RenderPassKind::Opaque) {
+                desired_pipe = force_no_cull ? vk_world_opaque_no_cull_pipe : vk_world_opaque_cull_back_pipe;
+            } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
+                desired_pipe = force_no_cull ? vk_world_alpha_test_no_cull_pipe : vk_world_alpha_test_cull_back_pipe;
             } else {
-                desiredPipe = mat.additive ? vkWorldAdditivePipe : vkWorldTranslucentPipe;
+                desired_pipe = mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe;
             }
-            if (desiredPipe == VK_NULL_HANDLE) continue;
-            if (desiredPipe != activePipe) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desiredPipe);
-                activePipe = desiredPipe;
-                ioPipeBinds += 1u;
+            if (desired_pipe == VK_NULL_HANDLE) continue;
+            if (desired_pipe != active_pipe) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desired_pipe);
+                active_pipe = desired_pipe;
+                io_pipe_binds += 1u;
             }
 
             WorldPushConstants pc{};
-            glm::mat4 mvp = viewProj;
-            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
-                link && link->stateEntity != entt::null) {
-                mvp = viewProj * renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel;
+            glm::mat4 mvp = view_proj;
+            if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->state_entity != entt::null) {
+                mvp = view_proj * render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model;
             }
-            pc.viewProj = mvp;
-            pc.baseTexIndex = mat.baseTexBindless;
-            pc.baseTex2Index = mat.baseTex2Bindless;
-            pc.lightmapTexIndex = camera.debugNoLightmap ? whiteFallbackBindless : lightmapBindless;
-            pc.flags = mat.baseFlags;
-            if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
-            if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
-            if (batch.isDisplacement) pc.flags |= kMatFlagDisplacement;
-            pc.tintAndAlpha = mat.tintAndAlpha;
-            pc.alphaTestRef = mat.alphaTestRef;
-            pc.bumpTexIndex = mat.bumpTexBindless;
-            uint32_t envCubeIdx = mat.envCubemapBindless;
-            if (batch.envCubemapBindless != rhi::kInvalidBindlessIndex) {
-                envCubeIdx = batch.envCubemapBindless;
-                pc.flags |= kMatFlagHasEnvMap;
+            pc.view_proj = mvp;
+            pc.base_tex_index = mat.base_tex_bindless;
+            pc.base_tex2_index = mat.base_tex2_bindless;
+            pc.lightmap_tex_index = camera.debug_no_lightmap ? white_fallback_bindless : lightmap_bindless;
+            pc.flags = mat.base_flags;
+            if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
+            if (camera.debug_no_lightmap) pc.flags |= k_mat_flag_unlit;
+            if (batch.is_displacement) pc.flags |= k_mat_flag_displacement;
+            pc.tint_and_alpha = mat.tint_and_alpha;
+            pc.alpha_test_ref = mat.alpha_test_ref;
+            pc.bump_tex_index = mat.bump_tex_bindless;
+            uint32_t env_cube_idx = mat.env_cubemap_bindless;
+            if (batch.env_cubemap_bindless != rhi::k_invalid_bindless_index) {
+                env_cube_idx = batch.env_cubemap_bindless;
+                pc.flags |= k_mat_flag_has_env_map;
             }
-            pc.packedEnvIndices = (envCubeIdx & 0xFFFFu) | ((mat.envMaskBindless & 0xFFFFu) << 16u);
-            pc.packedEnvTintRG = mat.packedEnvTintRG;
-            pc.packedEnvTintB_Pad = mat.packedEnvTintB_Pad;
-            pc.packedBaseScroll = mat.packedBaseScroll;
-            pc.packedTex2Scroll = mat.packedTex2Scroll;
+            pc.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
+            pc.packed_env_tint_rg = mat.packed_env_tint_rg;
+            pc.packed_env_tint_b_pad = mat.packed_env_tint_b_pad;
+            pc.packed_base_scroll = mat.packed_base_scroll;
+            pc.packed_tex2_scroll = mat.packed_tex2_scroll;
 
-            vkCmdPushConstants(
-                cmd, layout,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                0, sizeof(pc), &pc);
-            ioPushBytes += static_cast<uint32_t>(sizeof(pc));
+            vkCmdPushConstants(cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(pc), &pc);
+            io_push_bytes += static_cast<uint32_t>(sizeof(pc));
 
-            vkCmdDrawIndexed(cmd, batch.indexCount, 1, batch.firstIndex, 0, 0);
-            ioDrawCalls += 1u;
+            vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+            io_draw_calls += 1u;
         }
     }
 
-    void DrawPropBatchList(
-        VkCommandBuffer cmd,
-        std::vector<entt::entity>& batchEntities,
-        VkBuffer propVb,
-        VkBuffer propIb,
-        VkBuffer skinnedVb,
-        VkBuffer skinnedIb,
-        const glm::mat4& viewProj,
-        const glm::vec3& sortRefPos,
-        scene::RenderPassKind passKind,
-        const CameraParams& camera,
-        uint32_t& ioDrawCalls,
-        uint32_t& ioPipeBinds,
-        uint32_t& ioPushBytes,
-        bool useReflPipes = false) {
+    void draw_prop_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, VkBuffer prop_vb,
+                              VkBuffer prop_ib, VkBuffer skinned_vb, VkBuffer skinned_ib, const glm::mat4& view_proj,
+                              const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind,
+                              const CameraParams& camera, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
+                              uint32_t& io_push_bytes, bool use_refl_pipes = false) {
 
-        if (batchEntities.empty()) return;
+        if (batch_entities.empty()) return;
 
-        if (passKind != scene::RenderPassKind::Translucent) {
+        if (pass_kind != scene::RenderPassKind::Translucent) {
             // Precompute sort keys once (avoids O(N log N) EnTT sparse-set lookups inside std::sort).
-            scratchSortKeys.clear();
-            scratchSortKeys.reserve(batchEntities.size());
-            const auto& cbPool = renderRegistry.storage<CullBoundsComponent>();
-            const auto& pbPool = renderRegistry.storage<RenderPropBatchComponent>();
-            const auto& linkPool = renderRegistry.storage<DynamicEntityLinkComponent>();
-            const auto& stPool = renderRegistry.storage<DynamicEntityStateComponent>();
-            for (entt::entity e : batchEntities) {
-                const auto& cb = cbPool.get(e);
-                const auto& pb = pbPool.get(e);
-                const uint32_t matIdx = pb.materialIndex;
-                const bool noCull = camera.debugNoCull || (matIdx < gpuMaterials.size() && gpuMaterials[matIdx].noCull);
-                glm::vec3 sc = cb.sortCenter;
-                if (linkPool.contains(e)) {
-                    const entt::entity stEnt = linkPool.get(e).stateEntity;
-                    if (stEnt != entt::null && stPool.contains(stEnt)) {
-                        sc = glm::vec3(stPool.get(stEnt).activeModel * glm::vec4(sc, 1.0f));
+            scratch_sort_keys.clear();
+            scratch_sort_keys.reserve(batch_entities.size());
+            const auto& cb_pool = render_registry.storage<CullBoundsComponent>();
+            const auto& pb_pool = render_registry.storage<RenderPropBatchComponent>();
+            const auto& link_pool = render_registry.storage<DynamicEntityLinkComponent>();
+            const auto& st_pool = render_registry.storage<DynamicEntityStateComponent>();
+            for (entt::entity e : batch_entities) {
+                const auto& cb = cb_pool.get(e);
+                const auto& pb = pb_pool.get(e);
+                const uint32_t mat_idx = pb.material_index;
+                const bool no_cull =
+                    camera.debug_no_cull || (mat_idx < gpu_materials.size() && gpu_materials[mat_idx].no_cull);
+                glm::vec3 sc = cb.sort_center;
+                if (link_pool.contains(e)) {
+                    const entt::entity st_ent = link_pool.get(e).state_entity;
+                    if (st_ent != entt::null && st_pool.contains(st_ent)) {
+                        sc = glm::vec3(st_pool.get(st_ent).active_model * glm::vec4(sc, 1.0f));
                     }
                 }
-                const glm::vec3 d = sc - sortRefPos;
-                const uint32_t sortKeyFlags = (pb.isSkinned ? 2u : 0u) | (noCull ? 1u : 0u);
-                scratchSortKeys.push_back(SortDrawKey{ glm::dot(d, d), sortKeyFlags, e });
+                const glm::vec3 d = sc - sort_ref_pos;
+                const uint32_t sort_key_flags = (pb.is_skinned ? 2u : 0u) | (no_cull ? 1u : 0u);
+                scratch_sort_keys.push_back(SortDrawKey{ glm::dot(d, d), sort_key_flags, e });
             }
-            std::sort(scratchSortKeys.begin(), scratchSortKeys.end(), [](const SortDrawKey& a, const SortDrawKey& b) {
-                if (a.noCull != b.noCull) return a.noCull < b.noCull;
-                if (a.distSq != b.distSq) return a.distSq < b.distSq;
-                return entt::to_integral(a.entity) < entt::to_integral(b.entity);
-            });
-            for (size_t i = 0; i < scratchSortKeys.size(); ++i) {
-                batchEntities[i] = scratchSortKeys[i].entity;
+            std::sort(scratch_sort_keys.begin(), scratch_sort_keys.end(),
+                      [](const SortDrawKey& a, const SortDrawKey& b) {
+                          if (a.no_cull != b.no_cull) return a.no_cull < b.no_cull;
+                          if (a.dist_sq != b.dist_sq) return a.dist_sq < b.dist_sq;
+                          return entt::to_integral(a.entity) < entt::to_integral(b.entity);
+                      });
+            for (size_t i = 0; i < scratch_sort_keys.size(); ++i) {
+                batch_entities[i] = scratch_sort_keys[i].entity;
             }
         }
 
-        int activeGeo = -1; // 0 = static prop, 1 = skinned prop
-        VkPipeline activePipe = VK_NULL_HANDLE;
-        const VkPipelineLayout layout = rhi->SharedPipelineLayout();
-        const VkDeviceSize vbOffset = 0;
+        int active_geo = -1; // 0 = static prop, 1 = skinned prop
+        VkPipeline active_pipe = VK_NULL_HANDLE;
+        const VkPipelineLayout layout = rhi->shared_pipeline_layout();
+        const VkDeviceSize vb_offset = 0;
 
-        for (entt::entity e : batchEntities) {
-            const auto& pb = renderRegistry.get<RenderPropBatchComponent>(e);
-            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
-            if (pb.indexCount == 0 || pb.materialIndex >= gpuMaterials.size()) continue;
-            const GpuMaterial& mat = gpuMaterials[pb.materialIndex];
+        for (entt::entity e : batch_entities) {
+            const auto& pb = render_registry.get<RenderPropBatchComponent>(e);
+            const auto& cb = render_registry.get<CullBoundsComponent>(e);
+            if (pb.index_count == 0 || pb.material_index >= gpu_materials.size()) continue;
+            const GpuMaterial& mat = gpu_materials[pb.material_index];
 
-            const int wantGeo = pb.isSkinned ? 1 : 0;
-            if (wantGeo == 1) {
-                if (skinnedVb == VK_NULL_HANDLE || skinnedIb == VK_NULL_HANDLE) continue;
-                if (activeGeo != 1) {
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &skinnedVb, &vbOffset);
-                    vkCmdBindIndexBuffer(cmd, skinnedIb, 0, VK_INDEX_TYPE_UINT32);
-                    activeGeo = 1;
+            const int want_geo = pb.is_skinned ? 1 : 0;
+            if (want_geo == 1) {
+                if (skinned_vb == VK_NULL_HANDLE || skinned_ib == VK_NULL_HANDLE) continue;
+                if (active_geo != 1) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
+                    vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
+                    active_geo = 1;
                 }
             } else {
-                if (propVb == VK_NULL_HANDLE || propIb == VK_NULL_HANDLE) continue;
-                if (activeGeo != 0) {
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &propVb, &vbOffset);
-                    vkCmdBindIndexBuffer(cmd, propIb, 0, VK_INDEX_TYPE_UINT32);
-                    activeGeo = 0;
+                if (prop_vb == VK_NULL_HANDLE || prop_ib == VK_NULL_HANDLE) continue;
+                if (active_geo != 0) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
+                    vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
+                    active_geo = 0;
                 }
             }
 
-            const bool forceNoCull = mat.noCull || camera.debugNoCull;
-            VkPipeline desiredPipe = VK_NULL_HANDLE;
-            if (pb.isSkinned) {
-                if (useReflPipes) {
-                    desiredPipe = forceNoCull ? vkReflSkinnedPropNoCullPipe : vkReflSkinnedPropCullBackPipe;
-                } else if (passKind == scene::RenderPassKind::Opaque) {
-                    desiredPipe = forceNoCull ? vkSkinnedPropOpaqueNoCullPipe : vkSkinnedPropOpaqueCullBackPipe;
-                } else if (passKind == scene::RenderPassKind::AlphaTest) {
-                    desiredPipe = forceNoCull ? vkSkinnedPropAlphaTestNoCullPipe : vkSkinnedPropAlphaTestCullBackPipe;
+            const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
+            VkPipeline desired_pipe = VK_NULL_HANDLE;
+            if (pb.is_skinned) {
+                if (use_refl_pipes) {
+                    desired_pipe =
+                        force_no_cull ? vk_refl_skinned_prop_no_cull_pipe : vk_refl_skinned_prop_cull_back_pipe;
+                } else if (pass_kind == scene::RenderPassKind::Opaque) {
+                    desired_pipe =
+                        force_no_cull ? vk_skinned_prop_opaque_no_cull_pipe : vk_skinned_prop_opaque_cull_back_pipe;
+                } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
+                    desired_pipe = force_no_cull ? vk_skinned_prop_alpha_test_no_cull_pipe
+                                                 : vk_skinned_prop_alpha_test_cull_back_pipe;
                 } else {
-                    desiredPipe = mat.additive ? vkSkinnedPropAdditivePipe : vkSkinnedPropTranslucentPipe;
+                    desired_pipe = mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe;
                 }
             } else {
-                if (useReflPipes) {
-                    desiredPipe = forceNoCull ? vkReflPropNoCullPipe : vkReflPropCullBackPipe;
-                } else if (passKind == scene::RenderPassKind::Opaque) {
-                    desiredPipe = forceNoCull ? vkPropOpaqueNoCullPipe : vkPropOpaqueCullBackPipe;
-                } else if (passKind == scene::RenderPassKind::AlphaTest) {
-                    desiredPipe = forceNoCull ? vkPropAlphaTestNoCullPipe : vkPropAlphaTestCullBackPipe;
+                if (use_refl_pipes) {
+                    desired_pipe = force_no_cull ? vk_refl_prop_no_cull_pipe : vk_refl_prop_cull_back_pipe;
+                } else if (pass_kind == scene::RenderPassKind::Opaque) {
+                    desired_pipe = force_no_cull ? vk_prop_opaque_no_cull_pipe : vk_prop_opaque_cull_back_pipe;
+                } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
+                    desired_pipe = force_no_cull ? vk_prop_alpha_test_no_cull_pipe : vk_prop_alpha_test_cull_back_pipe;
                 } else {
-                    desiredPipe = mat.additive ? vkPropAdditivePipe : vkPropTranslucentPipe;
+                    desired_pipe = mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe;
                 }
             }
-            if (desiredPipe == VK_NULL_HANDLE) continue;
-            if (desiredPipe != activePipe) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desiredPipe);
-                activePipe = desiredPipe;
-                ioPipeBinds += 1u;
+            if (desired_pipe == VK_NULL_HANDLE) continue;
+            if (desired_pipe != active_pipe) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desired_pipe);
+                active_pipe = desired_pipe;
+                io_pipe_binds += 1u;
             }
 
             PropPushConstants pc{};
-            pc.viewProj = viewProj;
-            uint32_t boneOffset = 0u;
-            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
-                link && link->stateEntity != entt::null) {
-                const auto& st = renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
-                pc.modelPos = st.activePos;
-                pc.modelQuat = st.activeQuat;
-                if (pb.isSkinned) {
-                    if (st.activeBoneOffset == UINT32_MAX) continue; // Palette overflow guard
-                    boneOffset = st.activeBoneOffset;
+            pc.view_proj = view_proj;
+            uint32_t bone_offset = 0u;
+            if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->state_entity != entt::null) {
+                const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                pc.model_pos = st.active_pos;
+                pc.model_quat = st.active_quat;
+                if (pb.is_skinned) {
+                    if (st.active_bone_offset == UINT32_MAX) continue; // Palette overflow guard
+                    bone_offset = st.active_bone_offset;
                 }
             }
-            pc.baseTexIndex = mat.baseTexBindless;
-            pc.flags = mat.baseFlags;
-            if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
-            if (camera.debugNoLightmap) {
-                pc.flags |= kMatFlagUnlit;
-            } else if (pb.useVhv) {
-                pc.flags |= kMatFlagPropVhv;
+            pc.base_tex_index = mat.base_tex_bindless;
+            pc.flags = mat.base_flags;
+            if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
+            if (camera.debug_no_lightmap) {
+                pc.flags |= k_mat_flag_unlit;
+            } else if (pb.use_vhv) {
+                pc.flags |= k_mat_flag_prop_vhv;
             }
-            pc.lightEntryIndex = pb.lightEntryIndex;
-            pc.boneOffset = boneOffset;
-            pc.tintAndAlpha = mat.tintAndAlpha;
-            pc.alphaTestRef = mat.alphaTestRef;
+            pc.light_entry_index = pb.light_entry_index;
+            pc.bone_offset = bone_offset;
+            pc.tint_and_alpha = mat.tint_and_alpha;
+            pc.alpha_test_ref = mat.alpha_test_ref;
 
-            vkCmdPushConstants(
-                cmd, layout,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                0, sizeof(pc), &pc);
-            ioPushBytes += static_cast<uint32_t>(sizeof(pc));
+            vkCmdPushConstants(cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(pc), &pc);
+            io_push_bytes += static_cast<uint32_t>(sizeof(pc));
 
-            vkCmdDrawIndexed(cmd, pb.indexCount, 1, pb.firstIndex, 0, 0);
-            ioDrawCalls += 1u;
+            vkCmdDrawIndexed(cmd, pb.index_count, 1, pb.first_index, 0, 0);
+            io_draw_calls += 1u;
         }
     }
 
-    void DrawTranslucentInterleaved(
-        VkCommandBuffer cmd,
-        const std::vector<entt::entity>& worldList,
-        const std::vector<entt::entity>& propList,
-        VkBuffer worldVb,
-        VkBuffer worldIb,
-        VkBuffer propVb,
-        VkBuffer propIb,
-        VkBuffer skinnedVb,
-        VkBuffer skinnedIb,
-        const glm::vec3& refPos,
-        const glm::mat4& viewProj,
-        const CameraParams& camera,
-        uint32_t& ioDrawCalls,
-        uint32_t& ioPipeBinds,
-        uint32_t& ioPushBytes) {
+    void draw_translucent_interleaved(VkCommandBuffer cmd, const std::vector<entt::entity>& world_list,
+                                      const std::vector<entt::entity>& prop_list, VkBuffer world_vb, VkBuffer world_ib,
+                                      VkBuffer prop_vb, VkBuffer prop_ib, VkBuffer skinned_vb, VkBuffer skinned_ib,
+                                      const glm::vec3& ref_pos, const glm::mat4& view_proj, const CameraParams& camera,
+                                      uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes) {
 
-        auto& items = scratchTranslucentItems;
+        auto& items = scratch_translucent_items;
         items.clear();
-        const bool canWorld = (worldVb != VK_NULL_HANDLE && worldIb != VK_NULL_HANDLE);
-        const bool canProp = (propVb != VK_NULL_HANDLE && propIb != VK_NULL_HANDLE) ||
-                             (skinnedVb != VK_NULL_HANDLE && skinnedIb != VK_NULL_HANDLE);
-        items.reserve((canWorld ? worldList.size() : 0u) + (canProp ? propList.size() : 0u));
-        auto pushSortItem = [&](entt::entity e, bool isProp) {
-            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
-            glm::vec3 sc = cb.sortCenter;
-            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
-                link && link->stateEntity != entt::null) {
-                sc = glm::vec3(renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel * glm::vec4(sc, 1.0f));
+        const bool can_world = (world_vb != VK_NULL_HANDLE && world_ib != VK_NULL_HANDLE);
+        const bool can_prop = (prop_vb != VK_NULL_HANDLE && prop_ib != VK_NULL_HANDLE) ||
+                              (skinned_vb != VK_NULL_HANDLE && skinned_ib != VK_NULL_HANDLE);
+        items.reserve((can_world ? world_list.size() : 0u) + (can_prop ? prop_list.size() : 0u));
+        auto push_sort_item = [&](entt::entity e, bool is_prop) {
+            const auto& cb = render_registry.get<CullBoundsComponent>(e);
+            glm::vec3 sc = cb.sort_center;
+            if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->state_entity != entt::null) {
+                sc = glm::vec3(render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model *
+                               glm::vec4(sc, 1.0f));
             }
-            const glm::vec3 d = sc - refPos;
-            items.push_back(TranslucentDrawItem{ glm::dot(d, d), e, isProp });
+            const glm::vec3 d = sc - ref_pos;
+            items.push_back(TranslucentDrawItem{ glm::dot(d, d), e, is_prop });
         };
-        if (canWorld) {
-            for (entt::entity e : worldList) pushSortItem(e, false);
+        if (can_world) {
+            for (entt::entity e : world_list)
+                push_sort_item(e, false);
         }
-        if (canProp) {
-            for (entt::entity e : propList) pushSortItem(e, true);
+        if (can_prop) {
+            for (entt::entity e : prop_list)
+                push_sort_item(e, true);
         }
         if (items.empty()) return;
 
-        std::sort(items.begin(), items.end(), [](const TranslucentDrawItem& a, const TranslucentDrawItem& b) {
-            return a.distSq > b.distSq;
-        });
+        std::sort(items.begin(), items.end(),
+                  [](const TranslucentDrawItem& a, const TranslucentDrawItem& b) { return a.dist_sq > b.dist_sq; });
 
-        int activeGeo = -1; // 0=world, 1=prop
-        VkPipeline activePipe = VK_NULL_HANDLE;
-        const VkPipelineLayout layout = rhi->SharedPipelineLayout();
-        const VkDeviceSize vbOffset = 0;
+        int active_geo = -1; // 0=world, 1=prop
+        VkPipeline active_pipe = VK_NULL_HANDLE;
+        const VkPipelineLayout layout = rhi->shared_pipeline_layout();
+        const VkDeviceSize vb_offset = 0;
 
         for (const auto& item : items) {
-            const auto& cb = renderRegistry.get<CullBoundsComponent>(item.entity);
-            if (!item.isProp) {
-                const auto& batch = renderRegistry.get<RenderWorldBatchComponent>(item.entity);
-                if (batch.indexCount == 0 || batch.materialIndex >= gpuMaterials.size()) continue;
-                const GpuMaterial& mat = gpuMaterials[batch.materialIndex];
-                if (activeGeo != 0) {
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &worldVb, &vbOffset);
-                    vkCmdBindIndexBuffer(cmd, worldIb, 0, VK_INDEX_TYPE_UINT32);
-                    activeGeo = 0;
+            const auto& cb = render_registry.get<CullBoundsComponent>(item.entity);
+            if (!item.is_prop) {
+                const auto& batch = render_registry.get<RenderWorldBatchComponent>(item.entity);
+                if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
+                const GpuMaterial& mat = gpu_materials[batch.material_index];
+                if (active_geo != 0) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb, &vb_offset);
+                    vkCmdBindIndexBuffer(cmd, world_ib, 0, VK_INDEX_TYPE_UINT32);
+                    active_geo = 0;
                 }
-                const VkPipeline pipe = mat.additive ? vkWorldAdditivePipe : vkWorldTranslucentPipe;
+                const VkPipeline pipe = mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe;
                 if (pipe == VK_NULL_HANDLE) continue;
-                if (pipe != activePipe) {
+                if (pipe != active_pipe) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                    activePipe = pipe;
-                    ioPipeBinds += 1u;
+                    active_pipe = pipe;
+                    io_pipe_binds += 1u;
                 }
                 WorldPushConstants pc{};
-                glm::mat4 mvp = viewProj;
-                if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(item.entity);
-                    link && link->stateEntity != entt::null) {
-                    mvp = viewProj * renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel;
+                glm::mat4 mvp = view_proj;
+                if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(item.entity);
+                    link && link->state_entity != entt::null) {
+                    mvp = view_proj * render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model;
                 }
-                pc.viewProj = mvp;
-                pc.baseTexIndex = mat.baseTexBindless;
-                pc.baseTex2Index = mat.baseTex2Bindless;
-                pc.lightmapTexIndex = camera.debugNoLightmap ? whiteFallbackBindless : lightmapBindless;
-                pc.flags = mat.baseFlags;
-                if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
-                if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
-                if (batch.isDisplacement) pc.flags |= kMatFlagDisplacement;
-                pc.tintAndAlpha = mat.tintAndAlpha;
-                pc.alphaTestRef = mat.alphaTestRef;
-                pc.bumpTexIndex = mat.bumpTexBindless;
-                uint32_t envCubeIdx = mat.envCubemapBindless;
-                if (batch.envCubemapBindless != rhi::kInvalidBindlessIndex) {
-                    envCubeIdx = batch.envCubemapBindless;
-                    pc.flags |= kMatFlagHasEnvMap;
+                pc.view_proj = mvp;
+                pc.base_tex_index = mat.base_tex_bindless;
+                pc.base_tex2_index = mat.base_tex2_bindless;
+                pc.lightmap_tex_index = camera.debug_no_lightmap ? white_fallback_bindless : lightmap_bindless;
+                pc.flags = mat.base_flags;
+                if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
+                if (camera.debug_no_lightmap) pc.flags |= k_mat_flag_unlit;
+                if (batch.is_displacement) pc.flags |= k_mat_flag_displacement;
+                pc.tint_and_alpha = mat.tint_and_alpha;
+                pc.alpha_test_ref = mat.alpha_test_ref;
+                pc.bump_tex_index = mat.bump_tex_bindless;
+                uint32_t env_cube_idx = mat.env_cubemap_bindless;
+                if (batch.env_cubemap_bindless != rhi::k_invalid_bindless_index) {
+                    env_cube_idx = batch.env_cubemap_bindless;
+                    pc.flags |= k_mat_flag_has_env_map;
                 }
-                pc.packedEnvIndices = (envCubeIdx & 0xFFFFu) | ((mat.envMaskBindless & 0xFFFFu) << 16u);
-                pc.packedEnvTintRG = mat.packedEnvTintRG;
-                pc.packedEnvTintB_Pad = mat.packedEnvTintB_Pad;
-                pc.packedBaseScroll = mat.packedBaseScroll;
-                pc.packedTex2Scroll = mat.packedTex2Scroll;
-                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                pc.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
+                pc.packed_env_tint_rg = mat.packed_env_tint_rg;
+                pc.packed_env_tint_b_pad = mat.packed_env_tint_b_pad;
+                pc.packed_base_scroll = mat.packed_base_scroll;
+                pc.packed_tex2_scroll = mat.packed_tex2_scroll;
+                vkCmdPushConstants(cmd, layout,
+                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+                                       VK_SHADER_STAGE_COMPUTE_BIT,
                                    0, sizeof(pc), &pc);
-                ioPushBytes += static_cast<uint32_t>(sizeof(pc));
-                vkCmdDrawIndexed(cmd, batch.indexCount, 1, batch.firstIndex, 0, 0);
+                io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
             } else {
-                const auto& pb = renderRegistry.get<RenderPropBatchComponent>(item.entity);
-                if (pb.indexCount == 0 || pb.materialIndex >= gpuMaterials.size()) continue;
-                const GpuMaterial& mat = gpuMaterials[pb.materialIndex];
-                if (pb.isSkinned) {
-                    if (skinnedVb == VK_NULL_HANDLE || skinnedIb == VK_NULL_HANDLE) continue;
-                    if (activeGeo != 2) {
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &skinnedVb, &vbOffset);
-                        vkCmdBindIndexBuffer(cmd, skinnedIb, 0, VK_INDEX_TYPE_UINT32);
-                        activeGeo = 2;
+                const auto& pb = render_registry.get<RenderPropBatchComponent>(item.entity);
+                if (pb.index_count == 0 || pb.material_index >= gpu_materials.size()) continue;
+                const GpuMaterial& mat = gpu_materials[pb.material_index];
+                if (pb.is_skinned) {
+                    if (skinned_vb == VK_NULL_HANDLE || skinned_ib == VK_NULL_HANDLE) continue;
+                    if (active_geo != 2) {
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
+                        vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
+                        active_geo = 2;
                     }
                 } else {
-                    if (propVb == VK_NULL_HANDLE || propIb == VK_NULL_HANDLE) continue;
-                    if (activeGeo != 1) {
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &propVb, &vbOffset);
-                        vkCmdBindIndexBuffer(cmd, propIb, 0, VK_INDEX_TYPE_UINT32);
-                        activeGeo = 1;
+                    if (prop_vb == VK_NULL_HANDLE || prop_ib == VK_NULL_HANDLE) continue;
+                    if (active_geo != 1) {
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
+                        vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
+                        active_geo = 1;
                     }
                 }
-                const VkPipeline pipe = pb.isSkinned
-                    ? (mat.additive ? vkSkinnedPropAdditivePipe : vkSkinnedPropTranslucentPipe)
-                    : (mat.additive ? vkPropAdditivePipe : vkPropTranslucentPipe);
+                const VkPipeline pipe =
+                    pb.is_skinned ? (mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe)
+                                  : (mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe);
                 if (pipe == VK_NULL_HANDLE) continue;
-                if (pipe != activePipe) {
+                if (pipe != active_pipe) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                    activePipe = pipe;
-                    ioPipeBinds += 1u;
+                    active_pipe = pipe;
+                    io_pipe_binds += 1u;
                 }
                 PropPushConstants pc{};
-                pc.viewProj = viewProj;
-                uint32_t boneOffset = 0u;
-                if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(item.entity);
-                    link && link->stateEntity != entt::null) {
-                    const auto& st = renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
-                    pc.modelPos = st.activePos;
-                    pc.modelQuat = st.activeQuat;
-                    if (pb.isSkinned) {
-                        if (st.activeBoneOffset == UINT32_MAX) continue; // Palette overflow guard
-                        boneOffset = st.activeBoneOffset;
+                pc.view_proj = view_proj;
+                uint32_t bone_offset = 0u;
+                if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(item.entity);
+                    link && link->state_entity != entt::null) {
+                    const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                    pc.model_pos = st.active_pos;
+                    pc.model_quat = st.active_quat;
+                    if (pb.is_skinned) {
+                        if (st.active_bone_offset == UINT32_MAX) continue; // Palette overflow guard
+                        bone_offset = st.active_bone_offset;
                     }
                 }
-                pc.baseTexIndex = mat.baseTexBindless;
-                pc.flags = mat.baseFlags;
-                if (cb.is3DSkybox) pc.flags |= kMatFlagSky3D;
-                if (camera.debugNoLightmap) pc.flags |= kMatFlagUnlit;
-                else if (pb.useVhv) pc.flags |= kMatFlagPropVhv;
-                pc.lightEntryIndex = pb.lightEntryIndex;
-                pc.boneOffset = boneOffset;
-                pc.tintAndAlpha = mat.tintAndAlpha;
-                pc.alphaTestRef = mat.alphaTestRef;
-                vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                pc.base_tex_index = mat.base_tex_bindless;
+                pc.flags = mat.base_flags;
+                if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
+                if (camera.debug_no_lightmap)
+                    pc.flags |= k_mat_flag_unlit;
+                else if (pb.use_vhv)
+                    pc.flags |= k_mat_flag_prop_vhv;
+                pc.light_entry_index = pb.light_entry_index;
+                pc.bone_offset = bone_offset;
+                pc.tint_and_alpha = mat.tint_and_alpha;
+                pc.alpha_test_ref = mat.alpha_test_ref;
+                vkCmdPushConstants(cmd, layout,
+                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+                                       VK_SHADER_STAGE_COMPUTE_BIT,
                                    0, sizeof(pc), &pc);
-                ioPushBytes += static_cast<uint32_t>(sizeof(pc));
-                vkCmdDrawIndexed(cmd, pb.indexCount, 1, pb.firstIndex, 0, 0);
+                io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                vkCmdDrawIndexed(cmd, pb.index_count, 1, pb.first_index, 0, 0);
             }
-            ioDrawCalls += 1u;
+            io_draw_calls += 1u;
         }
     }
 
-    void DrawWaterList(
-        VkCommandBuffer cmd,
-        std::vector<entt::entity>& waterList,
-        VkBuffer worldVb,
-        VkBuffer worldIb,
-        const glm::mat4& viewProj,
-        const glm::vec3& sortRefPos,
-        uint32_t refractTexBindless,
-        bool hasDepthTex,
-        bool depthOnly,
-        uint32_t& ioDrawCalls,
-        uint32_t& ioPipeBinds,
-        uint32_t& ioPushBytes) {
+    void draw_water_list(VkCommandBuffer cmd, std::vector<entt::entity>& water_list, VkBuffer world_vb,
+                         VkBuffer world_ib, const glm::mat4& view_proj, const glm::vec3& sort_ref_pos,
+                         uint32_t refract_tex_bindless, bool has_depth_tex, bool depth_only, uint32_t& io_draw_calls,
+                         uint32_t& io_pipe_binds, uint32_t& io_push_bytes) {
 
-        const VkPipeline activePipe = depthOnly ? vkWaterDepthOnlyPipe : vkWaterPipe;
-        if (waterList.empty() || activePipe == VK_NULL_HANDLE || worldVb == VK_NULL_HANDLE || worldIb == VK_NULL_HANDLE) {
+        const VkPipeline active_pipe = depth_only ? vk_water_depth_only_pipe : vk_water_pipe;
+        if (water_list.empty() || active_pipe == VK_NULL_HANDLE || world_vb == VK_NULL_HANDLE ||
+            world_ib == VK_NULL_HANDLE) {
             return;
         }
-        if (!depthOnly && waterList.size() > 1u) {
-            std::sort(waterList.begin(), waterList.end(), [&](entt::entity a, entt::entity b) {
-                auto centerOf = [&](entt::entity e) -> glm::vec3 {
-                    const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
-                    if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
-                        link && link->stateEntity != entt::null) {
-                        return glm::vec3(renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activeModel * glm::vec4(cb.sortCenter, 1.0f));
+        if (!depth_only && water_list.size() > 1u) {
+            std::sort(water_list.begin(), water_list.end(), [&](entt::entity a, entt::entity b) {
+                auto center_of = [&](entt::entity e) -> glm::vec3 {
+                    const auto& cb = render_registry.get<CullBoundsComponent>(e);
+                    if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
+                        link && link->state_entity != entt::null) {
+                        return glm::vec3(
+                            render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model *
+                            glm::vec4(cb.sort_center, 1.0f));
                     }
-                    return cb.sortCenter;
+                    return cb.sort_center;
                 };
-                const glm::vec3 da = centerOf(a) - sortRefPos;
-                const glm::vec3 db = centerOf(b) - sortRefPos;
+                const glm::vec3 da = center_of(a) - sort_ref_pos;
+                const glm::vec3 db = center_of(b) - sort_ref_pos;
                 return glm::dot(da, da) > glm::dot(db, db);
             });
         }
-        const VkDeviceSize vbOffset = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &worldVb, &vbOffset);
-        vkCmdBindIndexBuffer(cmd, worldIb, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, activePipe);
-        ioPipeBinds += 1u;
+        const VkDeviceSize vb_offset = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb, &vb_offset);
+        vkCmdBindIndexBuffer(cmd, world_ib, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, active_pipe);
+        io_pipe_binds += 1u;
 
-        const VkPipelineLayout layout = rhi->SharedPipelineLayout();
-        for (entt::entity e : waterList) {
-            const auto& batch = renderRegistry.get<RenderWorldBatchComponent>(e);
-            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
-            if (batch.indexCount == 0 || batch.materialIndex >= gpuMaterials.size()) continue;
-            const GpuMaterial& mat = gpuMaterials[batch.materialIndex];
+        const VkPipelineLayout layout = rhi->shared_pipeline_layout();
+        for (entt::entity e : water_list) {
+            const auto& batch = render_registry.get<RenderWorldBatchComponent>(e);
+            const auto& cb = render_registry.get<CullBoundsComponent>(e);
+            if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
+            const GpuMaterial& mat = gpu_materials[batch.material_index];
 
             WaterPushConstants pc{};
-            pc.viewProj = viewProj;
-            glm::vec3 modelPos(0.0f);
-            glm::vec4 modelQuat(0.0f, 0.0f, 0.0f, 1.0f);
-            if (const auto* link = renderRegistry.try_get<DynamicEntityLinkComponent>(e);
-                link && link->stateEntity != entt::null) {
-                const auto& st = renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
-                modelPos = st.activePos;
-                modelQuat = st.activeQuat;
+            pc.view_proj = view_proj;
+            glm::vec3 model_pos(0.0f);
+            glm::vec4 model_quat(0.0f, 0.0f, 0.0f, 1.0f);
+            if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->state_entity != entt::null) {
+                const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                model_pos = st.active_pos;
+                model_quat = st.active_quat;
             }
-            uint32_t envCubeIdx = mat.envCubemapBindless;
-            uint32_t drawFlags = (mat.baseFlags & kMatFlagHasEnvMap);
-            if (batch.envCubemapBindless != rhi::kInvalidBindlessIndex) {
-                envCubeIdx = batch.envCubemapBindless;
-                drawFlags |= kMatFlagHasEnvMap;
+            uint32_t env_cube_idx = mat.env_cubemap_bindless;
+            uint32_t draw_flags = (mat.base_flags & k_mat_flag_has_env_map);
+            if (batch.env_cubemap_bindless != rhi::k_invalid_bindless_index) {
+                env_cube_idx = batch.env_cubemap_bindless;
+                draw_flags |= k_mat_flag_has_env_map;
             }
-            if (cb.is3DSkybox) drawFlags |= kMatFlagSky3D;
-            if (hasDepthTex && !cb.is3DSkybox) drawFlags |= kMatFlagHasDepthTex;
+            if (cb.is_3d_skybox) draw_flags |= k_mat_flag_sky3d;
+            if (has_depth_tex && !cb.is_3d_skybox) draw_flags |= k_mat_flag_has_depth_tex;
 
-            pc.modelPos = modelPos;
-            pc.waterMatIndex = mat.waterMatIndex;
-            pc.modelQuat = modelQuat;
-            pc.cubemapIndex = envCubeIdx;
-            pc.refractTexIndex = refractTexBindless;
+            pc.model_pos = model_pos;
+            pc.water_mat_index = mat.water_mat_index;
+            pc.model_quat = model_quat;
+            pc.cubemap_index = env_cube_idx;
+            pc.refract_tex_index = refract_tex_bindless;
             pc._pad = 0u;
-            pc.drawFlags = drawFlags;
+            pc.draw_flags = draw_flags;
 
-            vkCmdPushConstants(
-                cmd, layout,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                0, sizeof(pc), &pc);
-            ioPushBytes += static_cast<uint32_t>(sizeof(pc));
-            vkCmdDrawIndexed(cmd, batch.indexCount, 1, batch.firstIndex, 0, 0);
-            ioDrawCalls += 1u;
+            vkCmdPushConstants(cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(pc), &pc);
+            io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+            vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
+            io_draw_calls += 1u;
         }
     }
 
-    void DrawSpriteList(
-        VkCommandBuffer cmd,
-        std::vector<entt::entity>& spriteEntities,
-        const glm::mat4& viewProj,
-        const glm::vec3& camPos,
-        const glm::vec3& camRight,
-        const glm::vec3& camUp,
-        uint32_t& ioDrawCalls,
-        uint32_t& ioPipeBinds,
-        uint32_t& ioPushBytes) {
+    void draw_sprite_list(VkCommandBuffer cmd, std::vector<entt::entity>& sprite_entities, const glm::mat4& view_proj,
+                          const glm::vec3& cam_pos, const glm::vec3& cam_right, const glm::vec3& cam_up,
+                          uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes) {
 
-        if (spriteEntities.empty()) return;
-        std::sort(spriteEntities.begin(), spriteEntities.end(), [&](entt::entity a, entt::entity b) {
-            const glm::vec3 da = renderRegistry.get<RenderSpriteComponent>(a).activePos - camPos;
-            const glm::vec3 db = renderRegistry.get<RenderSpriteComponent>(b).activePos - camPos;
+        if (sprite_entities.empty()) return;
+        std::sort(sprite_entities.begin(), sprite_entities.end(), [&](entt::entity a, entt::entity b) {
+            const glm::vec3 da = render_registry.get<RenderSpriteComponent>(a).active_pos - cam_pos;
+            const glm::vec3 db = render_registry.get<RenderSpriteComponent>(b).active_pos - cam_pos;
             return glm::dot(da, da) > glm::dot(db, db);
         });
 
-        VkPipeline activePipe = VK_NULL_HANDLE;
-        const VkPipelineLayout layout = rhi->SharedPipelineLayout();
-        for (entt::entity e : spriteEntities) {
-            const auto& sp = renderRegistry.get<RenderSpriteComponent>(e);
-            const auto& cb = renderRegistry.get<CullBoundsComponent>(e);
-            if (!sp.activeVisible || sp.materialIndex >= gpuMaterials.size()) continue;
-            const GpuMaterial& mat = gpuMaterials[sp.materialIndex];
+        VkPipeline active_pipe = VK_NULL_HANDLE;
+        const VkPipelineLayout layout = rhi->shared_pipeline_layout();
+        for (entt::entity e : sprite_entities) {
+            const auto& sp = render_registry.get<RenderSpriteComponent>(e);
+            const auto& cb = render_registry.get<CullBoundsComponent>(e);
+            if (!sp.active_visible || sp.material_index >= gpu_materials.size()) continue;
+            const GpuMaterial& mat = gpu_materials[sp.material_index];
 
-            const bool isAdditive = mat.additive || sp.activeRenderMode == 3 || sp.activeRenderMode == 5 || sp.activeRenderMode == 9;
-            const VkPipeline desired = isAdditive ? vkSpriteAdditivePipe : vkSpriteAlphaPipe;
+            const bool is_additive =
+                mat.additive || sp.active_render_mode == 3 || sp.active_render_mode == 5 || sp.active_render_mode == 9;
+            const VkPipeline desired = is_additive ? vk_sprite_additive_pipe : vk_sprite_alpha_pipe;
             if (desired == VK_NULL_HANDLE) continue;
-            if (desired != activePipe) {
+            if (desired != active_pipe) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desired);
-                activePipe = desired;
-                ioPipeBinds += 1u;
+                active_pipe = desired;
+                io_pipe_binds += 1u;
             }
 
-            const float halfW = 0.5f * sp.baseWidth * sp.activeScale;
-            const float halfH = 0.5f * sp.baseHeight * sp.activeScale;
-            const glm::vec3 linColor = SrgbToLinearColor(sp.activeColor) * sp.hdrColorScale;
+            const float half_w = 0.5f * sp.base_width * sp.active_scale;
+            const float half_h = 0.5f * sp.base_height * sp.active_scale;
+            const glm::vec3 lin_color = math::srgb_to_linear(sp.active_color) * sp.hdr_color_scale;
 
             SpritePushConstants pc{};
-            pc.viewProj = viewProj;
-            pc.centerAndScale = glm::vec4(sp.activePos, halfW);
-            pc.camRightAndHeight = glm::vec4(camRight, halfH);
-            const uint32_t packedFlags = (isAdditive ? 1u : 0u) | (cb.is3DSkybox ? 2u : 0u);
-            const uint32_t packed = (mat.baseTexBindless & 0xFFFFu) | (packedFlags << 16u);
-            float packedAsFloat = 0.0f;
-            std::memcpy(&packedAsFloat, &packed, sizeof(float));
-            pc.camUpAndTexFlags = glm::vec4(camUp, packedAsFloat);
-            pc.tintAndAlpha = glm::vec4(linColor, sp.activeAlpha);
+            pc.view_proj = view_proj;
+            pc.center_and_scale = glm::vec4(sp.active_pos, half_w);
+            pc.cam_right_and_height = glm::vec4(cam_right, half_h);
+            const uint32_t packed_flags = (is_additive ? 1u : 0u) | (cb.is_3d_skybox ? 2u : 0u);
+            const uint32_t packed = (mat.base_tex_bindless & 0xFFFFu) | (packed_flags << 16u);
+            float packed_as_float = 0.0f;
+            std::memcpy(&packed_as_float, &packed, sizeof(float));
+            pc.cam_up_and_tex_flags = glm::vec4(cam_up, packed_as_float);
+            pc.tint_and_alpha = glm::vec4(lin_color, sp.active_alpha);
 
-            vkCmdPushConstants(
-                cmd, layout,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                0, sizeof(pc), &pc);
-            ioPushBytes += static_cast<uint32_t>(sizeof(pc));
+            vkCmdPushConstants(cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(pc), &pc);
+            io_push_bytes += static_cast<uint32_t>(sizeof(pc));
             vkCmdDraw(cmd, 6, 1, 0, 0);
-            ioDrawCalls += 1u;
+            io_draw_calls += 1u;
         }
     }
 };
 
 WorldRenderer::WorldRenderer() : m_impl(std::make_unique<Impl>()) {}
-WorldRenderer::~WorldRenderer() { Shutdown(); }
+WorldRenderer::~WorldRenderer() {
+    shutdown();
+}
 
-VoidResult WorldRenderer::Initialize(
-    rhi::vk::VkDeviceContext& rhi,
-    const std::filesystem::path& shaderDir) {
+VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir) {
 
-    Shutdown();
+    shutdown();
     m_impl->rhi = &rhi;
 
     // Prefer packed B10G11R11_UFLOAT_PACK32 (4 B/sample vs 8 B/sample for RGBA16F) when supported;
     // halves HDR 4x MSAA + resolve target memory (~39.6 MiB saved at 1080p).
-    if (rhi.SupportsFormatAsHdrColorTarget(rhi::TextureFormat::B10G11R11Float)) {
-        m_impl->hdrFormat = rhi::TextureFormat::B10G11R11Float;
+    if (rhi.supports_format_as_hdr_color_target(rhi::TextureFormat::B10G11R11Float)) {
+        m_impl->hdr_format = rhi::TextureFormat::B10G11R11Float;
     } else {
-        m_impl->hdrFormat = rhi::TextureFormat::Rgba16Float;
+        m_impl->hdr_format = rhi::TextureFormat::Rgba16Float;
     }
 
     // 1. Create 1x1 white fallback texture (linear RGBA8)
     {
-        const std::array<uint8_t, 4> whitePx = { 255, 255, 255, 255 };
+        const std::array<uint8_t, 4> white_px = { 255, 255, 255, 255 };
         rhi::TextureDesc td{};
         td.width = 1;
         td.height = 1;
-        td.mipLevels = 1;
+        td.mip_levels = 1;
         td.format = rhi::TextureFormat::Rgba8Unorm;
-        td.usage = rhi::kTextureUsageSampled | rhi::kTextureUsageTransferDst;
-        td.registerBindless = true;
+        td.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
+        td.register_bindless = true;
 
         rhi::TextureSubresourceUpload up{};
         up.width = 1;
         up.height = 1;
-        up.data = std::as_bytes(std::span<const uint8_t>(whitePx));
+        up.data = std::as_bytes(std::span<const uint8_t>(white_px));
 
-        auto texRes = rhi.CreateTexture(td, std::span<const rhi::TextureSubresourceUpload>(&up, 1));
-        if (!texRes) { Shutdown(); return std::unexpected(texRes.error()); }
-        m_impl->whiteFallbackTex = *texRes;
-        m_impl->whiteFallbackBindless = rhi.GetBindlessIndex(*texRes);
-        if (m_impl->whiteFallbackBindless == rhi::kInvalidBindlessIndex) {
-            Shutdown();
-            return MakeError(ErrorCode::RhiError, "Fallback white texture missing bindless slot");
+        auto tex_res = rhi.create_texture(td, std::span<const rhi::TextureSubresourceUpload>(&up, 1));
+        if (!tex_res) {
+            shutdown();
+            return std::unexpected(tex_res.error());
         }
-        m_impl->lightmapBindless = m_impl->whiteFallbackBindless;
-        m_impl->skyFaceBindless.fill(m_impl->whiteFallbackBindless);
+        m_impl->white_fallback_tex = *tex_res;
+        m_impl->white_fallback_bindless = rhi.get_bindless_index(*tex_res);
+        if (m_impl->white_fallback_bindless == rhi::k_invalid_bindless_index) {
+            shutdown();
+            return make_error(ErrorCode::RhiError, "Fallback white texture missing bindless slot");
+        }
+        m_impl->lightmap_bindless = m_impl->white_fallback_bindless;
+        m_impl->sky_face_bindless.fill(m_impl->white_fallback_bindless);
     }
 
     // 1b. Persistent 1-entry dummy prop light storage buffer so Set 0 binding 2 is never dangling.
     {
         const PropLightingEntryGpu dummy{};
-        rhi::BufferDesc dDesc{};
-        dDesc.sizeBytes = sizeof(PropLightingEntryGpu);
-        dDesc.usage = rhi::kBufferUsageStorage;
-        dDesc.hostVisible = false;
-        auto dRes = rhi.CreateBuffer(dDesc, std::as_bytes(std::span<const PropLightingEntryGpu>(&dummy, 1)));
-        if (!dRes) { Shutdown(); return std::unexpected(dRes.error()); }
-        m_impl->dummyPropLightBuffer = *dRes;
-        rhi.BindGlobalStorageBuffer(m_impl->dummyPropLightBuffer);
+        rhi::BufferDesc d_desc{};
+        d_desc.size_bytes = sizeof(PropLightingEntryGpu);
+        d_desc.usage = rhi::k_buffer_usage_storage;
+        d_desc.host_visible = false;
+        auto d_res = rhi.create_buffer(d_desc, std::as_bytes(std::span<const PropLightingEntryGpu>(&dummy, 1)));
+        if (!d_res) {
+            shutdown();
+            return std::unexpected(d_res.error());
+        }
+        m_impl->dummy_prop_light_buffer = *d_res;
+        rhi.bind_global_storage_buffer(m_impl->dummy_prop_light_buffer);
 
-        const WaterMaterialGpu dummyWater{};
-        rhi::BufferDesc wDesc{};
-        wDesc.sizeBytes = sizeof(WaterMaterialGpu);
-        wDesc.usage = rhi::kBufferUsageStorage | rhi::kBufferUsageTransferDst;
-        wDesc.hostVisible = false;
-        auto wRes = rhi.CreateBuffer(wDesc, std::as_bytes(std::span<const WaterMaterialGpu>(&dummyWater, 1)));
-        if (!wRes) { Shutdown(); return std::unexpected(wRes.error()); }
-        m_impl->dummyWaterMatBuffer = *wRes;
-        rhi.BindGlobalWaterMaterialsBuffer(m_impl->dummyWaterMatBuffer);
+        const WaterMaterialGpu dummy_water{};
+        rhi::BufferDesc w_desc{};
+        w_desc.size_bytes = sizeof(WaterMaterialGpu);
+        w_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
+        w_desc.host_visible = false;
+        auto w_res = rhi.create_buffer(w_desc, std::as_bytes(std::span<const WaterMaterialGpu>(&dummy_water, 1)));
+        if (!w_res) {
+            shutdown();
+            return std::unexpected(w_res.error());
+        }
+        m_impl->dummy_water_mat_buffer = *w_res;
+        rhi.bind_global_water_materials_buffer(m_impl->dummy_water_mat_buffer);
     }
 
     // 1c. Persistent global FrameGlobals uniform buffer (Set 0 binding 4) & auto-exposure SSBO (binding 5)
     {
-        const FrameGlobalsGpu initGlobals{};
-        rhi::BufferDesc fgDesc{};
-        fgDesc.sizeBytes = sizeof(FrameGlobalsGpu);
-        fgDesc.usage = rhi::kBufferUsageUniform | rhi::kBufferUsageTransferDst;
-        fgDesc.hostVisible = false;
-        auto fgRes = rhi.CreateBuffer(fgDesc, std::as_bytes(std::span<const FrameGlobalsGpu>(&initGlobals, 1)));
-        if (!fgRes) { Shutdown(); return std::unexpected(fgRes.error()); }
-        m_impl->frameGlobalsBuffer = *fgRes;
-        rhi.BindGlobalUniformBuffer(m_impl->frameGlobalsBuffer);
+        const FrameGlobalsGpu init_globals{};
+        rhi::BufferDesc fg_desc{};
+        fg_desc.size_bytes = sizeof(FrameGlobalsGpu);
+        fg_desc.usage = rhi::k_buffer_usage_uniform | rhi::k_buffer_usage_transfer_dst;
+        fg_desc.host_visible = false;
+        auto fg_res = rhi.create_buffer(fg_desc, std::as_bytes(std::span<const FrameGlobalsGpu>(&init_globals, 1)));
+        if (!fg_res) {
+            shutdown();
+            return std::unexpected(fg_res.error());
+        }
+        m_impl->frame_globals_buffer = *fg_res;
+        rhi.bind_global_uniform_buffer(m_impl->frame_globals_buffer);
 
-        const float initExp[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-        rhi::BufferDesc expDesc{};
-        expDesc.sizeBytes = sizeof(initExp);
-        expDesc.usage = rhi::kBufferUsageStorage;
-        expDesc.hostVisible = false;
-        auto expRes = rhi.CreateBuffer(expDesc, std::as_bytes(std::span<const float>(initExp)));
-        if (!expRes) { Shutdown(); return std::unexpected(expRes.error()); }
-        m_impl->exposureBuffer = *expRes;
-        rhi.BindGlobalExposureBuffer(m_impl->exposureBuffer);
-        m_impl->exposureNeedsReset = true;
+        const float init_exp[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+        rhi::BufferDesc exp_desc{};
+        exp_desc.size_bytes = sizeof(init_exp);
+        exp_desc.usage = rhi::k_buffer_usage_storage;
+        exp_desc.host_visible = false;
+        auto exp_res = rhi.create_buffer(exp_desc, std::as_bytes(std::span<const float>(init_exp)));
+        if (!exp_res) {
+            shutdown();
+            return std::unexpected(exp_res.error());
+        }
+        m_impl->exposure_buffer = *exp_res;
+        rhi.bind_global_exposure_buffer(m_impl->exposure_buffer);
+        m_impl->exposure_needs_reset = true;
     }
 
     // 1d. Persistent clustered forward buffers (Set 0 bindings 8..11)
     {
-        rhi::BufferDesc lDesc{};
-        lDesc.sizeBytes = static_cast<uint64_t>(kMaxGpuLights) * sizeof(GpuLightDataGpu);
-        lDesc.usage = rhi::kBufferUsageStorage | rhi::kBufferUsageTransferDst;
-        lDesc.hostVisible = false;
-        auto lRes = rhi.CreateBuffer(lDesc);
-        if (!lRes) { Shutdown(); return std::unexpected(lRes.error()); }
-        m_impl->lightsBuffer = *lRes;
-        rhi.BindGlobalLightsBuffer(m_impl->lightsBuffer);
+        rhi::BufferDesc l_desc{};
+        l_desc.size_bytes = static_cast<uint64_t>(k_max_gpu_lights) * sizeof(GpuLightDataGpu);
+        l_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
+        l_desc.host_visible = false;
+        auto l_res = rhi.create_buffer(l_desc);
+        if (!l_res) {
+            shutdown();
+            return std::unexpected(l_res.error());
+        }
+        m_impl->lights_buffer = *l_res;
+        rhi.bind_global_lights_buffer(m_impl->lights_buffer);
 
-        rhi::BufferDesc aDesc{};
-        aDesc.sizeBytes = static_cast<uint64_t>(kClusterCount) * sizeof(ClusterAabbGpu);
-        aDesc.usage = rhi::kBufferUsageStorage;
-        aDesc.hostVisible = false;
-        auto aRes = rhi.CreateBuffer(aDesc);
-        if (!aRes) { Shutdown(); return std::unexpected(aRes.error()); }
-        m_impl->clusterAabbBuffer = *aRes;
+        rhi::BufferDesc a_desc{};
+        a_desc.size_bytes = static_cast<uint64_t>(k_cluster_count) * sizeof(ClusterAabbGpu);
+        a_desc.usage = rhi::k_buffer_usage_storage;
+        a_desc.host_visible = false;
+        auto a_res = rhi.create_buffer(a_desc);
+        if (!a_res) {
+            shutdown();
+            return std::unexpected(a_res.error());
+        }
+        m_impl->cluster_aabb_buffer = *a_res;
 
-        rhi::BufferDesc gDesc{};
-        gDesc.sizeBytes = static_cast<uint64_t>(kClusterCount) * sizeof(ClusterGridEntryGpu);
-        gDesc.usage = rhi::kBufferUsageStorage;
-        gDesc.hostVisible = false;
-        auto gRes = rhi.CreateBuffer(gDesc);
-        if (!gRes) { Shutdown(); return std::unexpected(gRes.error()); }
-        m_impl->clusterGridBuffer = *gRes;
+        rhi::BufferDesc g_desc{};
+        g_desc.size_bytes = static_cast<uint64_t>(k_cluster_count) * sizeof(ClusterGridEntryGpu);
+        g_desc.usage = rhi::k_buffer_usage_storage;
+        g_desc.host_visible = false;
+        auto g_res = rhi.create_buffer(g_desc);
+        if (!g_res) {
+            shutdown();
+            return std::unexpected(g_res.error());
+        }
+        m_impl->cluster_grid_buffer = *g_res;
 
-        rhi::BufferDesc iDesc{};
-        iDesc.sizeBytes = static_cast<uint64_t>(kClusterCount) * kMaxLightsPerCluster * sizeof(uint32_t);
-        iDesc.usage = rhi::kBufferUsageStorage;
-        iDesc.hostVisible = false;
-        auto iRes = rhi.CreateBuffer(iDesc);
-        if (!iRes) { Shutdown(); return std::unexpected(iRes.error()); }
-        m_impl->clusterIndicesBuffer = *iRes;
+        rhi::BufferDesc i_desc{};
+        i_desc.size_bytes = static_cast<uint64_t>(k_cluster_count) * k_max_lights_per_cluster * sizeof(uint32_t);
+        i_desc.usage = rhi::k_buffer_usage_storage;
+        i_desc.host_visible = false;
+        auto i_res = rhi.create_buffer(i_desc);
+        if (!i_res) {
+            shutdown();
+            return std::unexpected(i_res.error());
+        }
+        m_impl->cluster_indices_buffer = *i_res;
 
-        rhi.BindGlobalClusterBuffers(
-            m_impl->clusterAabbBuffer, m_impl->clusterGridBuffer, m_impl->clusterIndicesBuffer);
-        m_impl->clusterAabbsDirty = true;
-        m_impl->clusterBuffersInitialized = false;
-        m_impl->scratchGpuLights.reserve(kMaxGpuLights);
-        m_impl->scratchDirLights.reserve(kMaxDirectionalLights);
+        rhi.bind_global_cluster_buffers(m_impl->cluster_aabb_buffer, m_impl->cluster_grid_buffer,
+                                        m_impl->cluster_indices_buffer);
+        m_impl->cluster_aabbs_dirty = true;
+        m_impl->cluster_buffers_initialized = false;
+        m_impl->scratch_gpu_lights.reserve(k_max_gpu_lights);
+        m_impl->scratch_dir_lights.reserve(k_max_directional_lights);
     }
 
     // 1e. Persistent GPU skinning bone matrices buffer (Set 0 binding 12)
     {
-        std::vector<scene::SkinMatrix3x4> initBones(kMaxBoneMatrices);
-        rhi::BufferDesc bDesc{};
-        bDesc.sizeBytes = static_cast<uint64_t>(kMaxBoneMatrices) * sizeof(scene::SkinMatrix3x4);
-        bDesc.usage = rhi::kBufferUsageStorage | rhi::kBufferUsageTransferDst;
-        bDesc.hostVisible = false;
-        auto bRes = rhi.CreateBuffer(
-            bDesc,
-            std::as_bytes(std::span<const scene::SkinMatrix3x4>(initBones)));
-        if (!bRes) { Shutdown(); return std::unexpected(bRes.error()); }
-        m_impl->boneMatricesBuffer = *bRes;
-        m_impl->boneMatricesInitialized = true;
-        rhi.BindGlobalBoneMatricesBuffer(m_impl->boneMatricesBuffer);
+        std::vector<scene::SkinMatrix3x4> init_bones(k_max_bone_matrices);
+        rhi::BufferDesc b_desc{};
+        b_desc.size_bytes = static_cast<uint64_t>(k_max_bone_matrices) * sizeof(scene::SkinMatrix3x4);
+        b_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
+        b_desc.host_visible = false;
+        auto b_res = rhi.create_buffer(b_desc, std::as_bytes(std::span<const scene::SkinMatrix3x4>(init_bones)));
+        if (!b_res) {
+            shutdown();
+            return std::unexpected(b_res.error());
+        }
+        m_impl->bone_matrices_buffer = *b_res;
+        m_impl->bone_matrices_initialized = true;
+        rhi.bind_global_bone_matrices_buffer(m_impl->bone_matrices_buffer);
     }
 
     // 2. Load compiled SPIR-V shaders
-    auto worldVs = rhi::vk::LoadSpirvFile(shaderDir / "world_vs.spv");
-    auto worldPs = rhi::vk::LoadSpirvFile(shaderDir / "world_ps.spv");
-    auto propVs = rhi::vk::LoadSpirvFile(shaderDir / "prop_vs.spv");
-    auto propSkinnedVs = rhi::vk::LoadSpirvFile(shaderDir / "prop_skinned_vs.spv");
-    auto propPs = rhi::vk::LoadSpirvFile(shaderDir / "prop_ps.spv");
-    auto skyVs = rhi::vk::LoadSpirvFile(shaderDir / "skybox_vs.spv");
-    auto skyPs = rhi::vk::LoadSpirvFile(shaderDir / "skybox_ps.spv");
-    auto waterVs = rhi::vk::LoadSpirvFile(shaderDir / "water_vs.spv");
-    auto waterPs = rhi::vk::LoadSpirvFile(shaderDir / "water_ps.spv");
-    auto spriteVs = rhi::vk::LoadSpirvFile(shaderDir / "sprite_vs.spv");
-    auto spritePs = rhi::vk::LoadSpirvFile(shaderDir / "sprite_ps.spv");
-    auto expCs = rhi::vk::LoadSpirvFile(shaderDir / "exposure_cs.spv");
-    auto clusterBuildCs = rhi::vk::LoadSpirvFile(shaderDir / "cluster_build_cs.spv");
-    auto clusterCullCs = rhi::vk::LoadSpirvFile(shaderDir / "cluster_cull_cs.spv");
-    auto toneVs = rhi::vk::LoadSpirvFile(shaderDir / "tonemap_vs.spv");
-    auto tonePs = rhi::vk::LoadSpirvFile(shaderDir / "tonemap_ps.spv");
+    auto world_vs = rhi::vk::load_spirv_file(shader_dir / "world_vs.spv");
+    auto world_ps = rhi::vk::load_spirv_file(shader_dir / "world_ps.spv");
+    auto prop_vs = rhi::vk::load_spirv_file(shader_dir / "prop_vs.spv");
+    auto prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
+    auto prop_ps = rhi::vk::load_spirv_file(shader_dir / "prop_ps.spv");
+    auto sky_vs = rhi::vk::load_spirv_file(shader_dir / "skybox_vs.spv");
+    auto sky_ps = rhi::vk::load_spirv_file(shader_dir / "skybox_ps.spv");
+    auto water_vs = rhi::vk::load_spirv_file(shader_dir / "water_vs.spv");
+    auto water_ps = rhi::vk::load_spirv_file(shader_dir / "water_ps.spv");
+    auto sprite_vs = rhi::vk::load_spirv_file(shader_dir / "sprite_vs.spv");
+    auto sprite_ps = rhi::vk::load_spirv_file(shader_dir / "sprite_ps.spv");
+    auto exp_cs = rhi::vk::load_spirv_file(shader_dir / "exposure_cs.spv");
+    auto cluster_build_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_build_cs.spv");
+    auto cluster_cull_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
+    auto tone_vs = rhi::vk::load_spirv_file(shader_dir / "tonemap_vs.spv");
+    auto tone_ps = rhi::vk::load_spirv_file(shader_dir / "tonemap_ps.spv");
 
-    if (!worldVs || !worldPs || !propVs || !propSkinnedVs || !propPs || !skyVs || !skyPs ||
-        !waterVs || !waterPs || !spriteVs || !spritePs || !expCs ||
-        !clusterBuildCs || !clusterCullCs || !toneVs || !tonePs) {
-        Shutdown();
-        return MakeError(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shaderDir.string());
+    if (!world_vs || !world_ps || !prop_vs || !prop_skinned_vs || !prop_ps || !sky_vs || !sky_ps || !water_vs ||
+        !water_ps || !sprite_vs || !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs ||
+        !tone_ps) {
+        shutdown();
+        return make_error(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shader_dir.string());
     }
 
     // 3. Vertex layout matching slw::scene::WorldVertex (64 bytes)
-    const std::vector<rhi::VertexBindingDesc> worldBindings = {
-        { 0, static_cast<uint32_t>(sizeof(scene::WorldVertex)) }
-    };
-    const std::vector<rhi::VertexAttributeDesc> worldAttrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, position)),      rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, normal)),        rhi::VertexFormat::Float3 },
-        { 2, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, baseUv)),        rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, lightmapUv)),    rhi::VertexFormat::Float2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, blendAlpha)),    rhi::VertexFormat::Float1 },
-        { 5, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, tangent)),       rhi::VertexFormat::Float4 },
-        { 6, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, bumpLmStrideU)), rhi::VertexFormat::Float1 },
+    const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(
+                                                                          sizeof(scene::WorldVertex)) } };
+    const std::vector<rhi::VertexAttributeDesc> world_attrs = {
+        { 0, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, position)), rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, normal)), rhi::VertexFormat::Float3 },
+        { 2, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, base_uv)), rhi::VertexFormat::Float2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, lightmap_uv)), rhi::VertexFormat::Float2 },
+        { 4, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, blend_alpha)), rhi::VertexFormat::Float1 },
+        { 5, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, tangent)), rhi::VertexFormat::Float4 },
+        { 6, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float1 },
     };
 
     // Prop vertex layout matching slw::scene::PropVertex (44 bytes)
-    const std::vector<rhi::VertexBindingDesc> propBindings = {
-        { 0, static_cast<uint32_t>(sizeof(scene::PropVertex)) }
-    };
-    const std::vector<rhi::VertexAttributeDesc> propAttrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, position)),    rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, normal)),      rhi::VertexFormat::Float3 },
-        { 2, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, uv)),          rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, vertexColor)), rhi::VertexFormat::Float3 },
+    const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0,
+                                                                  static_cast<uint32_t>(sizeof(scene::PropVertex)) } };
+    const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
+        { 0, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, position)), rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, normal)), rhi::VertexFormat::Float3 },
+        { 2, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, uv)), rhi::VertexFormat::Float2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, vertex_color)), rhi::VertexFormat::Float3 },
     };
 
-    auto makeWorldPipe = [&](rhi::CullMode cull, bool depthWrite, rhi::BlendMode blend, bool a2c) -> Result<rhi::PipelineHandle> {
+    auto make_world_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                               bool a2c) -> Result<rhi::PipelineHandle> {
         rhi::GraphicsPipelineDesc d{};
-        d.vertexSpirv = *worldVs;
-        d.fragmentSpirv = *worldPs;
-        d.vertexBindings = worldBindings;
-        d.vertexAttributes = worldAttrs;
-        d.colorFormat = m_impl->hdrFormat;
-        d.depthFormat = rhi::TextureFormat::D32Float;
+        d.vertex_spirv = *world_vs;
+        d.fragment_spirv = *world_ps;
+        d.vertex_bindings = world_bindings;
+        d.vertex_attributes = world_attrs;
+        d.color_format = m_impl->hdr_format;
+        d.depth_format = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
-        d.cullMode = cull;
-        d.frontFaceCCW = true;
-        d.depthTestEnable = true;
-        d.depthWriteEnable = depthWrite;
-        d.depthCompare = rhi::DepthCompare::LessEqual;
-        d.blendMode = blend;
-        d.alphaToCoverage = a2c;
-        return rhi.CreateGraphicsPipeline(d);
+        d.cull_mode = cull;
+        d.front_face_ccw = true;
+        d.depth_test_enable = true;
+        d.depth_write_enable = depth_write;
+        d.depth_compare = rhi::DepthCompare::LessEqual;
+        d.blend_mode = blend;
+        d.alpha_to_coverage = a2c;
+        return rhi.create_graphics_pipeline(d);
     };
 
-    auto makePropPipe = [&](rhi::CullMode cull, bool depthWrite, rhi::BlendMode blend, bool a2c) -> Result<rhi::PipelineHandle> {
+    auto make_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                              bool a2c) -> Result<rhi::PipelineHandle> {
         rhi::GraphicsPipelineDesc d{};
-        d.vertexSpirv = *propVs;
-        d.fragmentSpirv = *propPs;
-        d.vertexBindings = propBindings;
-        d.vertexAttributes = propAttrs;
-        d.colorFormat = m_impl->hdrFormat;
-        d.depthFormat = rhi::TextureFormat::D32Float;
+        d.vertex_spirv = *prop_vs;
+        d.fragment_spirv = *prop_ps;
+        d.vertex_bindings = prop_bindings;
+        d.vertex_attributes = prop_attrs;
+        d.color_format = m_impl->hdr_format;
+        d.depth_format = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
-        d.cullMode = cull;
-        d.frontFaceCCW = true;
-        d.depthTestEnable = true;
-        d.depthWriteEnable = depthWrite;
-        d.depthCompare = rhi::DepthCompare::LessEqual;
-        d.blendMode = blend;
-        d.alphaToCoverage = a2c;
-        return rhi.CreateGraphicsPipeline(d);
+        d.cull_mode = cull;
+        d.front_face_ccw = true;
+        d.depth_test_enable = true;
+        d.depth_write_enable = depth_write;
+        d.depth_compare = rhi::DepthCompare::LessEqual;
+        d.blend_mode = blend;
+        d.alpha_to_coverage = a2c;
+        return rhi.create_graphics_pipeline(d);
     };
 
-    const std::vector<rhi::VertexBindingDesc> skinnedPropBindings = {
-        { 0, static_cast<uint32_t>(sizeof(scene::SkinnedVertex)) }
-    };
-    const std::vector<rhi::VertexAttributeDesc> skinnedPropAttrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, position)),    rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, normal)),      rhi::VertexFormat::Float3 },
-        { 2, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, uv)),          rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, boneWeights)), rhi::VertexFormat::Float4 },
-        { 4, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, boneIndices)), rhi::VertexFormat::Uint4  },
+    const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = { { 0, static_cast<uint32_t>(
+                                                                                 sizeof(scene::SkinnedVertex)) } };
+    const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
+        { 0, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, position)), rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, normal)), rhi::VertexFormat::Float3 },
+        { 2, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, uv)), rhi::VertexFormat::Float2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_weights)), rhi::VertexFormat::Float4 },
+        { 4, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_indices)), rhi::VertexFormat::Uint4 },
     };
 
-    auto makeSkinnedPropPipe = [&](rhi::CullMode cull, bool depthWrite, rhi::BlendMode blend, bool a2c) -> Result<rhi::PipelineHandle> {
+    auto make_skinned_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                                      bool a2c) -> Result<rhi::PipelineHandle> {
         rhi::GraphicsPipelineDesc d{};
-        d.vertexSpirv = *propSkinnedVs;
-        d.fragmentSpirv = *propPs;
-        d.vertexBindings = skinnedPropBindings;
-        d.vertexAttributes = skinnedPropAttrs;
-        d.colorFormat = m_impl->hdrFormat;
-        d.depthFormat = rhi::TextureFormat::D32Float;
+        d.vertex_spirv = *prop_skinned_vs;
+        d.fragment_spirv = *prop_ps;
+        d.vertex_bindings = skinned_prop_bindings;
+        d.vertex_attributes = skinned_prop_attrs;
+        d.color_format = m_impl->hdr_format;
+        d.depth_format = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
-        d.cullMode = cull;
-        d.frontFaceCCW = true;
-        d.depthTestEnable = true;
-        d.depthWriteEnable = depthWrite;
-        d.depthCompare = rhi::DepthCompare::LessEqual;
-        d.blendMode = blend;
-        d.alphaToCoverage = a2c;
-        return rhi.CreateGraphicsPipeline(d);
+        d.cull_mode = cull;
+        d.front_face_ccw = true;
+        d.depth_test_enable = true;
+        d.depth_write_enable = depth_write;
+        d.depth_compare = rhi::DepthCompare::LessEqual;
+        d.blend_mode = blend;
+        d.alpha_to_coverage = a2c;
+        return rhi.create_graphics_pipeline(d);
     };
 
-    auto assignPipe = [&](rhi::PipelineHandle& dst, VkPipeline& rawDst, Result<rhi::PipelineHandle> res) -> VoidResult {
+    auto assign_pipe = [&](rhi::PipelineHandle& dst, VkPipeline& raw_dst,
+                           Result<rhi::PipelineHandle> res) -> VoidResult {
         if (!res) return std::unexpected(res.error());
         dst = *res;
-        rawDst = rhi.GetVkPipeline(*res);
+        raw_dst = rhi.get_vk_pipeline(*res);
         return {};
     };
 
-    if (auto r = assignPipe(m_impl->worldOpaqueCullBackPipe, m_impl->vkWorldOpaqueCullBackPipe, makeWorldPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->worldOpaqueNoCullPipe, m_impl->vkWorldOpaqueNoCullPipe, makeWorldPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->worldAlphaTestCullBackPipe, m_impl->vkWorldAlphaTestCullBackPipe, makeWorldPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->worldAlphaTestNoCullPipe, m_impl->vkWorldAlphaTestNoCullPipe, makeWorldPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->worldTranslucentPipe, m_impl->vkWorldTranslucentPipe, makeWorldPipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->worldAdditivePipe, m_impl->vkWorldAdditivePipe, makeWorldPipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false)); !r) { Shutdown(); return r; }
+    if (auto r = assign_pipe(m_impl->world_opaque_cull_back_pipe, m_impl->vk_world_opaque_cull_back_pipe,
+                             make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->world_opaque_no_cull_pipe, m_impl->vk_world_opaque_no_cull_pipe,
+                             make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->world_alpha_test_cull_back_pipe, m_impl->vk_world_alpha_test_cull_back_pipe,
+                             make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->world_alpha_test_no_cull_pipe, m_impl->vk_world_alpha_test_no_cull_pipe,
+                             make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->world_translucent_pipe, m_impl->vk_world_translucent_pipe,
+                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->world_additive_pipe, m_impl->vk_world_additive_pipe,
+                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+        !r) {
+        shutdown();
+        return r;
+    }
 
-    if (auto r = assignPipe(m_impl->propOpaqueCullBackPipe, m_impl->vkPropOpaqueCullBackPipe, makePropPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->propOpaqueNoCullPipe, m_impl->vkPropOpaqueNoCullPipe, makePropPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->propAlphaTestCullBackPipe, m_impl->vkPropAlphaTestCullBackPipe, makePropPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->propAlphaTestNoCullPipe, m_impl->vkPropAlphaTestNoCullPipe, makePropPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->propTranslucentPipe, m_impl->vkPropTranslucentPipe, makePropPipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->propAdditivePipe, m_impl->vkPropAdditivePipe, makePropPipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false)); !r) { Shutdown(); return r; }
+    if (auto r = assign_pipe(m_impl->prop_opaque_cull_back_pipe, m_impl->vk_prop_opaque_cull_back_pipe,
+                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->prop_opaque_no_cull_pipe, m_impl->vk_prop_opaque_no_cull_pipe,
+                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->prop_alpha_test_cull_back_pipe, m_impl->vk_prop_alpha_test_cull_back_pipe,
+                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->prop_alpha_test_no_cull_pipe, m_impl->vk_prop_alpha_test_no_cull_pipe,
+                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->prop_translucent_pipe, m_impl->vk_prop_translucent_pipe,
+                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->prop_additive_pipe, m_impl->vk_prop_additive_pipe,
+                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+        !r) {
+        shutdown();
+        return r;
+    }
 
-    if (auto r = assignPipe(m_impl->skinnedPropOpaqueCullBackPipe, m_impl->vkSkinnedPropOpaqueCullBackPipe, makeSkinnedPropPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->skinnedPropOpaqueNoCullPipe, m_impl->vkSkinnedPropOpaqueNoCullPipe, makeSkinnedPropPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->skinnedPropAlphaTestCullBackPipe, m_impl->vkSkinnedPropAlphaTestCullBackPipe, makeSkinnedPropPipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->skinnedPropAlphaTestNoCullPipe, m_impl->vkSkinnedPropAlphaTestNoCullPipe, makeSkinnedPropPipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->skinnedPropTranslucentPipe, m_impl->vkSkinnedPropTranslucentPipe, makeSkinnedPropPipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false)); !r) { Shutdown(); return r; }
-    if (auto r = assignPipe(m_impl->skinnedPropAdditivePipe, m_impl->vkSkinnedPropAdditivePipe, makeSkinnedPropPipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false)); !r) { Shutdown(); return r; }
+    if (auto r = assign_pipe(m_impl->skinned_prop_opaque_cull_back_pipe, m_impl->vk_skinned_prop_opaque_cull_back_pipe,
+                             make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->skinned_prop_opaque_no_cull_pipe, m_impl->vk_skinned_prop_opaque_no_cull_pipe,
+                             make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->skinned_prop_alpha_test_cull_back_pipe,
+                             m_impl->vk_skinned_prop_alpha_test_cull_back_pipe,
+                             make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r =
+            assign_pipe(m_impl->skinned_prop_alpha_test_no_cull_pipe, m_impl->vk_skinned_prop_alpha_test_no_cull_pipe,
+                        make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->skinned_prop_translucent_pipe, m_impl->vk_skinned_prop_translucent_pipe,
+                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+        !r) {
+        shutdown();
+        return r;
+    }
+    if (auto r = assign_pipe(m_impl->skinned_prop_additive_pipe, m_impl->vk_skinned_prop_additive_pipe,
+                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+        !r) {
+        shutdown();
+        return r;
+    }
 
     // 4. 2D Skybox pipeline (4x MSAA HDR, early-Z at far plane z=1.0 via LessEqual, no depth write)
     {
         rhi::GraphicsPipelineDesc d{};
-        d.vertexSpirv = *skyVs;
-        d.fragmentSpirv = *skyPs;
-        d.colorFormat = m_impl->hdrFormat;
-        d.depthFormat = rhi::TextureFormat::D32Float;
+        d.vertex_spirv = *sky_vs;
+        d.fragment_spirv = *sky_ps;
+        d.color_format = m_impl->hdr_format;
+        d.depth_format = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
-        d.cullMode = rhi::CullMode::None;
-        d.depthTestEnable = true;
-        d.depthWriteEnable = false;
-        d.depthCompare = rhi::DepthCompare::LessEqual;
-        if (auto r = assignPipe(m_impl->skyboxPipe, m_impl->vkSkyboxPipe, rhi.CreateGraphicsPipeline(d)); !r) { Shutdown(); return r; }
+        d.cull_mode = rhi::CullMode::None;
+        d.depth_test_enable = true;
+        d.depth_write_enable = false;
+        d.depth_compare = rhi::DepthCompare::LessEqual;
+        if (auto r = assign_pipe(m_impl->skybox_pipe, m_impl->vk_skybox_pipe, rhi.create_graphics_pipeline(d)); !r) {
+            shutdown();
+            return r;
+        }
     }
 
     // 4b. Water pipeline (4x MSAA HDR, depth test LessEqual, depthWrite=false so depthMsaa stays
@@ -1710,256 +1831,331 @@ VoidResult WorldRenderer::Initialize(
     // coplanar waterbeneath faces from overwriting abovewater surfaces and vice versa)
     {
         rhi::GraphicsPipelineDesc d{};
-        d.vertexSpirv = *waterVs;
-        d.fragmentSpirv = *waterPs;
-        d.vertexBindings = worldBindings;
-        d.vertexAttributes = worldAttrs;
-        d.colorFormat = m_impl->hdrFormat;
-        d.depthFormat = rhi::TextureFormat::D32Float;
+        d.vertex_spirv = *water_vs;
+        d.fragment_spirv = *water_ps;
+        d.vertex_bindings = world_bindings;
+        d.vertex_attributes = world_attrs;
+        d.color_format = m_impl->hdr_format;
+        d.depth_format = rhi::TextureFormat::D32Float;
         d.samples = rhi::SampleCount::Count4;
-        d.cullMode = rhi::CullMode::Back;
-        d.frontFaceCCW = true;
-        d.depthTestEnable = true;
-        d.depthWriteEnable = false;
-        d.depthCompare = rhi::DepthCompare::LessEqual;
-        d.blendMode = rhi::BlendMode::Opaque;
-        if (auto r = assignPipe(m_impl->waterPipe, m_impl->vkWaterPipe, rhi.CreateGraphicsPipeline(d)); !r) { Shutdown(); return r; }
+        d.cull_mode = rhi::CullMode::Back;
+        d.front_face_ccw = true;
+        d.depth_test_enable = true;
+        d.depth_write_enable = false;
+        d.depth_compare = rhi::DepthCompare::LessEqual;
+        d.blend_mode = rhi::BlendMode::Opaque;
+        if (auto r = assign_pipe(m_impl->water_pipe, m_impl->vk_water_pipe, rhi.create_graphics_pipeline(d)); !r) {
+            shutdown();
+            return r;
+        }
 
         // Depth-only water stamp pipeline (used only when translucent/sprites are present after water)
         rhi::GraphicsPipelineDesc dd{};
-        dd.vertexSpirv = *waterVs;
-        dd.vertexBindings = worldBindings;
-        dd.vertexAttributes = worldAttrs;
-        dd.colorFormat = rhi::TextureFormat::Unknown;
-        dd.depthFormat = rhi::TextureFormat::D32Float;
+        dd.vertex_spirv = *water_vs;
+        dd.vertex_bindings = world_bindings;
+        dd.vertex_attributes = world_attrs;
+        dd.color_format = rhi::TextureFormat::Unknown;
+        dd.depth_format = rhi::TextureFormat::D32Float;
         dd.samples = rhi::SampleCount::Count4;
-        dd.cullMode = rhi::CullMode::Back;
-        dd.frontFaceCCW = true;
-        dd.depthTestEnable = true;
-        dd.depthWriteEnable = true;
-        dd.depthCompare = rhi::DepthCompare::LessEqual;
-        if (auto r = assignPipe(m_impl->waterDepthOnlyPipe, m_impl->vkWaterDepthOnlyPipe, rhi.CreateGraphicsPipeline(dd)); !r) { Shutdown(); return r; }
+        dd.cull_mode = rhi::CullMode::Back;
+        dd.front_face_ccw = true;
+        dd.depth_test_enable = true;
+        dd.depth_write_enable = true;
+        dd.depth_compare = rhi::DepthCompare::LessEqual;
+        if (auto r = assign_pipe(m_impl->water_depth_only_pipe, m_impl->vk_water_depth_only_pipe,
+                                 rhi.create_graphics_pipeline(dd));
+            !r) {
+            shutdown();
+            return r;
+        }
     }
 
     // 4c. Billboard sprite pipelines (alpha blend & additive, depth test on, depth write off)
     {
-        auto makeSpritePipe = [&](rhi::BlendMode blend) -> Result<rhi::PipelineHandle> {
+        auto make_sprite_pipe = [&](rhi::BlendMode blend) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
-            d.vertexSpirv = *spriteVs;
-            d.fragmentSpirv = *spritePs;
-            d.colorFormat = m_impl->hdrFormat;
-            d.depthFormat = rhi::TextureFormat::D32Float;
+            d.vertex_spirv = *sprite_vs;
+            d.fragment_spirv = *sprite_ps;
+            d.color_format = m_impl->hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
             d.samples = rhi::SampleCount::Count4;
-            d.cullMode = rhi::CullMode::None;
-            d.depthTestEnable = true;
-            d.depthWriteEnable = false;
-            d.depthCompare = rhi::DepthCompare::LessEqual;
-            d.blendMode = blend;
-            return rhi.CreateGraphicsPipeline(d);
+            d.cull_mode = rhi::CullMode::None;
+            d.depth_test_enable = true;
+            d.depth_write_enable = false;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = blend;
+            return rhi.create_graphics_pipeline(d);
         };
-        if (auto r = assignPipe(m_impl->spriteAlphaPipe, m_impl->vkSpriteAlphaPipe, makeSpritePipe(rhi::BlendMode::AlphaBlend)); !r) { Shutdown(); return r; }
-        if (auto r = assignPipe(m_impl->spriteAdditivePipe, m_impl->vkSpriteAdditivePipe, makeSpritePipe(rhi::BlendMode::Additive)); !r) { Shutdown(); return r; }
+        if (auto r = assign_pipe(m_impl->sprite_alpha_pipe, m_impl->vk_sprite_alpha_pipe,
+                                 make_sprite_pipe(rhi::BlendMode::AlphaBlend));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->sprite_additive_pipe, m_impl->vk_sprite_additive_pipe,
+                                 make_sprite_pipe(rhi::BlendMode::Additive));
+            !r) {
+            shutdown();
+            return r;
+        }
     }
 
     // 4d. Auto-exposure compute pipeline (144 threads x 4 taps) & clustered forward compute pipelines
     {
         rhi::ComputePipelineDesc cd{};
-        cd.computeSpirv = *expCs;
-        if (auto r = assignPipe(m_impl->exposurePipe, m_impl->vkExposurePipe, rhi.CreateComputePipeline(cd)); !r) { Shutdown(); return r; }
+        cd.compute_spirv = *exp_cs;
+        if (auto r = assign_pipe(m_impl->exposure_pipe, m_impl->vk_exposure_pipe, rhi.create_compute_pipeline(cd));
+            !r) {
+            shutdown();
+            return r;
+        }
 
-        rhi::ComputePipelineDesc cbDesc{};
-        cbDesc.computeSpirv = *clusterBuildCs;
-        if (auto r = assignPipe(m_impl->clusterBuildPipe, m_impl->vkClusterBuildPipe, rhi.CreateComputePipeline(cbDesc)); !r) { Shutdown(); return r; }
+        rhi::ComputePipelineDesc cb_desc{};
+        cb_desc.compute_spirv = *cluster_build_cs;
+        if (auto r = assign_pipe(m_impl->cluster_build_pipe, m_impl->vk_cluster_build_pipe,
+                                 rhi.create_compute_pipeline(cb_desc));
+            !r) {
+            shutdown();
+            return r;
+        }
 
-        rhi::ComputePipelineDesc ccDesc{};
-        ccDesc.computeSpirv = *clusterCullCs;
-        if (auto r = assignPipe(m_impl->clusterCullPipe, m_impl->vkClusterCullPipe, rhi.CreateComputePipeline(ccDesc)); !r) { Shutdown(); return r; }
+        rhi::ComputePipelineDesc cc_desc{};
+        cc_desc.compute_spirv = *cluster_cull_cs;
+        if (auto r = assign_pipe(m_impl->cluster_cull_pipe, m_impl->vk_cluster_cull_pipe,
+                                 rhi.create_compute_pipeline(cc_desc));
+            !r) {
+            shutdown();
+            return r;
+        }
     }
 
     // 4e. Half-res 1x planar reflection pipelines (dedicated SLW_PLANAR_CLIP shaders with discard;
     // main world_ps/prop_ps stay discard-free to preserve hardware Early-Z/HiZ on 4x MSAA passes).
-    // CullMode::Back + frontFaceCCW = false matches handedness flip from MakeReflectZMatrix.
-    if (rhi.SupportsDemoteToHelperInvocation()) {
-        auto worldReflPs = rhi::vk::LoadSpirvFile(shaderDir / "world_refl_ps.spv");
-        auto propReflPs = rhi::vk::LoadSpirvFile(shaderDir / "prop_refl_ps.spv");
-        if (!worldReflPs || !propReflPs) {
-            Shutdown();
-            return MakeError(ErrorCode::IoError, "Missing compiled reflection SPIR-V shaders in '{}'", shaderDir.string());
+    // CullMode::Back + frontFaceCCW = false matches handedness flip from make_reflect_z_matrix.
+    if (rhi.supports_demote_to_helper_invocation()) {
+        auto world_refl_ps = rhi::vk::load_spirv_file(shader_dir / "world_refl_ps.spv");
+        auto prop_refl_ps = rhi::vk::load_spirv_file(shader_dir / "prop_refl_ps.spv");
+        if (!world_refl_ps || !prop_refl_ps) {
+            shutdown();
+            return make_error(ErrorCode::IoError, "Missing compiled reflection SPIR-V shaders in '{}'",
+                              shader_dir.string());
         }
-        auto makeReflWorldPipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
+        auto make_refl_world_pipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
-            d.vertexSpirv = *worldVs;
-            d.fragmentSpirv = *worldReflPs;
-            d.vertexBindings = worldBindings;
-            d.vertexAttributes = worldAttrs;
-            d.colorFormat = m_impl->hdrFormat;
-            d.depthFormat = rhi::TextureFormat::D32Float;
+            d.vertex_spirv = *world_vs;
+            d.fragment_spirv = *world_refl_ps;
+            d.vertex_bindings = world_bindings;
+            d.vertex_attributes = world_attrs;
+            d.color_format = m_impl->hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
             d.samples = rhi::SampleCount::Count1;
-            d.cullMode = cull;
-            d.frontFaceCCW = false;
-            d.depthTestEnable = true;
-            d.depthWriteEnable = true;
-            d.depthCompare = rhi::DepthCompare::LessEqual;
-            d.blendMode = rhi::BlendMode::Opaque;
-            d.alphaToCoverage = false;
-            return rhi.CreateGraphicsPipeline(d);
+            d.cull_mode = cull;
+            d.front_face_ccw = false;
+            d.depth_test_enable = true;
+            d.depth_write_enable = true;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = rhi::BlendMode::Opaque;
+            d.alpha_to_coverage = false;
+            return rhi.create_graphics_pipeline(d);
         };
-        auto makeReflPropPipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
+        auto make_refl_prop_pipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
-            d.vertexSpirv = *propVs;
-            d.fragmentSpirv = *propReflPs;
-            d.vertexBindings = propBindings;
-            d.vertexAttributes = propAttrs;
-            d.colorFormat = m_impl->hdrFormat;
-            d.depthFormat = rhi::TextureFormat::D32Float;
+            d.vertex_spirv = *prop_vs;
+            d.fragment_spirv = *prop_refl_ps;
+            d.vertex_bindings = prop_bindings;
+            d.vertex_attributes = prop_attrs;
+            d.color_format = m_impl->hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
             d.samples = rhi::SampleCount::Count1;
-            d.cullMode = cull;
-            d.frontFaceCCW = false;
-            d.depthTestEnable = true;
-            d.depthWriteEnable = true;
-            d.depthCompare = rhi::DepthCompare::LessEqual;
-            d.blendMode = rhi::BlendMode::Opaque;
-            d.alphaToCoverage = false;
-            return rhi.CreateGraphicsPipeline(d);
+            d.cull_mode = cull;
+            d.front_face_ccw = false;
+            d.depth_test_enable = true;
+            d.depth_write_enable = true;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = rhi::BlendMode::Opaque;
+            d.alpha_to_coverage = false;
+            return rhi.create_graphics_pipeline(d);
         };
-        auto makeReflSkinnedPropPipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
+        auto make_refl_skinned_prop_pipe = [&](rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
-            d.vertexSpirv = *propSkinnedVs;
-            d.fragmentSpirv = *propReflPs;
-            d.vertexBindings = skinnedPropBindings;
-            d.vertexAttributes = skinnedPropAttrs;
-            d.colorFormat = m_impl->hdrFormat;
-            d.depthFormat = rhi::TextureFormat::D32Float;
+            d.vertex_spirv = *prop_skinned_vs;
+            d.fragment_spirv = *prop_refl_ps;
+            d.vertex_bindings = skinned_prop_bindings;
+            d.vertex_attributes = skinned_prop_attrs;
+            d.color_format = m_impl->hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
             d.samples = rhi::SampleCount::Count1;
-            d.cullMode = cull;
-            d.frontFaceCCW = false;
-            d.depthTestEnable = true;
-            d.depthWriteEnable = true;
-            d.depthCompare = rhi::DepthCompare::LessEqual;
-            d.blendMode = rhi::BlendMode::Opaque;
-            d.alphaToCoverage = false;
-            return rhi.CreateGraphicsPipeline(d);
+            d.cull_mode = cull;
+            d.front_face_ccw = false;
+            d.depth_test_enable = true;
+            d.depth_write_enable = true;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = rhi::BlendMode::Opaque;
+            d.alpha_to_coverage = false;
+            return rhi.create_graphics_pipeline(d);
         };
-        if (auto r = assignPipe(m_impl->reflWorldCullBackPipe, m_impl->vkReflWorldCullBackPipe, makeReflWorldPipe(rhi::CullMode::Back)); !r) { Shutdown(); return r; }
-        if (auto r = assignPipe(m_impl->reflWorldNoCullPipe, m_impl->vkReflWorldNoCullPipe, makeReflWorldPipe(rhi::CullMode::None)); !r) { Shutdown(); return r; }
-        if (auto r = assignPipe(m_impl->reflPropCullBackPipe, m_impl->vkReflPropCullBackPipe, makeReflPropPipe(rhi::CullMode::Back)); !r) { Shutdown(); return r; }
-        if (auto r = assignPipe(m_impl->reflPropNoCullPipe, m_impl->vkReflPropNoCullPipe, makeReflPropPipe(rhi::CullMode::None)); !r) { Shutdown(); return r; }
-        if (auto r = assignPipe(m_impl->reflSkinnedPropCullBackPipe, m_impl->vkReflSkinnedPropCullBackPipe, makeReflSkinnedPropPipe(rhi::CullMode::Back)); !r) { Shutdown(); return r; }
-        if (auto r = assignPipe(m_impl->reflSkinnedPropNoCullPipe, m_impl->vkReflSkinnedPropNoCullPipe, makeReflSkinnedPropPipe(rhi::CullMode::None)); !r) { Shutdown(); return r; }
+        if (auto r = assign_pipe(m_impl->refl_world_cull_back_pipe, m_impl->vk_refl_world_cull_back_pipe,
+                                 make_refl_world_pipe(rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_world_no_cull_pipe, m_impl->vk_refl_world_no_cull_pipe,
+                                 make_refl_world_pipe(rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_prop_cull_back_pipe, m_impl->vk_refl_prop_cull_back_pipe,
+                                 make_refl_prop_pipe(rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_prop_no_cull_pipe, m_impl->vk_refl_prop_no_cull_pipe,
+                                 make_refl_prop_pipe(rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_skinned_prop_cull_back_pipe, m_impl->vk_refl_skinned_prop_cull_back_pipe,
+                                 make_refl_skinned_prop_pipe(rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_skinned_prop_no_cull_pipe, m_impl->vk_refl_skinned_prop_no_cull_pipe,
+                                 make_refl_skinned_prop_pipe(rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
 
         rhi::GraphicsPipelineDesc sd{};
-        sd.vertexSpirv = *skyVs;
-        sd.fragmentSpirv = *skyPs;
-        sd.colorFormat = m_impl->hdrFormat;
-        sd.depthFormat = rhi::TextureFormat::D32Float;
+        sd.vertex_spirv = *sky_vs;
+        sd.fragment_spirv = *sky_ps;
+        sd.color_format = m_impl->hdr_format;
+        sd.depth_format = rhi::TextureFormat::D32Float;
         sd.samples = rhi::SampleCount::Count1;
-        sd.cullMode = rhi::CullMode::None;
-        sd.depthTestEnable = true;
-        sd.depthWriteEnable = false;
-        sd.depthCompare = rhi::DepthCompare::LessEqual;
-        if (auto r = assignPipe(m_impl->reflSkyboxPipe, m_impl->vkReflSkyboxPipe, rhi.CreateGraphicsPipeline(sd)); !r) { Shutdown(); return r; }
+        sd.cull_mode = rhi::CullMode::None;
+        sd.depth_test_enable = true;
+        sd.depth_write_enable = false;
+        sd.depth_compare = rhi::DepthCompare::LessEqual;
+        if (auto r =
+                assign_pipe(m_impl->refl_skybox_pipe, m_impl->vk_refl_skybox_pipe, rhi.create_graphics_pipeline(sd));
+            !r) {
+            shutdown();
+            return r;
+        }
     } else {
-        log::Warn("GPU lacks shaderDemoteToHelperInvocation; planar water reflections disabled (using env_cubemap fallback)");
+        log::warn(
+            "GPU lacks shaderDemoteToHelperInvocation; planar water reflections disabled (using env_cubemap fallback)");
     }
 
     // 5. Tonemap pipeline (1x swapchain sRGB format)
     {
         rhi::GraphicsPipelineDesc d{};
-        d.vertexSpirv = *toneVs;
-        d.fragmentSpirv = *tonePs;
-        d.colorFormat = rhi.SwapchainFormat();
-        d.depthFormat = rhi::TextureFormat::Unknown;
+        d.vertex_spirv = *tone_vs;
+        d.fragment_spirv = *tone_ps;
+        d.color_format = rhi.swapchain_format();
+        d.depth_format = rhi::TextureFormat::Unknown;
         d.samples = rhi::SampleCount::Count1;
-        d.cullMode = rhi::CullMode::None;
-        if (auto r = assignPipe(m_impl->tonemapPipe, m_impl->vkTonemapPipe, rhi.CreateGraphicsPipeline(d)); !r) { Shutdown(); return r; }
-    }
-
-    // Create initial targets matching current swapchain size (if non-zero)
-    if (rhi.SwapchainWidth() > 0 && rhi.SwapchainHeight() > 0) {
-        if (auto r = ResizeTargets(rhi.SwapchainWidth(), rhi.SwapchainHeight()); !r) {
-            Shutdown();
+        d.cull_mode = rhi::CullMode::None;
+        if (auto r = assign_pipe(m_impl->tonemap_pipe, m_impl->vk_tonemap_pipe, rhi.create_graphics_pipeline(d)); !r) {
+            shutdown();
             return r;
         }
     }
 
-    log::Info("WorldRenderer initialized (HDR {}, 4x MSAA, alpha-to-coverage)",
-              m_impl->hdrFormat == rhi::TextureFormat::B10G11R11Float ? "B10G11R11F" : "RGBA16F");
+    // Create initial targets matching current swapchain size (if non-zero)
+    if (rhi.swapchain_width() > 0 && rhi.swapchain_height() > 0) {
+        if (auto r = resize_targets(rhi.swapchain_width(), rhi.swapchain_height()); !r) {
+            shutdown();
+            return r;
+        }
+    }
+
+    log::info("WorldRenderer initialized (HDR {}, 4x MSAA, alpha-to-coverage)",
+              m_impl->hdr_format == rhi::TextureFormat::B10G11R11Float ? "B10G11R11F" : "RGBA16F");
     return {};
 }
 
-void WorldRenderer::Shutdown() {
+void WorldRenderer::shutdown() {
     if (!m_impl || !m_impl->rhi) return;
-    m_impl->rhi->WaitIdle();
-    m_impl->DestroySceneResources();
-    m_impl->DestroyTargets();
-    m_impl->DestroyPipelines();
-    if (m_impl->boneMatricesBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->boneMatricesBuffer);
-        m_impl->boneMatricesBuffer = {};
+    m_impl->rhi->wait_idle();
+    m_impl->destroy_scene_resources();
+    m_impl->destroy_targets();
+    m_impl->destroy_pipelines();
+    if (m_impl->bone_matrices_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->bone_matrices_buffer);
+        m_impl->bone_matrices_buffer = {};
     }
-    if (m_impl->clusterIndicesBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->clusterIndicesBuffer);
-        m_impl->clusterIndicesBuffer = {};
+    if (m_impl->cluster_indices_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->cluster_indices_buffer);
+        m_impl->cluster_indices_buffer = {};
     }
-    if (m_impl->clusterGridBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->clusterGridBuffer);
-        m_impl->clusterGridBuffer = {};
+    if (m_impl->cluster_grid_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->cluster_grid_buffer);
+        m_impl->cluster_grid_buffer = {};
     }
-    if (m_impl->clusterAabbBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->clusterAabbBuffer);
-        m_impl->clusterAabbBuffer = {};
+    if (m_impl->cluster_aabb_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->cluster_aabb_buffer);
+        m_impl->cluster_aabb_buffer = {};
     }
-    if (m_impl->lightsBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->lightsBuffer);
-        m_impl->lightsBuffer = {};
+    if (m_impl->lights_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->lights_buffer);
+        m_impl->lights_buffer = {};
     }
-    if (m_impl->exposureBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->exposureBuffer);
-        m_impl->exposureBuffer = {};
+    if (m_impl->exposure_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->exposure_buffer);
+        m_impl->exposure_buffer = {};
     }
-    if (m_impl->frameGlobalsBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->frameGlobalsBuffer);
-        m_impl->frameGlobalsBuffer = {};
+    if (m_impl->frame_globals_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->frame_globals_buffer);
+        m_impl->frame_globals_buffer = {};
     }
-    if (m_impl->dummyWaterMatBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->dummyWaterMatBuffer);
-        m_impl->dummyWaterMatBuffer = {};
+    if (m_impl->dummy_water_mat_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->dummy_water_mat_buffer);
+        m_impl->dummy_water_mat_buffer = {};
     }
-    if (m_impl->dummyPropLightBuffer.IsValid()) {
-        m_impl->rhi->DestroyBuffer(m_impl->dummyPropLightBuffer);
-        m_impl->dummyPropLightBuffer = {};
+    if (m_impl->dummy_prop_light_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->dummy_prop_light_buffer);
+        m_impl->dummy_prop_light_buffer = {};
     }
-    if (m_impl->whiteFallbackTex.IsValid()) {
-        m_impl->rhi->DestroyTexture(m_impl->whiteFallbackTex);
-        m_impl->whiteFallbackTex = {};
+    if (m_impl->white_fallback_tex.is_valid()) {
+        m_impl->rhi->destroy_texture(m_impl->white_fallback_tex);
+        m_impl->white_fallback_tex = {};
     }
     m_impl->rhi = nullptr;
-    m_initialCamera.reset();
+    m_initial_camera.reset();
     m_stats = {};
 }
 
-VoidResult WorldRenderer::ResizeTargets(uint32_t width, uint32_t height) {
+VoidResult WorldRenderer::resize_targets(uint32_t width, uint32_t height) {
     if (!m_impl || !m_impl->rhi) {
-        return MakeError(ErrorCode::Internal, "WorldRenderer not initialized");
+        return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
     }
     if (width == 0 || height == 0) return {};
-    if (width == m_impl->targetWidth && height == m_impl->targetHeight) return {};
+    if (width == m_impl->target_width && height == m_impl->target_height) return {};
 
-    m_impl->rhi->WaitIdle();
-    m_impl->DestroyTargets();
+    m_impl->rhi->wait_idle();
+    m_impl->destroy_targets();
 
     // 4x MSAA HDR color target
     {
         rhi::TextureDesc td{};
         td.width = width;
         td.height = height;
-        td.format = m_impl->hdrFormat;
+        td.format = m_impl->hdr_format;
         td.samples = rhi::SampleCount::Count4;
-        td.usage = rhi::kTextureUsageColorAttachment;
-        td.registerBindless = false;
-        auto r = m_impl->rhi->CreateTexture(td);
-        if (!r) { m_impl->DestroyTargets(); return std::unexpected(r.error()); }
-        m_impl->hdrMsaaTex = *r;
+        td.usage = rhi::k_texture_usage_color_attachment;
+        td.register_bindless = false;
+        auto r = m_impl->rhi->create_texture(td);
+        if (!r) {
+            m_impl->destroy_targets();
+            return std::unexpected(r.error());
+        }
+        m_impl->hdr_msaa_tex = *r;
     }
 
     // 1x Resolved HDR color target (sampled by tonemap pass via bindless)
@@ -1967,230 +2163,252 @@ VoidResult WorldRenderer::ResizeTargets(uint32_t width, uint32_t height) {
         rhi::TextureDesc td{};
         td.width = width;
         td.height = height;
-        td.format = m_impl->hdrFormat;
+        td.format = m_impl->hdr_format;
         td.samples = rhi::SampleCount::Count1;
-        td.usage = rhi::kTextureUsageColorAttachment | rhi::kTextureUsageSampled;
-        td.registerBindless = true;
-        auto r = m_impl->rhi->CreateTexture(td);
-        if (!r) { m_impl->DestroyTargets(); return std::unexpected(r.error()); }
-        m_impl->hdrResolveTex = *r;
-        m_impl->hdrResolveBindless = m_impl->rhi->GetBindlessIndex(*r);
-        if (m_impl->hdrResolveBindless == rhi::kInvalidBindlessIndex) {
-            m_impl->DestroyTargets();
-            return MakeError(ErrorCode::RhiError, "HDR resolve target missing bindless slot");
+        td.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
+        td.register_bindless = true;
+        auto r = m_impl->rhi->create_texture(td);
+        if (!r) {
+            m_impl->destroy_targets();
+            return std::unexpected(r.error());
+        }
+        m_impl->hdr_resolve_tex = *r;
+        m_impl->hdr_resolve_bindless = m_impl->rhi->get_bindless_index(*r);
+        if (m_impl->hdr_resolve_bindless == rhi::k_invalid_bindless_index) {
+            m_impl->destroy_targets();
+            return make_error(ErrorCode::RhiError, "HDR resolve target missing bindless slot");
         }
     }
 
     // 4x MSAA depth target (sampled directly as Texture2DMS<float> by water.hlsl when supported)
-    const bool sampledDepth = m_impl->rhi->SupportsSampledMsaaDepth();
+    const bool sampled_depth = m_impl->rhi->supports_sampled_msaa_depth();
     {
         rhi::TextureDesc td{};
         td.width = width;
         td.height = height;
         td.format = rhi::TextureFormat::D32Float;
         td.samples = rhi::SampleCount::Count4;
-        td.usage = rhi::kTextureUsageDepthAttachment | (sampledDepth ? rhi::kTextureUsageSampled : 0u);
-        td.registerBindless = false;
-        auto r = m_impl->rhi->CreateTexture(td);
-        if (!r) { m_impl->DestroyTargets(); return std::unexpected(r.error()); }
-        m_impl->depthMsaaTex = *r;
+        td.usage = rhi::k_texture_usage_depth_attachment | (sampled_depth ? rhi::k_texture_usage_sampled : 0u);
+        td.register_bindless = false;
+        auto r = m_impl->rhi->create_texture(td);
+        if (!r) {
+            m_impl->destroy_targets();
+            return std::unexpected(r.error());
+        }
+        m_impl->depth_msaa_tex = *r;
     }
 
-    m_impl->targetWidth = width;
-    m_impl->targetHeight = height;
-    m_impl->hdrResolveInitialized = false;
-    m_impl->hdrRefractInitialized = false;
-    m_impl->hdrMsaaInitialized = false;
-    m_impl->depthMsaaLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    m_impl->exposureNeedsReset = true;
-    if (m_impl->sceneHasWater) {
-        if (auto rr = m_impl->EnsureWaterTargets(); !rr) {
-            m_impl->DestroyTargets();
+    m_impl->target_width = width;
+    m_impl->target_height = height;
+    m_impl->hdr_resolve_initialized = false;
+    m_impl->hdr_refract_initialized = false;
+    m_impl->hdr_msaa_initialized = false;
+    m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    m_impl->exposure_needs_reset = true;
+    if (m_impl->scene_has_water) {
+        if (auto rr = m_impl->ensure_water_targets(); !rr) {
+            m_impl->destroy_targets();
             return rr;
         }
     }
-    if (sampledDepth) {
-        m_impl->rhi->BindGlobalDepthMsaa(m_impl->depthMsaaTex);
+    if (sampled_depth) {
+        m_impl->rhi->bind_global_depth_msaa(m_impl->depth_msaa_tex);
     }
     return {};
 }
 
-VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
+VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     if (!m_impl || !m_impl->rhi) {
-        return MakeError(ErrorCode::Internal, "WorldRenderer not initialized");
+        return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
     }
 
-    m_impl->DestroySceneResources();
-    m_initialCamera.reset();
+    m_impl->destroy_scene_resources();
+    m_initial_camera.reset();
     m_stats = {};
 
-    auto failCleanup = [&]() {
-        m_impl->rhi->TrimUploadStaging();
-        m_impl->DestroySceneResources();
-        m_initialCamera.reset();
+    auto fail_cleanup = [&]() {
+        m_impl->rhi->trim_upload_staging();
+        m_impl->destroy_scene_resources();
+        m_initial_camera.reset();
         m_stats = {};
     };
 
     // 1. Upload vertex buffer
     if (!scene.vertices.empty()) {
-        rhi::BufferDesc vbDesc{};
-        vbDesc.sizeBytes = static_cast<uint64_t>(scene.vertices.size()) * sizeof(scene::WorldVertex);
-        vbDesc.usage = rhi::kBufferUsageVertex;
-        vbDesc.hostVisible = false;
-        auto vbRes = m_impl->rhi->CreateBuffer(
-            vbDesc,
-            std::as_bytes(std::span<const scene::WorldVertex>(scene.vertices)));
-        if (!vbRes) { failCleanup(); return std::unexpected(vbRes.error()); }
-        m_impl->vertexBuffer = *vbRes;
+        rhi::BufferDesc vb_desc{};
+        vb_desc.size_bytes = static_cast<uint64_t>(scene.vertices.size()) * sizeof(scene::WorldVertex);
+        vb_desc.usage = rhi::k_buffer_usage_vertex;
+        vb_desc.host_visible = false;
+        auto vb_res =
+            m_impl->rhi->create_buffer(vb_desc, std::as_bytes(std::span<const scene::WorldVertex>(scene.vertices)));
+        if (!vb_res) {
+            fail_cleanup();
+            return std::unexpected(vb_res.error());
+        }
+        m_impl->vertex_buffer = *vb_res;
     }
 
     // 2. Upload index buffer
     if (!scene.indices.empty()) {
-        rhi::BufferDesc ibDesc{};
-        ibDesc.sizeBytes = static_cast<uint64_t>(scene.indices.size()) * sizeof(uint32_t);
-        ibDesc.usage = rhi::kBufferUsageIndex;
-        ibDesc.hostVisible = false;
-        auto ibRes = m_impl->rhi->CreateBuffer(
-            ibDesc,
-            std::as_bytes(std::span<const uint32_t>(scene.indices)));
-        if (!ibRes) { failCleanup(); return std::unexpected(ibRes.error()); }
-        m_impl->indexBuffer = *ibRes;
-        m_impl->indexCount = static_cast<uint32_t>(scene.indices.size());
+        rhi::BufferDesc ib_desc{};
+        ib_desc.size_bytes = static_cast<uint64_t>(scene.indices.size()) * sizeof(uint32_t);
+        ib_desc.usage = rhi::k_buffer_usage_index;
+        ib_desc.host_visible = false;
+        auto ib_res = m_impl->rhi->create_buffer(ib_desc, std::as_bytes(std::span<const uint32_t>(scene.indices)));
+        if (!ib_res) {
+            fail_cleanup();
+            return std::unexpected(ib_res.error());
+        }
+        m_impl->index_buffer = *ib_res;
+        m_impl->index_count = static_cast<uint32_t>(scene.indices.size());
     }
 
     // 2b. Upload static prop vertex/index buffers and lighting storage buffer (Set 0, binding 2)
-    if (!scene.propVertices.empty()) {
-        rhi::BufferDesc pvbDesc{};
-        pvbDesc.sizeBytes = static_cast<uint64_t>(scene.propVertices.size()) * sizeof(scene::PropVertex);
-        pvbDesc.usage = rhi::kBufferUsageVertex;
-        pvbDesc.hostVisible = false;
-        auto pvbRes = m_impl->rhi->CreateBuffer(
-            pvbDesc,
-            std::as_bytes(std::span<const scene::PropVertex>(scene.propVertices)));
-        if (!pvbRes) { failCleanup(); return std::unexpected(pvbRes.error()); }
-        m_impl->propVertexBuffer = *pvbRes;
+    if (!scene.prop_vertices.empty()) {
+        rhi::BufferDesc pvb_desc{};
+        pvb_desc.size_bytes = static_cast<uint64_t>(scene.prop_vertices.size()) * sizeof(scene::PropVertex);
+        pvb_desc.usage = rhi::k_buffer_usage_vertex;
+        pvb_desc.host_visible = false;
+        auto pvb_res = m_impl->rhi->create_buffer(
+            pvb_desc, std::as_bytes(std::span<const scene::PropVertex>(scene.prop_vertices)));
+        if (!pvb_res) {
+            fail_cleanup();
+            return std::unexpected(pvb_res.error());
+        }
+        m_impl->prop_vertex_buffer = *pvb_res;
     }
 
-    if (!scene.propIndices.empty()) {
-        rhi::BufferDesc pibDesc{};
-        pibDesc.sizeBytes = static_cast<uint64_t>(scene.propIndices.size()) * sizeof(uint32_t);
-        pibDesc.usage = rhi::kBufferUsageIndex;
-        pibDesc.hostVisible = false;
-        auto pibRes = m_impl->rhi->CreateBuffer(
-            pibDesc,
-            std::as_bytes(std::span<const uint32_t>(scene.propIndices)));
-        if (!pibRes) { failCleanup(); return std::unexpected(pibRes.error()); }
-        m_impl->propIndexBuffer = *pibRes;
+    if (!scene.prop_indices.empty()) {
+        rhi::BufferDesc pib_desc{};
+        pib_desc.size_bytes = static_cast<uint64_t>(scene.prop_indices.size()) * sizeof(uint32_t);
+        pib_desc.usage = rhi::k_buffer_usage_index;
+        pib_desc.host_visible = false;
+        auto pib_res =
+            m_impl->rhi->create_buffer(pib_desc, std::as_bytes(std::span<const uint32_t>(scene.prop_indices)));
+        if (!pib_res) {
+            fail_cleanup();
+            return std::unexpected(pib_res.error());
+        }
+        m_impl->prop_index_buffer = *pib_res;
     }
 
     // 2c. Upload GPU-skinned prop vertex/index buffers and retain skeleton metadata for Render-thread TRS evaluation
-    if (!scene.skinnedVertices.empty()) {
-        rhi::BufferDesc svbDesc{};
-        svbDesc.sizeBytes = static_cast<uint64_t>(scene.skinnedVertices.size()) * sizeof(scene::SkinnedVertex);
-        svbDesc.usage = rhi::kBufferUsageVertex;
-        svbDesc.hostVisible = false;
-        auto svbRes = m_impl->rhi->CreateBuffer(
-            svbDesc,
-            std::as_bytes(std::span<const scene::SkinnedVertex>(scene.skinnedVertices)));
-        if (!svbRes) { failCleanup(); return std::unexpected(svbRes.error()); }
-        m_impl->skinnedVertexBuffer = *svbRes;
+    if (!scene.skinned_vertices.empty()) {
+        rhi::BufferDesc svb_desc{};
+        svb_desc.size_bytes = static_cast<uint64_t>(scene.skinned_vertices.size()) * sizeof(scene::SkinnedVertex);
+        svb_desc.usage = rhi::k_buffer_usage_vertex;
+        svb_desc.host_visible = false;
+        auto svb_res = m_impl->rhi->create_buffer(
+            svb_desc, std::as_bytes(std::span<const scene::SkinnedVertex>(scene.skinned_vertices)));
+        if (!svb_res) {
+            fail_cleanup();
+            return std::unexpected(svb_res.error());
+        }
+        m_impl->skinned_vertex_buffer = *svb_res;
     }
-    if (!scene.skinnedIndices.empty()) {
-        rhi::BufferDesc sibDesc{};
-        sibDesc.sizeBytes = static_cast<uint64_t>(scene.skinnedIndices.size()) * sizeof(uint32_t);
-        sibDesc.usage = rhi::kBufferUsageIndex;
-        sibDesc.hostVisible = false;
-        auto sibRes = m_impl->rhi->CreateBuffer(
-            sibDesc,
-            std::as_bytes(std::span<const uint32_t>(scene.skinnedIndices)));
-        if (!sibRes) { failCleanup(); return std::unexpected(sibRes.error()); }
-        m_impl->skinnedIndexBuffer = *sibRes;
+    if (!scene.skinned_indices.empty()) {
+        rhi::BufferDesc sib_desc{};
+        sib_desc.size_bytes = static_cast<uint64_t>(scene.skinned_indices.size()) * sizeof(uint32_t);
+        sib_desc.usage = rhi::k_buffer_usage_index;
+        sib_desc.host_visible = false;
+        auto sib_res =
+            m_impl->rhi->create_buffer(sib_desc, std::as_bytes(std::span<const uint32_t>(scene.skinned_indices)));
+        if (!sib_res) {
+            fail_cleanup();
+            return std::unexpected(sib_res.error());
+        }
+        m_impl->skinned_index_buffer = *sib_res;
     }
     m_impl->skeletons = scene.skeletons;
 
-    if (scene.propBatches.empty()) {
-        m_impl->rhi->BindGlobalStorageBuffer(m_impl->dummyPropLightBuffer);
+    if (scene.prop_batches.empty()) {
+        m_impl->rhi->bind_global_storage_buffer(m_impl->dummy_prop_light_buffer);
     } else {
-        std::vector<PropLightingEntryGpu> lightEntries;
-        lightEntries.reserve(scene.propBatches.size());
-        for (const scene::PropBatch& pb : scene.propBatches) {
+        std::vector<PropLightingEntryGpu> light_entries;
+        light_entries.reserve(scene.prop_batches.size());
+        for (const scene::PropBatch& pb : scene.prop_batches) {
             PropLightingEntryGpu entry{};
             for (size_t c = 0; c < 6; ++c) {
-                entry.ambientCube[c] = glm::vec4(pb.ambientCube[c], 0.0f);
+                entry.ambient_cube[c] = glm::vec4(pb.ambient_cube[c], 0.0f);
             }
-            lightEntries.push_back(entry);
+            light_entries.push_back(entry);
         }
-        rhi::BufferDesc plbDesc{};
-        plbDesc.sizeBytes = static_cast<uint64_t>(lightEntries.size()) * sizeof(PropLightingEntryGpu);
-        plbDesc.usage = rhi::kBufferUsageStorage;
-        plbDesc.hostVisible = false;
-        auto plbRes = m_impl->rhi->CreateBuffer(
-            plbDesc,
-            std::as_bytes(std::span<const PropLightingEntryGpu>(lightEntries)));
-        if (!plbRes) { failCleanup(); return std::unexpected(plbRes.error()); }
-        m_impl->propLightBuffer = *plbRes;
-        m_impl->rhi->BindGlobalStorageBuffer(m_impl->propLightBuffer);
+        rhi::BufferDesc plb_desc{};
+        plb_desc.size_bytes = static_cast<uint64_t>(light_entries.size()) * sizeof(PropLightingEntryGpu);
+        plb_desc.usage = rhi::k_buffer_usage_storage;
+        plb_desc.host_visible = false;
+        auto plb_res =
+            m_impl->rhi->create_buffer(plb_desc, std::as_bytes(std::span<const PropLightingEntryGpu>(light_entries)));
+        if (!plb_res) {
+            fail_cleanup();
+            return std::unexpected(plb_res.error());
+        }
+        m_impl->prop_light_buffer = *plb_res;
+        m_impl->rhi->bind_global_storage_buffer(m_impl->prop_light_buffer);
     }
 
     // 3. Upload HDR RGBA16F lightmap atlas
-    if (scene.lightmapAtlas.width > 0 && scene.lightmapAtlas.height > 0 &&
-        !scene.lightmapAtlas.rgba16fData.empty()) {
-        rhi::TextureDesc lmDesc{};
-        lmDesc.width = scene.lightmapAtlas.width;
-        lmDesc.height = scene.lightmapAtlas.height;
-        lmDesc.mipLevels = 1;
-        lmDesc.format = rhi::TextureFormat::Rgba16Float;
-        lmDesc.usage = rhi::kTextureUsageSampled | rhi::kTextureUsageTransferDst;
-        lmDesc.registerBindless = true;
+    if (scene.lightmap_atlas.width > 0 && scene.lightmap_atlas.height > 0 &&
+        !scene.lightmap_atlas.rgba16f_data.empty()) {
+        rhi::TextureDesc lm_desc{};
+        lm_desc.width = scene.lightmap_atlas.width;
+        lm_desc.height = scene.lightmap_atlas.height;
+        lm_desc.mip_levels = 1;
+        lm_desc.format = rhi::TextureFormat::Rgba16Float;
+        lm_desc.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
+        lm_desc.register_bindless = true;
 
         rhi::TextureSubresourceUpload up{};
-        up.mipLevel = 0;
-        up.arrayLayer = 0;
-        up.width = lmDesc.width;
-        up.height = lmDesc.height;
-        up.data = std::as_bytes(std::span<const uint16_t>(scene.lightmapAtlas.rgba16fData));
+        up.mip_level = 0;
+        up.array_layer = 0;
+        up.width = lm_desc.width;
+        up.height = lm_desc.height;
+        up.data = std::as_bytes(std::span<const uint16_t>(scene.lightmap_atlas.rgba16f_data));
 
-        auto lmRes = m_impl->rhi->CreateTexture(lmDesc, std::span<const rhi::TextureSubresourceUpload>(&up, 1));
-        if (!lmRes) { failCleanup(); return std::unexpected(lmRes.error()); }
-        const uint32_t lmIdx = m_impl->rhi->GetBindlessIndex(*lmRes);
-        if (lmIdx == rhi::kInvalidBindlessIndex) {
-            m_impl->rhi->DestroyTexture(*lmRes);
-            failCleanup();
-            return MakeError(ErrorCode::RhiError, "Lightmap atlas missing bindless slot");
+        auto lm_res = m_impl->rhi->create_texture(lm_desc, std::span<const rhi::TextureSubresourceUpload>(&up, 1));
+        if (!lm_res) {
+            fail_cleanup();
+            return std::unexpected(lm_res.error());
         }
-        m_impl->lightmapTex = *lmRes;
-        m_impl->lightmapBindless = lmIdx;
+        const uint32_t lm_idx = m_impl->rhi->get_bindless_index(*lm_res);
+        if (lm_idx == rhi::k_invalid_bindless_index) {
+            m_impl->rhi->destroy_texture(*lm_res);
+            fail_cleanup();
+            return make_error(ErrorCode::RhiError, "Lightmap atlas missing bindless slot");
+        }
+        m_impl->lightmap_tex = *lm_res;
+        m_impl->lightmap_bindless = lm_idx;
     }
 
     // 4. Upload all decoded scene textures (2D + cubemaps, preserving full mip chain for frame 0)
-    m_impl->sceneTextures.resize(scene.textures.size());
-    std::vector<uint32_t> texBindless(scene.textures.size(), m_impl->whiteFallbackBindless);
-    uint32_t uploadedCount = 0;
-    uint32_t uploadedCubemaps = 0;
+    m_impl->scene_textures.resize(scene.textures.size());
+    std::vector<uint32_t> tex_bindless(scene.textures.size(), m_impl->white_fallback_bindless);
+    uint32_t uploaded_count = 0;
+    uint32_t uploaded_cubemaps = 0;
 
     for (size_t i = 0; i < scene.textures.size(); ++i) {
         const scene::SceneTexture& st = scene.textures[i];
-        if (!st.decoded || st.texture.slices.empty() || st.texture.pixelData.empty()) {
+        if (!st.decoded || st.texture.slices.empty() || st.texture.pixel_data.empty()) {
             continue;
         }
 
-        const rhi::TextureFormat vkFmt = MapGpuFormat(st.texture.gpuFormat, st.isSrgb);
+        const rhi::TextureFormat vk_fmt = map_gpu_format(st.texture.gpu_format, st.is_srgb);
         std::vector<rhi::TextureSubresourceUpload> uploads;
-        uint32_t maxMip = 0;
-        const bool isCube = st.isCubemap && st.texture.header.IsCubemap();
-        const uint32_t maxFace = isCube ? 6u : 1u;
+        uint32_t max_mip = 0;
+        const bool is_cube = st.is_cubemap && st.texture.header.is_cubemap();
+        const uint32_t max_face = is_cube ? 6u : 1u;
 
         for (const auto& slice : st.texture.slices) {
-            if (slice.frame != 0 || slice.face >= maxFace) continue;
-            if (slice.dataSize == 0 || slice.dataOffset + slice.dataSize > st.texture.pixelData.size()) continue;
+            if (slice.frame != 0 || slice.face >= max_face) continue;
+            if (slice.data_size == 0 || slice.data_offset + slice.data_size > st.texture.pixel_data.size()) continue;
             rhi::TextureSubresourceUpload u{};
-            u.mipLevel = slice.mipLevel;
-            u.arrayLayer = slice.face;
+            u.mip_level = slice.mip_level;
+            u.array_layer = slice.face;
             u.width = std::max(1u, slice.width);
             u.height = std::max(1u, slice.height);
-            u.data = std::span<const std::byte>(st.texture.pixelData.data() + slice.dataOffset, slice.dataSize);
+            u.data = std::span<const std::byte>(st.texture.pixel_data.data() + slice.data_offset, slice.data_size);
             uploads.push_back(u);
-            maxMip = std::max(maxMip, slice.mipLevel);
+            max_mip = std::max(max_mip, slice.mip_level);
         }
 
         if (uploads.empty()) continue;
@@ -2198,895 +2416,923 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         rhi::TextureDesc td{};
         td.width = std::max<uint32_t>(1u, st.texture.header.width);
         td.height = std::max<uint32_t>(1u, st.texture.header.height);
-        td.mipLevels = maxMip + 1u;
-        td.arrayLayers = maxFace;
-        td.isCubemap = isCube;
-        td.format = vkFmt;
-        td.usage = rhi::kTextureUsageSampled | rhi::kTextureUsageTransferDst;
-        td.registerBindless = true;
+        td.mip_levels = max_mip + 1u;
+        td.array_layers = max_face;
+        td.is_cubemap = is_cube;
+        td.format = vk_fmt;
+        td.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
+        td.register_bindless = true;
 
-        auto texRes = m_impl->rhi->CreateTexture(td, uploads);
-        if (!texRes) {
-            log::Warn("Skipping GPU upload for texture '{}': {}", st.vtfPath, texRes.error().message);
+        auto tex_res = m_impl->rhi->create_texture(td, uploads);
+        if (!tex_res) {
+            log::warn("Skipping GPU upload for texture '{}': {}", st.vtf_path, tex_res.error().message);
             continue;
         }
 
-        const uint32_t bIdx = m_impl->rhi->GetBindlessIndex(*texRes);
-        if (bIdx == rhi::kInvalidBindlessIndex) {
-            m_impl->rhi->DestroyTexture(*texRes);
-            log::Warn("Skipping texture '{}' due to invalid bindless slot", st.vtfPath);
+        const uint32_t b_idx = m_impl->rhi->get_bindless_index(*tex_res);
+        if (b_idx == rhi::k_invalid_bindless_index) {
+            m_impl->rhi->destroy_texture(*tex_res);
+            log::warn("Skipping texture '{}' due to invalid bindless slot", st.vtf_path);
             continue;
         }
-        m_impl->sceneTextures[i] = *texRes;
-        texBindless[i] = bIdx;
-        if (isCube) {
-            uploadedCubemaps += 1u;
+        m_impl->scene_textures[i] = *tex_res;
+        tex_bindless[i] = b_idx;
+        if (is_cube) {
+            uploaded_cubemaps += 1u;
         } else {
-            uploadedCount += 1u;
+            uploaded_count += 1u;
         }
     }
 
     // 5. Build GPU material table (+ full fp32 water material SSBO table)
-    m_impl->gpuMaterials.reserve(scene.materials.size());
-    m_impl->cpuWaterMaterials.clear();
+    m_impl->gpu_materials.reserve(scene.materials.size());
+    m_impl->cpu_water_materials.clear();
     for (const scene::SceneMaterial& m : scene.materials) {
         GpuMaterial gm{};
-        const bool hasBaseTex =
-            m.baseTextureIdx != scene::kInvalidIndex &&
-            m.baseTextureIdx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[m.baseTextureIdx].IsValid();
-        gm.hasBaseTex = hasBaseTex;
-        gm.baseTexBindless = hasBaseTex ? texBindless[m.baseTextureIdx] : m_impl->whiteFallbackBindless;
-        if (!hasBaseTex && m.shader != formats::ShaderKind::Water) {
-            log::Info("Material without baseTexture: '{}' (shader={})",
-                      m.vmtPath, formats::ShaderKindName(m.shader));
+        const bool has_base_tex = m.base_texture_idx != scene::k_invalid_index &&
+                                  m.base_texture_idx < m_impl->scene_textures.size() &&
+                                  m_impl->scene_textures[m.base_texture_idx].is_valid();
+        gm.has_base_tex = has_base_tex;
+        gm.base_tex_bindless = has_base_tex ? tex_bindless[m.base_texture_idx] : m_impl->white_fallback_bindless;
+        if (!has_base_tex && m.shader != formats::ShaderKind::Water) {
+            log::info("Material without baseTexture: '{}' (shader={})", m.vmt_path,
+                      formats::shader_kind_name(m.shader));
         }
-        if (m.baseTexture2Idx != scene::kInvalidIndex &&
-            m.baseTexture2Idx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[m.baseTexture2Idx].IsValid()) {
-            gm.baseTex2Bindless = texBindless[m.baseTexture2Idx];
-            gm.baseFlags |= kMatFlagHasBase2;
+        if (m.base_texture2_idx != scene::k_invalid_index && m.base_texture2_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.base_texture2_idx].is_valid()) {
+            gm.base_tex2_bindless = tex_bindless[m.base_texture2_idx];
+            gm.base_flags |= k_mat_flag_has_base2;
         } else {
-            gm.baseTex2Bindless = gm.baseTexBindless;
+            gm.base_tex2_bindless = gm.base_tex_bindless;
         }
 
-        if (m.bumpTextureIdx != scene::kInvalidIndex &&
-            m.bumpTextureIdx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[m.bumpTextureIdx].IsValid()) {
-            gm.bumpTexBindless = texBindless[m.bumpTextureIdx];
-            gm.baseFlags |= kMatFlagHasBump;
-            const auto bFmt = scene.textures[m.bumpTextureIdx].texture.gpuFormat;
+        if (m.bump_texture_idx != scene::k_invalid_index && m.bump_texture_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.bump_texture_idx].is_valid()) {
+            gm.bump_tex_bindless = tex_bindless[m.bump_texture_idx];
+            gm.base_flags |= k_mat_flag_has_bump;
+            const auto b_fmt = scene.textures[m.bump_texture_idx].texture.gpu_format;
             // Only Rg8Snorm samples signed [-1, 1]; Bc5 maps to Bc5Unorm ([0, 1]) and must be decoded via * 2 - 1.
-            if (bFmt == formats::GpuTextureFormat::Rg8Snorm) {
-                gm.baseFlags |= kMatFlagBumpSnorm;
+            if (b_fmt == formats::GpuTextureFormat::Rg8Snorm) {
+                gm.base_flags |= k_mat_flag_bump_snorm;
             }
         } else {
-            gm.bumpTexBindless = m_impl->whiteFallbackBindless;
+            gm.bump_tex_bindless = m_impl->white_fallback_bindless;
         }
 
-        if (m.normalTextureIdx != scene::kInvalidIndex &&
-            m.normalTextureIdx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[m.normalTextureIdx].IsValid()) {
-            gm.normalTexBindless = texBindless[m.normalTextureIdx];
-            gm.baseFlags |= kMatFlagHasNormal;
-            const auto nFmt = scene.textures[m.normalTextureIdx].texture.gpuFormat;
-            if (nFmt == formats::GpuTextureFormat::Rg8Snorm) {
-                gm.baseFlags |= kMatFlagNormalSnorm;
+        if (m.normal_texture_idx != scene::k_invalid_index && m.normal_texture_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.normal_texture_idx].is_valid()) {
+            gm.normal_tex_bindless = tex_bindless[m.normal_texture_idx];
+            gm.base_flags |= k_mat_flag_has_normal;
+            const auto n_fmt = scene.textures[m.normal_texture_idx].texture.gpu_format;
+            if (n_fmt == formats::GpuTextureFormat::Rg8Snorm) {
+                gm.base_flags |= k_mat_flag_normal_snorm;
             }
         } else {
-            gm.normalTexBindless = gm.bumpTexBindless;
+            gm.normal_tex_bindless = gm.bump_tex_bindless;
         }
 
-        if (m.envMapCubemapIdx != scene::kInvalidIndex &&
-            m.envMapCubemapIdx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[m.envMapCubemapIdx].IsValid() &&
-            scene.textures[m.envMapCubemapIdx].isCubemap) {
-            gm.envCubemapBindless = texBindless[m.envMapCubemapIdx];
-            gm.baseFlags |= kMatFlagHasEnvMap;
+        if (m.env_map_cubemap_idx != scene::k_invalid_index && m.env_map_cubemap_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.env_map_cubemap_idx].is_valid() &&
+            scene.textures[m.env_map_cubemap_idx].is_cubemap) {
+            gm.env_cubemap_bindless = tex_bindless[m.env_map_cubemap_idx];
+            gm.base_flags |= k_mat_flag_has_env_map;
         } else {
-            gm.envCubemapBindless = 0u;
+            gm.env_cubemap_bindless = 0u;
         }
 
-        if (m.envMapMaskIdx != scene::kInvalidIndex &&
-            m.envMapMaskIdx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[m.envMapMaskIdx].IsValid()) {
-            gm.envMaskBindless = texBindless[m.envMapMaskIdx];
-            gm.baseFlags |= kMatFlagEnvMapMask;
+        if (m.env_map_mask_idx != scene::k_invalid_index && m.env_map_mask_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.env_map_mask_idx].is_valid()) {
+            gm.env_mask_bindless = tex_bindless[m.env_map_mask_idx];
+            gm.base_flags |= k_mat_flag_env_map_mask;
         } else {
-            gm.envMaskBindless = 0u;
+            gm.env_mask_bindless = 0u;
         }
-        if (m.normalMapAlphaEnvMapMask) gm.baseFlags |= kMatFlagNormalAlphaMask;
-        if (m.baseAlphaEnvMapMask) gm.baseFlags |= kMatFlagBaseAlphaMask;
+        if (m.normal_map_alpha_env_map_mask) gm.base_flags |= k_mat_flag_normal_alpha_mask;
+        if (m.base_alpha_env_map_mask) gm.base_flags |= k_mat_flag_base_alpha_mask;
 
-        if (m.shader == formats::ShaderKind::UnlitGeneric ||
-            m.shader == formats::ShaderKind::UnlitTwoTexture ||
-            m.shader == formats::ShaderKind::Sky ||
-            m.shader == formats::ShaderKind::Sprite) {
-            gm.baseFlags |= kMatFlagUnlit;
+        if (m.shader == formats::ShaderKind::UnlitGeneric || m.shader == formats::ShaderKind::UnlitTwoTexture ||
+            m.shader == formats::ShaderKind::Sky || m.shader == formats::ShaderKind::Sprite) {
+            gm.base_flags |= k_mat_flag_unlit;
         }
         if (m.shader == formats::ShaderKind::UnlitTwoTexture) {
-            gm.baseFlags |= kMatFlagUnlitTwoTex;
+            gm.base_flags |= k_mat_flag_unlit_two_tex;
         }
         if (m.mod2x) {
-            gm.baseFlags |= kMatFlagMod2x;
+            gm.base_flags |= k_mat_flag_mod2x;
         }
         if (m.additive) {
-            gm.baseFlags |= kMatFlagAdditive;
+            gm.base_flags |= k_mat_flag_additive;
         }
-        if (m.alphaTest && m.passKind == scene::RenderPassKind::AlphaTest) {
-            gm.baseFlags |= kMatFlagAlphaTest;
+        if (m.alpha_test && m.pass_kind == scene::RenderPassKind::AlphaTest) {
+            gm.base_flags |= k_mat_flag_alpha_test;
         }
-        if (m.passKind == scene::RenderPassKind::Translucent) {
-            gm.baseFlags |= kMatFlagTranslucent;
+        if (m.pass_kind == scene::RenderPassKind::Translucent) {
+            gm.base_flags |= k_mat_flag_translucent;
         }
-        if (m.selfIllum) {
-            gm.baseFlags |= kMatFlagSelfIllum;
+        if (m.self_illum) {
+            gm.base_flags |= k_mat_flag_self_illum;
         }
-        if (m.noFog) {
-            gm.baseFlags |= kMatFlagNoFog;
+        if (m.no_fog) {
+            gm.base_flags |= k_mat_flag_no_fog;
         }
         if (m.shader == formats::ShaderKind::Water) {
-            gm.isWater = true;
-            if (m.isWaterAbove) gm.baseFlags |= kMatFlagWaterAbove;
-            if (m.waterFogEnable) gm.baseFlags |= kMatFlagWaterFog;
+            gm.is_water = true;
+            if (m.is_water_above) gm.base_flags |= k_mat_flag_water_above;
+            if (m.water_fog_enable) gm.base_flags |= k_mat_flag_water_fog;
         }
 
-        gm.tintAndAlpha = glm::vec4(m.color, m.alpha);
-        if (!hasBaseTex && m.shader != formats::ShaderKind::Water) {
+        gm.tint_and_alpha = glm::vec4(m.color, m.alpha);
+        if (!has_base_tex && m.shader != formats::ShaderKind::Water) {
             // Dynamic render targets (e.g. _rt_Camera / dev_combinemonitor) have no VTF on disk.
-            gm.tintAndAlpha = glm::vec4(0.06f, 0.09f, 0.11f, m.alpha);
+            gm.tint_and_alpha = glm::vec4(0.06f, 0.09f, 0.11f, m.alpha);
         }
-        gm.alphaTestRef = m.alphaTestReference;
-        gm.noCull = m.noCull;
+        gm.alpha_test_ref = m.alpha_test_reference;
+        gm.no_cull = m.no_cull;
         gm.additive = m.additive;
-        gm.passKind = m.passKind;
-        gm.packedEnvTintRG = PackHalf2(m.envMapTint.r, m.envMapTint.g);
-        gm.packedEnvTintB_Pad = PackHalf2(m.envMapTint.b, 0.0f);
-        gm.packedBaseScroll = PackHalf2(m.baseTexScroll.x, m.baseTexScroll.y);
-        gm.packedTex2Scroll = PackHalf2(m.tex2Scroll.x, m.tex2Scroll.y);
+        gm.pass_kind = m.pass_kind;
+        gm.packed_env_tint_rg = pack_half2(m.env_map_tint.r, m.env_map_tint.g);
+        gm.packed_env_tint_b_pad = pack_half2(m.env_map_tint.b, 0.0f);
+        gm.packed_base_scroll = pack_half2(m.base_tex_scroll.x, m.base_tex_scroll.y);
+        gm.packed_tex2_scroll = pack_half2(m.tex2_scroll.x, m.tex2_scroll.y);
         if (m.shader == formats::ShaderKind::Water) {
-            if (m_impl->cpuWaterMaterials.size() < kMaxWaterMaterials) {
+            if (m_impl->cpu_water_materials.size() < k_max_water_materials) {
                 CpuWaterMaterial cwm{};
-                const glm::vec3 linWaterFog = SrgbToLinearColor(m.waterFogColor);
-                const glm::vec3 linRefrTint = SrgbToLinearColor(m.waterRefractTint);
-                const glm::vec3 linReflTint = SrgbToLinearColor(m.waterReflectTint);
-                cwm.staticGpu.fogColorAndStart = glm::vec4(linWaterFog, m.waterFogStart);
-                cwm.staticGpu.refractTintAndEnd = glm::vec4(linRefrTint, m.waterFogEnd);
-                cwm.staticGpu.reflectTintAndReflAmt = glm::vec4(linReflTint, m.waterReflectAmount);
-                cwm.staticGpu.uvOffset0AndOffset1 = glm::vec4(0.0f);
-                cwm.staticGpu.bumpTexIndex = gm.bumpTexBindless;
-                cwm.staticGpu.normalTexIndex = gm.normalTexBindless;
-                cwm.staticGpu.refractAmount = m.waterRefractAmount;
-                cwm.staticGpu.flags = gm.baseFlags & (kMatFlagHasBump | kMatFlagBumpSnorm |
-                                                      kMatFlagHasNormal | kMatFlagNormalSnorm |
-                                                      kMatFlagWaterAbove | kMatFlagWaterFog);
-                cwm.scroll1 = glm::dvec2(m.waterScroll1.x, m.waterScroll1.y);
-                cwm.scroll2 = glm::dvec2(m.waterScroll2.x, m.waterScroll2.y);
-                gm.waterMatIndex = static_cast<uint32_t>(m_impl->cpuWaterMaterials.size());
-                m_impl->cpuWaterMaterials.push_back(cwm);
+                const glm::vec3 lin_water_fog = math::srgb_to_linear(m.water_fog_color);
+                const glm::vec3 lin_refr_tint = math::srgb_to_linear(m.water_refract_tint);
+                const glm::vec3 lin_refl_tint = math::srgb_to_linear(m.water_reflect_tint);
+                cwm.static_gpu.fog_color_and_start = glm::vec4(lin_water_fog, m.water_fog_start);
+                cwm.static_gpu.refract_tint_and_end = glm::vec4(lin_refr_tint, m.water_fog_end);
+                cwm.static_gpu.reflect_tint_and_refl_amt = glm::vec4(lin_refl_tint, m.water_reflect_amount);
+                cwm.static_gpu.uv_offset0_and_offset1 = glm::vec4(0.0f);
+                cwm.static_gpu.bump_tex_index = gm.bump_tex_bindless;
+                cwm.static_gpu.normal_tex_index = gm.normal_tex_bindless;
+                cwm.static_gpu.refract_amount = m.water_refract_amount;
+                cwm.static_gpu.flags =
+                    gm.base_flags & (k_mat_flag_has_bump | k_mat_flag_bump_snorm | k_mat_flag_has_normal |
+                                     k_mat_flag_normal_snorm | k_mat_flag_water_above | k_mat_flag_water_fog);
+                cwm.scroll1 = glm::dvec2(m.water_scroll1.x, m.water_scroll1.y);
+                cwm.scroll2 = glm::dvec2(m.water_scroll2.x, m.water_scroll2.y);
+                gm.water_mat_index = static_cast<uint32_t>(m_impl->cpu_water_materials.size());
+                m_impl->cpu_water_materials.push_back(cwm);
             } else {
-                log::Warn("Water material limit ({}) reached; '{}' reuses slot 0", kMaxWaterMaterials, m.vmtPath);
-                gm.waterMatIndex = 0u;
+                log::warn("Water material limit ({}) reached; '{}' reuses slot 0", k_max_water_materials, m.vmt_path);
+                gm.water_mat_index = 0u;
             }
         }
-        m_impl->gpuMaterials.push_back(gm);
+        m_impl->gpu_materials.push_back(gm);
     }
 
     // 5b. Create and bind global water material storage buffer (Set 0 binding 6)
-    if (m_impl->cpuWaterMaterials.empty()) {
-        m_impl->rhi->BindGlobalWaterMaterialsBuffer(m_impl->dummyWaterMatBuffer);
+    if (m_impl->cpu_water_materials.empty()) {
+        m_impl->rhi->bind_global_water_materials_buffer(m_impl->dummy_water_mat_buffer);
     } else {
-        m_impl->scratchWaterMatsGpu.resize(m_impl->cpuWaterMaterials.size());
-        for (size_t i = 0; i < m_impl->cpuWaterMaterials.size(); ++i) {
-            m_impl->scratchWaterMatsGpu[i] = m_impl->cpuWaterMaterials[i].staticGpu;
+        m_impl->scratch_water_mats_gpu.resize(m_impl->cpu_water_materials.size());
+        for (size_t i = 0; i < m_impl->cpu_water_materials.size(); ++i) {
+            m_impl->scratch_water_mats_gpu[i] = m_impl->cpu_water_materials[i].static_gpu;
         }
-        rhi::BufferDesc wmDesc{};
-        wmDesc.sizeBytes = static_cast<uint64_t>(m_impl->scratchWaterMatsGpu.size()) * sizeof(WaterMaterialGpu);
-        wmDesc.usage = rhi::kBufferUsageStorage | rhi::kBufferUsageTransferDst;
-        wmDesc.hostVisible = false;
-        auto wmRes = m_impl->rhi->CreateBuffer(
-            wmDesc,
-            std::as_bytes(std::span<const WaterMaterialGpu>(m_impl->scratchWaterMatsGpu)));
-        if (!wmRes) { failCleanup(); return std::unexpected(wmRes.error()); }
-        m_impl->waterMaterialsBuffer = *wmRes;
-        m_impl->rhi->BindGlobalWaterMaterialsBuffer(m_impl->waterMaterialsBuffer);
+        rhi::BufferDesc wm_desc{};
+        wm_desc.size_bytes = static_cast<uint64_t>(m_impl->scratch_water_mats_gpu.size()) * sizeof(WaterMaterialGpu);
+        wm_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
+        wm_desc.host_visible = false;
+        auto wm_res = m_impl->rhi->create_buffer(
+            wm_desc, std::as_bytes(std::span<const WaterMaterialGpu>(m_impl->scratch_water_mats_gpu)));
+        if (!wm_res) {
+            fail_cleanup();
+            return std::unexpected(wm_res.error());
+        }
+        m_impl->water_materials_buffer = *wm_res;
+        m_impl->rhi->bind_global_water_materials_buffer(m_impl->water_materials_buffer);
     }
 
     // 6. Bind 2D skybox face textures
-    m_impl->skyIsHdr = scene.skybox2D.isHdr;
-    log::Info("2D Skybox: '{}' (isHdr={})", scene.skybox2D.skyName, scene.skybox2D.isHdr ? "true" : "false");
+    m_impl->sky_is_hdr = scene.skybox_2d.is_hdr;
+    log::info("2D Skybox: '{}' (isHdr={})", scene.skybox_2d.sky_name, scene.skybox_2d.is_hdr ? "true" : "false");
     for (size_t i = 0; i < 6; ++i) {
-        const uint32_t tIdx = scene.skybox2D.faceTextureIndices[i];
-        if (tIdx != scene::kInvalidIndex && tIdx < texBindless.size() &&
-            m_impl->sceneTextures[tIdx].IsValid()) {
-            const auto& st = scene.textures[tIdx];
-            m_impl->skyFaceBindless[i] = texBindless[tIdx];
-            m_impl->skyFacePresent[i] = true;
-            if (!scene.skybox2D.isHdr) {
-                m_impl->skyFaceHdrMode[i] = 0u;
-            } else if (st.texture.gpuFormat == formats::GpuTextureFormat::Rgba16Float) {
-                m_impl->skyFaceHdrMode[i] = 1u;
-            } else if (st.texture.gpuFormat == formats::GpuTextureFormat::Rgba8 && !st.isSrgb) {
-                m_impl->skyFaceHdrMode[i] = 2u; // Source compressed HDR (BGRA8 RGBM)
+        const uint32_t t_idx = scene.skybox_2d.face_texture_indices[i];
+        if (t_idx != scene::k_invalid_index && t_idx < tex_bindless.size() &&
+            m_impl->scene_textures[t_idx].is_valid()) {
+            const auto& st = scene.textures[t_idx];
+            m_impl->sky_face_bindless[i] = tex_bindless[t_idx];
+            m_impl->sky_face_present[i] = true;
+            if (!scene.skybox_2d.is_hdr) {
+                m_impl->sky_face_hdr_mode[i] = 0u;
+            } else if (st.texture.gpu_format == formats::GpuTextureFormat::Rgba16Float) {
+                m_impl->sky_face_hdr_mode[i] = 1u;
+            } else if (st.texture.gpu_format == formats::GpuTextureFormat::Rgba8 && !st.is_srgb) {
+                m_impl->sky_face_hdr_mode[i] = 2u; // Source compressed HDR (BGRA8 RGBM)
             } else {
-                m_impl->skyFaceHdrMode[i] = 0u;
+                m_impl->sky_face_hdr_mode[i] = 0u;
             }
-            const bool isSideFace = (i != 1 && i != 5);
-            m_impl->skyFaceVScale[i] = (isSideFace && st.texture.header.width == st.texture.header.height * 2u)
-                                           ? 2.0f
-                                           : 1.0f;
-            log::Info("  Sky face[{}]: '{}' ({}x{}, fmt={}, hdrMode={}, vScale={:.1f})",
-                      i, st.vtfPath,
-                      st.texture.header.width,
-                      st.texture.header.height,
-                      formats::GpuTextureFormatName(st.texture.gpuFormat),
-                      m_impl->skyFaceHdrMode[i],
-                      m_impl->skyFaceVScale[i]);
+            const bool is_side_face = (i != 1 && i != 5);
+            m_impl->sky_face_v_scale[i] =
+                (is_side_face && st.texture.header.width == st.texture.header.height * 2u) ? 2.0f : 1.0f;
+            log::info("  Sky face[{}]: '{}' ({}x{}, fmt={}, hdrMode={}, vScale={:.1f})", i, st.vtf_path,
+                      st.texture.header.width, st.texture.header.height,
+                      formats::gpu_texture_format_name(st.texture.gpu_format), m_impl->sky_face_hdr_mode[i],
+                      m_impl->sky_face_v_scale[i]);
         } else {
-            m_impl->skyFaceBindless[i] = m_impl->whiteFallbackBindless;
-            m_impl->skyFacePresent[i] = false;
-            m_impl->skyFaceHdrMode[i] = 0u;
-            m_impl->skyFaceVScale[i] = 1.0f;
+            m_impl->sky_face_bindless[i] = m_impl->white_fallback_bindless;
+            m_impl->sky_face_present[i] = false;
+            m_impl->sky_face_hdr_mode[i] = 0u;
+            m_impl->sky_face_v_scale[i] = 1.0f;
         }
     }
 
     // 7. Populate pure EnTT RenderRegistry (zero duplicated batch/prop/sprite/light arrays in cullScene)
-    m_impl->cullScene.mapName = scene.mapName;
-    m_impl->cullScene.usingHdr = scene.usingHdr;
-    m_impl->cullScene.skybox3D = scene.skybox3D;
-    m_impl->cullScene.fogController = scene.fogController;
-    m_impl->cullScene.sunLight = scene.sunLight;
-    m_impl->cullScene.hasWater = scene.hasWater;
-    m_impl->cullScene.bspPlanes = scene.bspPlanes;
-    m_impl->cullScene.bspNodes = scene.bspNodes;
-    m_impl->cullScene.leafClusters = scene.leafClusters;
-    m_impl->cullScene.worldHeadNode = scene.worldHeadNode;
-    m_impl->cullScene.visibility = scene.visibility;
+    m_impl->cull_scene.map_name = scene.map_name;
+    m_impl->cull_scene.using_hdr = scene.using_hdr;
+    m_impl->cull_scene.skybox_3d = scene.skybox_3d;
+    m_impl->cull_scene.fog_controller = scene.fog_controller;
+    m_impl->cull_scene.sun_light = scene.sun_light;
+    m_impl->cull_scene.has_water = scene.has_water;
+    m_impl->cull_scene.bsp_planes = scene.bsp_planes;
+    m_impl->cull_scene.bsp_nodes = scene.bsp_nodes;
+    m_impl->cull_scene.leaf_clusters = scene.leaf_clusters;
+    m_impl->cull_scene.world_head_node = scene.world_head_node;
+    m_impl->cull_scene.visibility = scene.visibility;
 
-    m_impl->renderRegistry.clear();
-    m_impl->dynamicEntityMap.clear();
-    m_impl->dirtyDynamicEntities.clear();
-    m_impl->dirtyDynamicEntities.reserve(scene.dynamicEntities.size());
-    for (const auto& de : scene.dynamicEntities) {
-        if (de.entityId == scene::kInvalidIndex) continue;
-        const math::BasisVectors b = math::QAngleToBasis(de.initialAngles);
+    m_impl->render_registry.clear();
+    m_impl->dynamic_entity_map.clear();
+    m_impl->dirty_dynamic_entities.clear();
+    m_impl->dirty_dynamic_entities.reserve(scene.dynamic_entities.size());
+    for (const auto& de : scene.dynamic_entities) {
+        if (de.entity_id == scene::k_invalid_index) continue;
+        const math::BasisVectors b = math::qangle_to_basis(de.initial_angles);
         glm::mat4 m(1.0f);
         m[0] = glm::vec4(b.forward, 0.0f);
         m[1] = glm::vec4(b.left, 0.0f);
         m[2] = glm::vec4(b.up, 0.0f);
-        m[3] = glm::vec4(de.initialOrigin, 1.0f);
+        m[3] = glm::vec4(de.initial_origin, 1.0f);
         const glm::quat q = glm::normalize(glm::quat_cast(glm::mat3(m)));
         const glm::vec4 qv(q.x, q.y, q.z, q.w);
 
-        const entt::entity stateEnt = m_impl->renderRegistry.create();
+        const entt::entity state_ent = m_impl->render_registry.create();
         DynamicEntityStateComponent st{};
-        st.entityId = de.entityId;
-        st.defaultModel = m;
-        st.defaultPos = de.initialOrigin;
-        st.defaultQuat = qv;
-        st.defaultVisible = de.initialVisible;
-        st.defaultBodyGroup = de.initialBodyGroup;
-        st.activeModel = m;
-        st.activePos = de.initialOrigin;
-        st.activeQuat = qv;
-        st.activeVisible = de.initialVisible;
-        st.activeBodyGroup = de.initialBodyGroup;
-        st.skeletonIndex = de.skeletonIndex;
-        st.defaultSequence = de.initialSequence;
-        st.activeBoneOffset = 0u;
-        m_impl->renderRegistry.emplace<DynamicEntityStateComponent>(stateEnt, st);
-        m_impl->dynamicEntityMap[de.entityId] = stateEnt;
+        st.entity_id = de.entity_id;
+        st.default_model = m;
+        st.default_pos = de.initial_origin;
+        st.default_quat = qv;
+        st.default_visible = de.initial_visible;
+        st.default_body_group = de.initial_body_group;
+        st.active_model = m;
+        st.active_pos = de.initial_origin;
+        st.active_quat = qv;
+        st.active_visible = de.initial_visible;
+        st.active_body_group = de.initial_body_group;
+        st.skeleton_index = de.skeleton_index;
+        st.default_sequence = de.initial_sequence;
+        st.active_bone_offset = 0u;
+        m_impl->render_registry.emplace<DynamicEntityStateComponent>(state_ent, st);
+        m_impl->dynamic_entity_map[de.entity_id] = state_ent;
     }
 
     for (const scene::DrawBatch& b : scene.batches) {
-        const entt::entity e = m_impl->renderRegistry.create();
+        const entt::entity e = m_impl->render_registry.create();
         RenderWorldBatchComponent wb{};
-        wb.firstIndex = b.firstIndex;
-        wb.indexCount = b.indexCount;
-        wb.materialIndex = b.materialIndex;
-        wb.passKind = b.passKind;
-        wb.isDisplacement = b.isDisplacement;
-        wb.isWater = b.isWater;
-        wb.isHorizontalWater = b.isHorizontalWater;
-        wb.waterPlaneZ = b.waterPlaneZ;
-        wb.waterApproxArea = b.waterApproxArea;
-        const uint32_t tIdx = b.envMapCubemapIdx;
-        if (tIdx != scene::kInvalidIndex && tIdx < m_impl->sceneTextures.size() &&
-            m_impl->sceneTextures[tIdx].IsValid() && scene.textures[tIdx].isCubemap) {
-            wb.envCubemapBindless = texBindless[tIdx];
+        wb.first_index = b.first_index;
+        wb.index_count = b.index_count;
+        wb.material_index = b.material_index;
+        wb.pass_kind = b.pass_kind;
+        wb.is_displacement = b.is_displacement;
+        wb.is_water = b.is_water;
+        wb.is_horizontal_water = b.is_horizontal_water;
+        wb.water_plane_z = b.water_plane_z;
+        wb.water_approx_area = b.water_approx_area;
+        const uint32_t t_idx = b.env_map_cubemap_idx;
+        if (t_idx != scene::k_invalid_index && t_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[t_idx].is_valid() && scene.textures[t_idx].is_cubemap) {
+            wb.env_cubemap_bindless = tex_bindless[t_idx];
         }
-        m_impl->renderRegistry.emplace<RenderWorldBatchComponent>(e, wb);
-        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{
-            b.boundsMin, b.boundsMax, b.sortCenter, b.cluster, b.is3DSkybox });
-        if (b.entityId != scene::kInvalidIndex) {
-            const auto it = m_impl->dynamicEntityMap.find(b.entityId);
-            if (it != m_impl->dynamicEntityMap.end()) {
-                m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, it->second);
+        m_impl->render_registry.emplace<RenderWorldBatchComponent>(e, wb);
+        m_impl->render_registry.emplace<CullBoundsComponent>(
+            e, CullBoundsComponent{ b.bounds_min, b.bounds_max, b.sort_center, b.cluster, b.is_3d_skybox });
+        if (b.entity_id != scene::k_invalid_index) {
+            const auto it = m_impl->dynamic_entity_map.find(b.entity_id);
+            if (it != m_impl->dynamic_entity_map.end()) {
+                m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, it->second);
             }
         }
     }
 
-    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.propBatches.size()); ++i) {
-        const scene::PropBatch& pb = scene.propBatches[i];
-        const entt::entity e = m_impl->renderRegistry.create();
+    for (uint32_t i = 0; i < static_cast<uint32_t>(scene.prop_batches.size()); ++i) {
+        const scene::PropBatch& pb = scene.prop_batches[i];
+        const entt::entity e = m_impl->render_registry.create();
         RenderPropBatchComponent pc{};
-        pc.firstIndex = pb.firstIndex;
-        pc.indexCount = pb.indexCount;
-        pc.materialIndex = pb.materialIndex;
-        pc.lightEntryIndex = i;
-        pc.passKind = pb.passKind;
-        pc.useVhv = pb.useVhv;
-        pc.isSkinned = pb.isSkinned;
-        pc.bodyPartIndex = pb.bodyPartIndex;
-        pc.subModelIndex = pb.subModelIndex;
-        pc.bodyPartBase = pb.bodyPartBase;
-        pc.bodyPartModelCount = pb.bodyPartModelCount;
-        m_impl->renderRegistry.emplace<RenderPropBatchComponent>(e, pc);
-        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{
-            pb.boundsMin, pb.boundsMax, pb.sortCenter, pb.cluster, pb.is3DSkybox });
-        if (pb.entityId != scene::kInvalidIndex) {
-            const auto it = m_impl->dynamicEntityMap.find(pb.entityId);
-            if (it != m_impl->dynamicEntityMap.end()) {
-                m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, it->second);
-                m_impl->templatePropBatches[pb.entityId].push_back(e);
+        pc.first_index = pb.first_index;
+        pc.index_count = pb.index_count;
+        pc.material_index = pb.material_index;
+        pc.light_entry_index = i;
+        pc.pass_kind = pb.pass_kind;
+        pc.use_vhv = pb.use_vhv;
+        pc.is_skinned = pb.is_skinned;
+        pc.body_part_index = pb.body_part_index;
+        pc.sub_model_index = pb.sub_model_index;
+        pc.body_part_base = pb.body_part_base;
+        pc.body_part_model_count = pb.body_part_model_count;
+        m_impl->render_registry.emplace<RenderPropBatchComponent>(e, pc);
+        m_impl->render_registry.emplace<CullBoundsComponent>(
+            e, CullBoundsComponent{ pb.bounds_min, pb.bounds_max, pb.sort_center, pb.cluster, pb.is_3d_skybox });
+        if (pb.entity_id != scene::k_invalid_index) {
+            const auto it = m_impl->dynamic_entity_map.find(pb.entity_id);
+            if (it != m_impl->dynamic_entity_map.end()) {
+                m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, it->second);
+                m_impl->template_prop_batches[pb.entity_id].push_back(e);
             }
         }
     }
 
-    m_impl->spriteEntityMap.clear();
-    m_impl->dirtySprites.clear();
-    m_impl->dirtySprites.reserve(scene.sprites.size());
+    m_impl->sprite_entity_map.clear();
+    m_impl->dirty_sprites.clear();
+    m_impl->dirty_sprites.reserve(scene.sprites.size());
     for (const auto& s : scene.sprites) {
-        const entt::entity e = m_impl->renderRegistry.create();
+        const entt::entity e = m_impl->render_registry.create();
         RenderSpriteComponent sc{};
-        sc.materialIndex = s.materialIndex;
-        sc.baseWidth = s.baseWidth;
-        sc.baseHeight = s.baseHeight;
-        sc.hdrColorScale = s.hdrColorScale;
-        sc.defaultPos = s.origin;
-        sc.defaultColor = s.color;
-        sc.defaultAlpha = s.alpha;
-        sc.defaultScale = s.scale;
-        sc.defaultVisible = s.initialVisible;
-        sc.defaultRenderMode = s.renderMode;
-        sc.activePos = s.origin;
-        sc.activeColor = s.color;
-        sc.activeAlpha = s.alpha;
-        sc.activeScale = s.scale;
-        sc.activeVisible = s.initialVisible;
-        sc.activeRenderMode = s.renderMode;
-        m_impl->renderRegistry.emplace<RenderSpriteComponent>(e, sc);
-        m_impl->renderRegistry.emplace<CullBoundsComponent>(e, CullBoundsComponent{
-            s.origin, s.origin, s.origin, s.cluster, s.is3DSkybox });
-        if (s.entityId != scene::kInvalidIndex) {
-            m_impl->spriteEntityMap[s.entityId] = e;
+        sc.material_index = s.material_index;
+        sc.base_width = s.base_width;
+        sc.base_height = s.base_height;
+        sc.hdr_color_scale = s.hdr_color_scale;
+        sc.default_pos = s.origin;
+        sc.default_color = s.color;
+        sc.default_alpha = s.alpha;
+        sc.default_scale = s.scale;
+        sc.default_visible = s.initial_visible;
+        sc.default_render_mode = s.render_mode;
+        sc.active_pos = s.origin;
+        sc.active_color = s.color;
+        sc.active_alpha = s.alpha;
+        sc.active_scale = s.scale;
+        sc.active_visible = s.initial_visible;
+        sc.active_render_mode = s.render_mode;
+        m_impl->render_registry.emplace<RenderSpriteComponent>(e, sc);
+        m_impl->render_registry.emplace<CullBoundsComponent>(
+            e, CullBoundsComponent{ s.origin, s.origin, s.origin, s.cluster, s.is_3d_skybox });
+        if (s.entity_id != scene::k_invalid_index) {
+            m_impl->sprite_entity_map[s.entity_id] = e;
         }
     }
 
-    auto emplaceSceneLight = [&](const scene::SceneLight& sl, bool isStatic) {
-        const entt::entity e = m_impl->renderRegistry.create();
+    auto emplace_scene_light = [&](const scene::SceneLight& sl, bool is_static) {
+        const entt::entity e = m_impl->render_registry.create();
         RenderLightComponent rl{};
-        rl.startsOn = sl.startsOn;
-        rl.isDirectional = (sl.kind == ecs::LightKind::Directional);
-        rl.gpu.position = rl.isDirectional ? sl.dir : sl.origin;
-        rl.gpu.radius = rl.isDirectional ? 0.0f : sl.radius;
-        rl.gpu.color = sl.linearColor * sl.intensity;
+        rl.starts_on = sl.starts_on;
+        rl.is_directional = (sl.kind == ecs::LightKind::Directional);
+        rl.gpu.position = rl.is_directional ? sl.dir : sl.origin;
+        rl.gpu.radius = rl.is_directional ? 0.0f : sl.radius;
+        rl.gpu.color = sl.linear_color * sl.intensity;
         rl.gpu.type = static_cast<uint32_t>(sl.kind);
-        rl.gpu.spotDir = sl.dir;
+        rl.gpu.spot_dir = sl.dir;
         rl.gpu.flags = sl.flags;
-        rl.gpu.constantAttn = sl.constantAttn;
-        rl.gpu.linearAttn = sl.linearAttn;
-        rl.gpu.quadraticAttn = sl.quadraticAttn;
-        rl.gpu.packedSpotDots = PackHalf2(sl.stopDot, sl.stopDot2);
-        m_impl->renderRegistry.emplace<RenderLightComponent>(e, rl);
-        if (isStatic) {
-            m_impl->renderRegistry.emplace<StaticLightTag>(e);
+        rl.gpu.constant_attn = sl.constant_attn;
+        rl.gpu.linear_attn = sl.linear_attn;
+        rl.gpu.quadratic_attn = sl.quadratic_attn;
+        rl.gpu.packed_spot_dots = pack_half2(sl.stop_dot, sl.stop_dot2);
+        m_impl->render_registry.emplace<RenderLightComponent>(e, rl);
+        if (is_static) {
+            m_impl->render_registry.emplace<StaticLightTag>(e);
         } else {
-            m_impl->renderRegistry.emplace<DynamicLightTag>(e);
+            m_impl->render_registry.emplace<DynamicLightTag>(e);
         }
     };
-    for (const auto& sl : scene.staticLights) emplaceSceneLight(sl, true);
-    for (const auto& dl : scene.dynamicLights) emplaceSceneLight(dl, false);
+    for (const auto& sl : scene.static_lights)
+        emplace_scene_light(sl, true);
+    for (const auto& dl : scene.dynamic_lights)
+        emplace_scene_light(dl, false);
 
-    m_impl->skyIsComplete = true;
-    for (bool present : m_impl->skyFacePresent) {
+    m_impl->sky_is_complete = true;
+    for (bool present : m_impl->sky_face_present) {
         if (!present) {
-            m_impl->skyIsComplete = false;
+            m_impl->sky_is_complete = false;
             break;
         }
     }
-    m_impl->sceneHasWater = scene.hasWater;
-    if (m_impl->sceneHasWater) {
-        if (auto rr = m_impl->EnsureWaterTargets(); !rr) {
-            failCleanup();
+    m_impl->scene_has_water = scene.has_water;
+    if (m_impl->scene_has_water) {
+        if (auto rr = m_impl->ensure_water_targets(); !rr) {
+            fail_cleanup();
             return rr;
         }
     }
-    m_impl->exposureNeedsReset = true;
-    m_impl->hasScene = true;
-    m_initialCamera = scene.initialCamera;
+    m_impl->exposure_needs_reset = true;
+    m_impl->has_scene = true;
+    m_initial_camera = scene.initial_camera;
 
-    m_impl->rhi->TrimUploadStaging();
-    m_stats.totalBatches = static_cast<uint32_t>(scene.batches.size() + scene.propBatches.size());
-    m_stats.uploadedTextures = uploadedCount;
-    m_stats.uploadedCubemaps = uploadedCubemaps;
-    log::Info("Uploaded scene '{}' to GPU: {} textures, {} cubemaps, {} sprites, {} water batches, {} materials, {} world batches, {} prop batches ({} vhv, {} bumped faces), lightmap={}x{}",
-              scene.mapName, uploadedCount, uploadedCubemaps, scene.sprites.size(), scene.waterBatchCount,
-              m_impl->gpuMaterials.size(), scene.batches.size(), scene.propBatches.size(),
-              scene.staticPropVhvCount, scene.bumpedLightmapFaceCount,
-              scene.lightmapAtlas.width, scene.lightmapAtlas.height);
+    m_impl->rhi->trim_upload_staging();
+    m_stats.total_batches = static_cast<uint32_t>(scene.batches.size() + scene.prop_batches.size());
+    m_stats.uploaded_textures = uploaded_count;
+    m_stats.uploaded_cubemaps = uploaded_cubemaps;
+    log::info("Uploaded scene '{}' to GPU: {} textures, {} cubemaps, {} sprites, {} water batches, {} materials, {} "
+              "world batches, {} prop batches ({} vhv, {} bumped faces), lightmap={}x{}",
+              scene.map_name, uploaded_count, uploaded_cubemaps, scene.sprites.size(), scene.water_batch_count,
+              m_impl->gpu_materials.size(), scene.batches.size(), scene.prop_batches.size(),
+              scene.static_prop_vhv_count, scene.bumped_lightmap_face_count, scene.lightmap_atlas.width,
+              scene.lightmap_atlas.height);
     return {};
 }
 
-void WorldRenderer::UnloadScene() {
+void WorldRenderer::unload_scene() {
     if (!m_impl) return;
-    m_impl->DestroySceneResources();
-    m_initialCamera.reset();
+    m_impl->destroy_scene_resources();
+    m_initial_camera.reset();
     m_stats = {};
 }
 
-VoidResult WorldRenderer::RecordFrame(
-    VkCommandBuffer cmd,
-    const RenderTargetView& target,
-    const CameraParams& camera,
-    float exposure,
-    std::span<const DynamicDrawTransform> dynamicTransforms,
-    const FrameGpuQuery* gpuQuery,
-    const AtmosphereParams* atmosphere) {
+VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetView& target, const CameraParams& camera,
+                                       float exposure, std::span<const DynamicDrawTransform> dynamic_transforms,
+                                       const FrameGpuQuery* gpu_query, const AtmosphereParams* atmosphere) {
 
-    const auto tRecStart = std::chrono::steady_clock::now();
+    const auto t_rec_start = std::chrono::steady_clock::now();
 
-    if (!m_impl || !m_impl->rhi || !m_impl->tonemapPipe.IsValid()) {
-        return MakeError(ErrorCode::Internal, "WorldRenderer is not initialized");
+    if (!m_impl || !m_impl->rhi || !m_impl->tonemap_pipe.is_valid()) {
+        return make_error(ErrorCode::Internal, "WorldRenderer is not initialized");
     }
-    if (cmd == VK_NULL_HANDLE || target.image == VK_NULL_HANDLE || target.view == VK_NULL_HANDLE ||
-        target.width == 0 || target.height == 0) {
-        return MakeError(ErrorCode::InvalidFormat, "RecordFrame received an invalid command buffer or target");
+    if (cmd == VK_NULL_HANDLE || target.image == VK_NULL_HANDLE || target.view == VK_NULL_HANDLE || target.width == 0 ||
+        target.height == 0) {
+        return make_error(ErrorCode::InvalidFormat, "record_frame received an invalid command buffer or target");
     }
-    if (target.width != m_impl->targetWidth || target.height != m_impl->targetHeight) {
-        return MakeError(ErrorCode::Internal,
-                         "Target size ({}x{}) does not match renderer targets ({}x{}); call ResizeTargets() before BeginFrame()",
-                         target.width, target.height, m_impl->targetWidth, m_impl->targetHeight);
+    if (target.width != m_impl->target_width || target.height != m_impl->target_height) {
+        return make_error(
+            ErrorCode::Internal,
+            "Target size ({}x{}) does not match renderer targets ({}x{}); call ResizeTargets() before BeginFrame()",
+            target.width, target.height, m_impl->target_width, m_impl->target_height);
     }
 
     auto* rhi = m_impl->rhi;
-    const auto hdrMsaa = rhi->GetVkTexture(m_impl->hdrMsaaTex);
-    const auto hdrResolve = rhi->GetVkTexture(m_impl->hdrResolveTex);
-    const auto depthMsaa = rhi->GetVkTexture(m_impl->depthMsaaTex);
-    if (hdrMsaa.image == VK_NULL_HANDLE || hdrResolve.image == VK_NULL_HANDLE || depthMsaa.image == VK_NULL_HANDLE) {
-        return MakeError(ErrorCode::Internal, "Renderer offscreen targets are not allocated");
+    const auto hdr_msaa = rhi->get_vk_texture(m_impl->hdr_msaa_tex);
+    const auto hdr_resolve = rhi->get_vk_texture(m_impl->hdr_resolve_tex);
+    const auto depth_msaa = rhi->get_vk_texture(m_impl->depth_msaa_tex);
+    if (hdr_msaa.image == VK_NULL_HANDLE || hdr_resolve.image == VK_NULL_HANDLE || depth_msaa.image == VK_NULL_HANDLE) {
+        return make_error(ErrorCode::Internal, "Renderer offscreen targets are not allocated");
     }
 
     const float aspect = static_cast<float>(target.width) / static_cast<float>(target.height);
-    const math::BasisVectors basis = math::QAngleToBasis(camera.angles);
-    const glm::mat4 worldView = glm::lookAtRH(camera.origin, camera.origin + basis.forward, basis.up);
-    const glm::mat4 worldProj = math::MakePerspectiveVulkanZO(camera.fov43, aspect, camera.zNear, camera.zFar);
-    const glm::mat4 worldViewProj = worldProj * worldView;
+    const math::BasisVectors basis = math::qangle_to_basis(camera.angles);
+    const glm::mat4 world_view = glm::lookAtRH(camera.origin, camera.origin + basis.forward, basis.up);
+    const glm::mat4 world_proj = math::make_perspective_vulkan_zo(camera.fov43, aspect, camera.z_near, camera.z_far);
+    const glm::mat4 world_view_proj = world_proj * world_view;
 
     // Rotation-only matrix for 2D skybox
-    const glm::mat4 sky2DView = glm::lookAtRH(glm::vec3(0.0f), basis.forward, basis.up);
-    const glm::mat4 sky2DProj = math::MakePerspectiveVulkanZO(camera.fov43, aspect, 0.1f, 10.0f);
-    const glm::mat4 sky2DViewProj = sky2DProj * sky2DView;
+    const glm::mat4 sky2d_view = glm::lookAtRH(glm::vec3(0.0f), basis.forward, basis.up);
+    const glm::mat4 sky2d_proj = math::make_perspective_vulkan_zo(camera.fov43, aspect, 0.1f, 10.0f);
+    const glm::mat4 sky2d_view_proj = sky2d_proj * sky2d_view;
 
     // Optional 3D skybox matrix (scaled by sky_camera.scale)
-    glm::mat4 sky3DView(1.0f);
-    glm::mat4 sky3DProj(1.0f);
-    glm::mat4 sky3DViewProj(1.0f);
-    glm::vec3 skyCamPos(0.0f);
-    float skyScale = 16.0f;
-    scene::FrustumPlanes sky3DFrustum{};
-    const scene::FrustumPlanes* sky3DFrustumPtr = nullptr;
-    if (m_impl->hasScene && m_impl->cullScene.skybox3D.has_value()) {
-        const auto& sky3D = *m_impl->cullScene.skybox3D;
-        skyScale = (sky3D.scale > 1e-3f) ? sky3D.scale : 16.0f;
-        skyCamPos = sky3D.origin + (camera.origin / skyScale);
-        sky3DView = glm::lookAtRH(skyCamPos, skyCamPos + basis.forward, basis.up);
-        sky3DProj = math::MakePerspectiveVulkanZO(camera.fov43, aspect, 1.0f, 16384.0f);
-        sky3DViewProj = sky3DProj * sky3DView;
-        sky3DFrustum = scene::FrustumPlanes::FromViewProjVulkanZO(sky3DViewProj);
-        sky3DFrustumPtr = &sky3DFrustum;
+    glm::mat4 sky3d_view(1.0f);
+    glm::mat4 sky3d_proj(1.0f);
+    glm::mat4 sky3d_view_proj(1.0f);
+    glm::vec3 sky_cam_pos(0.0f);
+    float sky_scale = 16.0f;
+    scene::FrustumPlanes sky3d_frustum{};
+    const scene::FrustumPlanes* sky3d_frustum_ptr = nullptr;
+    if (m_impl->has_scene && m_impl->cull_scene.skybox_3d.has_value()) {
+        const auto& sky3d = *m_impl->cull_scene.skybox_3d;
+        sky_scale = (sky3d.scale > 1e-3f) ? sky3d.scale : 16.0f;
+        sky_cam_pos = sky3d.origin + (camera.origin / sky_scale);
+        sky3d_view = glm::lookAtRH(sky_cam_pos, sky_cam_pos + basis.forward, basis.up);
+        sky3d_proj = math::make_perspective_vulkan_zo(camera.fov43, aspect, 1.0f, 16384.0f);
+        sky3d_view_proj = sky3d_proj * sky3d_view;
+        sky3d_frustum = scene::FrustumPlanes::from_view_proj_vulkan_zo(sky3d_view_proj);
+        sky3d_frustum_ptr = &sky3d_frustum;
     }
 
-    const scene::FrustumPlanes worldFrustum = scene::FrustumPlanes::FromViewProjVulkanZO(worldViewProj);
-    auto& vis = m_impl->scratchVis;
-    vis.sky3DOpaque.clear();
-    vis.sky3DAlphaTest.clear();
-    vis.sky3DTranslucent.clear();
-    vis.worldOpaque.clear();
-    vis.worldAlphaTest.clear();
-    vis.worldTranslucent.clear();
-    auto& sky3DWater = m_impl->scratchSky3DWater;
-    auto& worldWater = m_impl->scratchWorldWater;
-    auto& sky3DSprites = m_impl->scratchSky3DSprites;
-    auto& worldSprites = m_impl->scratchWorldSprites;
-    auto& sky3DPropOpaque = m_impl->scratchSky3DPropOpaque;
-    auto& sky3DPropAlphaTest = m_impl->scratchSky3DPropAlphaTest;
-    auto& sky3DPropTranslucent = m_impl->scratchSky3DPropTranslucent;
-    auto& worldPropOpaque = m_impl->scratchWorldPropOpaque;
-    auto& worldPropAlphaTest = m_impl->scratchWorldPropAlphaTest;
-    auto& worldPropTranslucent = m_impl->scratchWorldPropTranslucent;
-    sky3DWater.clear();
-    worldWater.clear();
-    sky3DSprites.clear();
-    worldSprites.clear();
-    sky3DPropOpaque.clear();
-    sky3DPropAlphaTest.clear();
-    sky3DPropTranslucent.clear();
-    worldPropOpaque.clear();
-    worldPropAlphaTest.clear();
-    worldPropTranslucent.clear();
+    const scene::FrustumPlanes world_frustum = scene::FrustumPlanes::from_view_proj_vulkan_zo(world_view_proj);
+    auto& vis = m_impl->scratch_vis;
+    vis.sky3d_opaque.clear();
+    vis.sky3d_alpha_test.clear();
+    vis.sky3d_translucent.clear();
+    vis.world_opaque.clear();
+    vis.world_alpha_test.clear();
+    vis.world_translucent.clear();
+    auto& sky3d_water = m_impl->scratch_sky3d_water;
+    auto& world_water = m_impl->scratch_world_water;
+    auto& sky3d_sprites = m_impl->scratch_sky3d_sprites;
+    auto& world_sprites = m_impl->scratch_world_sprites;
+    auto& sky3d_prop_opaque = m_impl->scratch_sky3d_prop_opaque;
+    auto& sky3d_prop_alpha_test = m_impl->scratch_sky3d_prop_alpha_test;
+    auto& sky3d_prop_translucent = m_impl->scratch_sky3d_prop_translucent;
+    auto& world_prop_opaque = m_impl->scratch_world_prop_opaque;
+    auto& world_prop_alpha_test = m_impl->scratch_world_prop_alpha_test;
+    auto& world_prop_translucent = m_impl->scratch_world_prop_translucent;
+    sky3d_water.clear();
+    world_water.clear();
+    sky3d_sprites.clear();
+    world_sprites.clear();
+    sky3d_prop_opaque.clear();
+    sky3d_prop_alpha_test.clear();
+    sky3d_prop_translucent.clear();
+    world_prop_opaque.clear();
+    world_prop_alpha_test.clear();
+    world_prop_translucent.clear();
 
-    if (m_impl->hasScene) {
-        const auto& cs = m_impl->cullScene;
-        const int32_t camCluster = camera.debugNoPvs ? -1 : cs.FindClusterForPoint(camera.origin);
-        const bool usePvs = !camera.debugNoPvs && camCluster >= 0 && !cs.visibility.IsEmpty();
+    if (m_impl->has_scene) {
+        const auto& cs = m_impl->cull_scene;
+        const int32_t cam_cluster = camera.debug_no_pvs ? -1 : cs.find_cluster_for_point(camera.origin);
+        const bool use_pvs = !camera.debug_no_pvs && cam_cluster >= 0 && !cs.visibility.is_empty();
 
         // Collect static world batches via pure EnTT RenderRegistry (zero heap allocations per frame).
-        auto staticWorldView = m_impl->renderRegistry.view<const RenderWorldBatchComponent, const CullBoundsComponent>(
-            entt::exclude<DynamicEntityLinkComponent>);
-        for (auto [ent, b, cb] : staticWorldView.each()) {
-            if (b.indexCount == 0) continue;
-            if (cb.is3DSkybox) {
-                if (!cs.skybox3D.has_value() || camera.debugNoSky3D) continue;
-                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(cb.boundsMin, cb.boundsMax)) continue;
-                if (b.isWater) sky3DWater.push_back(ent);
-                else if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(ent);
-                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(ent);
-                else vis.sky3DTranslucent.push_back(ent);
+        auto static_world_view =
+            m_impl->render_registry.view<const RenderWorldBatchComponent, const CullBoundsComponent>(
+                entt::exclude<DynamicEntityLinkComponent>);
+        for (auto [ent, b, cb] : static_world_view.each()) {
+            if (b.index_count == 0) continue;
+            if (cb.is_3d_skybox) {
+                if (!cs.skybox_3d.has_value() || camera.debug_no_sky3d) continue;
+                if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(cb.bounds_min, cb.bounds_max)) continue;
+                if (b.is_water)
+                    sky3d_water.push_back(ent);
+                else if (b.pass_kind == scene::RenderPassKind::Opaque)
+                    vis.sky3d_opaque.push_back(ent);
+                else if (b.pass_kind == scene::RenderPassKind::AlphaTest)
+                    vis.sky3d_alpha_test.push_back(ent);
+                else
+                    vis.sky3d_translucent.push_back(ent);
                 continue;
             }
-            if (usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
-            if (!worldFrustum.IntersectsAabb(cb.boundsMin, cb.boundsMax)) continue;
-            if (b.isWater) worldWater.push_back(ent);
-            else if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(ent);
-            else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(ent);
-            else vis.worldTranslucent.push_back(ent);
+            if (use_pvs && cb.cluster >= 0 && !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster)) continue;
+            if (!world_frustum.intersects_aabb(cb.bounds_min, cb.bounds_max)) continue;
+            if (b.is_water)
+                world_water.push_back(ent);
+            else if (b.pass_kind == scene::RenderPassKind::Opaque)
+                vis.world_opaque.push_back(ent);
+            else if (b.pass_kind == scene::RenderPassKind::AlphaTest)
+                vis.world_alpha_test.push_back(ent);
+            else
+                vis.world_translucent.push_back(ent);
         }
 
         // Restore only previously modified dynamic entity components, then apply current SimWorld snapshot.
-        for (entt::entity stateEnt : m_impl->dirtyDynamicEntities) {
-            auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(stateEnt);
-            st.activeModel = st.defaultModel;
-            st.activePos = st.defaultPos;
-            st.activeQuat = st.defaultQuat;
-            st.activeVisible = st.defaultVisible;
-            st.activeBodyGroup = st.defaultBodyGroup;
+        for (entt::entity state_ent : m_impl->dirty_dynamic_entities) {
+            auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(state_ent);
+            st.active_model = st.default_model;
+            st.active_pos = st.default_pos;
+            st.active_quat = st.default_quat;
+            st.active_visible = st.default_visible;
+            st.active_body_group = st.default_body_group;
             st.dirty = false;
         }
-        m_impl->dirtyDynamicEntities.clear();
-        for (const auto& dt : dynamicTransforms) {
-            auto it = m_impl->dynamicEntityMap.find(dt.entityId);
-            if (it == m_impl->dynamicEntityMap.end()) {
+        m_impl->dirty_dynamic_entities.clear();
+        for (const auto& dt : dynamic_transforms) {
+            auto it = m_impl->dynamic_entity_map.find(dt.entity_id);
+            if (it == m_impl->dynamic_entity_map.end()) {
                 // On-demand runtime NPC clone instantiation (M10 npc_template_maker):
                 // reuses template's GPU skinned mesh batches & skeleton with zero extra VRAM.
-                if (dt.visible && dt.templateEntityId != scene::kInvalidIndex) {
-                    const auto tplStateIt = m_impl->dynamicEntityMap.find(dt.templateEntityId);
-                    const auto tplBatchIt = m_impl->templatePropBatches.find(dt.templateEntityId);
-                    if (tplStateIt != m_impl->dynamicEntityMap.end() && tplBatchIt != m_impl->templatePropBatches.end()) {
-                        const DynamicEntityStateComponent tplSt =
-                            m_impl->renderRegistry.get<DynamicEntityStateComponent>(tplStateIt->second);
-                        const entt::entity cloneState = m_impl->renderRegistry.create();
-                        DynamicEntityStateComponent cst = tplSt;
-                        cst.entityId = dt.entityId;
-                        cst.defaultVisible = false;
-                        cst.activeVisible = false;
+                if (dt.visible && dt.template_entity_id != scene::k_invalid_index) {
+                    const auto tpl_state_it = m_impl->dynamic_entity_map.find(dt.template_entity_id);
+                    const auto tpl_batch_it = m_impl->template_prop_batches.find(dt.template_entity_id);
+                    if (tpl_state_it != m_impl->dynamic_entity_map.end() &&
+                        tpl_batch_it != m_impl->template_prop_batches.end()) {
+                        const DynamicEntityStateComponent tpl_st =
+                            m_impl->render_registry.get<DynamicEntityStateComponent>(tpl_state_it->second);
+                        const entt::entity clone_state = m_impl->render_registry.create();
+                        DynamicEntityStateComponent cst = tpl_st;
+                        cst.entity_id = dt.entity_id;
+                        cst.default_visible = false;
+                        cst.active_visible = false;
                         cst.dirty = false;
-                        m_impl->renderRegistry.emplace<DynamicEntityStateComponent>(cloneState, cst);
-                        it = m_impl->dynamicEntityMap.emplace(dt.entityId, cloneState).first;
+                        m_impl->render_registry.emplace<DynamicEntityStateComponent>(clone_state, cst);
+                        it = m_impl->dynamic_entity_map.emplace(dt.entity_id, clone_state).first;
 
-                        auto& cloneVec = m_impl->dynamicCloneBatches[dt.entityId];
-                        cloneVec.reserve(tplBatchIt->second.size());
-                        for (entt::entity srcBatchEnt : tplBatchIt->second) {
-                            if (!m_impl->renderRegistry.valid(srcBatchEnt)) continue;
-                            const auto srcPc = m_impl->renderRegistry.get<RenderPropBatchComponent>(srcBatchEnt);
-                            const auto srcCb = m_impl->renderRegistry.get<CullBoundsComponent>(srcBatchEnt);
-                            const entt::entity cloneBatch = m_impl->renderRegistry.create();
-                            m_impl->renderRegistry.emplace<RenderPropBatchComponent>(cloneBatch, srcPc);
-                            m_impl->renderRegistry.emplace<CullBoundsComponent>(cloneBatch, srcCb);
-                            m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(cloneBatch, cloneState);
-                            cloneVec.push_back(cloneBatch);
+                        auto& clone_vec = m_impl->dynamic_clone_batches[dt.entity_id];
+                        clone_vec.reserve(tpl_batch_it->second.size());
+                        for (entt::entity src_batch_ent : tpl_batch_it->second) {
+                            if (!m_impl->render_registry.valid(src_batch_ent)) continue;
+                            const auto src_pc = m_impl->render_registry.get<RenderPropBatchComponent>(src_batch_ent);
+                            const auto src_cb = m_impl->render_registry.get<CullBoundsComponent>(src_batch_ent);
+                            const entt::entity clone_batch = m_impl->render_registry.create();
+                            m_impl->render_registry.emplace<RenderPropBatchComponent>(clone_batch, src_pc);
+                            m_impl->render_registry.emplace<CullBoundsComponent>(clone_batch, src_cb);
+                            m_impl->render_registry.emplace<DynamicEntityLinkComponent>(clone_batch, clone_state);
+                            clone_vec.push_back(clone_batch);
                         }
                     }
                 }
             }
-            if (it == m_impl->dynamicEntityMap.end()) continue;
-            const entt::entity stateEnt = it->second;
-            auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(stateEnt);
-            st.activeModel = dt.modelMatrix;
-            st.activeVisible = dt.visible;
-            st.activeBodyGroup = dt.bodyGroup;
+            if (it == m_impl->dynamic_entity_map.end()) continue;
+            const entt::entity state_ent = it->second;
+            auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(state_ent);
+            st.active_model = dt.model_matrix;
+            st.active_visible = dt.visible;
+            st.active_body_group = dt.body_group;
             if (dt.visible) {
-                const glm::quat q = glm::quat_cast(glm::mat3(dt.modelMatrix));
-                const float qLen2 = glm::dot(q, q);
-                const glm::quat qNorm = (qLen2 > 1e-12f) ? (q * (1.0f / std::sqrt(qLen2))) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-                st.activePos = glm::vec3(dt.modelMatrix[3]);
-                st.activeQuat = glm::vec4(qNorm.x, qNorm.y, qNorm.z, qNorm.w);
+                const glm::quat q = glm::quat_cast(glm::mat3(dt.model_matrix));
+                const float q_len2 = glm::dot(q, q);
+                const glm::quat q_norm =
+                    (q_len2 > 1e-12f) ? (q * (1.0f / std::sqrt(q_len2))) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                st.active_pos = glm::vec3(dt.model_matrix[3]);
+                st.active_quat = glm::vec4(q_norm.x, q_norm.y, q_norm.z, q_norm.w);
             }
             if (!st.dirty) {
                 st.dirty = true;
-                m_impl->dirtyDynamicEntities.push_back(stateEnt);
+                m_impl->dirty_dynamic_entities.push_back(state_ent);
             }
         }
 
         // Reclaim despawned runtime NPC clones so RenderRegistry stays bounded over 24h+ soaks.
-        if (!m_impl->dynamicCloneBatches.empty()) {
-            for (auto clIt = m_impl->dynamicCloneBatches.begin(); clIt != m_impl->dynamicCloneBatches.end(); ) {
-                const uint32_t cloneId = clIt->first;
-                const auto stIt = m_impl->dynamicEntityMap.find(cloneId);
+        if (!m_impl->dynamic_clone_batches.empty()) {
+            for (auto cl_it = m_impl->dynamic_clone_batches.begin(); cl_it != m_impl->dynamic_clone_batches.end();) {
+                const uint32_t clone_id = cl_it->first;
+                const auto st_it = m_impl->dynamic_entity_map.find(clone_id);
                 bool keep = false;
-                if (stIt != m_impl->dynamicEntityMap.end() && m_impl->renderRegistry.valid(stIt->second)) {
-                    const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(stIt->second);
-                    keep = st.dirty && st.activeVisible;
+                if (st_it != m_impl->dynamic_entity_map.end() && m_impl->render_registry.valid(st_it->second)) {
+                    const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(st_it->second);
+                    keep = st.dirty && st.active_visible;
                 }
                 if (keep) {
-                    ++clIt;
+                    ++cl_it;
                 } else {
-                    for (entt::entity bEnt : clIt->second) {
-                        if (m_impl->renderRegistry.valid(bEnt)) {
-                            m_impl->renderRegistry.destroy(bEnt);
+                    for (entt::entity b_ent : cl_it->second) {
+                        if (m_impl->render_registry.valid(b_ent)) {
+                            m_impl->render_registry.destroy(b_ent);
                         }
                     }
-                    if (stIt != m_impl->dynamicEntityMap.end()) {
-                        const entt::entity stEnt = stIt->second;
-                        m_impl->dirtyDynamicEntities.erase(
-                            std::remove(m_impl->dirtyDynamicEntities.begin(), m_impl->dirtyDynamicEntities.end(), stEnt),
-                            m_impl->dirtyDynamicEntities.end());
-                        if (m_impl->renderRegistry.valid(stEnt)) {
-                            m_impl->renderRegistry.destroy(stEnt);
+                    if (st_it != m_impl->dynamic_entity_map.end()) {
+                        const entt::entity st_ent = st_it->second;
+                        m_impl->dirty_dynamic_entities.erase(std::remove(m_impl->dirty_dynamic_entities.begin(),
+                                                                         m_impl->dirty_dynamic_entities.end(), st_ent),
+                                                             m_impl->dirty_dynamic_entities.end());
+                        if (m_impl->render_registry.valid(st_ent)) {
+                            m_impl->render_registry.destroy(st_ent);
                         }
-                        m_impl->dynamicEntityMap.erase(stIt);
+                        m_impl->dynamic_entity_map.erase(st_it);
                     }
-                    clIt = m_impl->dynamicCloneBatches.erase(clIt);
+                    cl_it = m_impl->dynamic_clone_batches.erase(cl_it);
                 }
             }
         }
 
         // Collect visible dynamic brush entity batches via pure EnTT RenderRegistry (world-space AABB culling)
-        auto dynWorldView = m_impl->renderRegistry.view<
-            const RenderWorldBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
-        for (auto [ent, b, cb, link] : dynWorldView.each()) {
-            if (b.indexCount == 0 || link.stateEntity == entt::null) continue;
-            const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link.stateEntity);
-            if (!st.activeVisible) continue;
-            glm::vec3 wMin{}, wMax{};
-            TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, wMin, wMax);
-            if (cb.is3DSkybox) {
-                if (camera.debugNoSky3D) continue;
-                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(wMin, wMax)) continue;
-                if (b.isWater) sky3DWater.push_back(ent);
-                else if (b.passKind == scene::RenderPassKind::Opaque) vis.sky3DOpaque.push_back(ent);
-                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.sky3DAlphaTest.push_back(ent);
-                else vis.sky3DTranslucent.push_back(ent);
+        auto dyn_world_view =
+            m_impl->render_registry
+                .view<const RenderWorldBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
+        for (auto [ent, b, cb, link] : dyn_world_view.each()) {
+            if (b.index_count == 0 || link.state_entity == entt::null) continue;
+            const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link.state_entity);
+            if (!st.active_visible) continue;
+            glm::vec3 w_min{}, w_max{};
+            math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, w_min, w_max);
+            if (cb.is_3d_skybox) {
+                if (camera.debug_no_sky3d) continue;
+                if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(w_min, w_max)) continue;
+                if (b.is_water)
+                    sky3d_water.push_back(ent);
+                else if (b.pass_kind == scene::RenderPassKind::Opaque)
+                    vis.sky3d_opaque.push_back(ent);
+                else if (b.pass_kind == scene::RenderPassKind::AlphaTest)
+                    vis.sky3d_alpha_test.push_back(ent);
+                else
+                    vis.sky3d_translucent.push_back(ent);
             } else {
-                if (!worldFrustum.IntersectsAabb(wMin, wMax)) continue;
-                if (b.isWater) worldWater.push_back(ent);
-                else if (b.passKind == scene::RenderPassKind::Opaque) vis.worldOpaque.push_back(ent);
-                else if (b.passKind == scene::RenderPassKind::AlphaTest) vis.worldAlphaTest.push_back(ent);
-                else vis.worldTranslucent.push_back(ent);
+                if (!world_frustum.intersects_aabb(w_min, w_max)) continue;
+                if (b.is_water)
+                    world_water.push_back(ent);
+                else if (b.pass_kind == scene::RenderPassKind::Opaque)
+                    vis.world_opaque.push_back(ent);
+                else if (b.pass_kind == scene::RenderPassKind::AlphaTest)
+                    vis.world_alpha_test.push_back(ent);
+                else
+                    vis.world_translucent.push_back(ent);
             }
         }
 
         // Collect visible static and dynamic prop batches via pure EnTT RenderRegistry (PVS + frustum + SetBodyGroup)
-        auto propView = m_impl->renderRegistry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, pb, cb] : propView.each()) {
-            if (pb.indexCount == 0) continue;
-            glm::vec3 bMin = cb.boundsMin;
-            glm::vec3 bMax = cb.boundsMax;
-            const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(ent);
-            const bool isDynamic = (link && link->stateEntity != entt::null);
-            if (isDynamic) {
-                const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
-                if (!st.activeVisible) continue;
-                if (pb.bodyPartIndex != scene::kInvalidIndex && pb.bodyPartModelCount > 1u && pb.bodyPartBase > 0u) {
-                    const uint32_t activeSub = (st.activeBodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
-                    if (activeSub != pb.subModelIndex) continue;
+        auto prop_view = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
+        for (auto [ent, pb, cb] : prop_view.each()) {
+            if (pb.index_count == 0) continue;
+            glm::vec3 b_min = cb.bounds_min;
+            glm::vec3 b_max = cb.bounds_max;
+            const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
+            const bool is_dynamic = (link && link->state_entity != entt::null);
+            if (is_dynamic) {
+                const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                if (!st.active_visible) continue;
+                if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
+                    pb.body_part_base > 0u) {
+                    const uint32_t active_sub = (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
+                    if (active_sub != pb.sub_model_index) continue;
                 }
-                TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, bMin, bMax);
+                math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
             }
-            if (cb.is3DSkybox) {
-                if (camera.debugNoSky3D) continue;
-                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(bMin, bMax)) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) sky3DPropOpaque.push_back(ent);
-                else if (pb.passKind == scene::RenderPassKind::AlphaTest) sky3DPropAlphaTest.push_back(ent);
-                else sky3DPropTranslucent.push_back(ent);
+            if (cb.is_3d_skybox) {
+                if (camera.debug_no_sky3d) continue;
+                if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(b_min, b_max)) continue;
+                if (pb.pass_kind == scene::RenderPassKind::Opaque)
+                    sky3d_prop_opaque.push_back(ent);
+                else if (pb.pass_kind == scene::RenderPassKind::AlphaTest)
+                    sky3d_prop_alpha_test.push_back(ent);
+                else
+                    sky3d_prop_translucent.push_back(ent);
             } else {
-                if (!isDynamic && usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
-                if (!worldFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) worldPropOpaque.push_back(ent);
-                else if (pb.passKind == scene::RenderPassKind::AlphaTest) worldPropAlphaTest.push_back(ent);
-                else worldPropTranslucent.push_back(ent);
+                if (!is_dynamic && use_pvs && cb.cluster >= 0 &&
+                    !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster))
+                    continue;
+                if (!world_frustum.intersects_aabb(b_min, b_max)) continue;
+                if (pb.pass_kind == scene::RenderPassKind::Opaque)
+                    world_prop_opaque.push_back(ent);
+                else if (pb.pass_kind == scene::RenderPassKind::AlphaTest)
+                    world_prop_alpha_test.push_back(ent);
+                else
+                    world_prop_translucent.push_back(ent);
             }
         }
 
         // Update dynamic env_sprite states and collect visible sprites via pure EnTT RenderRegistry
-        for (entt::entity spEnt : m_impl->dirtySprites) {
-            auto& sc = m_impl->renderRegistry.get<RenderSpriteComponent>(spEnt);
-            sc.activePos = sc.defaultPos;
-            sc.activeColor = sc.defaultColor;
-            sc.activeAlpha = sc.defaultAlpha;
-            sc.activeScale = sc.defaultScale;
-            sc.activeVisible = sc.defaultVisible;
-            sc.activeRenderMode = sc.defaultRenderMode;
+        for (entt::entity sp_ent : m_impl->dirty_sprites) {
+            auto& sc = m_impl->render_registry.get<RenderSpriteComponent>(sp_ent);
+            sc.active_pos = sc.default_pos;
+            sc.active_color = sc.default_color;
+            sc.active_alpha = sc.default_alpha;
+            sc.active_scale = sc.default_scale;
+            sc.active_visible = sc.default_visible;
+            sc.active_render_mode = sc.default_render_mode;
             sc.dirty = false;
         }
-        m_impl->dirtySprites.clear();
+        m_impl->dirty_sprites.clear();
         if (atmosphere && !atmosphere->sprites.empty()) {
             for (const auto& ds : atmosphere->sprites) {
-                const auto it = m_impl->spriteEntityMap.find(ds.entityId);
-                if (it == m_impl->spriteEntityMap.end()) continue;
-                auto& sc = m_impl->renderRegistry.get<RenderSpriteComponent>(it->second);
-                sc.activePos = ds.worldPos;
-                sc.activeColor = ds.color;
-                sc.activeAlpha = ds.alpha;
-                sc.activeScale = ds.scale;
-                sc.activeVisible = ds.visible;
-                sc.activeRenderMode = ds.renderMode;
+                const auto it = m_impl->sprite_entity_map.find(ds.entity_id);
+                if (it == m_impl->sprite_entity_map.end()) continue;
+                auto& sc = m_impl->render_registry.get<RenderSpriteComponent>(it->second);
+                sc.active_pos = ds.world_pos;
+                sc.active_color = ds.color;
+                sc.active_alpha = ds.alpha;
+                sc.active_scale = ds.scale;
+                sc.active_visible = ds.visible;
+                sc.active_render_mode = ds.render_mode;
                 if (!sc.dirty) {
                     sc.dirty = true;
-                    m_impl->dirtySprites.push_back(it->second);
+                    m_impl->dirty_sprites.push_back(it->second);
                 }
             }
         }
-        auto spriteView = m_impl->renderRegistry.view<const RenderSpriteComponent, const CullBoundsComponent>();
-        for (auto [ent, sc, cb] : spriteView.each()) {
-            if (!sc.activeVisible || sc.activeAlpha <= 1e-4f || sc.activeScale <= 1e-4f) continue;
-            const float rad = 0.5f * std::max(sc.baseWidth, sc.baseHeight) * sc.activeScale;
-            const glm::vec3 sMin = sc.activePos - glm::vec3(rad);
-            const glm::vec3 sMax = sc.activePos + glm::vec3(rad);
-            if (cb.is3DSkybox) {
-                if (camera.debugNoSky3D) continue;
-                if (sky3DFrustumPtr && !sky3DFrustumPtr->IntersectsAabb(sMin, sMax)) continue;
-                sky3DSprites.push_back(ent);
+        auto sprite_view = m_impl->render_registry.view<const RenderSpriteComponent, const CullBoundsComponent>();
+        for (auto [ent, sc, cb] : sprite_view.each()) {
+            if (!sc.active_visible || sc.active_alpha <= 1e-4f || sc.active_scale <= 1e-4f) continue;
+            const float rad = 0.5f * std::max(sc.base_width, sc.base_height) * sc.active_scale;
+            const glm::vec3 s_min = sc.active_pos - glm::vec3(rad);
+            const glm::vec3 s_max = sc.active_pos + glm::vec3(rad);
+            if (cb.is_3d_skybox) {
+                if (camera.debug_no_sky3d) continue;
+                if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(s_min, s_max)) continue;
+                sky3d_sprites.push_back(ent);
             } else {
-                if (usePvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(camCluster, cb.cluster)) continue;
-                if (!worldFrustum.IntersectsAabb(sMin, sMax)) continue;
-                worldSprites.push_back(ent);
+                if (use_pvs && cb.cluster >= 0 && !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster)) continue;
+                if (!world_frustum.intersects_aabb(s_min, s_max)) continue;
+                world_sprites.push_back(ent);
             }
         }
     }
 
-    const bool hasSky3DDraws =
-        !camera.debugNoSky3D && m_impl->hasScene &&
-        (!vis.sky3DOpaque.empty() || !vis.sky3DAlphaTest.empty() || !vis.sky3DTranslucent.empty() ||
-         !sky3DWater.empty() || !sky3DSprites.empty() ||
-         !sky3DPropOpaque.empty() || !sky3DPropAlphaTest.empty() || !sky3DPropTranslucent.empty());
-    const float worldMaxDepth = hasSky3DDraws ? 0.899f : 1.0f;
+    const bool has_sky3d_draws =
+        !camera.debug_no_sky3d && m_impl->has_scene &&
+        (!vis.sky3d_opaque.empty() || !vis.sky3d_alpha_test.empty() || !vis.sky3d_translucent.empty() ||
+         !sky3d_water.empty() || !sky3d_sprites.empty() || !sky3d_prop_opaque.empty() ||
+         !sky3d_prop_alpha_test.empty() || !sky3d_prop_translucent.empty());
+    const float world_max_depth = has_sky3d_draws ? 0.899f : 1.0f;
 
-    const auto hdrRefract = m_impl->hdrRefractTex.IsValid()
-                                ? rhi->GetVkTexture(m_impl->hdrRefractTex)
-                                : rhi::vk::VkTextureInfo{};
-    const auto reflColor = m_impl->reflColorTex.IsValid()
-                               ? rhi->GetVkTexture(m_impl->reflColorTex)
-                               : rhi::vk::VkTextureInfo{};
-    const auto reflDepth = m_impl->reflDepthTex.IsValid()
-                               ? rhi->GetVkTexture(m_impl->reflDepthTex)
-                               : rhi::vk::VkTextureInfo{};
-    const bool hasWaterDraws =
-        m_impl->hasScene && hdrRefract.image != VK_NULL_HANDLE &&
-        (!worldWater.empty() || !sky3DWater.empty());
+    const auto hdr_refract =
+        m_impl->hdr_refract_tex.is_valid() ? rhi->get_vk_texture(m_impl->hdr_refract_tex) : rhi::vk::VkTextureInfo{};
+    const auto refl_color =
+        m_impl->refl_color_tex.is_valid() ? rhi->get_vk_texture(m_impl->refl_color_tex) : rhi::vk::VkTextureInfo{};
+    const auto refl_depth =
+        m_impl->refl_depth_tex.is_valid() ? rhi->get_vk_texture(m_impl->refl_depth_tex) : rhi::vk::VkTextureInfo{};
+    const bool has_water_draws =
+        m_impl->has_scene && hdr_refract.image != VK_NULL_HANDLE && (!world_water.empty() || !sky3d_water.empty());
 
     // Phase 2: Pick single dominant horizontal above-water plane for half-res planar reflection.
-    bool hasPlanarRefl = false;
-    float dominantPlaneZ = 0.0f;
-    float bestWaterArea = 1.0f;
-    if (hasWaterDraws && reflColor.image != VK_NULL_HANDLE && reflDepth.image != VK_NULL_HANDLE &&
-        m_impl->vkReflWorldCullBackPipe != VK_NULL_HANDLE && m_impl->vkReflWorldNoCullPipe != VK_NULL_HANDLE &&
-        m_impl->vkReflPropCullBackPipe != VK_NULL_HANDLE && m_impl->vkReflPropNoCullPipe != VK_NULL_HANDLE &&
-        m_impl->vkReflSkyboxPipe != VK_NULL_HANDLE) {
-        for (entt::entity e : worldWater) {
-            const auto& b = m_impl->renderRegistry.get<RenderWorldBatchComponent>(e);
-            if (!b.isHorizontalWater || b.waterApproxArea <= bestWaterArea) continue;
-            float planeZ = b.waterPlaneZ;
-            if (const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(e);
-                link && link->stateEntity != entt::null) {
-                planeZ += m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity).activePos.z;
+    bool has_planar_refl = false;
+    float dominant_plane_z = 0.0f;
+    float best_water_area = 1.0f;
+    if (has_water_draws && refl_color.image != VK_NULL_HANDLE && refl_depth.image != VK_NULL_HANDLE &&
+        m_impl->vk_refl_world_cull_back_pipe != VK_NULL_HANDLE &&
+        m_impl->vk_refl_world_no_cull_pipe != VK_NULL_HANDLE && m_impl->vk_refl_prop_cull_back_pipe != VK_NULL_HANDLE &&
+        m_impl->vk_refl_prop_no_cull_pipe != VK_NULL_HANDLE && m_impl->vk_refl_skybox_pipe != VK_NULL_HANDLE) {
+        for (entt::entity e : world_water) {
+            const auto& b = m_impl->render_registry.get<RenderWorldBatchComponent>(e);
+            if (!b.is_horizontal_water || b.water_approx_area <= best_water_area) continue;
+            float plane_z = b.water_plane_z;
+            if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(e);
+                link && link->state_entity != entt::null) {
+                plane_z += m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_pos.z;
             }
-            if (planeZ < camera.origin.z - 1.0f) {
-                bestWaterArea = b.waterApproxArea;
-                dominantPlaneZ = planeZ;
-                hasPlanarRefl = true;
+            if (plane_z < camera.origin.z - 1.0f) {
+                best_water_area = b.water_approx_area;
+                dominant_plane_z = plane_z;
+                has_planar_refl = true;
             }
         }
     }
 
     // Build exact mirrored view-projection matrices (worldView * reflectZ keeps screen X/Y aligned on z=planeZ)
-    glm::mat4 reflViewProj(1.0f);
-    glm::mat4 reflSky2DViewProj(1.0f);
-    glm::mat4 reflSky3DViewProj(1.0f);
-    auto& reflWorldOpaque = m_impl->scratchReflWorldOpaque;
-    auto& reflWorldAlphaTest = m_impl->scratchReflWorldAlphaTest;
-    auto& reflPropOpaque = m_impl->scratchReflPropOpaque;
-    auto& reflPropAlphaTest = m_impl->scratchReflPropAlphaTest;
-    auto& reflSky3DOpaque = m_impl->scratchReflSky3DOpaque;
-    auto& reflSky3DAlphaTest = m_impl->scratchReflSky3DAlphaTest;
-    auto& reflSky3DPropOpaque = m_impl->scratchReflSky3DPropOpaque;
-    auto& reflSky3DPropAlphaTest = m_impl->scratchReflSky3DPropAlphaTest;
-    reflWorldOpaque.clear();
-    reflWorldAlphaTest.clear();
-    reflPropOpaque.clear();
-    reflPropAlphaTest.clear();
-    reflSky3DOpaque.clear();
-    reflSky3DAlphaTest.clear();
-    reflSky3DPropOpaque.clear();
-    reflSky3DPropAlphaTest.clear();
+    glm::mat4 refl_view_proj(1.0f);
+    glm::mat4 refl_sky2d_view_proj(1.0f);
+    glm::mat4 refl_sky3d_view_proj(1.0f);
+    auto& refl_world_opaque = m_impl->scratch_refl_world_opaque;
+    auto& refl_world_alpha_test = m_impl->scratch_refl_world_alpha_test;
+    auto& refl_prop_opaque = m_impl->scratch_refl_prop_opaque;
+    auto& refl_prop_alpha_test = m_impl->scratch_refl_prop_alpha_test;
+    auto& refl_sky3d_opaque = m_impl->scratch_refl_sky3d_opaque;
+    auto& refl_sky3d_alpha_test = m_impl->scratch_refl_sky3d_alpha_test;
+    auto& refl_sky3d_prop_opaque = m_impl->scratch_refl_sky3d_prop_opaque;
+    auto& refl_sky3d_prop_alpha_test = m_impl->scratch_refl_sky3d_prop_alpha_test;
+    refl_world_opaque.clear();
+    refl_world_alpha_test.clear();
+    refl_prop_opaque.clear();
+    refl_prop_alpha_test.clear();
+    refl_sky3d_opaque.clear();
+    refl_sky3d_alpha_test.clear();
+    refl_sky3d_prop_opaque.clear();
+    refl_sky3d_prop_alpha_test.clear();
 
-    glm::vec3 reflCamPos(camera.origin);
-    float reflSkyPlaneZ = 0.0f;
-    bool hasReflSkyPlane = false;
-    if (hasPlanarRefl) {
-        reflCamPos = glm::vec3(camera.origin.x, camera.origin.y, 2.0f * dominantPlaneZ - camera.origin.z);
-        const glm::mat4 reflMat = MakeReflectZMatrix(dominantPlaneZ);
-        reflViewProj = worldProj * (worldView * reflMat);
-        reflSky2DViewProj = sky2DProj * (sky2DView * MakeReflectZMatrix(0.0f));
-        const scene::FrustumPlanes reflFrustum = scene::FrustumPlanes::FromViewProjVulkanZO(reflViewProj);
+    glm::vec3 refl_cam_pos(camera.origin);
+    float refl_sky_plane_z = 0.0f;
+    bool has_refl_sky_plane = false;
+    if (has_planar_refl) {
+        refl_cam_pos = glm::vec3(camera.origin.x, camera.origin.y, 2.0f * dominant_plane_z - camera.origin.z);
+        const glm::mat4 refl_mat = make_reflect_z_matrix(dominant_plane_z);
+        refl_view_proj = world_proj * (world_view * refl_mat);
+        refl_sky2d_view_proj = sky2d_proj * (sky2d_view * make_reflect_z_matrix(0.0f));
+        const scene::FrustumPlanes refl_frustum = scene::FrustumPlanes::from_view_proj_vulkan_zo(refl_view_proj);
 
-        const auto& cs = m_impl->cullScene;
+        const auto& cs = m_impl->cull_scene;
         // PVS-cull from the reflected camera cluster when inside valid BSP leaves; fall back to frustum if outside.
-        const int32_t reflCluster = camera.debugNoPvs ? -1 : cs.FindClusterForPoint(reflCamPos);
-        const bool useReflPvs = !camera.debugNoPvs && reflCluster >= 0 && !cs.visibility.IsEmpty();
+        const int32_t refl_cluster = camera.debug_no_pvs ? -1 : cs.find_cluster_for_point(refl_cam_pos);
+        const bool use_refl_pvs = !camera.debug_no_pvs && refl_cluster >= 0 && !cs.visibility.is_empty();
 
-        const bool hasSky3D = cs.skybox3D.has_value() && !camera.debugNoSky3D;
-        scene::FrustumPlanes reflSky3DFrustum{};
-        if (hasSky3D) {
-            reflSkyPlaneZ = cs.skybox3D->origin.z + (dominantPlaneZ / skyScale);
-            hasReflSkyPlane = true;
-            reflSky3DViewProj = sky3DProj * (sky3DView * MakeReflectZMatrix(reflSkyPlaneZ));
-            reflSky3DFrustum = scene::FrustumPlanes::FromViewProjVulkanZO(reflSky3DViewProj);
+        const bool has_sky3d = cs.skybox_3d.has_value() && !camera.debug_no_sky3d;
+        scene::FrustumPlanes refl_sky3d_frustum{};
+        if (has_sky3d) {
+            refl_sky_plane_z = cs.skybox_3d->origin.z + (dominant_plane_z / sky_scale);
+            has_refl_sky_plane = true;
+            refl_sky3d_view_proj = sky3d_proj * (sky3d_view * make_reflect_z_matrix(refl_sky_plane_z));
+            refl_sky3d_frustum = scene::FrustumPlanes::from_view_proj_vulkan_zo(refl_sky3d_view_proj);
         }
 
         // Cull world batches for reflection pass via pure EnTT RenderRegistry (PVS + frustum + above dominantPlaneZ)
-        auto reflWorldView = m_impl->renderRegistry.view<const RenderWorldBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, b, cb] : reflWorldView.each()) {
-            if (b.indexCount == 0 || b.isWater || b.passKind == scene::RenderPassKind::Translucent) continue;
-            glm::vec3 bMin = cb.boundsMin;
-            glm::vec3 bMax = cb.boundsMax;
-            const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(ent);
-            const bool isDynamic = (link && link->stateEntity != entt::null);
-            if (isDynamic) {
-                const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
-                if (!st.activeVisible) continue;
-                TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, bMin, bMax);
+        auto refl_world_view =
+            m_impl->render_registry.view<const RenderWorldBatchComponent, const CullBoundsComponent>();
+        for (auto [ent, b, cb] : refl_world_view.each()) {
+            if (b.index_count == 0 || b.is_water || b.pass_kind == scene::RenderPassKind::Translucent) continue;
+            glm::vec3 b_min = cb.bounds_min;
+            glm::vec3 b_max = cb.bounds_max;
+            const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
+            const bool is_dynamic = (link && link->state_entity != entt::null);
+            if (is_dynamic) {
+                const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                if (!st.active_visible) continue;
+                math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
             }
-            if (cb.is3DSkybox) {
-                if (!hasSky3D || !reflSky3DFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (bMax.z < reflSkyPlaneZ - 2.0f) continue;
-                if (b.passKind == scene::RenderPassKind::Opaque) reflSky3DOpaque.push_back(ent);
-                else reflSky3DAlphaTest.push_back(ent);
+            if (cb.is_3d_skybox) {
+                if (!has_sky3d || !refl_sky3d_frustum.intersects_aabb(b_min, b_max)) continue;
+                if (b_max.z < refl_sky_plane_z - 2.0f) continue;
+                if (b.pass_kind == scene::RenderPassKind::Opaque)
+                    refl_sky3d_opaque.push_back(ent);
+                else
+                    refl_sky3d_alpha_test.push_back(ent);
             } else {
-                if (bMax.z < dominantPlaneZ - 2.0f) continue;
-                if (!isDynamic && useReflPvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(reflCluster, cb.cluster)) continue;
-                if (!reflFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (b.passKind == scene::RenderPassKind::Opaque) reflWorldOpaque.push_back(ent);
-                else reflWorldAlphaTest.push_back(ent);
+                if (b_max.z < dominant_plane_z - 2.0f) continue;
+                if (!is_dynamic && use_refl_pvs && cb.cluster >= 0 &&
+                    !cs.visibility.is_cluster_visible(refl_cluster, cb.cluster))
+                    continue;
+                if (!refl_frustum.intersects_aabb(b_min, b_max)) continue;
+                if (b.pass_kind == scene::RenderPassKind::Opaque)
+                    refl_world_opaque.push_back(ent);
+                else
+                    refl_world_alpha_test.push_back(ent);
             }
         }
-        auto reflPropView = m_impl->renderRegistry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, pb, cb] : reflPropView.each()) {
-            if (pb.indexCount == 0 || pb.passKind == scene::RenderPassKind::Translucent) continue;
-            glm::vec3 bMin = cb.boundsMin;
-            glm::vec3 bMax = cb.boundsMax;
-            const auto* link = m_impl->renderRegistry.try_get<DynamicEntityLinkComponent>(ent);
-            const bool isDynamic = (link && link->stateEntity != entt::null);
-            if (isDynamic) {
-                const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(link->stateEntity);
-                if (!st.activeVisible) continue;
-                if (pb.bodyPartIndex != scene::kInvalidIndex && pb.bodyPartModelCount > 1u && pb.bodyPartBase > 0u) {
-                    const uint32_t activeSub = (st.activeBodyGroup / pb.bodyPartBase) % pb.bodyPartModelCount;
-                    if (activeSub != pb.subModelIndex) continue;
+        auto refl_prop_view = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
+        for (auto [ent, pb, cb] : refl_prop_view.each()) {
+            if (pb.index_count == 0 || pb.pass_kind == scene::RenderPassKind::Translucent) continue;
+            glm::vec3 b_min = cb.bounds_min;
+            glm::vec3 b_max = cb.bounds_max;
+            const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
+            const bool is_dynamic = (link && link->state_entity != entt::null);
+            if (is_dynamic) {
+                const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                if (!st.active_visible) continue;
+                if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
+                    pb.body_part_base > 0u) {
+                    const uint32_t active_sub = (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
+                    if (active_sub != pb.sub_model_index) continue;
                 }
-                TransformAabb(st.activeModel, cb.boundsMin, cb.boundsMax, bMin, bMax);
+                math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
             }
-            if (cb.is3DSkybox) {
-                if (!hasSky3D || !reflSky3DFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (bMax.z < reflSkyPlaneZ - 2.0f) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) reflSky3DPropOpaque.push_back(ent);
-                else reflSky3DPropAlphaTest.push_back(ent);
+            if (cb.is_3d_skybox) {
+                if (!has_sky3d || !refl_sky3d_frustum.intersects_aabb(b_min, b_max)) continue;
+                if (b_max.z < refl_sky_plane_z - 2.0f) continue;
+                if (pb.pass_kind == scene::RenderPassKind::Opaque)
+                    refl_sky3d_prop_opaque.push_back(ent);
+                else
+                    refl_sky3d_prop_alpha_test.push_back(ent);
             } else {
-                if (bMax.z < dominantPlaneZ - 2.0f) continue;
-                if (!isDynamic && useReflPvs && cb.cluster >= 0 && !cs.visibility.IsClusterVisible(reflCluster, cb.cluster)) continue;
-                if (!reflFrustum.IntersectsAabb(bMin, bMax)) continue;
-                if (pb.passKind == scene::RenderPassKind::Opaque) reflPropOpaque.push_back(ent);
-                else reflPropAlphaTest.push_back(ent);
+                if (b_max.z < dominant_plane_z - 2.0f) continue;
+                if (!is_dynamic && use_refl_pvs && cb.cluster >= 0 &&
+                    !cs.visibility.is_cluster_visible(refl_cluster, cb.cluster))
+                    continue;
+                if (!refl_frustum.intersects_aabb(b_min, b_max)) continue;
+                if (pb.pass_kind == scene::RenderPassKind::Opaque)
+                    refl_prop_opaque.push_back(ent);
+                else
+                    refl_prop_alpha_test.push_back(ent);
             }
         }
     }
@@ -3095,172 +3341,168 @@ VoidResult WorldRenderer::RecordFrame(
     //   [0 .. nonBakedCount)             = dynamic non-baked point/spot lights (never truncated by >1024 baked lights)
     //   [nonBakedCount .. dirOffset)     = baked static point/spot lights (skipped immediately by world/water shaders)
     //   [dirOffset .. dirOffset+dirCnt)  = directional lights (evaluated globally)
-    auto& gpuLights = m_impl->scratchGpuLights;
-    auto& dirLights = m_impl->scratchDirLights;
-    gpuLights.clear();
-    dirLights.clear();
-    uint32_t nonBakedPointSpotCount = 0u;
-    if (m_impl->hasScene) {
-        auto pushLight = [&](const glm::vec3& pos, const glm::vec3& dir, const glm::vec3& linearColor,
-                             float intensity, float radius, uint8_t kind, uint32_t flags,
-                             float cAttn, float lAttn, float qAttn, float stopDot, float stopDot2,
-                             bool countNonBaked) {
-            if ((flags & ecs::kLightFlagEnabled) == 0u || intensity <= 1e-5f) return;
+    auto& gpu_lights = m_impl->scratch_gpu_lights;
+    auto& dir_lights = m_impl->scratch_dir_lights;
+    gpu_lights.clear();
+    dir_lights.clear();
+    uint32_t non_baked_point_spot_count = 0u;
+    if (m_impl->has_scene) {
+        auto push_light = [&](const glm::vec3& pos, const glm::vec3& dir, const glm::vec3& linear_color,
+                              float intensity, float radius, uint8_t kind, uint32_t flags, float c_attn, float l_attn,
+                              float q_attn, float stop_dot, float stop_dot2, bool count_non_baked) {
+            if ((flags & ecs::k_light_flag_enabled) == 0u || intensity <= 1e-5f) return;
             GpuLightDataGpu gl{};
-            gl.position = (kind == kLightTypeDirectional) ? dir : pos;
-            gl.radius = (kind == kLightTypeDirectional) ? 0.0f : radius;
-            gl.color = linearColor * intensity;
+            gl.position = (kind == k_light_type_directional) ? dir : pos;
+            gl.radius = (kind == k_light_type_directional) ? 0.0f : radius;
+            gl.color = linear_color * intensity;
             gl.type = static_cast<uint32_t>(kind);
-            gl.spotDir = dir;
+            gl.spot_dir = dir;
             gl.flags = flags;
-            gl.constantAttn = cAttn;
-            gl.linearAttn = lAttn;
-            gl.quadraticAttn = qAttn;
-            gl.packedSpotDots = PackHalf2(stopDot, stopDot2);
-            if (kind == kLightTypeDirectional) {
-                if (dirLights.size() < kMaxDirectionalLights) {
-                    dirLights.push_back(gl);
+            gl.constant_attn = c_attn;
+            gl.linear_attn = l_attn;
+            gl.quadratic_attn = q_attn;
+            gl.packed_spot_dots = pack_half2(stop_dot, stop_dot2);
+            if (kind == k_light_type_directional) {
+                if (dir_lights.size() < k_max_directional_lights) {
+                    dir_lights.push_back(gl);
                 }
-            } else if (gpuLights.size() < kMaxGpuLights) {
-                gpuLights.push_back(gl);
-                if (countNonBaked) {
-                    nonBakedPointSpotCount += 1u;
+            } else if (gpu_lights.size() < k_max_gpu_lights) {
+                gpu_lights.push_back(gl);
+                if (count_non_baked) {
+                    non_baked_point_spot_count += 1u;
                 }
             }
         };
 
-        if (atmosphere && atmosphere->hasLightsOverride) {
+        if (atmosphere && atmosphere->has_lights_override) {
             for (const auto& dl : atmosphere->lights) {
-                const bool isNonBaked = (dl.flags & ecs::kLightFlagBakedInLightmap) == 0u;
-                pushLight(dl.position, dl.direction, dl.linearColor, dl.intensity, dl.radius,
-                          dl.kind, dl.flags,
-                          dl.constantAttn, dl.linearAttn, dl.quadraticAttn, dl.stopDot, dl.stopDot2, isNonBaked);
+                const bool is_non_baked = (dl.flags & ecs::k_light_flag_baked_in_lightmap) == 0u;
+                push_light(dl.position, dl.direction, dl.linear_color, dl.intensity, dl.radius, dl.kind, dl.flags,
+                           dl.constant_attn, dl.linear_attn, dl.quadratic_attn, dl.stop_dot, dl.stop_dot2,
+                           is_non_baked);
             }
         } else {
-            auto dynLightView = m_impl->renderRegistry.view<const RenderLightComponent, const DynamicLightTag>();
-            for (auto [ent, rl] : dynLightView.each()) {
-                if (!rl.startsOn || (rl.gpu.flags & ecs::kLightFlagEnabled) == 0u) continue;
-                if (rl.isDirectional) {
-                    if (dirLights.size() < kMaxDirectionalLights) dirLights.push_back(rl.gpu);
-                } else if (gpuLights.size() < kMaxGpuLights) {
-                    gpuLights.push_back(rl.gpu);
-                    if ((rl.gpu.flags & ecs::kLightFlagBakedInLightmap) == 0u) {
-                        nonBakedPointSpotCount += 1u;
+            auto dyn_light_view = m_impl->render_registry.view<const RenderLightComponent, const DynamicLightTag>();
+            for (auto [ent, rl] : dyn_light_view.each()) {
+                if (!rl.starts_on || (rl.gpu.flags & ecs::k_light_flag_enabled) == 0u) continue;
+                if (rl.is_directional) {
+                    if (dir_lights.size() < k_max_directional_lights) dir_lights.push_back(rl.gpu);
+                } else if (gpu_lights.size() < k_max_gpu_lights) {
+                    gpu_lights.push_back(rl.gpu);
+                    if ((rl.gpu.flags & ecs::k_light_flag_baked_in_lightmap) == 0u) {
+                        non_baked_point_spot_count += 1u;
                     }
                 }
             }
         }
-        auto staticLightView = m_impl->renderRegistry.view<const RenderLightComponent, const StaticLightTag>();
-        for (auto [ent, rl] : staticLightView.each()) {
-            if (!rl.startsOn || (rl.gpu.flags & ecs::kLightFlagEnabled) == 0u) continue;
-            if (rl.isDirectional) {
-                if (dirLights.size() < kMaxDirectionalLights) dirLights.push_back(rl.gpu);
-            } else if (gpuLights.size() < kMaxGpuLights) {
-                gpuLights.push_back(rl.gpu);
+        auto static_light_view = m_impl->render_registry.view<const RenderLightComponent, const StaticLightTag>();
+        for (auto [ent, rl] : static_light_view.each()) {
+            if (!rl.starts_on || (rl.gpu.flags & ecs::k_light_flag_enabled) == 0u) continue;
+            if (rl.is_directional) {
+                if (dir_lights.size() < k_max_directional_lights) dir_lights.push_back(rl.gpu);
+            } else if (gpu_lights.size() < k_max_gpu_lights) {
+                gpu_lights.push_back(rl.gpu);
             }
         }
     }
-    const uint32_t maxNonDir = kMaxGpuLights - static_cast<uint32_t>(dirLights.size());
-    if (gpuLights.size() > maxNonDir) {
-        gpuLights.resize(maxNonDir);
-        nonBakedPointSpotCount = std::min(nonBakedPointSpotCount, maxNonDir);
+    const uint32_t max_non_dir = k_max_gpu_lights - static_cast<uint32_t>(dir_lights.size());
+    if (gpu_lights.size() > max_non_dir) {
+        gpu_lights.resize(max_non_dir);
+        non_baked_point_spot_count = std::min(non_baked_point_spot_count, max_non_dir);
     }
-    const uint32_t dirLightOffset = static_cast<uint32_t>(gpuLights.size());
-    const uint32_t dirLightCount = static_cast<uint32_t>(dirLights.size());
-    for (const auto& dl : dirLights) {
-        gpuLights.push_back(dl);
+    const uint32_t dir_light_offset = static_cast<uint32_t>(gpu_lights.size());
+    const uint32_t dir_light_count = static_cast<uint32_t>(dir_lights.size());
+    for (const auto& dl : dir_lights) {
+        gpu_lights.push_back(dl);
     }
-    const uint32_t totalGpuLights = static_cast<uint32_t>(gpuLights.size());
-    const bool debugClusters = atmosphere && atmosphere->debugClusters;
+    const uint32_t total_gpu_lights = static_cast<uint32_t>(gpu_lights.size());
+    const bool debug_clusters = atmosphere && atmosphere->debug_clusters;
 
-    const float clusterZNear = std::max(camera.zNear, 1e-3f);
-    const float clusterZFar = std::max(camera.zFar, clusterZNear + 1.0f);
-    const float clusterZScale = static_cast<float>(kClusterZ) / std::log(clusterZFar / clusterZNear);
-    const float clusterZBias = -clusterZScale * std::log(clusterZNear);
+    const float cluster_z_near = std::max(camera.z_near, 1e-3f);
+    const float cluster_z_far = std::max(camera.z_far, cluster_z_near + 1.0f);
+    const float cluster_z_scale = static_cast<float>(k_cluster_z) / std::log(cluster_z_far / cluster_z_near);
+    const float cluster_z_bias = -cluster_z_scale * std::log(cluster_z_near);
 
     // Build and upload per-frame FrameGlobals uniform buffer (fog, sky fog, time, camera, viewport, planar refl, sun, clip, cluster)
     FrameGlobalsGpu fg{};
-    const float frameTime = atmosphere ? atmosphere->timeSeconds : 0.0f;
-    const float frameDt = atmosphere ? atmosphere->deltaTimeSeconds : 0.016f;
-    fg.camPosAndTime = glm::vec4(camera.origin, frameTime);
-    fg.camForwardAndDt = glm::vec4(basis.forward, frameDt);
-    fg.viewportAndSkyScale = glm::vec4(static_cast<float>(target.width), static_cast<float>(target.height), skyScale, 0.0f);
-    fg.skyCamPosAndFlags = glm::vec4(skyCamPos, 0.0f);
+    const float frame_time = atmosphere ? atmosphere->time_seconds : 0.0f;
+    const float frame_dt = atmosphere ? atmosphere->delta_time_seconds : 0.016f;
+    fg.cam_pos_and_time = glm::vec4(camera.origin, frame_time);
+    fg.cam_forward_and_dt = glm::vec4(basis.forward, frame_dt);
+    fg.viewport_and_sky_scale =
+        glm::vec4(static_cast<float>(target.width), static_cast<float>(target.height), sky_scale, 0.0f);
+    fg.sky_cam_pos_and_flags = glm::vec4(sky_cam_pos, 0.0f);
 
-    if (atmosphere && atmosphere->hasFogOverride) {
+    if (atmosphere && atmosphere->has_fog_override) {
         const auto& f = atmosphere->fog;
-        fg.fogColorAndStart = glm::vec4(SrgbToLinearColor(f.color), f.start);
-        fg.fogColor2AndEnd = glm::vec4(SrgbToLinearColor(f.color2), f.end);
-        fg.fogDirAndMaxDensity = glm::vec4(f.dir, f.maxDensity);
-        fg.fogFlags = glm::vec4(f.enabled ? 1.0f : 0.0f, f.blend ? 1.0f : 0.0f, f.radial ? 1.0f : 0.0f, f.farZ);
-    } else if (m_impl->hasScene && m_impl->cullScene.fogController.has_value()) {
-        const auto& f = *m_impl->cullScene.fogController;
-        fg.fogColorAndStart = glm::vec4(SrgbToLinearColor(f.color), f.start);
-        fg.fogColor2AndEnd = glm::vec4(SrgbToLinearColor(f.color2), f.end);
-        fg.fogDirAndMaxDensity = glm::vec4(f.dir, f.maxDensity);
-        fg.fogFlags = glm::vec4(f.enabled ? 1.0f : 0.0f, f.blend ? 1.0f : 0.0f, f.radial ? 1.0f : 0.0f, f.farZ);
+        fg.fog_color_and_start = glm::vec4(math::srgb_to_linear(f.color), f.start);
+        fg.fog_color2_and_end = glm::vec4(math::srgb_to_linear(f.color2), f.end);
+        fg.fog_dir_and_max_density = glm::vec4(f.dir, f.max_density);
+        fg.fog_flags = glm::vec4(f.enabled ? 1.0f : 0.0f, f.blend ? 1.0f : 0.0f, f.radial ? 1.0f : 0.0f, f.far_z);
+    } else if (m_impl->has_scene && m_impl->cull_scene.fog_controller.has_value()) {
+        const auto& f = *m_impl->cull_scene.fog_controller;
+        fg.fog_color_and_start = glm::vec4(math::srgb_to_linear(f.color), f.start);
+        fg.fog_color2_and_end = glm::vec4(math::srgb_to_linear(f.color2), f.end);
+        fg.fog_dir_and_max_density = glm::vec4(f.dir, f.max_density);
+        fg.fog_flags = glm::vec4(f.enabled ? 1.0f : 0.0f, f.blend ? 1.0f : 0.0f, f.radial ? 1.0f : 0.0f, f.far_z);
     }
-    if (m_impl->hasScene && m_impl->cullScene.skybox3D.has_value()) {
-        const auto& s = *m_impl->cullScene.skybox3D;
-        fg.skyFogColorAndStart = glm::vec4(SrgbToLinearColor(s.fogColor), s.fogStart);
-        fg.skyFogColor2AndEnd = glm::vec4(SrgbToLinearColor(s.fogColor2), s.fogEnd);
-        fg.skyFogDirAndMaxDens = glm::vec4(s.fogDir, s.fogMaxDensity);
-        fg.skyFogFlags = glm::vec4(s.fogEnabled ? 1.0f : 0.0f, s.fogBlend ? 1.0f : 0.0f, s.fogRadial ? 1.0f : 0.0f, 0.0f);
+    if (m_impl->has_scene && m_impl->cull_scene.skybox_3d.has_value()) {
+        const auto& s = *m_impl->cull_scene.skybox_3d;
+        fg.sky_fog_color_and_start = glm::vec4(math::srgb_to_linear(s.fog_color), s.fog_start);
+        fg.sky_fog_color2_and_end = glm::vec4(math::srgb_to_linear(s.fog_color2), s.fog_end);
+        fg.sky_fog_dir_and_max_dens = glm::vec4(s.fog_dir, s.fog_max_density);
+        fg.sky_fog_flags =
+            glm::vec4(s.fog_enabled ? 1.0f : 0.0f, s.fog_blend ? 1.0f : 0.0f, s.fog_radial ? 1.0f : 0.0f, 0.0f);
     }
-    const bool useAutoExposure = atmosphere && atmosphere->tonemap.autoExposure && m_impl->hasScene &&
-                                 m_impl->vkExposurePipe != VK_NULL_HANDLE;
+    const bool use_auto_exposure = atmosphere && atmosphere->tonemap.auto_exposure && m_impl->has_scene &&
+                                   m_impl->vk_exposure_pipe != VK_NULL_HANDLE;
     if (atmosphere) {
-        fg.tonemapParams = glm::vec4(
-            atmosphere->tonemap.autoExposureMin,
-            atmosphere->tonemap.autoExposureMax,
-            atmosphere->tonemap.tonemapRate,
-            atmosphere->tonemap.bloomScale);
+        fg.tonemap_params = glm::vec4(atmosphere->tonemap.auto_exposure_min, atmosphere->tonemap.auto_exposure_max,
+                                      atmosphere->tonemap.tonemap_rate, atmosphere->tonemap.bloom_scale);
     }
-    fg.planarReflParams = glm::vec4(dominantPlaneZ, hasPlanarRefl ? 1.0f : 0.0f, reflSkyPlaneZ, 0.0f);
-    fg.planarReflMeta = glm::uvec4(hasPlanarRefl ? m_impl->reflColorBindless : 0u, 0u, 0u, 0u);
-    fg.planarReflViewProj = reflViewProj;
-    if (m_impl->hasScene && m_impl->cullScene.sunLight.has_value()) {
-        const auto& sun = *m_impl->cullScene.sunLight;
-        fg.sunDirAndIntensity = glm::vec4(sun.dirToSun, sun.intensity);
-        fg.sunColorAndRoughness = glm::vec4(sun.linearColor, 0.06f);
+    fg.planar_refl_params = glm::vec4(dominant_plane_z, has_planar_refl ? 1.0f : 0.0f, refl_sky_plane_z, 0.0f);
+    fg.planar_refl_meta = glm::uvec4(has_planar_refl ? m_impl->refl_color_bindless : 0u, 0u, 0u, 0u);
+    fg.planar_refl_view_proj = refl_view_proj;
+    if (m_impl->has_scene && m_impl->cull_scene.sun_light.has_value()) {
+        const auto& sun = *m_impl->cull_scene.sun_light;
+        fg.sun_dir_and_intensity = glm::vec4(sun.dir_to_sun, sun.intensity);
+        fg.sun_color_and_roughness = glm::vec4(sun.linear_color, 0.06f);
     }
-    fg.clipPlane = glm::vec4(0.0f, 0.0f, 1.0f, -dominantPlaneZ + 1.0f);
-    fg.skyClipPlane = hasReflSkyPlane
-                          ? glm::vec4(0.0f, 0.0f, 1.0f, -reflSkyPlaneZ + 1.0f)
-                          : glm::vec4(0.0f, 0.0f, 1.0f, 1e6f);
-    fg.worldZRange = glm::vec4(camera.zNear, camera.zFar, worldMaxDepth, skyScale);
-    fg.reflCamPosAndFlags = glm::vec4(reflCamPos, 0.0f);
-    fg.clusterDimsAndCounts = glm::uvec4(kClusterX, kClusterY, kClusterZ, debugClusters ? 1u : 0u);
-    fg.clusterZParams = glm::vec4(clusterZNear, clusterZFar, clusterZScale, clusterZBias);
-    fg.lightCountsAndFlags = glm::uvec4(totalGpuLights, dirLightCount, dirLightOffset, nonBakedPointSpotCount);
+    fg.clip_plane = glm::vec4(0.0f, 0.0f, 1.0f, -dominant_plane_z + 1.0f);
+    fg.sky_clip_plane =
+        has_refl_sky_plane ? glm::vec4(0.0f, 0.0f, 1.0f, -refl_sky_plane_z + 1.0f) : glm::vec4(0.0f, 0.0f, 1.0f, 1e6f);
+    fg.world_z_range = glm::vec4(camera.z_near, camera.z_far, world_max_depth, sky_scale);
+    fg.refl_cam_pos_and_flags = glm::vec4(refl_cam_pos, 0.0f);
+    fg.cluster_dims_and_counts = glm::uvec4(k_cluster_x, k_cluster_y, k_cluster_z, debug_clusters ? 1u : 0u);
+    fg.cluster_z_params = glm::vec4(cluster_z_near, cluster_z_far, cluster_z_scale, cluster_z_bias);
+    fg.light_counts_and_flags =
+        glm::uvec4(total_gpu_lights, dir_light_count, dir_light_offset, non_baked_point_spot_count);
 
-    const VkBuffer fgBuf = rhi->GetVkBuffer(m_impl->frameGlobalsBuffer);
-    if (fgBuf != VK_NULL_HANDLE) {
+    const VkBuffer fg_buf = rhi->get_vk_buffer(m_impl->frame_globals_buffer);
+    if (fg_buf != VK_NULL_HANDLE) {
         // Cross-frame WAR guard: ensure previous in-flight frame finished reading FrameGlobals before update.
-        VkBufferMemoryBarrier2 preB{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-        preB.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        preB.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
-        preB.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-        preB.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        preB.buffer = fgBuf;
-        preB.offset = 0;
-        preB.size = sizeof(fg);
-        VkDependencyInfo preDep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        preDep.bufferMemoryBarrierCount = 1;
-        preDep.pBufferMemoryBarriers = &preB;
-        vkCmdPipelineBarrier2(cmd, &preDep);
+        VkBufferMemoryBarrier2 pre_b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+        pre_b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        pre_b.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
+        pre_b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        pre_b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        pre_b.buffer = fg_buf;
+        pre_b.offset = 0;
+        pre_b.size = sizeof(fg);
+        VkDependencyInfo pre_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        pre_dep.bufferMemoryBarrierCount = 1;
+        pre_dep.pBufferMemoryBarriers = &pre_b;
+        vkCmdPipelineBarrier2(cmd, &pre_dep);
 
-        vkCmdUpdateBuffer(cmd, fgBuf, 0, sizeof(fg), &fg);
+        vkCmdUpdateBuffer(cmd, fg_buf, 0, sizeof(fg), &fg);
         VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
         b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
         b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-        b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         b.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
-        b.buffer = fgBuf;
+        b.buffer = fg_buf;
         b.offset = 0;
         b.size = sizeof(fg);
         VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
@@ -3270,382 +3512,377 @@ VoidResult WorldRenderer::RecordFrame(
     }
 
     // Update wrapped double-precision water UV offsets in WaterMaterials SSBO (only when frame has water).
-    if (hasWaterDraws && m_impl->waterMaterialsBuffer.IsValid() && !m_impl->cpuWaterMaterials.empty()) {
-        const VkBuffer wmBuf = rhi->GetVkBuffer(m_impl->waterMaterialsBuffer);
-        if (wmBuf != VK_NULL_HANDLE) {
-            const double tSec = static_cast<double>(frameTime);
-            m_impl->scratchWaterMatsGpu.resize(m_impl->cpuWaterMaterials.size());
-            for (size_t i = 0; i < m_impl->cpuWaterMaterials.size(); ++i) {
-                const auto& cwm = m_impl->cpuWaterMaterials[i];
-                WaterMaterialGpu g = cwm.staticGpu;
-                g.uvOffset0AndOffset1 = glm::vec4(
-                    WrapUvOffset(cwm.scroll1.x, tSec),
-                    WrapUvOffset(cwm.scroll1.y, tSec),
-                    WrapUvOffset(cwm.scroll2.x, tSec),
-                    WrapUvOffset(cwm.scroll2.y, tSec));
-                m_impl->scratchWaterMatsGpu[i] = g;
+    if (has_water_draws && m_impl->water_materials_buffer.is_valid() && !m_impl->cpu_water_materials.empty()) {
+        const VkBuffer wm_buf = rhi->get_vk_buffer(m_impl->water_materials_buffer);
+        if (wm_buf != VK_NULL_HANDLE) {
+            const double t_sec = static_cast<double>(frame_time);
+            m_impl->scratch_water_mats_gpu.resize(m_impl->cpu_water_materials.size());
+            for (size_t i = 0; i < m_impl->cpu_water_materials.size(); ++i) {
+                const auto& cwm = m_impl->cpu_water_materials[i];
+                WaterMaterialGpu g = cwm.static_gpu;
+                g.uv_offset0_and_offset1 =
+                    glm::vec4(wrap_uv_offset(cwm.scroll1.x, t_sec), wrap_uv_offset(cwm.scroll1.y, t_sec),
+                              wrap_uv_offset(cwm.scroll2.x, t_sec), wrap_uv_offset(cwm.scroll2.y, t_sec));
+                m_impl->scratch_water_mats_gpu[i] = g;
             }
-            const VkDeviceSize byteSize = static_cast<VkDeviceSize>(m_impl->scratchWaterMatsGpu.size()) * sizeof(WaterMaterialGpu);
-            VkBufferMemoryBarrier2 preW{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            preW.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            preW.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            preW.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-            preW.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            preW.buffer = wmBuf;
-            preW.offset = 0;
-            preW.size = byteSize;
-            VkDependencyInfo preDepW{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            preDepW.bufferMemoryBarrierCount = 1;
-            preDepW.pBufferMemoryBarriers = &preW;
-            vkCmdPipelineBarrier2(cmd, &preDepW);
+            const VkDeviceSize byte_size =
+                static_cast<VkDeviceSize>(m_impl->scratch_water_mats_gpu.size()) * sizeof(WaterMaterialGpu);
+            VkBufferMemoryBarrier2 pre_w{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            pre_w.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            pre_w.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            pre_w.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            pre_w.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            pre_w.buffer = wm_buf;
+            pre_w.offset = 0;
+            pre_w.size = byte_size;
+            VkDependencyInfo pre_dep_w{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            pre_dep_w.bufferMemoryBarrierCount = 1;
+            pre_dep_w.pBufferMemoryBarriers = &pre_w;
+            vkCmdPipelineBarrier2(cmd, &pre_dep_w);
 
-            vkCmdUpdateBuffer(cmd, wmBuf, 0, byteSize, m_impl->scratchWaterMatsGpu.data());
+            vkCmdUpdateBuffer(cmd, wm_buf, 0, byte_size, m_impl->scratch_water_mats_gpu.data());
 
-            VkBufferMemoryBarrier2 postW{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            postW.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-            postW.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            postW.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            postW.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            postW.buffer = wmBuf;
-            postW.offset = 0;
-            postW.size = byteSize;
-            VkDependencyInfo postDepW{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            postDepW.bufferMemoryBarrierCount = 1;
-            postDepW.pBufferMemoryBarriers = &postW;
-            vkCmdPipelineBarrier2(cmd, &postDepW);
+            VkBufferMemoryBarrier2 post_w{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            post_w.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            post_w.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            post_w.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            post_w.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            post_w.buffer = wm_buf;
+            post_w.offset = 0;
+            post_w.size = byte_size;
+            VkDependencyInfo post_dep_w{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            post_dep_w.bufferMemoryBarrierCount = 1;
+            post_dep_w.pBufferMemoryBarriers = &post_w;
+            vkCmdPipelineBarrier2(cmd, &post_dep_w);
         }
     }
 
-    uint32_t drawCalls = 0;
-    uint32_t pipeBinds = 0;
-    uint32_t pushBytes = 0;
-    const auto tAfterCull = std::chrono::steady_clock::now();
-    if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdResetQueryPool(cmd, gpuQuery->pool, gpuQuery->firstQuery, 7u);
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 0u);
+    uint32_t draw_calls = 0;
+    uint32_t pipe_binds = 0;
+    uint32_t push_bytes = 0;
+    const auto t_after_cull = std::chrono::steady_clock::now();
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdResetQueryPool(cmd, gpu_query->pool, gpu_query->first_query, 7u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 0u);
     }
 
-    const VkDescriptorSet bindlessSet = rhi->BindlessDescriptorSet();
-    const VkPipelineLayout layout = rhi->SharedPipelineLayout();
+    const VkDescriptorSet bindless_set = rhi->bindless_descriptor_set();
+    const VkPipelineLayout layout = rhi->shared_pipeline_layout();
 
     // Clustered forward compute pass: upload active lights, rebuild AABBs on projection change, cull per frame.
     // Also evaluate & upload GPU skinning bone matrices (M9) before Planar Reflection / Pass A.
     {
-        const VkBuffer boneBuf = rhi->GetVkBuffer(m_impl->boneMatricesBuffer);
-        if (m_impl->hasScene && !m_impl->skeletons.empty() && boneBuf != VK_NULL_HANDLE) {
-            auto& animLookup = m_impl->scratchAnimLookup;
-            animLookup.clear();
+        const VkBuffer bone_buf = rhi->get_vk_buffer(m_impl->bone_matrices_buffer);
+        if (m_impl->has_scene && !m_impl->skeletons.empty() && bone_buf != VK_NULL_HANDLE) {
+            auto& anim_lookup = m_impl->scratch_anim_lookup;
+            anim_lookup.clear();
             if (atmosphere && !atmosphere->anims.empty()) {
                 for (const auto& a : atmosphere->anims) {
-                    animLookup[a.entityId] = &a;
+                    anim_lookup[a.entity_id] = &a;
                 }
             }
 
-            auto& allBones = m_impl->scratchBoneMatrices;
-            allBones.clear();
-            allBones.push_back(scene::SkinMatrix3x4{}); // Slot 0 = safe identity fallback
+            auto& all_bones = m_impl->scratch_bone_matrices;
+            all_bones.clear();
+            all_bones.push_back(scene::SkinMatrix3x4{}); // Slot 0 = safe identity fallback
 
-            auto stView = m_impl->renderRegistry.view<DynamicEntityStateComponent>();
-            for (auto [ent, st] : stView.each()) {
-                st.activeBoneOffset = UINT32_MAX;
-                if (!st.activeVisible || st.skeletonIndex >= m_impl->skeletons.size()) continue;
-                const auto& skel = m_impl->skeletons[st.skeletonIndex];
+            auto st_view = m_impl->render_registry.view<DynamicEntityStateComponent>();
+            for (auto [ent, st] : st_view.each()) {
+                st.active_bone_offset = UINT32_MAX;
+                if (!st.active_visible || st.skeleton_index >= m_impl->skeletons.size()) continue;
+                const auto& skel = m_impl->skeletons[st.skeleton_index];
                 if (skel.bones.empty()) continue;
-                if (allBones.size() + skel.bones.size() > kMaxBoneMatrices) continue;
+                if (all_bones.size() + skel.bones.size() > k_max_bone_matrices) continue;
 
                 scene::AnimEvalParams eval{};
-                eval.sequence = st.defaultSequence;
+                eval.sequence = st.default_sequence;
                 eval.cycle = 0.0f;
-                eval.prevSequence = -1;
-                eval.blendWeight = 1.0f;
+                eval.prev_sequence = -1;
+                eval.blend_weight = 1.0f;
 
-                if (auto it = animLookup.find(st.entityId); it != animLookup.end() && it->second) {
+                if (auto it = anim_lookup.find(st.entity_id); it != anim_lookup.end() && it->second) {
                     eval = it->second->eval;
-                } else if (frameTime > 0.0f) {
-                    const float dur = skel.SequenceDuration(eval.sequence);
+                } else if (frame_time > 0.0f) {
+                    const float dur = skel.sequence_duration(eval.sequence);
                     if (dur > 1e-4f) {
-                        const bool loop = skel.SequenceIsLooping(eval.sequence);
-                        eval.cycle = loop ? std::fmod(frameTime / dur, 1.0f) : std::clamp(frameTime / dur, 0.0f, 1.0f);
+                        const bool loop = skel.sequence_is_looping(eval.sequence);
+                        eval.cycle =
+                            loop ? std::fmod(frame_time / dur, 1.0f) : std::clamp(frame_time / dur, 0.0f, 1.0f);
                     }
                 }
 
-                scene::EvaluateSkeletonSkinMatrices(skel, eval, m_impl->scratchEntitySkinMats, &m_impl->scratchBonePose);
-                const uint32_t baseOffset = static_cast<uint32_t>(allBones.size());
-                allBones.insert(allBones.end(), m_impl->scratchEntitySkinMats.begin(), m_impl->scratchEntitySkinMats.end());
-                st.activeBoneOffset = baseOffset;
+                scene::evaluate_skeleton_skin_matrices(skel, eval, m_impl->scratch_entity_skin_mats,
+                                                       &m_impl->scratch_bone_pose);
+                const uint32_t base_offset = static_cast<uint32_t>(all_bones.size());
+                all_bones.insert(all_bones.end(), m_impl->scratch_entity_skin_mats.begin(),
+                                 m_impl->scratch_entity_skin_mats.end());
+                st.active_bone_offset = base_offset;
             }
 
-            if (allBones.size() > 1u) {
-                const VkDeviceSize totalBytes = static_cast<VkDeviceSize>(allBones.size()) * sizeof(scene::SkinMatrix3x4);
-                VkBufferMemoryBarrier2 preB{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-                preB.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-                preB.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-                preB.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                preB.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                preB.buffer = boneBuf;
-                preB.offset = 0;
-                preB.size = totalBytes;
-                VkDependencyInfo preDepB{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-                preDepB.bufferMemoryBarrierCount = 1;
-                preDepB.pBufferMemoryBarriers = &preB;
-                vkCmdPipelineBarrier2(cmd, &preDepB);
+            if (all_bones.size() > 1u) {
+                const VkDeviceSize total_bytes =
+                    static_cast<VkDeviceSize>(all_bones.size()) * sizeof(scene::SkinMatrix3x4);
+                VkBufferMemoryBarrier2 pre_b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+                pre_b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+                pre_b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+                pre_b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                pre_b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                pre_b.buffer = bone_buf;
+                pre_b.offset = 0;
+                pre_b.size = total_bytes;
+                VkDependencyInfo pre_dep_b{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+                pre_dep_b.bufferMemoryBarrierCount = 1;
+                pre_dep_b.pBufferMemoryBarriers = &pre_b;
+                vkCmdPipelineBarrier2(cmd, &pre_dep_b);
 
                 // vkCmdUpdateBuffer supports <= 65536 bytes per call; chunk safely.
-                constexpr VkDeviceSize kMaxUpdateChunk = 65536u;
-                const auto* rawPtr = reinterpret_cast<const uint8_t*>(allBones.data());
-                for (VkDeviceSize off = 0; off < totalBytes; off += kMaxUpdateChunk) {
-                    const VkDeviceSize chunk = std::min(kMaxUpdateChunk, totalBytes - off);
-                    vkCmdUpdateBuffer(cmd, boneBuf, off, chunk, rawPtr + off);
+                constexpr VkDeviceSize k_max_update_chunk = 65536u;
+                const auto* raw_ptr = reinterpret_cast<const uint8_t*>(all_bones.data());
+                for (VkDeviceSize off = 0; off < total_bytes; off += k_max_update_chunk) {
+                    const VkDeviceSize chunk = std::min(k_max_update_chunk, total_bytes - off);
+                    vkCmdUpdateBuffer(cmd, bone_buf, off, chunk, raw_ptr + off);
                 }
 
-                VkBufferMemoryBarrier2 postB{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-                postB.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                postB.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                postB.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-                postB.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-                postB.buffer = boneBuf;
-                postB.offset = 0;
-                postB.size = totalBytes;
-                VkDependencyInfo postDepB{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-                postDepB.bufferMemoryBarrierCount = 1;
-                postDepB.pBufferMemoryBarriers = &postB;
-                vkCmdPipelineBarrier2(cmd, &postDepB);
+                VkBufferMemoryBarrier2 post_b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+                post_b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                post_b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                post_b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+                post_b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+                post_b.buffer = bone_buf;
+                post_b.offset = 0;
+                post_b.size = total_bytes;
+                VkDependencyInfo post_dep_b{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+                post_dep_b.bufferMemoryBarrierCount = 1;
+                post_dep_b.pBufferMemoryBarriers = &post_b;
+                vkCmdPipelineBarrier2(cmd, &post_dep_b);
             }
         }
     }
 
     {
-        const VkBuffer lBuf = rhi->GetVkBuffer(m_impl->lightsBuffer);
-        const VkBuffer aabbBuf = rhi->GetVkBuffer(m_impl->clusterAabbBuffer);
-        const VkBuffer gridBuf = rhi->GetVkBuffer(m_impl->clusterGridBuffer);
-        const VkBuffer idxBuf = rhi->GetVkBuffer(m_impl->clusterIndicesBuffer);
+        const VkBuffer l_buf = rhi->get_vk_buffer(m_impl->lights_buffer);
+        const VkBuffer aabb_buf = rhi->get_vk_buffer(m_impl->cluster_aabb_buffer);
+        const VkBuffer grid_buf = rhi->get_vk_buffer(m_impl->cluster_grid_buffer);
+        const VkBuffer idx_buf = rhi->get_vk_buffer(m_impl->cluster_indices_buffer);
 
-        if (totalGpuLights > 0u && lBuf != VK_NULL_HANDLE) {
-            const VkDeviceSize byteSize = static_cast<VkDeviceSize>(totalGpuLights) * sizeof(GpuLightDataGpu);
-            VkBufferMemoryBarrier2 preL{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            preL.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            preL.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            preL.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-            preL.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            preL.buffer = lBuf;
-            preL.offset = 0;
-            preL.size = byteSize;
-            VkDependencyInfo preDepL{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            preDepL.bufferMemoryBarrierCount = 1;
-            preDepL.pBufferMemoryBarriers = &preL;
-            vkCmdPipelineBarrier2(cmd, &preDepL);
-
-            vkCmdUpdateBuffer(cmd, lBuf, 0, byteSize, gpuLights.data());
-
-            VkBufferMemoryBarrier2 postL{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            postL.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-            postL.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            postL.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+        if (total_gpu_lights > 0u && l_buf != VK_NULL_HANDLE) {
+            const VkDeviceSize byte_size = static_cast<VkDeviceSize>(total_gpu_lights) * sizeof(GpuLightDataGpu);
+            VkBufferMemoryBarrier2 pre_l{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            pre_l.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            postL.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            postL.buffer = lBuf;
-            postL.offset = 0;
-            postL.size = byteSize;
-            VkDependencyInfo postDepL{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            postDepL.bufferMemoryBarrierCount = 1;
-            postDepL.pBufferMemoryBarriers = &postL;
-            vkCmdPipelineBarrier2(cmd, &postDepL);
+            pre_l.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            pre_l.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            pre_l.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            pre_l.buffer = l_buf;
+            pre_l.offset = 0;
+            pre_l.size = byte_size;
+            VkDependencyInfo pre_dep_l{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            pre_dep_l.bufferMemoryBarrierCount = 1;
+            pre_dep_l.pBufferMemoryBarriers = &pre_l;
+            vkCmdPipelineBarrier2(cmd, &pre_dep_l);
+
+            vkCmdUpdateBuffer(cmd, l_buf, 0, byte_size, gpu_lights.data());
+
+            VkBufferMemoryBarrier2 post_l{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            post_l.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            post_l.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            post_l.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            post_l.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            post_l.buffer = l_buf;
+            post_l.offset = 0;
+            post_l.size = byte_size;
+            VkDependencyInfo post_dep_l{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            post_dep_l.bufferMemoryBarrierCount = 1;
+            post_dep_l.pBufferMemoryBarriers = &post_l;
+            vkCmdPipelineBarrier2(cmd, &post_dep_l);
         }
 
-        const bool needClusterBuild =
-            m_impl->clusterAabbsDirty ||
-            target.width != m_impl->lastClusterWidth ||
-            target.height != m_impl->lastClusterHeight ||
-            std::abs(camera.fov43 - m_impl->lastClusterFov43) > 1e-4f ||
-            std::abs(clusterZNear - m_impl->lastClusterZNear) > 1e-4f ||
-            std::abs(clusterZFar - m_impl->lastClusterZFar) > 1e-4f;
+        const bool need_cluster_build = m_impl->cluster_aabbs_dirty || target.width != m_impl->last_cluster_width ||
+                                        target.height != m_impl->last_cluster_height ||
+                                        std::abs(camera.fov43 - m_impl->last_cluster_fov43) > 1e-4f ||
+                                        std::abs(cluster_z_near - m_impl->last_cluster_z_near) > 1e-4f ||
+                                        std::abs(cluster_z_far - m_impl->last_cluster_z_far) > 1e-4f;
 
-        if (needClusterBuild && m_impl->vkClusterBuildPipe != VK_NULL_HANDLE && aabbBuf != VK_NULL_HANDLE) {
-            if (m_impl->clusterBuffersInitialized) {
-                VkBufferMemoryBarrier2 preA{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-                preA.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-                preA.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-                preA.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-                preA.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-                preA.buffer = aabbBuf;
-                preA.offset = 0;
-                preA.size = VK_WHOLE_SIZE;
-                VkDependencyInfo depA{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-                depA.bufferMemoryBarrierCount = 1;
-                depA.pBufferMemoryBarriers = &preA;
-                vkCmdPipelineBarrier2(cmd, &depA);
+        if (need_cluster_build && m_impl->vk_cluster_build_pipe != VK_NULL_HANDLE && aabb_buf != VK_NULL_HANDLE) {
+            if (m_impl->cluster_buffers_initialized) {
+                VkBufferMemoryBarrier2 pre_a{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+                pre_a.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                pre_a.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                pre_a.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                pre_a.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                pre_a.buffer = aabb_buf;
+                pre_a.offset = 0;
+                pre_a.size = VK_WHOLE_SIZE;
+                VkDependencyInfo dep_a{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+                dep_a.bufferMemoryBarrierCount = 1;
+                dep_a.pBufferMemoryBarriers = &pre_a;
+                vkCmdPipelineBarrier2(cmd, &dep_a);
             }
 
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindlessSet, 0, nullptr);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vkClusterBuildPipe);
-            pipeBinds += 1u;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_cluster_build_pipe);
+            pipe_binds += 1u;
 
             ClusterBuildPushConstants cbpc{};
-            cbpc.invProj = glm::inverse(worldProj);
-            cbpc.zNear = clusterZNear;
-            cbpc.zFar = clusterZFar;
-            cbpc.screenWidth = static_cast<float>(target.width);
-            cbpc.screenHeight = static_cast<float>(target.height);
+            cbpc.inv_proj = glm::inverse(world_proj);
+            cbpc.z_near = cluster_z_near;
+            cbpc.z_far = cluster_z_far;
+            cbpc.screen_width = static_cast<float>(target.width);
+            cbpc.screen_height = static_cast<float>(target.height);
             vkCmdPushConstants(cmd, layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(cbpc), &cbpc);
-            pushBytes += static_cast<uint32_t>(sizeof(cbpc));
-            vkCmdDispatch(cmd, 1, 1, kClusterZ);
+            push_bytes += static_cast<uint32_t>(sizeof(cbpc));
+            vkCmdDispatch(cmd, 1, 1, k_cluster_z);
 
-            VkBufferMemoryBarrier2 postA{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            postA.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            postA.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            postA.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            postA.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            postA.buffer = aabbBuf;
-            postA.offset = 0;
-            postA.size = VK_WHOLE_SIZE;
-            VkDependencyInfo depPostA{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            depPostA.bufferMemoryBarrierCount = 1;
-            depPostA.pBufferMemoryBarriers = &postA;
-            vkCmdPipelineBarrier2(cmd, &depPostA);
+            VkBufferMemoryBarrier2 post_a{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            post_a.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            post_a.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            post_a.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            post_a.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            post_a.buffer = aabb_buf;
+            post_a.offset = 0;
+            post_a.size = VK_WHOLE_SIZE;
+            VkDependencyInfo dep_post_a{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dep_post_a.bufferMemoryBarrierCount = 1;
+            dep_post_a.pBufferMemoryBarriers = &post_a;
+            vkCmdPipelineBarrier2(cmd, &dep_post_a);
 
-            m_impl->lastClusterWidth = target.width;
-            m_impl->lastClusterHeight = target.height;
-            m_impl->lastClusterFov43 = camera.fov43;
-            m_impl->lastClusterZNear = clusterZNear;
-            m_impl->lastClusterZFar = clusterZFar;
-            m_impl->clusterAabbsDirty = false;
-            m_impl->clusterBuffersInitialized = true;
+            m_impl->last_cluster_width = target.width;
+            m_impl->last_cluster_height = target.height;
+            m_impl->last_cluster_fov43 = camera.fov43;
+            m_impl->last_cluster_z_near = cluster_z_near;
+            m_impl->last_cluster_z_far = cluster_z_far;
+            m_impl->cluster_aabbs_dirty = false;
+            m_impl->cluster_buffers_initialized = true;
         }
 
-        const bool runClusterCull = (totalGpuLights > 0u || debugClusters) &&
-                                    m_impl->vkClusterCullPipe != VK_NULL_HANDLE &&
-                                    gridBuf != VK_NULL_HANDLE && idxBuf != VK_NULL_HANDLE;
-        if (runClusterCull) {
-            VkBufferMemoryBarrier2 preC[2]{};
+        const bool run_cluster_cull = (total_gpu_lights > 0u || debug_clusters) &&
+                                      m_impl->vk_cluster_cull_pipe != VK_NULL_HANDLE && grid_buf != VK_NULL_HANDLE &&
+                                      idx_buf != VK_NULL_HANDLE;
+        if (run_cluster_cull) {
+            VkBufferMemoryBarrier2 pre_c[2]{};
             for (int k = 0; k < 2; ++k) {
-                preC[k].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-                preC[k].srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-                preC[k].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-                preC[k].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-                preC[k].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-                preC[k].buffer = (k == 0) ? gridBuf : idxBuf;
-                preC[k].offset = 0;
-                preC[k].size = VK_WHOLE_SIZE;
+                pre_c[k].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                pre_c[k].srcStageMask =
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                pre_c[k].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                pre_c[k].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                pre_c[k].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                pre_c[k].buffer = (k == 0) ? grid_buf : idx_buf;
+                pre_c[k].offset = 0;
+                pre_c[k].size = VK_WHOLE_SIZE;
             }
-            VkDependencyInfo depPreC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            depPreC.bufferMemoryBarrierCount = 2;
-            depPreC.pBufferMemoryBarriers = preC;
-            vkCmdPipelineBarrier2(cmd, &depPreC);
+            VkDependencyInfo dep_pre_c{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dep_pre_c.bufferMemoryBarrierCount = 2;
+            dep_pre_c.pBufferMemoryBarriers = pre_c;
+            vkCmdPipelineBarrier2(cmd, &dep_pre_c);
 
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindlessSet, 0, nullptr);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vkClusterCullPipe);
-            pipeBinds += 1u;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_cluster_cull_pipe);
+            pipe_binds += 1u;
 
             ClusterCullPushConstants ccpc{};
-            ccpc.view = worldView;
-            ccpc.lightCount = totalGpuLights;
-            ccpc.maxLightsPerCluster = kMaxLightsPerCluster;
-            ccpc.clusterCount = kClusterCount;
+            ccpc.view = world_view;
+            ccpc.light_count = total_gpu_lights;
+            ccpc.max_lights_per_cluster = k_max_lights_per_cluster;
+            ccpc.cluster_count = k_cluster_count;
             vkCmdPushConstants(cmd, layout,
                                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(ccpc), &ccpc);
-            pushBytes += static_cast<uint32_t>(sizeof(ccpc));
-            vkCmdDispatch(cmd, 1, 1, kClusterZ);
+            push_bytes += static_cast<uint32_t>(sizeof(ccpc));
+            vkCmdDispatch(cmd, 1, 1, k_cluster_z);
 
-            VkBufferMemoryBarrier2 postC[2]{};
+            VkBufferMemoryBarrier2 post_c[2]{};
             for (int k = 0; k < 2; ++k) {
-                postC[k].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
-                postC[k].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-                postC[k].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-                postC[k].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-                postC[k].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-                postC[k].buffer = (k == 0) ? gridBuf : idxBuf;
-                postC[k].offset = 0;
-                postC[k].size = VK_WHOLE_SIZE;
+                post_c[k].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
+                post_c[k].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                post_c[k].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+                post_c[k].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                post_c[k].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+                post_c[k].buffer = (k == 0) ? grid_buf : idx_buf;
+                post_c[k].offset = 0;
+                post_c[k].size = VK_WHOLE_SIZE;
             }
-            VkDependencyInfo depPostC{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            depPostC.bufferMemoryBarrierCount = 2;
-            depPostC.pBufferMemoryBarriers = postC;
-            vkCmdPipelineBarrier2(cmd, &depPostC);
+            VkDependencyInfo dep_post_c{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dep_post_c.bufferMemoryBarrierCount = 2;
+            dep_post_c.pBufferMemoryBarriers = post_c;
+            vkCmdPipelineBarrier2(cmd, &dep_post_c);
         }
     }
-    if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 1u);
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 1u);
     }
 
     // Prepare attachments
-    rhi::vk::VkDeviceContext::CmdTransitionImage(
-        cmd, hdrMsaa.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        m_impl->hdrMsaaInitialized ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        m_impl->hdrMsaaInitialized ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    m_impl->hdrMsaaInitialized = true;
+    rhi::vk::VkDeviceContext::cmd_transition_image(
+        cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT,
+        m_impl->hdr_msaa_initialized ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        m_impl->hdr_msaa_initialized ? VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT : 0,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    m_impl->hdr_msaa_initialized = true;
 
     {
-        VkPipelineStageFlags2 srcDepthStage = VK_PIPELINE_STAGE_2_NONE;
-        VkAccessFlags2 srcDepthAccess = 0;
-        if (m_impl->depthMsaaLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL) {
-            srcDepthStage = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
-            srcDepthAccess = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        } else if (m_impl->depthMsaaLayout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL) {
-            srcDepthStage = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                            VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
-                            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            srcDepthAccess = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        VkPipelineStageFlags2 src_depth_stage = VK_PIPELINE_STAGE_2_NONE;
+        VkAccessFlags2 src_depth_access = 0;
+        if (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL) {
+            src_depth_stage =
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            src_depth_access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        } else if (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL) {
+            src_depth_stage = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                              VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            src_depth_access = VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
         }
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, depthMsaa.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-            m_impl->depthMsaaLayout, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            srcDepthStage, srcDepthAccess,
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, m_impl->depth_msaa_layout,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, src_depth_stage, src_depth_access,
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-        m_impl->depthMsaaLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
     }
 
-    rhi::vk::VkDeviceContext::CmdTransitionImage(
-        cmd, hdrResolve.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        m_impl->hdrResolveInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+    rhi::vk::VkDeviceContext::cmd_transition_image(
+        cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT,
+        m_impl->hdr_resolve_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        m_impl->hdrResolveInitialized
+        m_impl->hdr_resolve_initialized
             ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
             : VK_PIPELINE_STAGE_2_NONE,
-        m_impl->hdrResolveInitialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-    m_impl->hdrResolveInitialized = true;
+        m_impl->hdr_resolve_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    m_impl->hdr_resolve_initialized = true;
 
-    if (hasWaterDraws) {
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, hdrRefract.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            m_impl->hdrRefractInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+    if (has_water_draws) {
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT,
+            m_impl->hdr_refract_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            m_impl->hdrRefractInitialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
-            m_impl->hdrRefractInitialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        m_impl->hdrRefractInitialized = true;
+            m_impl->hdr_refract_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+            m_impl->hdr_refract_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        m_impl->hdr_refract_initialized = true;
     }
 
-    const VkBuffer vb = rhi->GetVkBuffer(m_impl->vertexBuffer);
-    const VkBuffer ib = rhi->GetVkBuffer(m_impl->indexBuffer);
-    const VkBuffer pvb = rhi->GetVkBuffer(m_impl->propVertexBuffer);
-    const VkBuffer pib = rhi->GetVkBuffer(m_impl->propIndexBuffer);
-    const VkBuffer svb = rhi->GetVkBuffer(m_impl->skinnedVertexBuffer);
-    const VkBuffer sib = rhi->GetVkBuffer(m_impl->skinnedIndexBuffer);
-    const bool hasAnyPropGeo = (pvb != VK_NULL_HANDLE && pib != VK_NULL_HANDLE) ||
-                               (svb != VK_NULL_HANDLE && sib != VK_NULL_HANDLE);
+    const VkBuffer vb = rhi->get_vk_buffer(m_impl->vertex_buffer);
+    const VkBuffer ib = rhi->get_vk_buffer(m_impl->index_buffer);
+    const VkBuffer pvb = rhi->get_vk_buffer(m_impl->prop_vertex_buffer);
+    const VkBuffer pib = rhi->get_vk_buffer(m_impl->prop_index_buffer);
+    const VkBuffer svb = rhi->get_vk_buffer(m_impl->skinned_vertex_buffer);
+    const VkBuffer sib = rhi->get_vk_buffer(m_impl->skinned_index_buffer);
+    const bool has_any_prop_geo =
+        (pvb != VK_NULL_HANDLE && pib != VK_NULL_HANDLE) || (svb != VK_NULL_HANDLE && sib != VK_NULL_HANDLE);
 
-    glm::vec3 skyRef = skyCamPos;
-    if (!m_impl->hasScene || !m_impl->cullScene.skybox3D.has_value()) {
-        skyRef = camera.origin;
+    glm::vec3 sky_ref = sky_cam_pos;
+    if (!m_impl->has_scene || !m_impl->cull_scene.skybox_3d.has_value()) {
+        sky_ref = camera.origin;
     }
-    const glm::vec3 camRight = -basis.left;
-    const glm::vec3 camUp = basis.up;
+    const glm::vec3 cam_right = -basis.left;
+    const glm::vec3 cam_up = basis.up;
 
-    auto setViewportSized = [&](uint32_t w, uint32_t h, float minDepth, float maxDepth) {
+    auto set_viewport_sized = [&](uint32_t w, uint32_t h, float minDepth, float maxDepth) {
         VkViewport vp{};
         vp.x = 0.0f;
         vp.y = static_cast<float>(h);
@@ -3656,232 +3893,256 @@ VoidResult WorldRenderer::RecordFrame(
         vkCmdSetViewport(cmd, 0, 1, &vp);
     };
 
-    auto setDepthRangeViewport = [&](float minDepth, float maxDepth) {
-        setViewportSized(target.width, target.height, minDepth, maxDepth);
+    auto set_depth_range_viewport = [&](float minDepth, float maxDepth) {
+        set_viewport_sized(target.width, target.height, minDepth, maxDepth);
     };
 
-    auto drawSky2DWith = [&](const glm::mat4& vpMat, uint32_t w, uint32_t h, VkPipeline pipe) {
-        if (!m_impl->hasScene || pipe == VK_NULL_HANDLE) return;
-        setViewportSized(w, h, 0.0f, 1.0f);
+    auto draw_sky2d_with = [&](const glm::mat4& vp_mat, uint32_t w, uint32_t h, VkPipeline pipe) {
+        if (!m_impl->has_scene || pipe == VK_NULL_HANDLE) return;
+        set_viewport_sized(w, h, 0.0f, 1.0f);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        pipeBinds += 1u;
+        pipe_binds += 1u;
         for (uint32_t face = 0; face < 6u; ++face) {
-            if (!m_impl->skyFacePresent[face]) continue;
+            if (!m_impl->sky_face_present[face]) continue;
             SkyPushConstants spc{};
-            spc.viewProj = vpMat;
-            spc.faceTexIndex = m_impl->skyFaceBindless[face];
-            spc.faceIndex = face;
-            spc.hdrMode = m_impl->skyFaceHdrMode[face];
-            spc.vScale = m_impl->skyFaceVScale[face];
-            vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+            spc.view_proj = vp_mat;
+            spc.face_tex_index = m_impl->sky_face_bindless[face];
+            spc.face_index = face;
+            spc.hdr_mode = m_impl->sky_face_hdr_mode[face];
+            spc.v_scale = m_impl->sky_face_v_scale[face];
+            vkCmdPushConstants(cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(spc), &spc);
-            pushBytes += static_cast<uint32_t>(sizeof(spc));
+            push_bytes += static_cast<uint32_t>(sizeof(spc));
             vkCmdDraw(cmd, 6, 1, 0, 0);
-            drawCalls += 1u;
+            draw_calls += 1u;
         }
     };
 
     // Phase 2: Half-resolution 1x planar reflection pass (before Pass A, clipped above dominantPlaneZ)
-    if (hasPlanarRefl) {
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, reflColor.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            m_impl->reflColorInitialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+    if (has_planar_refl) {
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, refl_color.image, VK_IMAGE_ASPECT_COLOR_BIT,
+            m_impl->refl_color_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            m_impl->reflColorInitialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
-            m_impl->reflColorInitialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        m_impl->reflColorInitialized = true;
+            m_impl->refl_color_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+            m_impl->refl_color_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        m_impl->refl_color_initialized = true;
 
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, reflDepth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-            m_impl->reflDepthInitialized ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, refl_depth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
+            m_impl->refl_depth_initialized ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            m_impl->reflDepthInitialized ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0,
+            m_impl->refl_depth_initialized ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0,
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-        m_impl->reflDepthInitialized = true;
+        m_impl->refl_depth_initialized = true;
 
-        VkRenderingAttachmentInfo rColorAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        rColorAtt.imageView = reflColor.view;
-        rColorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        rColorAtt.loadOp = (m_impl->hasScene && m_impl->skyIsComplete)
-                               ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
-                               : VK_ATTACHMENT_LOAD_OP_CLEAR;
-        rColorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        rColorAtt.clearValue.color = { { 0.04f, 0.06f, 0.10f, 1.0f } };
+        VkRenderingAttachmentInfo r_color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        r_color_att.imageView = refl_color.view;
+        r_color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        r_color_att.loadOp = (m_impl->has_scene && m_impl->sky_is_complete) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                                                                            : VK_ATTACHMENT_LOAD_OP_CLEAR;
+        r_color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        r_color_att.clearValue.color = { { 0.04f, 0.06f, 0.10f, 1.0f } };
 
-        VkRenderingAttachmentInfo rDepthAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        rDepthAtt.imageView = reflDepth.view;
-        rDepthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        rDepthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        rDepthAtt.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        rDepthAtt.clearValue.depthStencil = { 1.0f, 0u };
+        VkRenderingAttachmentInfo r_depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        r_depth_att.imageView = refl_depth.view;
+        r_depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        r_depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        r_depth_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        r_depth_att.clearValue.depthStencil = { 1.0f, 0u };
 
-        VkRenderingInfo rRi{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        rRi.renderArea = { { 0, 0 }, { m_impl->reflWidth, m_impl->reflHeight } };
-        rRi.layerCount = 1;
-        rRi.colorAttachmentCount = 1;
-        rRi.pColorAttachments = &rColorAtt;
-        rRi.pDepthAttachment = &rDepthAtt;
+        VkRenderingInfo r_ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+        r_ri.renderArea = { { 0, 0 }, { m_impl->refl_width, m_impl->refl_height } };
+        r_ri.layerCount = 1;
+        r_ri.colorAttachmentCount = 1;
+        r_ri.pColorAttachments = &r_color_att;
+        r_ri.pDepthAttachment = &r_depth_att;
 
-        vkCmdBeginRendering(cmd, &rRi);
-        VkRect2D rSc{ { 0, 0 }, { m_impl->reflWidth, m_impl->reflHeight } };
-        vkCmdSetScissor(cmd, 0, 1, &rSc);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindlessSet, 0, nullptr);
+        vkCmdBeginRendering(cmd, &r_ri);
+        VkRect2D r_sc{ { 0, 0 }, { m_impl->refl_width, m_impl->refl_height } };
+        vkCmdSetScissor(cmd, 0, 1, &r_sc);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
-        setViewportSized(m_impl->reflWidth, m_impl->reflHeight, 0.0f, worldMaxDepth);
+        set_viewport_sized(m_impl->refl_width, m_impl->refl_height, 0.0f, world_max_depth);
         if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE &&
-            (!reflWorldOpaque.empty() || !reflWorldAlphaTest.empty())) {
-            const VkDeviceSize vbOffset = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
+            (!refl_world_opaque.empty() || !refl_world_alpha_test.empty())) {
+            const VkDeviceSize vb_offset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
             vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-            m_impl->DrawBatchList(cmd, reflWorldOpaque, reflViewProj, reflCamPos, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes, true);
-            m_impl->DrawBatchList(cmd, reflWorldAlphaTest, reflViewProj, reflCamPos, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes, true);
+            m_impl->draw_batch_list(cmd, refl_world_opaque, refl_view_proj, refl_cam_pos, scene::RenderPassKind::Opaque,
+                                    camera, draw_calls, pipe_binds, push_bytes, true);
+            m_impl->draw_batch_list(cmd, refl_world_alpha_test, refl_view_proj, refl_cam_pos,
+                                    scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes, true);
         }
-        if (hasAnyPropGeo && (!reflPropOpaque.empty() || !reflPropAlphaTest.empty())) {
-            m_impl->DrawPropBatchList(cmd, reflPropOpaque, pvb, pib, svb, sib, reflViewProj, reflCamPos, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes, true);
-            m_impl->DrawPropBatchList(cmd, reflPropAlphaTest, pvb, pib, svb, sib, reflViewProj, reflCamPos, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes, true);
+        if (has_any_prop_geo && (!refl_prop_opaque.empty() || !refl_prop_alpha_test.empty())) {
+            m_impl->draw_prop_batch_list(cmd, refl_prop_opaque, pvb, pib, svb, sib, refl_view_proj, refl_cam_pos,
+                                         scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes,
+                                         true);
+            m_impl->draw_prop_batch_list(cmd, refl_prop_alpha_test, pvb, pib, svb, sib, refl_view_proj, refl_cam_pos,
+                                         scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes,
+                                         true);
         }
 
-        if (hasSky3DDraws &&
-            (!reflSky3DOpaque.empty() || !reflSky3DAlphaTest.empty() ||
-             !reflSky3DPropOpaque.empty() || !reflSky3DPropAlphaTest.empty())) {
-            setViewportSized(m_impl->reflWidth, m_impl->reflHeight, 0.900f, 0.999f);
+        if (has_sky3d_draws && (!refl_sky3d_opaque.empty() || !refl_sky3d_alpha_test.empty() ||
+                                !refl_sky3d_prop_opaque.empty() || !refl_sky3d_prop_alpha_test.empty())) {
+            set_viewport_sized(m_impl->refl_width, m_impl->refl_height, 0.900f, 0.999f);
             if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE &&
-                (!reflSky3DOpaque.empty() || !reflSky3DAlphaTest.empty())) {
-                const VkDeviceSize vbOffset = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
+                (!refl_sky3d_opaque.empty() || !refl_sky3d_alpha_test.empty())) {
+                const VkDeviceSize vb_offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
                 vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-                m_impl->DrawBatchList(cmd, reflSky3DOpaque, reflSky3DViewProj, skyRef, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes, true);
-                m_impl->DrawBatchList(cmd, reflSky3DAlphaTest, reflSky3DViewProj, skyRef, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes, true);
+                m_impl->draw_batch_list(cmd, refl_sky3d_opaque, refl_sky3d_view_proj, sky_ref,
+                                        scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes,
+                                        true);
+                m_impl->draw_batch_list(cmd, refl_sky3d_alpha_test, refl_sky3d_view_proj, sky_ref,
+                                        scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes,
+                                        true);
             }
-            if (hasAnyPropGeo && (!reflSky3DPropOpaque.empty() || !reflSky3DPropAlphaTest.empty())) {
-                m_impl->DrawPropBatchList(cmd, reflSky3DPropOpaque, pvb, pib, svb, sib, reflSky3DViewProj, skyRef, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes, true);
-                m_impl->DrawPropBatchList(cmd, reflSky3DPropAlphaTest, pvb, pib, svb, sib, reflSky3DViewProj, skyRef, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes, true);
+            if (has_any_prop_geo && (!refl_sky3d_prop_opaque.empty() || !refl_sky3d_prop_alpha_test.empty())) {
+                m_impl->draw_prop_batch_list(cmd, refl_sky3d_prop_opaque, pvb, pib, svb, sib, refl_sky3d_view_proj,
+                                             sky_ref, scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds,
+                                             push_bytes, true);
+                m_impl->draw_prop_batch_list(cmd, refl_sky3d_prop_alpha_test, pvb, pib, svb, sib, refl_sky3d_view_proj,
+                                             sky_ref, scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds,
+                                             push_bytes, true);
             }
         }
 
-        drawSky2DWith(reflSky2DViewProj, m_impl->reflWidth, m_impl->reflHeight, m_impl->vkReflSkyboxPipe);
+        draw_sky2d_with(refl_sky2d_view_proj, m_impl->refl_width, m_impl->refl_height, m_impl->vk_refl_skybox_pipe);
         vkCmdEndRendering(cmd);
 
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, reflColor.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, refl_color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
-    if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 2u);
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 2u);
     }
 
-    std::chrono::steady_clock::time_point tAfterPass1{};
-    std::chrono::steady_clock::time_point tAfterPass2{};
+    std::chrono::steady_clock::time_point t_after_pass1{};
+    std::chrono::steady_clock::time_point t_after_pass2{};
     {
         // Pass A: Opaque + AlphaTest + 3D Skybox + 2D Skybox.
         // When the frame has water, Pass A resolves into hdrRefractTex so water can sample it in Pass B
         // with zero layout hazards; otherwise everything stays single-pass into hdrResolveTex.
-        VkRenderingAttachmentInfo colorAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        colorAtt.imageView = hdrMsaa.view;
-        colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAtt.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-        colorAtt.resolveImageView = hasWaterDraws ? hdrRefract.view : hdrResolve.view;
-        colorAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAtt.loadOp = (m_impl->hasScene && m_impl->skyIsComplete)
-                              ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
-                              : VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorAtt.storeOp = hasWaterDraws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        colorAtt.clearValue.color = { { 0.04f, 0.06f, 0.10f, 1.0f } };
+        VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        color_att.imageView = hdr_msaa.view;
+        color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+        color_att.resolveImageView = has_water_draws ? hdr_refract.view : hdr_resolve.view;
+        color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color_att.loadOp = (m_impl->has_scene && m_impl->sky_is_complete) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE
+                                                                          : VK_ATTACHMENT_LOAD_OP_CLEAR;
+        color_att.storeOp = has_water_draws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        color_att.clearValue.color = { { 0.04f, 0.06f, 0.10f, 1.0f } };
 
-        VkRenderingAttachmentInfo depthAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        depthAtt.imageView = depthMsaa.view;
-        depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depthAtt.storeOp = hasWaterDraws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        depthAtt.clearValue.depthStencil = { 1.0f, 0u };
+        VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        depth_att.imageView = depth_msaa.view;
+        depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        depth_att.storeOp = has_water_draws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth_att.clearValue.depthStencil = { 1.0f, 0u };
 
         VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
         ri.renderArea = { { 0, 0 }, { target.width, target.height } };
         ri.layerCount = 1;
         ri.colorAttachmentCount = 1;
-        ri.pColorAttachments = &colorAtt;
-        ri.pDepthAttachment = &depthAtt;
+        ri.pColorAttachments = &color_att;
+        ri.pDepthAttachment = &depth_att;
 
         vkCmdBeginRendering(cmd, &ri);
         VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
         vkCmdSetScissor(cmd, 0, 1, &sc);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindlessSet, 0, nullptr);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
         // 1. Main World Opaque + AlphaTest in [0.000, worldMaxDepth]
-        setDepthRangeViewport(0.0f, worldMaxDepth);
-        if (m_impl->hasScene) {
+        set_depth_range_viewport(0.0f, world_max_depth);
+        if (m_impl->has_scene) {
             if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE) {
-                const VkDeviceSize vbOffset = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
+                const VkDeviceSize vb_offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
                 vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-                m_impl->DrawBatchList(cmd, vis.worldOpaque, worldViewProj, camera.origin, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes);
-                m_impl->DrawBatchList(cmd, vis.worldAlphaTest, worldViewProj, camera.origin, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes);
+                m_impl->draw_batch_list(cmd, vis.world_opaque, world_view_proj, camera.origin,
+                                        scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes);
+                m_impl->draw_batch_list(cmd, vis.world_alpha_test, world_view_proj, camera.origin,
+                                        scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes);
             }
-            if (hasAnyPropGeo && (!worldPropOpaque.empty() || !worldPropAlphaTest.empty())) {
-                m_impl->DrawPropBatchList(cmd, worldPropOpaque, pvb, pib, svb, sib, worldViewProj, camera.origin, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes);
-                m_impl->DrawPropBatchList(cmd, worldPropAlphaTest, pvb, pib, svb, sib, worldViewProj, camera.origin, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes);
+            if (has_any_prop_geo && (!world_prop_opaque.empty() || !world_prop_alpha_test.empty())) {
+                m_impl->draw_prop_batch_list(cmd, world_prop_opaque, pvb, pib, svb, sib, world_view_proj, camera.origin,
+                                             scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes);
+                m_impl->draw_prop_batch_list(cmd, world_prop_alpha_test, pvb, pib, svb, sib, world_view_proj,
+                                             camera.origin, scene::RenderPassKind::AlphaTest, camera, draw_calls,
+                                             pipe_binds, push_bytes);
             }
         }
 
-        tAfterPass1 = std::chrono::steady_clock::now();
-        if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 3u);
+        t_after_pass1 = std::chrono::steady_clock::now();
+        if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool,
+                                 gpu_query->first_query + 3u);
         }
 
         // 2. 3D Skybox Opaque + AlphaTest in [0.900, 0.999]
-        if (hasSky3DDraws) {
-            setDepthRangeViewport(0.900f, 0.999f);
+        if (has_sky3d_draws) {
+            set_depth_range_viewport(0.900f, 0.999f);
             if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE &&
-                (!vis.sky3DOpaque.empty() || !vis.sky3DAlphaTest.empty())) {
-                const VkDeviceSize vbOffset = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vbOffset);
+                (!vis.sky3d_opaque.empty() || !vis.sky3d_alpha_test.empty())) {
+                const VkDeviceSize vb_offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
                 vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-                m_impl->DrawBatchList(cmd, vis.sky3DOpaque, sky3DViewProj, skyRef, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes);
-                m_impl->DrawBatchList(cmd, vis.sky3DAlphaTest, sky3DViewProj, skyRef, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes);
+                m_impl->draw_batch_list(cmd, vis.sky3d_opaque, sky3d_view_proj, sky_ref, scene::RenderPassKind::Opaque,
+                                        camera, draw_calls, pipe_binds, push_bytes);
+                m_impl->draw_batch_list(cmd, vis.sky3d_alpha_test, sky3d_view_proj, sky_ref,
+                                        scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes);
             }
-            if (hasAnyPropGeo && (!sky3DPropOpaque.empty() || !sky3DPropAlphaTest.empty())) {
-                m_impl->DrawPropBatchList(cmd, sky3DPropOpaque, pvb, pib, svb, sib, sky3DViewProj, skyRef, scene::RenderPassKind::Opaque, camera, drawCalls, pipeBinds, pushBytes);
-                m_impl->DrawPropBatchList(cmd, sky3DPropAlphaTest, pvb, pib, svb, sib, sky3DViewProj, skyRef, scene::RenderPassKind::AlphaTest, camera, drawCalls, pipeBinds, pushBytes);
+            if (has_any_prop_geo && (!sky3d_prop_opaque.empty() || !sky3d_prop_alpha_test.empty())) {
+                m_impl->draw_prop_batch_list(cmd, sky3d_prop_opaque, pvb, pib, svb, sib, sky3d_view_proj, sky_ref,
+                                             scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes);
+                m_impl->draw_prop_batch_list(cmd, sky3d_prop_alpha_test, pvb, pib, svb, sib, sky3d_view_proj, sky_ref,
+                                             scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds,
+                                             push_bytes);
             }
         }
 
         // 3. 2D Skybox at z=1.0
-        drawSky2DWith(sky2DViewProj, target.width, target.height, m_impl->vkSkyboxPipe);
+        draw_sky2d_with(sky2d_view_proj, target.width, target.height, m_impl->vk_skybox_pipe);
 
-        if (!hasWaterDraws) {
+        if (!has_water_draws) {
             // Single-pass path: draw translucent + sprites directly before resolving into hdrResolveTex
-            if (hasSky3DDraws && (!vis.sky3DTranslucent.empty() || !sky3DPropTranslucent.empty())) {
-                setDepthRangeViewport(0.900f, 0.999f);
-                m_impl->DrawTranslucentInterleaved(
-                    cmd, vis.sky3DTranslucent, sky3DPropTranslucent,
-                    vb, ib, pvb, pib, svb, sib, skyRef, sky3DViewProj, camera, drawCalls, pipeBinds, pushBytes);
+            if (has_sky3d_draws && (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty())) {
+                set_depth_range_viewport(0.900f, 0.999f);
+                m_impl->draw_translucent_interleaved(cmd, vis.sky3d_translucent, sky3d_prop_translucent, vb, ib, pvb,
+                                                     pib, svb, sib, sky_ref, sky3d_view_proj, camera, draw_calls,
+                                                     pipe_binds, push_bytes);
             }
-            if (hasSky3DDraws && !sky3DSprites.empty()) {
-                setDepthRangeViewport(0.900f, 0.999f);
-                m_impl->DrawSpriteList(cmd, sky3DSprites, sky3DViewProj, skyRef, camRight, camUp, drawCalls, pipeBinds, pushBytes);
+            if (has_sky3d_draws && !sky3d_sprites.empty()) {
+                set_depth_range_viewport(0.900f, 0.999f);
+                m_impl->draw_sprite_list(cmd, sky3d_sprites, sky3d_view_proj, sky_ref, cam_right, cam_up, draw_calls,
+                                         pipe_binds, push_bytes);
             }
-            if (m_impl->hasScene && (!vis.worldTranslucent.empty() || !worldPropTranslucent.empty())) {
-                setDepthRangeViewport(0.0f, worldMaxDepth);
-                m_impl->DrawTranslucentInterleaved(
-                    cmd, vis.worldTranslucent, worldPropTranslucent,
-                    vb, ib, pvb, pib, svb, sib, camera.origin, worldViewProj, camera, drawCalls, pipeBinds, pushBytes);
+            if (m_impl->has_scene && (!vis.world_translucent.empty() || !world_prop_translucent.empty())) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                m_impl->draw_translucent_interleaved(cmd, vis.world_translucent, world_prop_translucent, vb, ib, pvb,
+                                                     pib, svb, sib, camera.origin, world_view_proj, camera, draw_calls,
+                                                     pipe_binds, push_bytes);
             }
-            if (m_impl->hasScene && !worldSprites.empty()) {
-                setDepthRangeViewport(0.0f, worldMaxDepth);
-                m_impl->DrawSpriteList(cmd, worldSprites, worldViewProj, camera.origin, camRight, camUp, drawCalls, pipeBinds, pushBytes);
+            if (m_impl->has_scene && !world_sprites.empty()) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                m_impl->draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up,
+                                         draw_calls, pipe_binds, push_bytes);
             }
         }
 
         vkCmdEndRendering(cmd);
     }
-    if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 4u);
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 4u);
     }
 
     // Optional Pass B (only when scene has visible Water): sample hdrRefractTex, draw water + translucent + sprites, resolve to hdrResolveTex.
@@ -3891,236 +4152,241 @@ VoidResult WorldRenderer::RecordFrame(
     //   B2 (only if translucent/sprites follow): Depth-only stamp of water into depthMsaa so
     //       behind-water translucents and sprites remain properly occluded.
     //   B3 (only if translucent/sprites follow): Render translucent/sprites and resolve to hdrResolve.
-    if (hasWaterDraws) {
-        const bool hasPostWaterDraws =
-            (hasSky3DDraws && (!vis.sky3DTranslucent.empty() || !sky3DPropTranslucent.empty() || !sky3DSprites.empty())) ||
-            !vis.worldTranslucent.empty() || !worldPropTranslucent.empty() || !worldSprites.empty();
-        const bool canSampleDepth = rhi->SupportsSampledMsaaDepth();
+    if (has_water_draws) {
+        const bool has_post_water_draws =
+            (has_sky3d_draws &&
+             (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty() || !sky3d_sprites.empty())) ||
+            !vis.world_translucent.empty() || !world_prop_translucent.empty() || !world_sprites.empty();
+        const bool can_sample_depth = rhi->supports_sampled_msaa_depth();
 
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, hdrRefract.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, hdrMsaa.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
             VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        rhi::vk::VkDeviceContext::CmdTransitionImage(
-            cmd, depthMsaa.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
-                (canSampleDepth ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE),
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                (can_sample_depth ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE),
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                (canSampleDepth ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0));
-        m_impl->depthMsaaLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+                (can_sample_depth ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0));
+        m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
 
         // Pass B1: Water surface shading
         {
-            VkRenderingAttachmentInfo colorAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            colorAtt.imageView = hdrMsaa.view;
-            colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            if (!hasPostWaterDraws) {
-                colorAtt.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-                colorAtt.resolveImageView = hdrResolve.view;
-                colorAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+            color_att.imageView = hdr_msaa.view;
+            color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            if (!has_post_water_draws) {
+                color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+                color_att.resolveImageView = hdr_resolve.view;
+                color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             }
-            colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            colorAtt.storeOp = hasPostWaterDraws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            color_att.storeOp = has_post_water_draws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
-            VkRenderingAttachmentInfo depthAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            depthAtt.imageView = depthMsaa.view;
-            depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
-            depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
+            VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+            depth_att.imageView = depth_msaa.view;
+            depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+            depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth_att.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
 
             VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
             ri.renderArea = { { 0, 0 }, { target.width, target.height } };
             ri.layerCount = 1;
             ri.colorAttachmentCount = 1;
-            ri.pColorAttachments = &colorAtt;
-            ri.pDepthAttachment = &depthAtt;
+            ri.pColorAttachments = &color_att;
+            ri.pDepthAttachment = &depth_att;
 
             vkCmdBeginRendering(cmd, &ri);
             VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
             vkCmdSetScissor(cmd, 0, 1, &sc);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindlessSet, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
-            if (hasSky3DDraws && !sky3DWater.empty()) {
-                setDepthRangeViewport(0.900f, 0.999f);
-                m_impl->DrawWaterList(cmd, sky3DWater, vb, ib, sky3DViewProj, skyRef, m_impl->hdrRefractBindless, false, false, drawCalls, pipeBinds, pushBytes);
+            if (has_sky3d_draws && !sky3d_water.empty()) {
+                set_depth_range_viewport(0.900f, 0.999f);
+                m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref,
+                                        m_impl->hdr_refract_bindless, false, false, draw_calls, pipe_binds, push_bytes);
             }
-            if (!worldWater.empty()) {
-                setDepthRangeViewport(0.0f, worldMaxDepth);
-                m_impl->DrawWaterList(cmd, worldWater, vb, ib, worldViewProj, camera.origin, m_impl->hdrRefractBindless, canSampleDepth, false, drawCalls, pipeBinds, pushBytes);
+            if (!world_water.empty()) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin,
+                                        m_impl->hdr_refract_bindless, can_sample_depth, false, draw_calls, pipe_binds,
+                                        push_bytes);
             }
             vkCmdEndRendering(cmd);
         }
 
-        if (hasPostWaterDraws) {
-            rhi::vk::VkDeviceContext::CmdTransitionImage(
-                cmd, depthMsaa.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-                VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
-                    VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
-                    (canSampleDepth ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE),
+        if (has_post_water_draws) {
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                    (can_sample_depth ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE),
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                    (canSampleDepth ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0),
+                    (can_sample_depth ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0),
                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-            m_impl->depthMsaaLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
 
             // Pass B2: Depth-only water stamp (ensures behind-water translucents/sprites are occluded)
-            if (m_impl->vkWaterDepthOnlyPipe != VK_NULL_HANDLE) {
-                VkRenderingAttachmentInfo dStamp{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-                dStamp.imageView = depthMsaa.view;
-                dStamp.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-                dStamp.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-                dStamp.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            if (m_impl->vk_water_depth_only_pipe != VK_NULL_HANDLE) {
+                VkRenderingAttachmentInfo d_stamp{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+                d_stamp.imageView = depth_msaa.view;
+                d_stamp.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+                d_stamp.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+                d_stamp.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
-                VkRenderingInfo dRi{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-                dRi.renderArea = { { 0, 0 }, { target.width, target.height } };
-                dRi.layerCount = 1;
-                dRi.colorAttachmentCount = 0;
-                dRi.pDepthAttachment = &dStamp;
+                VkRenderingInfo d_ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+                d_ri.renderArea = { { 0, 0 }, { target.width, target.height } };
+                d_ri.layerCount = 1;
+                d_ri.colorAttachmentCount = 0;
+                d_ri.pDepthAttachment = &d_stamp;
 
-                vkCmdBeginRendering(cmd, &dRi);
+                vkCmdBeginRendering(cmd, &d_ri);
                 VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
                 vkCmdSetScissor(cmd, 0, 1, &sc);
-                if (hasSky3DDraws && !sky3DWater.empty()) {
-                    setDepthRangeViewport(0.900f, 0.999f);
-                    m_impl->DrawWaterList(cmd, sky3DWater, vb, ib, sky3DViewProj, skyRef, 0u, false, true, drawCalls, pipeBinds, pushBytes);
+                if (has_sky3d_draws && !sky3d_water.empty()) {
+                    set_depth_range_viewport(0.900f, 0.999f);
+                    m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref, 0u, false, true,
+                                            draw_calls, pipe_binds, push_bytes);
                 }
-                if (!worldWater.empty()) {
-                    setDepthRangeViewport(0.0f, worldMaxDepth);
-                    m_impl->DrawWaterList(cmd, worldWater, vb, ib, worldViewProj, camera.origin, 0u, false, true, drawCalls, pipeBinds, pushBytes);
+                if (!world_water.empty()) {
+                    set_depth_range_viewport(0.0f, world_max_depth);
+                    m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin, 0u, false, true,
+                                            draw_calls, pipe_binds, push_bytes);
                 }
                 vkCmdEndRendering(cmd);
             }
 
-            rhi::vk::VkDeviceContext::CmdTransitionImage(
-                cmd, hdrMsaa.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, hdr_msaa.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-            rhi::vk::VkDeviceContext::CmdTransitionImage(
-                cmd, depthMsaa.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
 
             // Pass B3: Translucent + sprites + final resolve into hdrResolve
-            VkRenderingAttachmentInfo colorAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            colorAtt.imageView = hdrMsaa.view;
-            colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            colorAtt.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
-            colorAtt.resolveImageView = hdrResolve.view;
-            colorAtt.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+            color_att.imageView = hdr_msaa.view;
+            color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+            color_att.resolveImageView = hdr_resolve.view;
+            color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            color_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            color_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
-            VkRenderingAttachmentInfo depthAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            depthAtt.imageView = depthMsaa.view;
-            depthAtt.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-            depthAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            depthAtt.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+            depth_att.imageView = depth_msaa.view;
+            depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
             VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
             ri.renderArea = { { 0, 0 }, { target.width, target.height } };
             ri.layerCount = 1;
             ri.colorAttachmentCount = 1;
-            ri.pColorAttachments = &colorAtt;
-            ri.pDepthAttachment = &depthAtt;
+            ri.pColorAttachments = &color_att;
+            ri.pDepthAttachment = &depth_att;
 
             vkCmdBeginRendering(cmd, &ri);
             VkRect2D sc{ { 0, 0 }, { target.width, target.height } };
             vkCmdSetScissor(cmd, 0, 1, &sc);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindlessSet, 0, nullptr);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
-            if (hasSky3DDraws && (!vis.sky3DTranslucent.empty() || !sky3DPropTranslucent.empty())) {
-                setDepthRangeViewport(0.900f, 0.999f);
-                m_impl->DrawTranslucentInterleaved(
-                    cmd, vis.sky3DTranslucent, sky3DPropTranslucent,
-                    vb, ib, pvb, pib, svb, sib, skyRef, sky3DViewProj, camera, drawCalls, pipeBinds, pushBytes);
+            if (has_sky3d_draws && (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty())) {
+                set_depth_range_viewport(0.900f, 0.999f);
+                m_impl->draw_translucent_interleaved(cmd, vis.sky3d_translucent, sky3d_prop_translucent, vb, ib, pvb,
+                                                     pib, svb, sib, sky_ref, sky3d_view_proj, camera, draw_calls,
+                                                     pipe_binds, push_bytes);
             }
-            if (hasSky3DDraws && !sky3DSprites.empty()) {
-                setDepthRangeViewport(0.900f, 0.999f);
-                m_impl->DrawSpriteList(cmd, sky3DSprites, sky3DViewProj, skyRef, camRight, camUp, drawCalls, pipeBinds, pushBytes);
+            if (has_sky3d_draws && !sky3d_sprites.empty()) {
+                set_depth_range_viewport(0.900f, 0.999f);
+                m_impl->draw_sprite_list(cmd, sky3d_sprites, sky3d_view_proj, sky_ref, cam_right, cam_up, draw_calls,
+                                         pipe_binds, push_bytes);
             }
-            if (!vis.worldTranslucent.empty() || !worldPropTranslucent.empty()) {
-                setDepthRangeViewport(0.0f, worldMaxDepth);
-                m_impl->DrawTranslucentInterleaved(
-                    cmd, vis.worldTranslucent, worldPropTranslucent,
-                    vb, ib, pvb, pib, svb, sib, camera.origin, worldViewProj, camera, drawCalls, pipeBinds, pushBytes);
+            if (!vis.world_translucent.empty() || !world_prop_translucent.empty()) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                m_impl->draw_translucent_interleaved(cmd, vis.world_translucent, world_prop_translucent, vb, ib, pvb,
+                                                     pib, svb, sib, camera.origin, world_view_proj, camera, draw_calls,
+                                                     pipe_binds, push_bytes);
             }
-            if (!worldSprites.empty()) {
-                setDepthRangeViewport(0.0f, worldMaxDepth);
-                m_impl->DrawSpriteList(cmd, worldSprites, worldViewProj, camera.origin, camRight, camUp, drawCalls, pipeBinds, pushBytes);
+            if (!world_sprites.empty()) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                m_impl->draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up,
+                                         draw_calls, pipe_binds, push_bytes);
             }
             vkCmdEndRendering(cmd);
         }
     }
 
-    tAfterPass2 = std::chrono::steady_clock::now();
-    if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 5u);
+    t_after_pass2 = std::chrono::steady_clock::now();
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 5u);
     }
 
     // Transition resolved HDR texture for sampling in exposure compute / tonemap passes
-    rhi::vk::VkDeviceContext::CmdTransitionImage(
-        cmd, hdrResolve.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+    rhi::vk::VkDeviceContext::cmd_transition_image(
+        cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
     // Optional Pass 2b: Auto-exposure compute pass (env_tonemap_controller)
-    if (useAutoExposure) {
-        const VkBuffer expBuf = rhi->GetVkBuffer(m_impl->exposureBuffer);
-        if (expBuf != VK_NULL_HANDLE) {
+    if (use_auto_exposure) {
+        const VkBuffer exp_buf = rhi->get_vk_buffer(m_impl->exposure_buffer);
+        if (exp_buf != VK_NULL_HANDLE) {
             // Cross-frame WAR/WAW guard: previous in-flight frame's compute write and tonemap read must finish.
-            VkBufferMemoryBarrier2 preEb{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            preEb.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            preEb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            preEb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            preEb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            preEb.buffer = expBuf;
-            preEb.offset = 0;
-            preEb.size = VK_WHOLE_SIZE;
-            VkDependencyInfo preDep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            preDep.bufferMemoryBarrierCount = 1;
-            preDep.pBufferMemoryBarriers = &preEb;
-            vkCmdPipelineBarrier2(cmd, &preDep);
+            VkBufferMemoryBarrier2 pre_eb{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            pre_eb.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            pre_eb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            pre_eb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            pre_eb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            pre_eb.buffer = exp_buf;
+            pre_eb.offset = 0;
+            pre_eb.size = VK_WHOLE_SIZE;
+            VkDependencyInfo pre_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            pre_dep.bufferMemoryBarrierCount = 1;
+            pre_dep.pBufferMemoryBarriers = &pre_eb;
+            vkCmdPipelineBarrier2(cmd, &pre_dep);
         }
 
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindlessSet, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vkExposurePipe);
-        pipeBinds += 1u;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_exposure_pipe);
+        pipe_binds += 1u;
         ExposurePushConstants epc{};
-        epc.hdrTextureIndex = m_impl->hdrResolveBindless;
-        epc.reset = (m_impl->exposureNeedsReset || atmosphere->tonemap.resetExposure) ? 1u : 0u;
-        epc.keyValue = atmosphere->tonemap.keyValue;
-        m_impl->exposureNeedsReset = false;
-        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, sizeof(epc), &epc);
-        pushBytes += static_cast<uint32_t>(sizeof(epc));
+        epc.hdr_texture_index = m_impl->hdr_resolve_bindless;
+        epc.reset = (m_impl->exposure_needs_reset || atmosphere->tonemap.reset_exposure) ? 1u : 0u;
+        epc.key_value = atmosphere->tonemap.key_value;
+        m_impl->exposure_needs_reset = false;
+        vkCmdPushConstants(cmd, layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(epc), &epc);
+        push_bytes += static_cast<uint32_t>(sizeof(epc));
         vkCmdDispatch(cmd, 1, 1, 1);
 
-        if (expBuf != VK_NULL_HANDLE) {
+        if (exp_buf != VK_NULL_HANDLE) {
             VkBufferMemoryBarrier2 eb{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
             eb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
             eb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
             eb.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             eb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            eb.buffer = expBuf;
+            eb.buffer = exp_buf;
             eb.offset = 0;
             eb.size = VK_WHOLE_SIZE;
             VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
@@ -4133,74 +4399,72 @@ VoidResult WorldRenderer::RecordFrame(
     // -----------------------------------------------------------------------
     // Pass 3: ACES Filmic Tonemap -> Swapchain / Offscreen sRGB Target
     // -----------------------------------------------------------------------
-    rhi::vk::VkDeviceContext::CmdTransitionImage(
-        cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        target.initialLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    rhi::vk::VkDeviceContext::cmd_transition_image(
+        cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, target.initial_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
     {
-        VkRenderingAttachmentInfo colorAtt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        colorAtt.imageView = target.view;
-        colorAtt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAtt.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAtt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        color_att.imageView = target.view;
+        color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        color_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
         VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
         ri.renderArea = { { 0, 0 }, { target.width, target.height } };
         ri.layerCount = 1;
         ri.colorAttachmentCount = 1;
-        ri.pColorAttachments = &colorAtt;
+        ri.pColorAttachments = &color_att;
 
         vkCmdBeginRendering(cmd, &ri);
-        rhi::vk::VkDeviceContext::CmdSetNegativeYViewportAndScissor(cmd, target.width, target.height);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindlessSet, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vkTonemapPipe);
-        pipeBinds += 1u;
+        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_tonemap_pipe);
+        pipe_binds += 1u;
 
         TonemapPushConstants tpc{};
-        tpc.hdrTextureIndex = m_impl->hdrResolveBindless;
+        tpc.hdr_texture_index = m_impl->hdr_resolve_bindless;
         tpc.exposure = exposure;
-        tpc.mode = !m_impl->hasScene ? 1u : (useAutoExposure ? 2u : 0u);
-        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, sizeof(tpc), &tpc);
-        pushBytes += static_cast<uint32_t>(sizeof(tpc));
+        tpc.mode = !m_impl->has_scene ? 1u : (use_auto_exposure ? 2u : 0u);
+        vkCmdPushConstants(cmd, layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(tpc), &tpc);
+        push_bytes += static_cast<uint32_t>(sizeof(tpc));
         vkCmdDraw(cmd, 3, 1, 0, 0);
-        drawCalls += 1u;
+        draw_calls += 1u;
 
         vkCmdEndRendering(cmd);
     }
-    if (gpuQuery && gpuQuery->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpuQuery->pool, gpuQuery->firstQuery + 6u);
+    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 6u);
     }
-    const auto tAfterPass3 = std::chrono::steady_clock::now();
+    const auto t_after_pass3 = std::chrono::steady_clock::now();
 
-    rhi::vk::VkDeviceContext::CmdTransitionImage(
-        cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, target.finalLayout,
-        VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_NONE, 0);
+    rhi::vk::VkDeviceContext::cmd_transition_image(cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT,
+                                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, target.final_layout,
+                                                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
 
-    m_stats.visibleWorldOpaque = static_cast<uint32_t>(vis.worldOpaque.size());
-    m_stats.visibleWorldAlphaTest = static_cast<uint32_t>(vis.worldAlphaTest.size());
-    m_stats.visibleWorldTranslucent = static_cast<uint32_t>(vis.worldTranslucent.size());
-    m_stats.visibleWater = static_cast<uint32_t>(worldWater.size() + sky3DWater.size());
-    m_stats.visibleSprites = static_cast<uint32_t>(worldSprites.size() + sky3DSprites.size());
-    m_stats.visibleSky3D = static_cast<uint32_t>(
-        vis.sky3DOpaque.size() + vis.sky3DAlphaTest.size() + vis.sky3DTranslucent.size() +
-        sky3DWater.size() + sky3DSprites.size() +
-        sky3DPropOpaque.size() + sky3DPropAlphaTest.size() + sky3DPropTranslucent.size());
-    m_stats.visibleProps = static_cast<uint32_t>(
-        worldPropOpaque.size() + worldPropAlphaTest.size() + worldPropTranslucent.size() +
-        sky3DPropOpaque.size() + sky3DPropAlphaTest.size() + sky3DPropTranslucent.size());
-    m_stats.drawCalls = drawCalls;
-    m_stats.pipelineBinds = pipeBinds;
-    m_stats.pushConstantBytes = pushBytes;
-    m_stats.cpuCullMs = std::chrono::duration<double, std::milli>(tAfterCull - tRecStart).count();
-    m_stats.cpuPass1Ms = std::chrono::duration<double, std::milli>(tAfterPass1 - tAfterCull).count();
-    m_stats.cpuPass2Ms = std::chrono::duration<double, std::milli>(tAfterPass2 - tAfterPass1).count();
-    m_stats.cpuPass3Ms = std::chrono::duration<double, std::milli>(tAfterPass3 - tAfterPass2).count();
-    m_stats.cpuTotalRecordMs = std::chrono::duration<double, std::milli>(tAfterPass3 - tRecStart).count();
+    m_stats.visible_world_opaque = static_cast<uint32_t>(vis.world_opaque.size());
+    m_stats.visible_world_alpha_test = static_cast<uint32_t>(vis.world_alpha_test.size());
+    m_stats.visible_world_translucent = static_cast<uint32_t>(vis.world_translucent.size());
+    m_stats.visible_water = static_cast<uint32_t>(world_water.size() + sky3d_water.size());
+    m_stats.visible_sprites = static_cast<uint32_t>(world_sprites.size() + sky3d_sprites.size());
+    m_stats.visible_sky3d = static_cast<uint32_t>(
+        vis.sky3d_opaque.size() + vis.sky3d_alpha_test.size() + vis.sky3d_translucent.size() + sky3d_water.size() +
+        sky3d_sprites.size() + sky3d_prop_opaque.size() + sky3d_prop_alpha_test.size() + sky3d_prop_translucent.size());
+    m_stats.visible_props =
+        static_cast<uint32_t>(world_prop_opaque.size() + world_prop_alpha_test.size() + world_prop_translucent.size() +
+                              sky3d_prop_opaque.size() + sky3d_prop_alpha_test.size() + sky3d_prop_translucent.size());
+    m_stats.draw_calls = draw_calls;
+    m_stats.pipeline_binds = pipe_binds;
+    m_stats.push_constant_bytes = push_bytes;
+    m_stats.cpu_cull_ms = std::chrono::duration<double, std::milli>(t_after_cull - t_rec_start).count();
+    m_stats.cpu_pass1_ms = std::chrono::duration<double, std::milli>(t_after_pass1 - t_after_cull).count();
+    m_stats.cpu_pass2_ms = std::chrono::duration<double, std::milli>(t_after_pass2 - t_after_pass1).count();
+    m_stats.cpu_pass3_ms = std::chrono::duration<double, std::milli>(t_after_pass3 - t_after_pass2).count();
+    m_stats.cpu_total_record_ms = std::chrono::duration<double, std::milli>(t_after_pass3 - t_rec_start).count();
     return {};
 }
 

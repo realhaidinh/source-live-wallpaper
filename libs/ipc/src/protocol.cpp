@@ -1,406 +1,338 @@
 #include "slw/ipc/protocol.hpp"
 
-#include <cstring>
-#include <type_traits>
+#include "slw/core/binary_reader.hpp"
 
 namespace slw::ipc {
 
 namespace {
 
-constexpr uint32_t kMaxListEntries = 16384u;
-constexpr uint32_t kMaxStrBytes    = 65536u;
-
-class Writer {
-public:
-    template <typename T>
-    void Pod(const T& v) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        const auto* p = reinterpret_cast<const std::byte*>(&v);
-        buf.insert(buf.end(), p, p + sizeof(T));
-    }
-
-    void Bool(bool b) { Pod(static_cast<uint8_t>(b ? 1u : 0u)); }
-
-    void String(std::string_view s) {
-        const uint32_t len = static_cast<uint32_t>(s.size());
-        Pod(len);
-        if (len > 0) {
-            const auto* p = reinterpret_cast<const std::byte*>(s.data());
-            buf.insert(buf.end(), p, p + len);
-        }
-    }
-
-    std::vector<std::byte> buf;
-};
-
-class Reader {
-public:
-    explicit Reader(std::span<const std::byte> d) noexcept : data(d) {}
-
-    [[nodiscard]] size_t Remaining() const noexcept { return data.size() - pos; }
-    [[nodiscard]] bool AtEnd() const noexcept { return pos == data.size(); }
-
-    template <typename T>
-    [[nodiscard]] bool Pod(T& out) noexcept {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (Remaining() < sizeof(T)) return false;
-        std::memcpy(&out, data.data() + pos, sizeof(T));
-        pos += sizeof(T);
-        return true;
-    }
-
-    [[nodiscard]] bool Bool(bool& out) noexcept {
-        uint8_t v = 0;
-        if (!Pod(v)) return false;
-        out = (v != 0u);
-        return true;
-    }
-
-    [[nodiscard]] bool String(std::string& out) {
-        uint32_t len = 0;
-        if (!Pod(len) || len > kMaxStrBytes || Remaining() < len) return false;
-        out.resize(len);
-        if (len > 0) {
-            std::memcpy(out.data(), data.data() + pos, len);
-            pos += len;
-        }
-        return true;
-    }
-
-private:
-    std::span<const std::byte> data;
-    size_t pos = 0;
-};
+constexpr uint32_t k_max_list_entries = 16384u;
+constexpr uint32_t k_max_str_bytes = 65536u;
 
 } // namespace
 
-Result<std::vector<std::byte>> EncodeFrame(
-    MsgType type,
-    std::span<const std::byte> payload,
-    uint16_t flags) {
-    if (payload.size() > kMaxPayloadBytes) {
-        return MakeError(ErrorCode::OutOfBounds, "IPC payload exceeds 1 MiB limit ({} bytes)", payload.size());
+Result<std::vector<std::byte>> encode_frame(MsgType type, std::span<const std::byte> payload, uint16_t flags) {
+    if (payload.size() > k_max_payload_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "IPC payload exceeds 1 MiB limit ({} bytes)", payload.size());
     }
-    std::vector<std::byte> out;
-    out.resize(kFrameHeaderBytes + payload.size());
-
+    util::BinaryWriter w(k_frame_header_bytes + payload.size());
     const uint32_t len = static_cast<uint32_t>(payload.size());
-    const uint16_t rawType = static_cast<uint16_t>(type);
-    std::memcpy(out.data() + 0, &len, sizeof(len));
-    std::memcpy(out.data() + 4, &rawType, sizeof(rawType));
-    std::memcpy(out.data() + 6, &flags, sizeof(flags));
+    const uint16_t raw_type = static_cast<uint16_t>(type);
+    w.write_pod(len);
+    w.write_pod(raw_type);
+    w.write_pod(flags);
     if (!payload.empty()) {
-        std::memcpy(out.data() + kFrameHeaderBytes, payload.data(), payload.size());
+        w.write_bytes(payload.data(), payload.size());
     }
-    return out;
+    return w.take_bytes();
 }
 
-Result<FrameHeader> DecodeFrameHeader(std::span<const std::byte> headerBytes) {
-    if (headerBytes.size() < kFrameHeaderBytes) {
-        return MakeError(ErrorCode::OutOfBounds, "Truncated IPC frame header");
-    }
+Result<FrameHeader> decode_frame_header(std::span<const std::byte> header_bytes) {
+    util::BinaryReader r(header_bytes);
     FrameHeader hdr{};
-    uint16_t rawType = 0;
-    std::memcpy(&hdr.length, headerBytes.data() + 0, sizeof(hdr.length));
-    std::memcpy(&rawType, headerBytes.data() + 4, sizeof(rawType));
-    std::memcpy(&hdr.flags, headerBytes.data() + 6, sizeof(hdr.flags));
-    if (hdr.length > kMaxPayloadBytes) {
-        return MakeError(ErrorCode::OutOfBounds, "IPC frame length {} exceeds 1 MiB cap", hdr.length);
+    uint16_t raw_type = 0;
+    if (!r.read_pod(hdr.length) || !r.read_pod(raw_type) || !r.read_pod(hdr.flags)) {
+        return make_error(ErrorCode::OutOfBounds, "Truncated IPC frame header");
     }
-    hdr.msgType = static_cast<MsgType>(rawType);
+    if (hdr.length > k_max_payload_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "IPC frame length {} exceeds 1 MiB cap", hdr.length);
+    }
+    hdr.msg_type = static_cast<MsgType>(raw_type);
     return hdr;
 }
 
-Result<Frame> DecodeFrame(std::span<const std::byte> frameBytes) {
-    auto hdrRes = DecodeFrameHeader(frameBytes);
-    if (!hdrRes) return std::unexpected(hdrRes.error());
+Result<Frame> decode_frame(std::span<const std::byte> frame_bytes) {
+    auto hdr_res = decode_frame_header(frame_bytes);
+    if (!hdr_res) return std::unexpected(hdr_res.error());
 
-    if (frameBytes.size() < kFrameHeaderBytes + hdrRes->length) {
-        return MakeError(ErrorCode::OutOfBounds, "Truncated IPC frame payload");
+    if (!util::has_range(frame_bytes, k_frame_header_bytes, hdr_res->length)) {
+        return make_error(ErrorCode::OutOfBounds, "Truncated IPC frame payload");
     }
     Frame f{};
-    f.msgType = hdrRes->msgType;
-    f.flags = hdrRes->flags;
-    f.payload.assign(
-        frameBytes.begin() + static_cast<std::ptrdiff_t>(kFrameHeaderBytes),
-        frameBytes.begin() + static_cast<std::ptrdiff_t>(kFrameHeaderBytes + hdrRes->length));
+    f.msg_type = hdr_res->msg_type;
+    f.flags = hdr_res->flags;
+    f.payload.assign(frame_bytes.begin() + static_cast<std::ptrdiff_t>(k_frame_header_bytes),
+                     frame_bytes.begin() + static_cast<std::ptrdiff_t>(k_frame_header_bytes + hdr_res->length));
     return f;
 }
 
-std::vector<std::byte> SerializeHello(const HelloPayload& p) {
-    Writer w;
-    w.Pod(p.protocolVersion);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_hello(const HelloPayload& p) {
+    util::BinaryWriter w;
+    w.write_pod(p.protocol_version);
+    return w.take_bytes();
 }
 
-Result<HelloPayload> DeserializeHello(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<HelloPayload> deserialize_hello(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     HelloPayload p{};
-    if (!r.Pod(p.protocolVersion) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid Hello payload");
+    if (!r.read_pod(p.protocol_version) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid Hello payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeHelloAck(const HelloAckPayload& p) {
-    Writer w;
-    w.Pod(p.protocolVersion);
-    w.String(p.daemonVersion);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_hello_ack(const HelloAckPayload& p) {
+    util::BinaryWriter w;
+    w.write_pod(p.protocol_version);
+    w.write_string(p.daemon_version);
+    return w.take_bytes();
 }
 
-Result<HelloAckPayload> DeserializeHelloAck(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<HelloAckPayload> deserialize_hello_ack(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     HelloAckPayload p{};
-    if (!r.Pod(p.protocolVersion) || !r.String(p.daemonVersion) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid HelloAck payload");
+    if (!r.read_pod(p.protocol_version) || !r.read_string(p.daemon_version, k_max_str_bytes) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid HelloAck payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeLoadMap(const LoadMapPayload& p) {
-    Writer w;
-    w.String(p.mapName);
-    w.Bool(p.persist);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_load_map(const LoadMapPayload& p) {
+    util::BinaryWriter w;
+    w.write_string(p.map_name);
+    w.write_bool(p.persist);
+    return w.take_bytes();
 }
 
-Result<LoadMapPayload> DeserializeLoadMap(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<LoadMapPayload> deserialize_load_map(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     LoadMapPayload p{};
-    if (!r.String(p.mapName) || !r.Bool(p.persist) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid LoadMap payload");
+    if (!r.read_string(p.map_name, k_max_str_bytes) || !r.read_bool(p.persist) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid LoadMap payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeSetFpsCap(const SetFpsCapPayload& p) {
-    Writer w;
-    w.Pod(p.fpsCap);
-    w.Bool(p.persist);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_set_fps_cap(const SetFpsCapPayload& p) {
+    util::BinaryWriter w;
+    w.write_pod(p.fps_cap);
+    w.write_bool(p.persist);
+    return w.take_bytes();
 }
 
-Result<SetFpsCapPayload> DeserializeSetFpsCap(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<SetFpsCapPayload> deserialize_set_fps_cap(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     SetFpsCapPayload p{};
-    if (!r.Pod(p.fpsCap) || !r.Bool(p.persist) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid SetFpsCap payload");
+    if (!r.read_pod(p.fps_cap) || !r.read_bool(p.persist) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetFpsCap payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeSetCameraMode(const SetCameraModePayload& p) {
-    Writer w;
-    w.Bool(p.useOverride);
-    w.Pod(p.origin);
-    w.Pod(p.angles);
-    w.Pod(p.fov);
-    w.Bool(p.persist);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_set_camera_mode(const SetCameraModePayload& p) {
+    util::BinaryWriter w;
+    w.write_bool(p.use_override);
+    w.write_pod(p.origin);
+    w.write_pod(p.angles);
+    w.write_pod(p.fov);
+    w.write_bool(p.persist);
+    return w.take_bytes();
 }
 
-Result<SetCameraModePayload> DeserializeSetCameraMode(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<SetCameraModePayload> deserialize_set_camera_mode(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     SetCameraModePayload p{};
-    if (!r.Bool(p.useOverride) || !r.Pod(p.origin) || !r.Pod(p.angles) ||
-        !r.Pod(p.fov) || !r.Bool(p.persist) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid SetCameraMode payload");
+    if (!r.read_bool(p.use_override) || !r.read_pod(p.origin) || !r.read_pod(p.angles) || !r.read_pod(p.fov) ||
+        !r.read_bool(p.persist) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetCameraMode payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeSetSettings(const SetSettingsPayload& p) {
-    Writer w;
-    w.Pod(p.exposure);
-    w.Bool(p.pauseOnBattery);
-    w.String(p.monitor);
-    w.Bool(p.enableDiskCache);
-    w.String(p.gameDir);
-    w.Bool(p.persist);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_set_settings(const SetSettingsPayload& p) {
+    util::BinaryWriter w;
+    w.write_pod(p.exposure);
+    w.write_bool(p.pause_on_battery);
+    w.write_string(p.monitor);
+    w.write_bool(p.enable_disk_cache);
+    w.write_string(p.game_dir);
+    w.write_bool(p.persist);
+    return w.take_bytes();
 }
 
-Result<SetSettingsPayload> DeserializeSetSettings(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     SetSettingsPayload p{};
-    if (!r.Pod(p.exposure) || !r.Bool(p.pauseOnBattery) || !r.String(p.monitor) ||
-        !r.Bool(p.enableDiskCache) || !r.String(p.gameDir) || !r.Bool(p.persist) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid SetSettings payload");
+    if (!r.read_pod(p.exposure) || !r.read_bool(p.pause_on_battery) || !r.read_string(p.monitor, k_max_str_bytes) ||
+        !r.read_bool(p.enable_disk_cache) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.read_bool(p.persist) ||
+        !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeTelemetry(const TelemetryPayload& p) {
-    Writer w;
-    w.Pod(p.fps);
-    w.Pod(p.fpsCap);
-    w.Pod(p.avgRecCpuMs);
-    w.Pod(p.avgWallMs);
-    w.Pod(p.ramMb);
-    w.Pod(p.drawCalls);
-    w.Pod(p.totalFrames);
-    w.Pod(p.recoveries);
-    w.Bool(p.paused);
-    w.String(p.pauseReasons);
-    w.String(p.currentMap);
-    w.String(p.activeMonitor);
-    w.String(p.desktopMode);
-    w.Pod(p.lastLoadMs);
-    w.Bool(p.lastLoadCacheHit);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p) {
+    util::BinaryWriter w;
+    w.write_pod(p.fps);
+    w.write_pod(p.fps_cap);
+    w.write_pod(p.avg_rec_cpu_ms);
+    w.write_pod(p.avg_wall_ms);
+    w.write_pod(p.ram_mb);
+    w.write_pod(p.draw_calls);
+    w.write_pod(p.total_frames);
+    w.write_pod(p.recoveries);
+    w.write_bool(p.paused);
+    w.write_string(p.pause_reasons);
+    w.write_string(p.current_map);
+    w.write_string(p.active_monitor);
+    w.write_string(p.desktop_mode);
+    w.write_pod(p.last_load_ms);
+    w.write_bool(p.last_load_cache_hit);
+    return w.take_bytes();
 }
 
-Result<TelemetryPayload> DeserializeTelemetry(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<TelemetryPayload> deserialize_telemetry(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     TelemetryPayload p{};
-    if (!r.Pod(p.fps) || !r.Pod(p.fpsCap) || !r.Pod(p.avgRecCpuMs) || !r.Pod(p.avgWallMs) ||
-        !r.Pod(p.ramMb) || !r.Pod(p.drawCalls) || !r.Pod(p.totalFrames) || !r.Pod(p.recoveries) ||
-        !r.Bool(p.paused) || !r.String(p.pauseReasons) || !r.String(p.currentMap) ||
-        !r.String(p.activeMonitor) || !r.String(p.desktopMode) ||
-        !r.Pod(p.lastLoadMs) || !r.Bool(p.lastLoadCacheHit) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid Telemetry payload");
+    if (!r.read_pod(p.fps) || !r.read_pod(p.fps_cap) || !r.read_pod(p.avg_rec_cpu_ms) || !r.read_pod(p.avg_wall_ms) ||
+        !r.read_pod(p.ram_mb) || !r.read_pod(p.draw_calls) || !r.read_pod(p.total_frames) ||
+        !r.read_pod(p.recoveries) || !r.read_bool(p.paused) || !r.read_string(p.pause_reasons, k_max_str_bytes) ||
+        !r.read_string(p.current_map, k_max_str_bytes) || !r.read_string(p.active_monitor, k_max_str_bytes) ||
+        !r.read_string(p.desktop_mode, k_max_str_bytes) || !r.read_pod(p.last_load_ms) ||
+        !r.read_bool(p.last_load_cache_hit) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeConfigData(const Config& cfg) {
-    Writer w;
-    w.String(cfg.gameDir.generic_string());
-    w.String(cfg.map);
-    w.Pod(cfg.fpsCap);
-    w.Pod(cfg.exposure);
-    w.Bool(cfg.pauseOnBattery);
-    w.String(cfg.monitor);
-    w.Bool(cfg.enableDiskCache);
-    w.String(cfg.cacheDir.generic_string());
-    w.Bool(cfg.cameraOverride.has_value());
-    if (cfg.cameraOverride.has_value()) {
-        w.Pod(cfg.cameraOverride->origin);
-        w.Pod(cfg.cameraOverride->angles);
-        w.Pod(cfg.cameraOverride->fov);
+std::vector<std::byte> serialize_config_data(const Config& cfg) {
+    util::BinaryWriter w;
+    w.write_string(cfg.game_dir.generic_string());
+    w.write_string(cfg.map);
+    w.write_pod(cfg.fps_cap);
+    w.write_pod(cfg.exposure);
+    w.write_bool(cfg.pause_on_battery);
+    w.write_string(cfg.monitor);
+    w.write_bool(cfg.enable_disk_cache);
+    w.write_string(cfg.cache_dir.generic_string());
+    w.write_bool(cfg.camera_override.has_value());
+    if (cfg.camera_override.has_value()) {
+        w.write_pod(cfg.camera_override->origin);
+        w.write_pod(cfg.camera_override->angles);
+        w.write_pod(cfg.camera_override->fov);
     }
-    return std::move(w.buf);
+    return w.take_bytes();
 }
 
-Result<Config> DeserializeConfigData(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     Config cfg{};
-    std::string gameDirStr;
-    std::string cacheDirStr;
-    bool hasCam = false;
-    if (!r.String(gameDirStr) || !r.String(cfg.map) || !r.Pod(cfg.fpsCap) || !r.Pod(cfg.exposure) ||
-        !r.Bool(cfg.pauseOnBattery) || !r.String(cfg.monitor) || !r.Bool(cfg.enableDiskCache) ||
-        !r.String(cacheDirStr) || !r.Bool(hasCam)) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid ConfigData payload");
+    std::string game_dir_str;
+    std::string cache_dir_str;
+    bool has_cam = false;
+    if (!r.read_string(game_dir_str, k_max_str_bytes) || !r.read_string(cfg.map, k_max_str_bytes) ||
+        !r.read_pod(cfg.fps_cap) || !r.read_pod(cfg.exposure) || !r.read_bool(cfg.pause_on_battery) ||
+        !r.read_string(cfg.monitor, k_max_str_bytes) || !r.read_bool(cfg.enable_disk_cache) ||
+        !r.read_string(cache_dir_str, k_max_str_bytes) || !r.read_bool(has_cam)) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid ConfigData payload");
     }
-    cfg.gameDir = std::filesystem::path(gameDirStr);
-    cfg.cacheDir = std::filesystem::path(cacheDirStr);
-    if (hasCam) {
+    cfg.game_dir = std::filesystem::path(game_dir_str);
+    cfg.cache_dir = std::filesystem::path(cache_dir_str);
+    if (has_cam) {
         CameraOverride cam{};
-        if (!r.Pod(cam.origin) || !r.Pod(cam.angles) || !r.Pod(cam.fov)) {
-            return MakeError(ErrorCode::InvalidFormat, "Invalid camera override in ConfigData");
+        if (!r.read_pod(cam.origin) || !r.read_pod(cam.angles) || !r.read_pod(cam.fov)) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid camera override in ConfigData");
         }
-        cfg.cameraOverride = cam;
+        cfg.camera_override = cam;
     }
-    if (!r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Trailing bytes in ConfigData");
+    if (!r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Trailing bytes in ConfigData");
     }
     return cfg;
 }
 
-std::vector<std::byte> SerializeMapList(const std::vector<std::string>& maps) {
-    Writer w;
+std::vector<std::byte> serialize_map_list(const std::vector<std::string>& maps) {
+    util::BinaryWriter w;
     const uint32_t count = static_cast<uint32_t>(maps.size());
-    w.Pod(count);
+    w.write_pod(count);
     for (const auto& m : maps) {
-        w.String(m);
+        w.write_string(m);
     }
-    return std::move(w.buf);
+    return w.take_bytes();
 }
 
-Result<std::vector<std::string>> DeserializeMapList(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<std::vector<std::string>> deserialize_map_list(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     uint32_t count = 0;
-    if (!r.Pod(count) || count > kMaxListEntries) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid MapList count");
+    if (!r.read_pod(count) || count > k_max_list_entries) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid MapList count");
     }
     std::vector<std::string> out(count);
     for (auto& m : out) {
-        if (!r.String(m)) {
-            return MakeError(ErrorCode::InvalidFormat, "Invalid MapList entry");
+        if (!r.read_string(m, k_max_str_bytes)) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid MapList entry");
         }
     }
-    if (!r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Trailing bytes in MapList");
+    if (!r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Trailing bytes in MapList");
     }
     return out;
 }
 
-std::vector<std::byte> SerializeMonitorList(const std::vector<MonitorEntry>& monitors) {
-    Writer w;
+std::vector<std::byte> serialize_monitor_list(const std::vector<MonitorEntry>& monitors) {
+    util::BinaryWriter w;
     const uint32_t count = static_cast<uint32_t>(monitors.size());
-    w.Pod(count);
+    w.write_pod(count);
     for (const auto& m : monitors) {
-        w.Pod(m.index);
-        w.String(m.deviceName);
-        w.String(m.friendlyName);
-        w.Pod(m.x);
-        w.Pod(m.y);
-        w.Pod(m.width);
-        w.Pod(m.height);
-        w.Bool(m.isPrimary);
+        w.write_pod(m.index);
+        w.write_string(m.device_name);
+        w.write_string(m.friendly_name);
+        w.write_pod(m.x);
+        w.write_pod(m.y);
+        w.write_pod(m.width);
+        w.write_pod(m.height);
+        w.write_bool(m.is_primary);
     }
-    return std::move(w.buf);
+    return w.take_bytes();
 }
 
-Result<std::vector<MonitorEntry>> DeserializeMonitorList(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<std::vector<MonitorEntry>> deserialize_monitor_list(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     uint32_t count = 0;
-    if (!r.Pod(count) || count > 256u) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid MonitorList count");
+    if (!r.read_pod(count) || count > 256u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid MonitorList count");
     }
     std::vector<MonitorEntry> out(count);
     for (auto& m : out) {
-        if (!r.Pod(m.index) || !r.String(m.deviceName) || !r.String(m.friendlyName) ||
-            !r.Pod(m.x) || !r.Pod(m.y) || !r.Pod(m.width) || !r.Pod(m.height) ||
-            !r.Bool(m.isPrimary)) {
-            return MakeError(ErrorCode::InvalidFormat, "Invalid MonitorList entry");
+        if (!r.read_pod(m.index) || !r.read_string(m.device_name, k_max_str_bytes) ||
+            !r.read_string(m.friendly_name, k_max_str_bytes) || !r.read_pod(m.x) || !r.read_pod(m.y) ||
+            !r.read_pod(m.width) || !r.read_pod(m.height) || !r.read_bool(m.is_primary)) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid MonitorList entry");
         }
     }
-    if (!r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Trailing bytes in MonitorList");
+    if (!r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Trailing bytes in MonitorList");
     }
     return out;
 }
 
-std::vector<std::byte> SerializeAck(const AckPayload& p) {
-    Writer w;
-    w.String(p.message);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_ack(const AckPayload& p) {
+    util::BinaryWriter w;
+    w.write_string(p.message);
+    return w.take_bytes();
 }
 
-Result<AckPayload> DeserializeAck(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<AckPayload> deserialize_ack(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     AckPayload p{};
-    if (!r.String(p.message) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid Ack payload");
+    if (!r.read_string(p.message, k_max_str_bytes) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid Ack payload");
     }
     return p;
 }
 
-std::vector<std::byte> SerializeError(const ErrorPayload& p) {
-    Writer w;
-    w.Pod(p.errorCode);
-    w.String(p.message);
-    return std::move(w.buf);
+std::vector<std::byte> serialize_error(const ErrorPayload& p) {
+    util::BinaryWriter w;
+    w.write_pod(p.error_code);
+    w.write_string(p.message);
+    return w.take_bytes();
 }
 
-Result<ErrorPayload> DeserializeError(std::span<const std::byte> bytes) {
-    Reader r(bytes);
+Result<ErrorPayload> deserialize_error(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
     ErrorPayload p{};
-    if (!r.Pod(p.errorCode) || !r.String(p.message) || !r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid Error payload");
+    if (!r.read_pod(p.error_code) || !r.read_string(p.message, k_max_str_bytes) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid Error payload");
     }
     return p;
 }

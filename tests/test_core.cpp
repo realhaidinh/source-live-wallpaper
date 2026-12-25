@@ -1,16 +1,24 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include "slw/core/binary_reader.hpp"
 #include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
+#include "slw/core/hash.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/pause_state.hpp"
+#include "slw/core/string_util.hpp"
 #include "slw/core/thread_pool.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/vfs/vfs.hpp"
 
 #include <atomic>
 #include <cmath>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 TEST_CASE("Error and Result<T>") {
@@ -18,51 +26,51 @@ TEST_CASE("Error and Result<T>") {
     REQUIRE(ok.has_value());
     CHECK(*ok == 42);
 
-    slw::Result<int> err = slw::MakeError(slw::ErrorCode::OutOfBounds, "offset {} > {}", 128, 64);
+    slw::Result<int> err = slw::make_error(slw::ErrorCode::OutOfBounds, "offset {} > {}", 128, 64);
     REQUIRE(!err.has_value());
     CHECK(err.error().code == slw::ErrorCode::OutOfBounds);
     CHECK(err.error().message == "offset 128 > 64");
-    CHECK(slw::ErrorCodeName(slw::ErrorCode::DeviceLost) == "DeviceLost");
-    CHECK(slw::ErrorCodeName(slw::ErrorCode::SurfaceLost) == "SurfaceLost");
+    CHECK(slw::error_code_name(slw::ErrorCode::DeviceLost) == "DeviceLost");
+    CHECK(slw::error_code_name(slw::ErrorCode::SurfaceLost) == "SurfaceLost");
 }
 
 TEST_CASE("PauseState overlapping reasons bitmask") {
     slw::PauseState ps;
-    CHECK(!ps.IsPaused());
-    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "none");
+    CHECK(!ps.is_paused());
+    CHECK(slw::format_pause_reasons(ps.reasons()) == "none");
 
     // Overlapping lock + battery
-    CHECK(ps.SetReason(slw::PauseReason::SessionLocked, true));   // running -> paused
-    CHECK(ps.IsPaused());
-    CHECK(!ps.SetReason(slw::PauseReason::OnBattery, true));      // already paused
-    CHECK(ps.HasReason(slw::PauseReason::SessionLocked));
-    CHECK(ps.HasReason(slw::PauseReason::OnBattery));
-    CHECK(!ps.HasReason(slw::PauseReason::None));
-    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "locked|battery");
+    CHECK(ps.set_reason(slw::PauseReason::SessionLocked, true)); // running -> paused
+    CHECK(ps.is_paused());
+    CHECK(!ps.set_reason(slw::PauseReason::OnBattery, true)); // already paused
+    CHECK(ps.has_reason(slw::PauseReason::SessionLocked));
+    CHECK(ps.has_reason(slw::PauseReason::OnBattery));
+    CHECK(!ps.has_reason(slw::PauseReason::None));
+    CHECK(slw::format_pause_reasons(ps.reasons()) == "locked|battery");
 
     // Clearing one reason keeps paused while another remains active
-    CHECK(!ps.SetReason(slw::PauseReason::OnBattery, false));
-    CHECK(ps.IsPaused());
-    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "locked");
+    CHECK(!ps.set_reason(slw::PauseReason::OnBattery, false));
+    CHECK(ps.is_paused());
+    CHECK(slw::format_pause_reasons(ps.reasons()) == "locked");
 
     // Session inactive (user switch)
-    CHECK(!ps.SetReason(slw::PauseReason::SessionInactive, true));
-    CHECK(slw::FormatPauseReasons(ps.Reasons()) == "locked|session-inactive");
-    CHECK(!ps.SetReason(slw::PauseReason::SessionInactive, false));
+    CHECK(!ps.set_reason(slw::PauseReason::SessionInactive, true));
+    CHECK(slw::format_pause_reasons(ps.reasons()) == "locked|session-inactive");
+    CHECK(!ps.set_reason(slw::PauseReason::SessionInactive, false));
 
     // Clearing final reason resumes
-    CHECK(ps.SetReason(slw::PauseReason::SessionLocked, false));
-    CHECK(!ps.IsPaused());
+    CHECK(ps.set_reason(slw::PauseReason::SessionLocked, false));
+    CHECK(!ps.is_paused());
 
     // Manual toggle
-    CHECK(ps.ToggleReason(slw::PauseReason::Manual));
-    CHECK(ps.IsPaused());
-    CHECK(ps.ToggleReason(slw::PauseReason::Manual));
-    CHECK(!ps.IsPaused());
+    CHECK(ps.toggle_reason(slw::PauseReason::Manual));
+    CHECK(ps.is_paused());
+    CHECK(ps.toggle_reason(slw::PauseReason::Manual));
+    CHECK(!ps.is_paused());
 }
 
 TEST_CASE("TOML Config parsing") {
-    constexpr std::string_view kValid = R"(
+    constexpr std::string_view k_valid = R"(
         game_dir = "E:/SteamLibrary/steamapps/common/Half-Life 2/hl2"
         map = "background01"
         fps_cap = 60
@@ -75,145 +83,317 @@ TEST_CASE("TOML Config parsing") {
         fov = 75.0
     )";
 
-    auto cfg = slw::ParseConfig(kValid);
+    auto cfg = slw::parse_config(k_valid);
     REQUIRE(cfg.has_value());
     CHECK(cfg->map == "background01");
-    CHECK(cfg->fpsCap == 60);
+    CHECK(cfg->fps_cap == 60);
     CHECK(cfg->exposure == doctest::Approx(1.25f));
-    CHECK(cfg->pauseOnBattery == false);
-    REQUIRE(cfg->cameraOverride.has_value());
-    CHECK(cfg->cameraOverride->origin.x == doctest::Approx(-2856.0f));
-    CHECK(cfg->cameraOverride->angles.y == doctest::Approx(90.0f));
-    CHECK(cfg->cameraOverride->fov == doctest::Approx(75.0f));
+    CHECK(cfg->pause_on_battery == false);
+    REQUIRE(cfg->camera_override.has_value());
+    CHECK(cfg->camera_override->origin.x == doctest::Approx(-2856.0f));
+    CHECK(cfg->camera_override->angles.y == doctest::Approx(90.0f));
+    CHECK(cfg->camera_override->fov == doctest::Approx(75.0f));
 
-    auto badFps = slw::ParseConfig("fps_cap = 144");
-    CHECK(!badFps.has_value());
-    CHECK(badFps.error().code == slw::ErrorCode::ConfigError);
+    auto bad_fps = slw::parse_config("fps_cap = 144");
+    CHECK(!bad_fps.has_value());
+    CHECK(bad_fps.error().code == slw::ErrorCode::ConfigError);
 }
 
 TEST_CASE("Source coordinate system and 4:3 Hor+ FOV conversion") {
     // Identity QAngle (0, 0, 0) -> +X forward, +Y left, +Z up
-    auto id = slw::math::QAngleToBasis({ 0.0f, 0.0f, 0.0f });
+    auto id = slw::math::qangle_to_basis({ 0.0f, 0.0f, 0.0f });
     CHECK(id.forward.x == doctest::Approx(1.0f));
     CHECK(id.left.y == doctest::Approx(1.0f));
     CHECK(id.up.z == doctest::Approx(1.0f));
 
     // Positive pitch (+90 deg) looks straight DOWN (-Z)
-    auto pitchDown = slw::math::QAngleToBasis({ 90.0f, 0.0f, 0.0f });
-    CHECK(pitchDown.forward.z == doctest::Approx(-1.0f));
+    auto pitch_down = slw::math::qangle_to_basis({ 90.0f, 0.0f, 0.0f });
+    CHECK(pitch_down.forward.z == doctest::Approx(-1.0f));
 
     // Positive yaw (+90 deg) turns left (+Y)
-    auto yawLeft = slw::math::QAngleToBasis({ 0.0f, 90.0f, 0.0f });
-    CHECK(yawLeft.forward.y == doctest::Approx(1.0f));
+    auto yaw_left = slw::math::qangle_to_basis({ 0.0f, 90.0f, 0.0f });
+    CHECK(yaw_left.forward.y == doctest::Approx(1.0f));
 
     // 75 deg at 4:3 -> ~91.31 deg horizontal at 16:9
-    const float hFov169 = slw::math::SourceFov43ToHorizontalDeg(75.0f, 16.0f / 9.0f);
-    CHECK(hFov169 == doctest::Approx(91.31f).epsilon(0.001));
+    const float h_fov_169 = slw::math::source_fov43_to_horizontal_deg(75.0f, 16.0f / 9.0f);
+    CHECK(h_fov_169 == doctest::Approx(91.31f).epsilon(0.001));
 }
 
 TEST_CASE("VFS path normalization rejects traversal and absolute paths") {
-    auto ok = slw::vfs::NormalizeVirtualPath(R"(Materials\Brick\Wall01.VMT)");
+    auto ok = slw::vfs::normalize_virtual_path(R"(Materials\Brick\Wall01.VMT)");
     REQUIRE(ok.has_value());
     CHECK(*ok == "materials/brick/wall01.vmt");
 
-    CHECK(!slw::vfs::NormalizeVirtualPath("/etc/passwd").has_value());
-    CHECK(!slw::vfs::NormalizeVirtualPath("C:/Windows/win.ini").has_value());
-    CHECK(!slw::vfs::NormalizeVirtualPath("materials/../../secret.txt").has_value());
+    CHECK(!slw::vfs::normalize_virtual_path("/etc/passwd").has_value());
+    CHECK(!slw::vfs::normalize_virtual_path("C:/Windows/win.ini").has_value());
+    CHECK(!slw::vfs::normalize_virtual_path("materials/../../secret.txt").has_value());
 }
 
 TEST_CASE("BSP header bounds check") {
-    std::vector<std::byte> tooSmall(16);
-    auto r = slw::formats::InspectBspHeader(tooSmall);
+    std::vector<std::byte> too_small(16);
+    auto r = slw::formats::inspect_bsp_header(too_small);
     CHECK(!r.has_value());
     CHECK(r.error().code == slw::ErrorCode::OutOfBounds);
 }
 
 TEST_CASE("ThreadPool stress test (TSan target)") {
     slw::ThreadPool pool(4);
-    REQUIRE(pool.WorkerCount() == 4);
+    REQUIRE(pool.worker_count() == 4);
 
-    constexpr uint32_t kItems = 20'000;
-    std::vector<uint32_t> values(kItems, 0u);
+    constexpr uint32_t k_items = 20'000;
+    std::vector<uint32_t> values(k_items, 0u);
 
-    pool.ParallelFor(kItems, 64, slw::JobPriority::High, [&](uint32_t begin, uint32_t end) {
+    pool.parallel_for(k_items, 64, slw::JobPriority::High, [&](uint32_t begin, uint32_t end) {
         for (uint32_t i = begin; i < end; ++i) {
             values[i] = i * 3u + 1u;
         }
     });
 
-    for (uint32_t i = 0; i < kItems; ++i) {
+    for (uint32_t i = 0; i < k_items; ++i) {
         REQUIRE(values[i] == i * 3u + 1u);
     }
 
     // Mix High and Background submissions simultaneously
-    std::atomic<uint32_t> bgSum{ 0 };
-    std::atomic<uint32_t> hiSum{ 0 };
-    slw::JobCounter bgCounter;
-    slw::JobCounter hiCounter;
-    constexpr uint32_t kJobs = 500;
-    bgCounter.Increment(kJobs);
-    hiCounter.Increment(kJobs);
+    std::atomic<uint32_t> bg_sum{ 0 };
+    std::atomic<uint32_t> hi_sum{ 0 };
+    slw::JobCounter bg_counter;
+    slw::JobCounter hi_counter;
+    constexpr uint32_t k_jobs = 500;
+    bg_counter.increment(k_jobs);
+    hi_counter.increment(k_jobs);
 
-    for (uint32_t i = 0; i < kJobs; ++i) {
-        pool.Submit(slw::Job{
-            [](void* p) { static_cast<std::atomic<uint32_t>*>(p)->fetch_add(1, std::memory_order_relaxed); },
-            &bgSum,
-            &bgCounter,
-        }, slw::JobPriority::Background);
+    for (uint32_t i = 0; i < k_jobs; ++i) {
+        pool.submit(
+            slw::Job{
+                [](void* p) { static_cast<std::atomic<uint32_t>*>(p)->fetch_add(1, std::memory_order_relaxed); },
+                &bg_sum,
+                &bg_counter,
+            },
+            slw::JobPriority::Background);
 
-        pool.Submit(slw::Job{
-            [](void* p) { static_cast<std::atomic<uint32_t>*>(p)->fetch_add(1, std::memory_order_relaxed); },
-            &hiSum,
-            &hiCounter,
-        }, slw::JobPriority::High);
+        pool.submit(
+            slw::Job{
+                [](void* p) { static_cast<std::atomic<uint32_t>*>(p)->fetch_add(1, std::memory_order_relaxed); },
+                &hi_sum,
+                &hi_counter,
+            },
+            slw::JobPriority::High);
     }
 
-    pool.Wait(hiCounter, slw::JobPriority::High);
-    pool.Wait(bgCounter, slw::JobPriority::Background);
-    CHECK(hiSum.load() == kJobs);
-    CHECK(bgSum.load() == kJobs);
+    pool.wait(hi_counter, slw::JobPriority::High);
+    pool.wait(bg_counter, slw::JobPriority::Background);
+    CHECK(hi_sum.load() == k_jobs);
+    CHECK(bg_sum.load() == k_jobs);
 }
 
 TEST_CASE("Config serialization and atomic SaveConfigFile round-trip (M8)") {
     slw::Config orig{};
-    orig.gameDir = std::filesystem::path("E:/SteamLibrary/steamapps/common/Half-Life 2/hl2");
+    orig.game_dir = std::filesystem::path("E:/SteamLibrary/steamapps/common/Half-Life 2/hl2");
     orig.map = "background02";
-    orig.fpsCap = 60;
+    orig.fps_cap = 60;
     orig.exposure = 1.35f;
-    orig.pauseOnBattery = false;
+    orig.pause_on_battery = false;
     orig.monitor = "\\\\.\\DISPLAY2";
-    orig.enableDiskCache = false;
-    orig.cacheDir = std::filesystem::path("C:/slw_cache");
-    orig.cameraOverride = slw::CameraOverride{
-        glm::vec3(10.5f, -20.25f, 300.0f),
-        glm::vec3(5.0f, 180.0f, 0.0f),
-        90.0f
-    };
+    orig.enable_disk_cache = false;
+    orig.cache_dir = std::filesystem::path("C:/slw_cache");
+    orig.camera_override =
+        slw::CameraOverride{ glm::vec3(10.5f, -20.25f, 300.0f), glm::vec3(5.0f, 180.0f, 0.0f), 90.0f };
 
-    const std::string tomlText = slw::SerializeConfig(orig);
-    auto parsed = slw::ParseConfig(tomlText);
+    const std::string toml_text = slw::serialize_config(orig);
+    auto parsed = slw::parse_config(toml_text);
     REQUIRE(parsed.has_value());
-    CHECK(parsed->gameDir == orig.gameDir);
+    CHECK(parsed->game_dir == orig.game_dir);
     CHECK(parsed->map == orig.map);
-    CHECK(parsed->fpsCap == orig.fpsCap);
+    CHECK(parsed->fps_cap == orig.fps_cap);
     CHECK(parsed->exposure == doctest::Approx(orig.exposure));
-    CHECK(parsed->pauseOnBattery == orig.pauseOnBattery);
+    CHECK(parsed->pause_on_battery == orig.pause_on_battery);
     CHECK(parsed->monitor == orig.monitor);
-    CHECK(parsed->enableDiskCache == orig.enableDiskCache);
-    CHECK(parsed->cacheDir == orig.cacheDir);
-    REQUIRE(parsed->cameraOverride.has_value());
-    CHECK(parsed->cameraOverride->origin.x == doctest::Approx(orig.cameraOverride->origin.x));
-    CHECK(parsed->cameraOverride->angles.y == doctest::Approx(orig.cameraOverride->angles.y));
-    CHECK(parsed->cameraOverride->fov == doctest::Approx(orig.cameraOverride->fov));
+    CHECK(parsed->enable_disk_cache == orig.enable_disk_cache);
+    CHECK(parsed->cache_dir == orig.cache_dir);
+    REQUIRE(parsed->camera_override.has_value());
+    CHECK(parsed->camera_override->origin.x == doctest::Approx(orig.camera_override->origin.x));
+    CHECK(parsed->camera_override->angles.y == doctest::Approx(orig.camera_override->angles.y));
+    CHECK(parsed->camera_override->fov == doctest::Approx(orig.camera_override->fov));
 
-    const auto tmpFile = std::filesystem::temp_directory_path() / "slw_test_config_roundtrip.toml";
-    auto saveRes = slw::SaveConfigFile(tmpFile, orig);
-    REQUIRE(saveRes.has_value());
-    auto loaded = slw::LoadConfigFile(tmpFile);
+    const auto tmp_file = std::filesystem::temp_directory_path() / "slw_test_config_roundtrip.toml";
+    auto save_res = slw::save_config_file(tmp_file, orig);
+    REQUIRE(save_res.has_value());
+    auto loaded = slw::load_config_file(tmp_file);
     REQUIRE(loaded.has_value());
     CHECK(loaded->map == "background02");
     CHECK(loaded->monitor == "\\\\.\\DISPLAY2");
-    CHECK(loaded->enableDiskCache == false);
+    CHECK(loaded->enable_disk_cache == false);
     std::error_code ec;
-    std::filesystem::remove(tmpFile, ec);
+    std::filesystem::remove(tmp_file, ec);
+}
+
+TEST_CASE("slw::util binary_reader bounds checks and writer/reader round-trip") {
+    constexpr size_t k_max = std::numeric_limits<size_t>::max();
+    CHECK(slw::util::has_range(16, 4, 12));
+    CHECK(!slw::util::has_range(16, 17, 0));
+    CHECK(!slw::util::has_range(16, 4, k_max));
+    CHECK(slw::util::has_array_range(16, 8, 0, 0));
+    CHECK(!slw::util::has_array_range(16, 8, 1, 0));
+    CHECK(!slw::util::has_array_range(16, 0, k_max, 2));
+    CHECK(slw::util::has_array_range(16, 0, 4, 4));
+
+    const std::byte raw[] = {
+        std::byte{ 0x34 }, std::byte{ 0x12 }, std::byte{ 0x78 }, std::byte{ 0x56 },
+        std::byte{ 'h' },  std::byte{ 'i' },  std::byte{ 0x00 }, std::byte{ 'x' },
+    };
+    const std::span<const std::byte> raw_span(raw);
+    CHECK(slw::util::read_u16_le(raw_span, 0) == 0x1234u);
+    CHECK(slw::util::read_u32_le(raw_span, 0) == 0x56781234u);
+    CHECK(slw::util::read_le<uint16_t>(raw_span, 2) == 0x5678u);
+    size_t ofs = 0;
+    uint32_t word = 0;
+    REQUIRE(slw::util::read_le_checked(raw_span, ofs, word));
+    CHECK(word == 0x56781234u);
+    CHECK(ofs == 4);
+    uint64_t too_wide = 0;
+    CHECK(!slw::util::read_le_checked(raw_span, ofs, too_wide));
+    CHECK(ofs == 4); // offset unchanged on failure
+    CHECK(slw::util::read_cstr_bounded(raw_span, 4, 8) == "hi");
+    CHECK(slw::util::read_cstr_bounded(raw_span, 4, 1) == "h");
+    CHECK(slw::util::read_cstr_bounded(raw_span, 99, 8).empty());
+
+    slw::util::BinaryWriter writer(32);
+    writer.write_pod<uint32_t>(0xDEADBEEFu);
+    writer.write_bool(true);
+    writer.write_string("slw");
+    writer.write_pod_vector<int32_t>({ -1, 0, 7 });
+    writer.write_optional_pod<float>(std::nullopt);
+    writer.write_optional_pod<float>(2.5f);
+    const auto buf = writer.take_bytes();
+
+    slw::util::BinaryReader reader(buf);
+    uint32_t magic = 0;
+    bool flag = false;
+    std::string label;
+    std::vector<int32_t> nums;
+    std::optional<float> opt_empty;
+    std::optional<float> opt_val;
+    REQUIRE(reader.read_pod(magic));
+    REQUIRE(reader.read_bool(flag));
+    REQUIRE(reader.read_string(label));
+    REQUIRE(reader.read_pod_vector(nums));
+    REQUIRE(reader.read_optional_pod(opt_empty));
+    REQUIRE(reader.read_optional_pod(opt_val));
+    CHECK(magic == 0xDEADBEEFu);
+    CHECK(flag);
+    CHECK(label == "slw");
+    REQUIRE(nums.size() == 3);
+    CHECK(nums[0] == -1);
+    CHECK(nums[2] == 7);
+    CHECK(!opt_empty.has_value());
+    REQUIRE(opt_val.has_value());
+    CHECK(*opt_val == doctest::Approx(2.5f));
+    CHECK(reader.at_end());
+    CHECK(reader.remaining() == 0);
+
+    // Reject invalid bool byte and exceeded caps
+    const std::byte bad_bool[] = { std::byte{ 2 } };
+    slw::util::BinaryReader bad_bool_reader(bad_bool);
+    CHECK(!bad_bool_reader.read_bool(flag));
+
+    slw::util::BinaryWriter cap_writer;
+    cap_writer.write_string("abcdef");
+    cap_writer.write_pod_vector<uint16_t>({ 1, 2, 3 });
+    const auto cap_buf = cap_writer.take_bytes();
+    slw::util::BinaryReader cap_reader(cap_buf);
+    CHECK(!cap_reader.read_string(label, 4));
+    CHECK(cap_reader.position() == 0);
+    REQUIRE(cap_reader.read_string(label, 6));
+    std::vector<uint16_t> shorts;
+    CHECK(!cap_reader.read_pod_vector(shorts, 2));
+}
+
+TEST_CASE("slw::util string_util parsing and path normalization") {
+    CHECK(slw::util::to_lower_ascii("AbC_123") == "abc_123");
+    CHECK(slw::util::equals_ignore_case("Maps/BG", "maps/bg"));
+    CHECK(!slw::util::equals_ignore_case("abc", "ab"));
+    CHECK(slw::util::starts_with_ignore_case("Maps/foo.bsp", "maps/"));
+    CHECK(slw::util::ends_with_ignore_case("foo.BSP", ".bsp"));
+    CHECK(slw::util::trim_ascii(" \t\r\nhi \n") == "hi");
+    CHECK(slw::util::is_all_digits("0123456789"));
+    CHECK(!slw::util::is_all_digits(""));
+    CHECK(!slw::util::is_all_digits("12a3"));
+
+    CHECK(slw::util::parse_int(" -42 ").value() == -42);
+    CHECK(!slw::util::parse_int("12x").has_value());
+    CHECK(slw::util::parse_uint32("99").value() == 99u);
+    CHECK(!slw::util::parse_uint32("-1").has_value());
+    CHECK(slw::util::parse_float(" +3.25 ").value() == doctest::Approx(3.25f));
+    CHECK(!slw::util::parse_float("nan").has_value());
+    CHECK(!slw::util::parse_float("inf").has_value());
+    CHECK(!slw::util::parse_float("1.5px").has_value());
+    CHECK(!slw::util::parse_float("+").has_value());
+
+    CHECK(slw::util::normalize_map_virtual_path("background01") == "maps/background01.bsp");
+    CHECK(slw::util::normalize_map_virtual_path(R"(Maps\BG02.BSP)") == "maps/bg02.bsp");
+    CHECK(slw::util::normalize_map_virtual_path("BG02", false) == "maps/BG02.bsp");
+    CHECK(slw::util::strip_map_path_to_stem("maps/background01.bsp") == "background01");
+    CHECK(slw::util::strip_map_path_to_stem("Maps/Test.BSP") == "Test");
+}
+
+TEST_CASE("slw::util hash FNV-1a and TransparentStringHash") {
+    const std::span<const std::byte> empty;
+    CHECK(slw::util::fnv1a_32(empty) == slw::util::k_fnv1a_32_basis);
+    CHECK(slw::util::fnv1a_64(empty) == slw::util::k_fnv1a_64_basis);
+
+    const std::string_view text = "slw_hash";
+    const auto text_bytes = std::as_bytes(std::span<const char>(text.data(), text.size()));
+    CHECK(slw::util::fnv1a_64(text) == slw::util::fnv1a_64(text_bytes));
+    CHECK(slw::util::fnv1a_32_update(slw::util::k_fnv1a_32_basis, 1u) !=
+          slw::util::fnv1a_32_update(slw::util::k_fnv1a_32_basis, 2u));
+    CHECK(slw::util::fnv1a_64_update_u64(slw::util::k_fnv1a_64_basis, 123ull) !=
+          slw::util::fnv1a_64_update_u64(slw::util::k_fnv1a_64_basis, 124ull));
+
+    std::unordered_map<std::string, int, slw::util::TransparentStringHash, std::equal_to<>> map;
+    map.emplace("alpha", 1);
+    auto it = map.find(std::string_view("alpha"));
+    REQUIRE(it != map.end());
+    CHECK(it->second == 1);
+}
+
+TEST_CASE("slw::math wrap_angle_deg, qangle/quat, transform_aabb, parse_vec3_ascii") {
+    CHECK(slw::math::wrap_angle_deg(0.0f) == doctest::Approx(0.0f));
+    CHECK(slw::math::wrap_angle_deg(270.0f) == doctest::Approx(-90.0f));
+    CHECK(slw::math::wrap_angle_deg(-270.0f) == doctest::Approx(90.0f));
+    CHECK(slw::math::wrap_angle_deg(720.0f) == doctest::Approx(0.0f));
+    CHECK(slw::math::wrap_angle_deg(540.0f) == doctest::Approx(-180.0f));
+    CHECK(slw::math::wrap_angle_deg(-181.0f) == doctest::Approx(179.0f));
+
+    // General QAngle <-> quat round-trip
+    const glm::vec3 angles(15.0f, -45.0f, 10.0f);
+    const glm::quat q = slw::math::qangle_to_quat(angles);
+    const glm::vec3 back = slw::math::quat_to_qangle(q);
+    CHECK(back.x == doctest::Approx(angles.x).epsilon(0.01));
+    CHECK(back.y == doctest::Approx(angles.y).epsilon(0.01));
+    CHECK(back.z == doctest::Approx(angles.z).epsilon(0.01));
+
+    // Gimbal pitch (+90 deg looks straight down)
+    const glm::quat q_down = slw::math::qangle_to_quat(glm::vec3(90.0f, 30.0f, 0.0f));
+    const glm::vec3 down_back = slw::math::quat_to_qangle(q_down);
+    CHECK(down_back.x == doctest::Approx(90.0f).epsilon(0.01));
+
+    // transform_aabb with 90 deg yaw + translation swaps X/Y extents
+    glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(10.0f, 20.0f, 30.0f));
+    m = glm::rotate(m, glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    glm::vec3 out_min(0.0f), out_max(0.0f);
+    slw::math::transform_aabb(m, glm::vec3(-2.0f, -5.0f, -1.0f), glm::vec3(2.0f, 5.0f, 1.0f), out_min, out_max);
+    CHECK(out_min.x == doctest::Approx(5.0f).epsilon(0.001));
+    CHECK(out_max.x == doctest::Approx(15.0f).epsilon(0.001));
+    CHECK(out_min.y == doctest::Approx(18.0f).epsilon(0.001));
+    CHECK(out_max.y == doctest::Approx(22.0f).epsilon(0.001));
+    CHECK(out_min.z == doctest::Approx(29.0f).epsilon(0.001));
+    CHECK(out_max.z == doctest::Approx(31.0f).epsilon(0.001));
+
+    auto v = slw::math::parse_vec3_ascii("  1.5\t-2.25  +3 ");
+    REQUIRE(v.has_value());
+    CHECK(v->x == doctest::Approx(1.5f));
+    CHECK(v->y == doctest::Approx(-2.25f));
+    CHECK(v->z == doctest::Approx(3.0f));
+    CHECK(!slw::math::parse_vec3_ascii("1.0 2.0").has_value());
+    CHECK(!slw::math::parse_vec3_ascii("1.0 bad 3.0").has_value());
 }

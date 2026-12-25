@@ -8,57 +8,48 @@
 
 namespace slw::sim {
 
-inline constexpr uint32_t kInvalidEntityId = UINT32_MAX;
+inline constexpr uint32_t k_invalid_entity_id = UINT32_MAX;
 
 struct SimIoEvent {
-    double fireTime = 0.0;
-    uint64_t seq = 0; // Monotonic tie-breaker for FIFO ordering at equal fireTime
-    uint32_t activatorId = kInvalidEntityId;
-    uint32_t callerId = kInvalidEntityId;
+    double fire_time = 0.0;
+    uint64_t seq = 0; // Monotonic tie-breaker for FIFO ordering at equal fire_time
+    uint32_t activator_id = k_invalid_entity_id;
+    uint32_t caller_id = k_invalid_entity_id;
     std::string target;
     std::string input;
     std::string parameter;
 
-    // Min-heap comparator (earliest fireTime, then smallest seq first).
+    // Min-heap comparator (earliest fire_time, then smallest seq first).
     struct Greater {
         [[nodiscard]] bool operator()(const SimIoEvent& a, const SimIoEvent& b) const noexcept {
-            if (a.fireTime != b.fireTime) return a.fireTime > b.fireTime;
+            if (a.fire_time != b.fire_time) return a.fire_time > b.fire_time;
             return a.seq > b.seq;
         }
     };
 };
 
-// Entity I/O min-heap ordered by (fireTime, seq) per Spec v3.1 Section 9.
+// Entity I/O min-heap ordered by (fire_time, seq) per Spec v3.1 Section 9.
 class EntityIoQueue {
 public:
-    void Clear() noexcept;
+    void clear() noexcept;
 
-    void Schedule(
-        double fireTime,
-        uint32_t activatorId,
-        uint32_t callerId,
-        std::string target,
-        std::string input,
-        std::string parameter);
+    void schedule(double fire_time, uint32_t activator_id, uint32_t caller_id, std::string target, std::string input,
+                  std::string parameter);
 
-    void FireOutputList(
-        double now,
-        uint32_t activatorId,
-        uint32_t callerId,
-        std::vector<formats::EntityOutput>& outputs,
-        std::string_view outputName,
-        std::string_view defaultParam = {});
+    void fire_output_list(double now, uint32_t activator_id, uint32_t caller_id,
+                          std::vector<formats::EntityOutput>& outputs, std::string_view output_name,
+                          std::string_view default_param = {});
 
-    [[nodiscard]] bool HasReady(double now) const noexcept;
-    [[nodiscard]] SimIoEvent PopReady();
-    [[nodiscard]] size_t Size() const noexcept { return m_heap.size(); }
+    [[nodiscard]] bool has_ready(double now) const noexcept;
+    [[nodiscard]] SimIoEvent pop_ready();
+    [[nodiscard]] size_t size() const noexcept { return m_heap.size(); }
 
 private:
     std::vector<SimIoEvent> m_heap;
-    uint64_t m_nextSeq = 1;
+    uint64_t m_next_seq = 1;
 };
 
 // Case-insensitive Source targetname match supporting trailing '*' wildcard.
-[[nodiscard]] bool TargetNameMatches(std::string_view pattern, std::string_view name) noexcept;
+[[nodiscard]] bool target_name_matches(std::string_view pattern, std::string_view name) noexcept;
 
 } // namespace slw::sim

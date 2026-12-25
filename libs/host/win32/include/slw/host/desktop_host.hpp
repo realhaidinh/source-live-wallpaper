@@ -16,13 +16,15 @@ namespace slw::host {
 
 enum class DesktopMode : uint8_t {
     ClassicWorkerW = 0, // Windows 10 / pre-24H2: child of top-level WorkerW behind SHELLDLL_DefView
-    RaisedProgman  = 1, // Windows 11 24H2+: WS_EX_LAYERED child of Progman behind SHELLDLL_DefView
+    RaisedProgman = 1, // Windows 11 24H2+: WS_EX_LAYERED child of Progman behind SHELLDLL_DefView
 };
 
-[[nodiscard]] constexpr std::string_view DesktopModeName(DesktopMode mode) noexcept {
+[[nodiscard]] constexpr std::string_view desktop_mode_name(DesktopMode mode) noexcept {
     switch (mode) {
-    case DesktopMode::ClassicWorkerW: return "ClassicWorkerW";
-    case DesktopMode::RaisedProgman:  return "RaisedProgman";
+    case DesktopMode::ClassicWorkerW:
+        return "ClassicWorkerW";
+    case DesktopMode::RaisedProgman:
+        return "RaisedProgman";
     }
     return "Unknown";
 }
@@ -36,14 +38,14 @@ struct MonitorRect {
 
 struct MonitorInfo {
     uint32_t index = 0;
-    std::string deviceName;   // e.g. "\\\\.\\DISPLAY1"
-    std::string friendlyName; // e.g. "DISPLAY1 (1920x1080) [Primary]"
+    std::string device_name;   // e.g. "\\\\.\\DISPLAY1"
+    std::string friendly_name; // e.g. "DISPLAY1 (1920x1080) [Primary]"
     MonitorRect rect{};
-    bool isPrimary = false;
+    bool is_primary = false;
 };
 
 // Enumerates all currently active display monitors on Windows.
-[[nodiscard]] std::vector<MonitorInfo> EnumerateMonitors();
+[[nodiscard]] std::vector<MonitorInfo> enumerate_monitors();
 
 // Abstraction over Windows desktop wallpaper window attachment (Spec v3.1 Section 5.1).
 // Supports both Classic Desktop (WorkerW) and Raised Desktop (Progman with WS_EX_NOREDIRECTIONBITMAP).
@@ -53,48 +55,48 @@ public:
 
     // Discovers desktop hierarchy, creates wallpaper child window sized to the primary monitor,
     // and positions it behind desktop icons.
-    [[nodiscard]] virtual VoidResult AttachPrimaryMonitor() = 0;
+    [[nodiscard]] virtual VoidResult attach_primary_monitor() = 0;
 
     // Attaches to a specific monitor selector:
     //   "" or "primary" -> primary monitor
     //   "span" or "all" -> full virtual desktop spanning all monitors
     //   device name (e.g. "\\\\.\\DISPLAY2") or 0-based index ("0", "1", ...)
     // Falls back to primary monitor if the requested display is not connected.
-    [[nodiscard]] virtual VoidResult AttachMonitor(std::string_view monitorSelector) = 0;
+    [[nodiscard]] virtual VoidResult attach_monitor(std::string_view monitor_selector) = 0;
 
     // Recomputes target monitor bounds in parent coordinates and updates child window size/position.
-    [[nodiscard]] virtual VoidResult UpdateBounds() = 0;
+    [[nodiscard]] virtual VoidResult update_bounds() = 0;
 
     // Hides, unparents, and destroys the wallpaper window, then restores the user's original wallpaper.
-    virtual void Detach() = 0;
+    virtual void detach() = 0;
 
-    [[nodiscard]] virtual HWND WallpaperHwnd() const noexcept = 0;
-    [[nodiscard]] virtual MonitorRect PrimaryMonitorScreenRect() const noexcept = 0;
-    [[nodiscard]] virtual DesktopMode Mode() const noexcept = 0;
-    [[nodiscard]] virtual std::string ActiveMonitorName() const = 0;
-    [[nodiscard]] virtual bool IsSpanningAllMonitors() const noexcept = 0;
+    [[nodiscard]] virtual HWND wallpaper_hwnd() const noexcept = 0;
+    [[nodiscard]] virtual MonitorRect primary_monitor_screen_rect() const noexcept = 0;
+    [[nodiscard]] virtual DesktopMode mode() const noexcept = 0;
+    [[nodiscard]] virtual std::string active_monitor_name() const = 0;
+    [[nodiscard]] virtual bool is_spanning_all_monitors() const noexcept = 0;
 };
 
-[[nodiscard]] std::unique_ptr<IDesktopHost> CreateWin32DesktopHost();
+[[nodiscard]] std::unique_ptr<IDesktopHost> create_win32_desktop_host();
 
 // Returns Windows CurrentBuildNumber from registry (e.g. 26100 for Win11 24H2), or 0 on failure.
-[[nodiscard]] uint32_t QueryWindowsBuildNumber() noexcept;
+[[nodiscard]] uint32_t query_windows_build_number() noexcept;
 
 struct TrayCallbacks {
-    std::function<void(bool paused)> onPauseToggled;
-    std::function<void()> onSettingsRequested;
-    std::function<void()> onReloadRequested;
-    std::function<void()> onExitRequested;
-    std::function<void()> onTaskbarCreated;
-    std::function<void(uint32_t width, uint32_t height)> onDisplayChanged;
-    std::function<void(bool locked)> onSessionLockChanged;
-    std::function<void(bool connected)> onSessionActiveChanged;
-    std::function<void(bool displayOn)> onDisplayPowerChanged;
-    std::function<void(bool suspended)> onSuspendChanged;
-    std::function<void()> onPowerStatusChanged;
-    std::function<void()> onPeriodicCheck;
-    std::function<void()> onWake;
-    std::function<void()> onEndSession;
+    std::function<void(bool paused)> on_pause_toggled;
+    std::function<void()> on_settings_requested;
+    std::function<void()> on_reload_requested;
+    std::function<void()> on_exit_requested;
+    std::function<void()> on_taskbar_created;
+    std::function<void(uint32_t width, uint32_t height)> on_display_changed;
+    std::function<void(bool locked)> on_session_lock_changed;
+    std::function<void(bool connected)> on_session_active_changed;
+    std::function<void(bool display_on)> on_display_power_changed;
+    std::function<void(bool suspended)> on_suspend_changed;
+    std::function<void()> on_power_status_changed;
+    std::function<void()> on_periodic_check;
+    std::function<void()> on_wake;
+    std::function<void()> on_end_session;
 };
 
 // Hidden top-level window hosting:
@@ -109,16 +111,16 @@ public:
     TrayWatcherWindow(const TrayWatcherWindow&) = delete;
     TrayWatcherWindow& operator=(const TrayWatcherWindow&) = delete;
 
-    [[nodiscard]] VoidResult Create(TrayCallbacks callbacks);
-    void Destroy();
-    void SetPausedState(bool paused, std::wstring_view reasonText = {});
-    void ShowBalloon(std::wstring_view title, std::wstring_view message, bool isError = false);
-    void WakeMainThread();
-    void RequestQuit(int exitCode = 0);
-    [[nodiscard]] HWND Hwnd() const noexcept;
+    [[nodiscard]] VoidResult create(TrayCallbacks callbacks);
+    void destroy();
+    void set_paused_state(bool paused, std::wstring_view reason_text = {});
+    void show_balloon(std::wstring_view title, std::wstring_view message, bool is_error = false);
+    void wake_main_thread();
+    void request_quit(int exit_code = 0);
+    [[nodiscard]] HWND hwnd() const noexcept;
 
     // Runs standard Win32 message loop until WM_QUIT.
-    int RunMessageLoop();
+    int run_message_loop();
 
 private:
     struct Impl;
@@ -126,9 +128,9 @@ private:
 };
 
 struct AutoPauseSnapshot {
-    bool occludedOrFullscreen = false;
-    bool notificationStateBusy = false;
-    bool onBattery = false;
+    bool occluded_or_fullscreen = false;
+    bool notification_state_busy = false;
+    bool on_battery = false;
 };
 
 // Event-driven monitor occlusion / fullscreen / D3D notification / battery watcher (Spec v3.1 Section 5.2).
@@ -144,12 +146,14 @@ public:
     AutoPauseWatcher(const AutoPauseWatcher&) = delete;
     AutoPauseWatcher& operator=(const AutoPauseWatcher&) = delete;
 
-    [[nodiscard]] VoidResult Start(MonitorRect targetMonitor, SnapshotCallback callback, bool spanAllMonitors = false);
-    void Stop();
-    void SetTargetMonitor(MonitorRect targetMonitor, bool spanAllMonitors = false);
-    void EvaluateNow();
+    [[nodiscard]] VoidResult start(MonitorRect target_monitor, SnapshotCallback callback,
+                                   bool span_all_monitors = false);
+    void stop();
+    void set_target_monitor(MonitorRect target_monitor, bool span_all_monitors = false);
+    void evaluate_now();
 
-    [[nodiscard]] static AutoPauseSnapshot QueryCurrentSnapshot(MonitorRect targetMonitor, bool spanAllMonitors = false);
+    [[nodiscard]] static AutoPauseSnapshot query_current_snapshot(MonitorRect target_monitor,
+                                                                  bool span_all_monitors = false);
 
 private:
     struct Impl;
@@ -158,6 +162,6 @@ private:
 
 // Triggers Windows to repaint the user's original wallpaper without clearing wallpaper settings
 // (Phase 0 finding -> Spec v3.1 Section 5.1).
-void RestoreDesktopWallpaper();
+void restore_desktop_wallpaper();
 
 } // namespace slw::host

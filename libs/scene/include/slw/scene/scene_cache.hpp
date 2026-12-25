@@ -11,48 +11,41 @@
 
 namespace slw::scene {
 
-inline constexpr uint32_t kSceneCacheMagic   = 0x43574C53u; // "SLWC"
-inline constexpr uint32_t kSceneCacheVersion = 4u;
+inline constexpr uint32_t k_scene_cache_magic = 0x43574C53u; // "SLWC"
+inline constexpr uint32_t k_scene_cache_version = 4u;
 
 struct SceneCacheStats {
-    bool cacheHit = false;
-    uint64_t cacheBytes = 0;
-    uint64_t sourceFingerprint = 0;
+    bool cache_hit = false;
+    uint64_t cache_bytes = 0;
+    uint64_t source_fingerprint = 0;
 };
 
 // Returns a deterministic hash of SceneBuildOptions for cache key matching.
-[[nodiscard]] uint32_t HashBuildOptions(const SceneBuildOptions& options) noexcept;
+[[nodiscard]] uint32_t hash_build_options(const SceneBuildOptions& options) noexcept;
 
-// Returns the sanitized disk cache file path for a given map name inside cacheDir.
-[[nodiscard]] std::filesystem::path SceneCachePathForMap(
-    const std::filesystem::path& cacheDir,
-    std::string_view mapName);
+// Returns the sanitized disk cache file path for a given map name inside cache_dir.
+[[nodiscard]] std::filesystem::path scene_cache_path_for_map(const std::filesystem::path& cache_dir,
+                                                             std::string_view map_name);
 
 // Serializes WorldScene IR to disk atomically (write .tmp then rename).
-[[nodiscard]] VoidResult SaveSceneCache(
-    const std::filesystem::path& cachePath,
-    const WorldScene& scene,
-    uint64_t sourceFingerprint,
-    const SceneBuildOptions& options = {});
+[[nodiscard]] VoidResult save_scene_cache(const std::filesystem::path& cache_path, const WorldScene& scene,
+                                          uint64_t source_fingerprint, const SceneBuildOptions& options = {});
 
 // Loads and validates a cached WorldScene IR from disk.
 // Fails with InvalidFormat / OutOfBounds / IoError if missing, corrupt, or key-mismatched.
-[[nodiscard]] Result<WorldScene> LoadSceneCache(
-    const std::filesystem::path& cachePath,
-    uint64_t expectedFingerprint,
-    const SceneBuildOptions& expectedOptions = {});
+[[nodiscard]] Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path,
+                                                  uint64_t expected_fingerprint,
+                                                  const SceneBuildOptions& expected_options = {});
 
 // High-level cached map loader (Spec v3.1 Section 6.5):
 // Checks disk cache keyed by cache format version, VFS mount fingerprint (BSP/VPK sizes & mtimes,
-// override dirs), and build options. On miss, builds via LoadWorldSceneFromVfs and writes cache.
-[[nodiscard]] Result<WorldScene> LoadWorldSceneCached(
-    vfs::FileSystem& vfs,
-    std::string_view mapNameOrPath,
-    const std::filesystem::path& cacheDir,
-    const SceneBuildOptions& options = {},
-    SceneCacheStats* outStats = nullptr);
+// override dirs), and build options. On miss, builds via load_world_scene_from_vfs and writes cache.
+[[nodiscard]] Result<WorldScene> load_world_scene_cached(vfs::FileSystem& vfs, std::string_view map_name_or_path,
+                                                         const std::filesystem::path& cache_dir,
+                                                         const SceneBuildOptions& options = {},
+                                                         SceneCacheStats* out_stats = nullptr);
 
-// Removes all .slwcache and pipeline_cache.bin files in cacheDir. Returns number of files removed.
-[[nodiscard]] Result<uint32_t> ClearDiskCache(const std::filesystem::path& cacheDir);
+// Removes all .slwcache and pipeline_cache.bin files in cache_dir. Returns number of files removed.
+[[nodiscard]] Result<uint32_t> clear_disk_cache(const std::filesystem::path& cache_dir);
 
 } // namespace slw::scene

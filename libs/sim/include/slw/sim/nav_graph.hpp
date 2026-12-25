@@ -14,58 +14,46 @@ namespace slw::sim {
 // hull-filtered A* pathfinding and nearest-node queries.
 class NavGraph {
 public:
-    void Clear();
-    void Load(const formats::AinGraph& ain);
+    void clear();
+    void load(const formats::AinGraph& ain);
 
-    [[nodiscard]] bool Empty() const noexcept { return m_nodes.empty(); }
-    [[nodiscard]] size_t NodeCount() const noexcept { return m_nodes.size(); }
-    [[nodiscard]] size_t LinkCount() const noexcept { return m_linkCount; }
-    [[nodiscard]] const formats::AinNode& Node(int32_t idx) const noexcept {
-        return m_nodes[static_cast<size_t>(idx)];
-    }
+    [[nodiscard]] bool empty() const noexcept { return m_nodes.empty(); }
+    [[nodiscard]] size_t node_count() const noexcept { return m_nodes.size(); }
+    [[nodiscard]] size_t link_count() const noexcept { return m_link_count; }
+    [[nodiscard]] const formats::AinNode& node(int32_t idx) const noexcept { return m_nodes[static_cast<size_t>(idx)]; }
 
     // Returns the world-space position of a node adjusted by the hull's Z offset.
-    [[nodiscard]] glm::vec3 NodePosition(int32_t idx, formats::AinHull hull) const noexcept;
+    [[nodiscard]] glm::vec3 node_position(int32_t idx, formats::AinHull hull) const noexcept;
 
     // Finds the node index corresponding to a Hammer WorldCraft nodeid (-1 if not found).
-    [[nodiscard]] int32_t FindNodeByWcId(int32_t wcId) const noexcept;
+    [[nodiscard]] int32_t find_node_by_wc_id(int32_t wc_id) const noexcept;
 
-    // Finds the nearest node of the requested type (Ground/Air) within maxDist (-1 if none).
-    [[nodiscard]] int32_t FindNearestNode(
-        const glm::vec3& pos,
-        formats::AinNodeType requiredType,
-        float maxDist = 2048.0f) const noexcept;
+    // Finds the nearest node of the requested type (Ground/Air) within max_dist (-1 if none).
+    [[nodiscard]] int32_t find_nearest_node(const glm::vec3& pos, formats::AinNodeType required_type,
+                                            float max_dist = 2048.0f) const noexcept;
 
-    // Runs A* from startNode to goalNode using edges permitted for (hull, requiredMoveMask).
-    // Writes world-space waypoints into outWaypoints. Returns true if a path was found.
-    [[nodiscard]] bool FindPathNodes(
-        int32_t startNode,
-        int32_t goalNode,
-        formats::AinHull hull,
-        uint8_t requiredMoveMask,
-        std::vector<glm::vec3>& outWaypoints) const;
+    // Runs A* from start_node to goal_node using edges permitted for (hull, required_move_mask).
+    // Writes world-space waypoints into out_waypoints. Returns true if a path was found.
+    [[nodiscard]] bool find_path_nodes(int32_t start_node, int32_t goal_node, formats::AinHull hull,
+                                       uint8_t required_move_mask, std::vector<glm::vec3>& out_waypoints) const;
 
-    // High-level pathfinding from startPos to goalPos.
+    // High-level pathfinding from start_pos to goal_pos.
     // Returns true if a valid graph path was found; if the graph is empty or disconnected,
-    // falls back to direct [goalPos] when allowDirectFallback is true.
-    [[nodiscard]] bool FindPath(
-        const glm::vec3& startPos,
-        const glm::vec3& goalPos,
-        formats::AinHull hull,
-        uint8_t requiredMoveMask,
-        std::vector<glm::vec3>& outWaypoints,
-        bool allowDirectFallback = true) const;
+    // falls back to direct [goal_pos] when allow_direct_fallback is true.
+    [[nodiscard]] bool find_path(const glm::vec3& start_pos, const glm::vec3& goal_pos, formats::AinHull hull,
+                                 uint8_t required_move_mask, std::vector<glm::vec3>& out_waypoints,
+                                 bool allow_direct_fallback = true) const;
 
 private:
     struct Edge {
         int32_t to = -1;
         float cost = 0.0f;
-        std::array<uint8_t, formats::kAinNumHulls> moves{};
+        std::array<uint8_t, formats::k_ain_num_hulls> moves{};
     };
 
     std::vector<formats::AinNode> m_nodes;
     std::vector<std::vector<Edge>> m_adj;
-    size_t m_linkCount = 0;
+    size_t m_link_count = 0;
 };
 
 } // namespace slw::sim

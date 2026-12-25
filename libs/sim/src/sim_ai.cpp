@@ -1,928 +1,919 @@
-#include "slw/sim/sim_world.hpp"
 #include "slw/core/math.hpp"
+#include "slw/core/string_util.hpp"
+#include "slw/sim/sim_world.hpp"
 
 #include <glm/geometric.hpp>
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <cmath>
 #include <limits>
 #include <string>
 
 namespace slw::sim {
 
-namespace {
-
-bool EqualsCI(std::string_view a, std::string_view b) noexcept {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(a[i])) !=
-            std::tolower(static_cast<unsigned char>(b[i]))) {
-            return false;
-        }
-    }
-    return true;
-}
-
-std::string ToLowerAscii(std::string_view s) {
-    std::string out(s);
-    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return out;
-}
-
-float WrapAngleDeg(float deg) noexcept {
-    float r = std::fmod(deg + 180.0f, 360.0f);
-    if (r < 0.0f) r += 360.0f;
-    return r - 180.0f;
-}
-
-float MoveYawToward(float currentDeg, float targetDeg, float maxDeltaDeg) noexcept {
-    const float diff = WrapAngleDeg(targetDeg - currentDeg);
-    if (std::abs(diff) <= maxDeltaDeg) return targetDeg;
-    return WrapAngleDeg(currentDeg + std::copysign(maxDeltaDeg, diff));
-}
-
-} // namespace
-
-void SimWorld::SetNavigationData(const formats::AinGraph& ain, NavCollisionBvh collisionBvh) {
-    m_navGraph.Load(ain);
-    m_collisionBvh = std::move(collisionBvh);
+void SimWorld::set_navigation_data(const formats::AinGraph& ain, NavCollisionBvh collision_bvh) {
+    m_nav_graph.load(ain);
+    m_collision_bvh = std::move(collision_bvh);
 
     // Immediately ground all alive non-template ground NPCs so frame 0 has no floor clipping.
-    if (!m_collisionBvh.Empty()) {
+    if (!m_collision_bvh.empty()) {
         auto view = m_registry.view<NpcComponent, ecs::LocalTransform, ecs::WorldTransform, const ecs::Visibility>();
         for (auto [h, npc, lt, wt, vis] : view.each()) {
-            if (!vis.alive || npc.isTemplate || npc.hull != NpcHullKind::Ground) continue;
-            if (auto hit = m_collisionBvh.TraceGround(lt.origin, 32.0f, 128.0f)) {
+            if (!vis.alive || npc.is_template || npc.hull != NpcHullKind::Ground) continue;
+            if (auto hit = m_collision_bvh.trace_ground(lt.origin, 32.0f, 128.0f)) {
                 lt.origin.z = hit->z;
                 wt.pos.z = hit->z;
-                wt.prevPos.z = hit->z;
-                npc.groundedOnce = true;
+                wt.prev_pos.z = hit->z;
+                npc.grounded_once = true;
             }
         }
     }
 }
 
-uint32_t SimWorld::ActiveNpcCount() const noexcept {
+uint32_t SimWorld::active_npc_count() const noexcept {
     uint32_t count = 0;
     auto view = m_registry.view<const NpcComponent, const ecs::Visibility>();
     for (auto [h, npc, vis] : view.each()) {
-        if (vis.alive && !npc.isTemplate) {
+        if (vis.alive && !npc.is_template) {
             count += 1u;
         }
     }
     return count;
 }
 
-int32_t SimWorld::FindSequenceForActivityOrName(
-    uint32_t skeletonIndex,
-    std::string_view nameOrActivity,
-    int32_t fallbackSeq) const {
-    if (skeletonIndex >= m_skeletons.size() || nameOrActivity.empty()) {
-        return fallbackSeq;
+int32_t SimWorld::find_sequence_for_activity_or_name(uint32_t skeleton_index, std::string_view name_or_activity,
+                                                     int32_t fallback_seq) const {
+    if (skeleton_index >= m_skeletons.size() || name_or_activity.empty()) {
+        return fallback_seq;
     }
-    const auto& seqs = m_skeletons[skeletonIndex].sequences;
-    auto findExact = [&](std::string_view name) -> int32_t {
+    const auto& seqs = m_skeletons[skeleton_index].sequences;
+    auto find_exact = [&](std::string_view name) -> int32_t {
         for (size_t i = 0; i < seqs.size(); ++i) {
-            if (EqualsCI(seqs[i].name, name)) return static_cast<int32_t>(i);
+            if (util::equals_ignore_case(seqs[i].name, name)) return static_cast<int32_t>(i);
         }
         return -1;
     };
 
-    if (const int32_t direct = findExact(nameOrActivity); direct >= 0) {
+    if (const int32_t direct = find_exact(name_or_activity); direct >= 0) {
         return direct;
     }
 
     // Map common HL2 ACT_BUSY_* and scripted activity names to sequence names
-    auto tryCandidates = [&](std::initializer_list<std::string_view> names) -> int32_t {
+    auto try_candidates = [&](std::initializer_list<std::string_view> names) -> int32_t {
         for (std::string_view n : names) {
-            if (const int32_t idx = findExact(n); idx >= 0) return idx;
+            if (const int32_t idx = find_exact(n); idx >= 0) return idx;
         }
         return -1;
     };
 
-    if (EqualsCI(nameOrActivity, "ACT_BUSY_SIT_GROUND")) {
-        if (int32_t s = tryCandidates({ "sit_ground", "Sit_Ground", "d1_t02_Plaza_Sit01_Idle", "idle_subtle" }); s >= 0) return s;
-    } else if (EqualsCI(nameOrActivity, "ACT_BUSY_SIT_CHAIR") || EqualsCI(nameOrActivity, "d1_t02_Plaza_Sit02")) {
-        if (int32_t s = tryCandidates({ "d1_t02_Plaza_Sit02", "d1_t02_Plaza_Sit01_Idle", "sit_chair", "sit_ground", "idle_subtle" }); s >= 0) return s;
-    } else if (EqualsCI(nameOrActivity, "ACT_BUSY_LEAN_LEFT")) {
-        if (int32_t s = tryCandidates({ "Lean_Left", "lean_left", "idle_subtle", "Idle01" }); s >= 0) return s;
-    } else if (EqualsCI(nameOrActivity, "ACT_BUSY_LEAN_BACK")) {
-        if (int32_t s = tryCandidates({ "Lean_Back", "lean_back", "idle_subtle", "Idle01" }); s >= 0) return s;
-    } else if (EqualsCI(nameOrActivity, "ACT_BUSY_STAND") || EqualsCI(nameOrActivity, "ACT_BUSY_QUEUE")) {
-        if (int32_t s = tryCandidates({ "batonidle1", "batonidle2", "idle_subtle", "Idle01", "idle01", "idle1" }); s >= 0) return s;
+    if (util::equals_ignore_case(name_or_activity, "ACT_BUSY_SIT_GROUND")) {
+        if (int32_t s = try_candidates({ "sit_ground", "Sit_Ground", "d1_t02_Plaza_Sit01_Idle", "idle_subtle" });
+            s >= 0) {
+            return s;
+        }
+    } else if (util::equals_ignore_case(name_or_activity, "ACT_BUSY_SIT_CHAIR") ||
+               util::equals_ignore_case(name_or_activity, "d1_t02_Plaza_Sit02")) {
+        if (int32_t s = try_candidates(
+                { "d1_t02_Plaza_Sit02", "d1_t02_Plaza_Sit01_Idle", "sit_chair", "sit_ground", "idle_subtle" });
+            s >= 0) {
+            return s;
+        }
+    } else if (util::equals_ignore_case(name_or_activity, "ACT_BUSY_LEAN_LEFT")) {
+        if (int32_t s = try_candidates({ "Lean_Left", "lean_left", "idle_subtle", "Idle01" }); s >= 0) {
+            return s;
+        }
+    } else if (util::equals_ignore_case(name_or_activity, "ACT_BUSY_LEAN_BACK")) {
+        if (int32_t s = try_candidates({ "Lean_Back", "lean_back", "idle_subtle", "Idle01" }); s >= 0) {
+            return s;
+        }
+    } else if (util::equals_ignore_case(name_or_activity, "ACT_BUSY_STAND") ||
+               util::equals_ignore_case(name_or_activity, "ACT_BUSY_QUEUE")) {
+        if (int32_t s = try_candidates({ "batonidle1", "batonidle2", "idle_subtle", "Idle01", "idle01", "idle1" });
+            s >= 0) {
+            return s;
+        }
     }
 
     // Substring fallback (e.g. "sit" or "lean" or "idle")
-    const std::string lower = ToLowerAscii(nameOrActivity);
+    const std::string lower = util::to_lower_ascii(name_or_activity);
     for (size_t i = 0; i < seqs.size(); ++i) {
-        const std::string seqLower = ToLowerAscii(seqs[i].name);
-        if (seqLower.find(lower) != std::string::npos) {
+        const std::string seq_lower = util::to_lower_ascii(seqs[i].name);
+        if (seq_lower.find(lower) != std::string::npos) {
             return static_cast<int32_t>(i);
         }
     }
 
-    return fallbackSeq;
+    return fallback_seq;
 }
 
-void SimWorld::ResolveNpcSequences(entt::entity handle, NpcComponent& npc, const AnimComponent& ac) {
+void SimWorld::resolve_npc_sequences(entt::entity handle, NpcComponent& npc, const AnimComponent& ac) {
     (void)handle;
-    if (ac.skeletonIndex >= m_skeletons.size()) return;
-    const auto& seqs = m_skeletons[ac.skeletonIndex].sequences;
+    if (ac.skeleton_index >= m_skeletons.size()) return;
+    const auto& seqs = m_skeletons[ac.skeleton_index].sequences;
     if (seqs.empty()) return;
 
-    auto pickFirst = [&](std::initializer_list<std::string_view> names) -> int32_t {
+    auto pick_first = [&](std::initializer_list<std::string_view> names) -> int32_t {
         for (std::string_view name : names) {
             for (size_t i = 0; i < seqs.size(); ++i) {
-                if (EqualsCI(seqs[i].name, name)) return static_cast<int32_t>(i);
+                if (util::equals_ignore_case(seqs[i].name, name)) return static_cast<int32_t>(i);
             }
         }
         return -1;
     };
 
     if (npc.hull == NpcHullKind::Air) {
-        npc.idleSeq = pickFirst({ "idle", "Idle01", "Fly01", "fly", "hover", "idle01" });
-        npc.walkSeq = pickFirst({ "Fly01", "fly", "idle", "Idle01", "hover" });
-        npc.runSeq  = pickFirst({ "Fly01", "fly", "idle", "Idle01", "hover" });
+        npc.idle_seq = pick_first({ "idle", "Idle01", "Fly01", "fly", "hover", "idle01" });
+        npc.walk_seq = pick_first({ "Fly01", "fly", "idle", "Idle01", "hover" });
+        npc.run_seq = pick_first({ "Fly01", "fly", "idle", "Idle01", "hover" });
     } else {
-        npc.idleSeq = pickFirst({ "idle_subtle", "batonidle1", "Idle01", "idle01", "idle1", "Idle1", "idle" });
-        npc.walkSeq = pickFirst({ "walk_all_Moderate", "walk_all", "Walk_all", "walk_all_holdbaton", "WalkN", "walk", "Walk" });
-        npc.runSeq  = pickFirst({ "run_all", "Run_all", "run_all_holdbaton", "RunN", "run", "Run" });
+        npc.idle_seq = pick_first({ "idle_subtle", "batonidle1", "Idle01", "idle01", "idle1", "Idle1", "idle" });
+        npc.walk_seq =
+            pick_first({ "walk_all_Moderate", "walk_all", "Walk_all", "walk_all_holdbaton", "WalkN", "walk", "Walk" });
+        npc.run_seq = pick_first({ "run_all", "Run_all", "run_all_holdbaton", "RunN", "run", "Run" });
     }
 
-    if (npc.idleSeq < 0) npc.idleSeq = ac.defaultSeq;
-    if (npc.walkSeq < 0) npc.walkSeq = npc.idleSeq;
-    if (npc.runSeq < 0)  npc.runSeq  = npc.walkSeq;
+    if (npc.idle_seq < 0) npc.idle_seq = ac.default_seq;
+    if (npc.walk_seq < 0) npc.walk_seq = npc.idle_seq;
+    if (npc.run_seq < 0) npc.run_seq = npc.walk_seq;
 }
 
-void SimWorld::ReleaseNpcHint(entt::entity npcHandle) {
-    auto* npc = m_registry.try_get<NpcComponent>(npcHandle);
-    if (!npc || npc->reservedHint == entt::null) return;
-    if (m_registry.valid(npc->reservedHint)) {
-        if (auto* hint = m_registry.try_get<HintNodeComponent>(npc->reservedHint)) {
-            if (hint->reservedBy == npcHandle) {
-                hint->reservedBy = entt::null;
+void SimWorld::release_npc_hint(entt::entity npc_handle) {
+    auto* npc = m_registry.try_get<NpcComponent>(npc_handle);
+    if (!npc || npc->reserved_hint == entt::null) return;
+    if (m_registry.valid(npc->reserved_hint)) {
+        if (auto* hint = m_registry.try_get<HintNodeComponent>(npc->reserved_hint)) {
+            if (hint->reserved_by == npc_handle) {
+                hint->reserved_by = entt::null;
             }
         }
     }
-    npc->reservedHint = entt::null;
-    npc->busyActive = false;
+    npc->reserved_hint = entt::null;
+    npc->busy_active = false;
 }
 
-void SimWorld::DespawnNpc(entt::entity npcHandle) {
-    if (npcHandle == entt::null || !m_registry.valid(npcHandle)) return;
-    ReleaseNpcHint(npcHandle);
+void SimWorld::despawn_npc(entt::entity npc_handle) {
+    if (npc_handle == entt::null || !m_registry.valid(npc_handle)) return;
+    release_npc_hint(npc_handle);
 
-    auto* vis = m_registry.try_get<ecs::Visibility>(npcHandle);
+    auto* vis = m_registry.try_get<ecs::Visibility>(npc_handle);
     if (vis) {
         vis->alive = false;
         vis->enabled = false;
         vis->visible = false;
     }
 
-    bool isRuntimeClone = false;
-    if (auto* npc = m_registry.try_get<NpcComponent>(npcHandle)) {
-        isRuntimeClone = (npc->templateEntityId != UINT32_MAX);
-        if (npc->ownerMaker != entt::null && m_registry.valid(npc->ownerMaker)) {
-            if (auto* maker = m_registry.try_get<NpcMakerComponent>(npc->ownerMaker)) {
-                maker->liveChildren = std::max(0, maker->liveChildren - 1);
-                if (maker->allSpawnedFired && maker->liveChildren == 0) {
-                    if (auto* makerIo = m_registry.try_get<EntityIoComponent>(npc->ownerMaker)) {
-                        const uint32_t makerId = m_registry.get<ecs::EntityId>(npc->ownerMaker).value;
-                        const uint32_t npcId = m_registry.get<ecs::EntityId>(npcHandle).value;
-                        m_ioQueue.FireOutputList(m_simTime, npcId, makerId, makerIo->outputs, "OnAllSpawnedDead");
+    bool is_runtime_clone = false;
+    if (auto* npc = m_registry.try_get<NpcComponent>(npc_handle)) {
+        is_runtime_clone = (npc->template_entity_id != UINT32_MAX);
+        if (npc->owner_maker != entt::null && m_registry.valid(npc->owner_maker)) {
+            if (auto* maker = m_registry.try_get<NpcMakerComponent>(npc->owner_maker)) {
+                maker->live_children = std::max(0, maker->live_children - 1);
+                if (maker->all_spawned_fired && maker->live_children == 0) {
+                    if (auto* maker_io = m_registry.try_get<EntityIoComponent>(npc->owner_maker)) {
+                        const uint32_t maker_id = m_registry.get<ecs::EntityId>(npc->owner_maker).value;
+                        const uint32_t npc_id = m_registry.get<ecs::EntityId>(npc_handle).value;
+                        m_io_queue.fire_output_list(m_sim_time, npc_id, maker_id, maker_io->outputs,
+                                                    "OnAllSpawnedDead");
                     }
                 }
             }
         }
-        npc->goalKind = NpcGoalKind::None;
-        npc->goalEntity = entt::null;
-        npc->hasMoveGoal = false;
+        npc->goal_kind = NpcGoalKind::None;
+        npc->goal_entity = entt::null;
+        npc->has_move_goal = false;
         npc->waypoints.clear();
     }
 
     // Reclaim runtime-cloned NPC entities to keep memory flat across multi-hour / 24h soaks.
-    if (isRuntimeClone) {
-        if (const auto* id = m_registry.try_get<ecs::EntityId>(npcHandle)) {
-            m_entityHandles.erase(id->value);
+    if (is_runtime_clone) {
+        if (const auto* id = m_registry.try_get<ecs::EntityId>(npc_handle)) {
+            m_entity_handles.erase(id->value);
         }
-        if (const auto* tag = m_registry.try_get<ecs::NameTag>(npcHandle); tag && !tag->targetName.empty()) {
-            const auto it = m_targetIndex.find(ToLowerAscii(tag->targetName));
-            if (it != m_targetIndex.end()) {
+        if (const auto* tag = m_registry.try_get<ecs::NameTag>(npc_handle); tag && !tag->target_name.empty()) {
+            const auto it = m_target_index.find(util::to_lower_ascii(tag->target_name));
+            if (it != m_target_index.end()) {
                 auto& vec = it->second;
-                vec.erase(std::remove(vec.begin(), vec.end(), npcHandle), vec.end());
+                vec.erase(std::remove(vec.begin(), vec.end(), npc_handle), vec.end());
             }
         }
-        m_registry.destroy(npcHandle);
+        m_registry.destroy(npc_handle);
     }
 }
 
-bool SimWorld::AssignNpcMoveGoal(
-    entt::entity npcHandle,
-    const glm::vec3& goalPos,
-    bool run,
-    bool alignYaw,
-    float yawDeg) {
-    auto* npc = m_registry.try_get<NpcComponent>(npcHandle);
-    const auto* wt = m_registry.try_get<ecs::WorldTransform>(npcHandle);
+bool SimWorld::assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& goal_pos, bool run, bool align_yaw,
+                                    float yaw_deg) {
+    auto* npc = m_registry.try_get<NpcComponent>(npc_handle);
+    const auto* wt = m_registry.try_get<ecs::WorldTransform>(npc_handle);
     if (!npc || !wt) return false;
 
-    const formats::AinHull hull = (npc->hull == NpcHullKind::Air)
-        ? formats::AinHull::TinyCentered
-        : formats::AinHull::Human;
-    const uint8_t moveMask = (npc->hull == NpcHullKind::Air)
-        ? formats::kAinMoveFly
-        : formats::kAinMoveGround;
+    const formats::AinHull hull =
+        (npc->hull == NpcHullKind::Air) ? formats::AinHull::TinyCentered : formats::AinHull::Human;
+    const uint8_t move_mask = (npc->hull == NpcHullKind::Air) ? formats::k_ain_move_fly : formats::k_ain_move_ground;
 
     npc->waypoints.clear();
-    if (!m_navGraph.FindPath(wt->pos, goalPos, hull, moveMask, npc->waypoints, true)) {
+    if (!m_nav_graph.find_path(wt->pos, goal_pos, hull, move_mask, npc->waypoints, true)) {
         return false;
     }
-    npc->waypointIdx = 0u;
-    npc->hasMoveGoal = !npc->waypoints.empty();
-    npc->moveGoal = goalPos;
+    npc->waypoint_idx = 0u;
+    npc->has_move_goal = !npc->waypoints.empty();
+    npc->move_goal = goal_pos;
     npc->running = run;
-    npc->alignGoalYaw = alignYaw;
-    npc->goalYaw = yawDeg;
-    npc->stuckTimer = 0.0f;
-    npc->lastProgressPos = wt->pos;
+    npc->align_goal_yaw = align_yaw;
+    npc->goal_yaw = yaw_deg;
+    npc->stuck_timer = 0.0f;
+    npc->last_progress_pos = wt->pos;
     return true;
 }
 
-entt::entity SimWorld::SpawnNpcFromMaker(entt::entity makerHandle, bool forced, uint32_t activatorId) {
-    (void)activatorId;
-    if (makerHandle == entt::null || !m_registry.valid(makerHandle)) return entt::null;
-    auto* maker = m_registry.try_get<NpcMakerComponent>(makerHandle);
-    const auto* makerVis = m_registry.try_get<ecs::Visibility>(makerHandle);
-    if (!maker || !makerVis || !makerVis->alive) return entt::null;
+entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forced, uint32_t activator_id) {
+    (void)activator_id;
+    if (maker_handle == entt::null || !m_registry.valid(maker_handle)) return entt::null;
+    auto* maker = m_registry.try_get<NpcMakerComponent>(maker_handle);
+    const auto* maker_vis = m_registry.try_get<ecs::Visibility>(maker_handle);
+    if (!maker || !maker_vis || !maker_vis->alive) return entt::null;
 
-    if (maker->maxLiveChildren > 0 && maker->liveChildren >= maker->maxLiveChildren) {
+    if (maker->max_live_children > 0 && maker->live_children >= maker->max_live_children) {
         return entt::null;
     }
-    if (!forced && !maker->infiniteChildren && maker->maxNpcCount > 0 && maker->totalSpawned >= maker->maxNpcCount) {
+    if (!forced && !maker->infinite_children && maker->max_npc_count > 0 &&
+        maker->total_spawned >= maker->max_npc_count) {
         return entt::null;
     }
 
-    // Locate template NPC entity (explicitly prefer NpcComponent::isTemplate == true)
-    entt::entity tplHandle = entt::null;
-    if (!maker->templateName.empty()) {
-        const auto it = m_targetIndex.find(ToLowerAscii(maker->templateName));
-        if (it != m_targetIndex.end()) {
+    // Locate template NPC entity (explicitly prefer NpcComponent::is_template == true)
+    entt::entity tpl_handle = entt::null;
+    if (!maker->template_name.empty()) {
+        const auto it = m_target_index.find(util::to_lower_ascii(maker->template_name));
+        if (it != m_target_index.end()) {
             for (entt::entity cand : it->second) {
                 if (!m_registry.valid(cand)) continue;
-                const auto* cNpc = m_registry.try_get<NpcComponent>(cand);
-                if (!cNpc) continue;
-                if (cNpc->isTemplate) {
-                    tplHandle = cand;
+                const auto* c_npc = m_registry.try_get<NpcComponent>(cand);
+                if (!c_npc) continue;
+                if (c_npc->is_template) {
+                    tpl_handle = cand;
                     break;
                 }
-                if (tplHandle == entt::null) {
-                    tplHandle = cand;
+                if (tpl_handle == entt::null) {
+                    tpl_handle = cand;
                 }
             }
         }
     }
-    if (tplHandle == entt::null || !m_registry.valid(tplHandle)) return entt::null;
-    const auto* tplNpc = m_registry.try_get<NpcComponent>(tplHandle);
-    if (!tplNpc) return entt::null;
+    if (tpl_handle == entt::null || !m_registry.valid(tpl_handle)) return entt::null;
+    const auto* tpl_npc = m_registry.try_get<NpcComponent>(tpl_handle);
+    if (!tpl_npc) return entt::null;
 
     // Choose spawn origin & angles (prefer info_npc_spawn_destination if DestinationGroup is set)
-    const auto& makerWt = m_registry.get<ecs::WorldTransform>(makerHandle);
-    glm::vec3 spawnPos = makerWt.pos;
-    glm::vec3 spawnAngles = makerWt.angles;
+    const auto& maker_wt = m_registry.get<ecs::WorldTransform>(maker_handle);
+    glm::vec3 spawn_pos = maker_wt.pos;
+    glm::vec3 spawn_angles = maker_wt.angles;
 
-    if (!maker->destinationGroup.empty()) {
+    if (!maker->destination_group.empty()) {
         std::vector<entt::entity> candidates;
-        entt::entity earliestDest = entt::null;
-        double earliestAvail = std::numeric_limits<double>::infinity();
-        const auto it = m_targetIndex.find(ToLowerAscii(maker->destinationGroup));
-        if (it != m_targetIndex.end()) {
+        entt::entity earliest_dest = entt::null;
+        double earliest_avail = std::numeric_limits<double>::infinity();
+        const auto it = m_target_index.find(util::to_lower_ascii(maker->destination_group));
+        if (it != m_target_index.end()) {
             for (entt::entity dh : it->second) {
                 if (!m_registry.valid(dh)) continue;
-                const auto* dVis = m_registry.try_get<ecs::Visibility>(dh);
+                const auto* d_vis = m_registry.try_get<ecs::Visibility>(dh);
                 const auto* dest = m_registry.try_get<SpawnDestinationComponent>(dh);
-                if (!dVis || !dVis->alive || !dVis->enabled || !dest) continue;
-                if (dest->nextAvailableTime < earliestAvail) {
-                    earliestAvail = dest->nextAvailableTime;
-                    earliestDest = dh;
+                if (!d_vis || !d_vis->alive || !d_vis->enabled || !dest) continue;
+                if (dest->next_available_time < earliest_avail) {
+                    earliest_avail = dest->next_available_time;
+                    earliest_dest = dh;
                 }
-                if (m_simTime >= dest->nextAvailableTime) {
+                if (m_sim_time >= dest->next_available_time) {
                     candidates.push_back(dh);
                 }
             }
         }
         if (!candidates.empty()) {
-            const entt::entity chosen = candidates[NextRandom() % candidates.size()];
-            const auto& dWt = m_registry.get<ecs::WorldTransform>(chosen);
+            const entt::entity chosen = candidates[next_random() % candidates.size()];
+            const auto& d_wt = m_registry.get<ecs::WorldTransform>(chosen);
             auto& dest = m_registry.get<SpawnDestinationComponent>(chosen);
-            spawnPos = dWt.pos;
-            spawnAngles = dWt.angles;
-            dest.nextAvailableTime = m_simTime + std::max(0.0f, dest.reuseDelay);
-        } else if (earliestDest != entt::null) {
+            spawn_pos = d_wt.pos;
+            spawn_angles = d_wt.angles;
+            dest.next_available_time = m_sim_time + std::max(0.0f, dest.reuse_delay);
+        } else if (earliest_dest != entt::null) {
             if (!forced) {
                 // Defer periodic spawn until a destination comes off cooldown rather than spawning at logic origin.
-                maker->nextSpawnTime = std::max(m_simTime + 0.5, earliestAvail);
+                maker->next_spawn_time = std::max(m_sim_time + 0.5, earliest_avail);
                 return entt::null;
             }
-            const auto& dWt = m_registry.get<ecs::WorldTransform>(earliestDest);
-            auto& dest = m_registry.get<SpawnDestinationComponent>(earliestDest);
-            spawnPos = dWt.pos;
-            spawnAngles = dWt.angles;
-            dest.nextAvailableTime = m_simTime + std::max(0.0f, dest.reuseDelay);
+            const auto& d_wt = m_registry.get<ecs::WorldTransform>(earliest_dest);
+            auto& dest = m_registry.get<SpawnDestinationComponent>(earliest_dest);
+            spawn_pos = d_wt.pos;
+            spawn_angles = d_wt.angles;
+            dest.next_available_time = m_sim_time + std::max(0.0f, dest.reuse_delay);
         }
     } else if (maker->radius > 1.0f) {
-        const float angle = (static_cast<float>(NextRandom()) / 4294967296.0f) * 6.2831853f;
-        const float dist = std::sqrt(static_cast<float>(NextRandom()) / 4294967296.0f) * maker->radius;
-        spawnPos.x += std::cos(angle) * dist;
-        spawnPos.y += std::sin(angle) * dist;
+        const float angle = (static_cast<float>(next_random()) / 4294967296.0f) * 6.2831853f;
+        const float dist = std::sqrt(static_cast<float>(next_random()) / 4294967296.0f) * maker->radius;
+        spawn_pos.x += std::cos(angle) * dist;
+        spawn_pos.y += std::sin(angle) * dist;
     }
 
     // Ground the spawn point on solid world geometry
-    if (tplNpc->hull == NpcHullKind::Ground && !m_collisionBvh.Empty()) {
-        if (auto hit = m_collisionBvh.TraceGround(spawnPos, 48.0f, 192.0f)) {
-            spawnPos.z = hit->z;
+    if (tpl_npc->hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+        if (auto hit = m_collision_bvh.trace_ground(spawn_pos, 48.0f, 192.0f)) {
+            spawn_pos.z = hit->z;
         }
     }
 
     // Allocate unique dynamic NPC ID in [500000u, 0x7FFFFFFFu), wrapping safely over multi-day soaks
-    uint32_t newExtId = m_nextDynamicNpcId;
+    uint32_t new_ext_id = m_next_dynamic_npc_id;
     for (uint32_t probe = 0; probe < 1024u; ++probe) {
-        if (m_nextDynamicNpcId < 500000u || m_nextDynamicNpcId >= 0x7FFFFFFFu) {
-            m_nextDynamicNpcId = 500000u;
+        if (m_next_dynamic_npc_id < 500000u || m_next_dynamic_npc_id >= 0x7FFFFFFFu) {
+            m_next_dynamic_npc_id = 500000u;
         }
-        newExtId = m_nextDynamicNpcId++;
-        if (m_entityHandles.find(newExtId) == m_entityHandles.end()) break;
+        new_ext_id = m_next_dynamic_npc_id++;
+        if (m_entity_handles.find(new_ext_id) == m_entity_handles.end()) break;
     }
-    const uint32_t tplExtId = m_registry.get<ecs::EntityId>(tplHandle).value;
-    const auto tplTag = m_registry.get<ecs::NameTag>(tplHandle);
-    const auto tplVis = m_registry.get<ecs::Visibility>(tplHandle);
-    const auto tplNpcCopy = *tplNpc;
-    EntityIoComponent tplIoCopy{};
-    if (const auto* tplIo = m_registry.try_get<EntityIoComponent>(tplHandle)) {
-        tplIoCopy = *tplIo;
+    const uint32_t tpl_ext_id = m_registry.get<ecs::EntityId>(tpl_handle).value;
+    const auto tpl_tag = m_registry.get<ecs::NameTag>(tpl_handle);
+    const auto tpl_vis = m_registry.get<ecs::Visibility>(tpl_handle);
+    const auto tpl_npc_copy = *tpl_npc;
+    EntityIoComponent tpl_io_copy{};
+    if (const auto* tpl_io = m_registry.try_get<EntityIoComponent>(tpl_handle)) {
+        tpl_io_copy = *tpl_io;
     }
 
-    const glm::quat spawnRot = QAngleToQuat(spawnAngles);
+    const glm::quat spawn_rot = qangle_to_quat(spawn_angles);
     const entt::entity h = m_registry.create();
-    m_registry.emplace<ecs::EntityId>(h, newExtId);
-    m_registry.emplace<ecs::NameTag>(h, ecs::NameTag{ tplTag.className, tplTag.targetName, {} });
+    m_registry.emplace<ecs::EntityId>(h, new_ext_id);
+    m_registry.emplace<ecs::NameTag>(h, ecs::NameTag{ tpl_tag.class_name, tpl_tag.target_name, {} });
     m_registry.emplace<EntityKindTag>(h, SimEntityKind::Npc);
-    m_registry.emplace<EntityIoComponent>(h, std::move(tplIoCopy));
-    m_registry.emplace<ecs::LocalTransform>(h, ecs::LocalTransform{ spawnPos, spawnAngles, spawnRot, false });
-    m_registry.emplace<ecs::WorldTransform>(h, ecs::WorldTransform{ spawnPos, spawnAngles, spawnPos, spawnRot, spawnRot, glm::mat4(1.0f) });
-    m_registry.emplace<ecs::Visibility>(h, ecs::Visibility{ true, true, true, true, tplVis.bodyGroup });
+    m_registry.emplace<EntityIoComponent>(h, std::move(tpl_io_copy));
+    m_registry.emplace<ecs::LocalTransform>(h, ecs::LocalTransform{ spawn_pos, spawn_angles, spawn_rot, false });
+    m_registry.emplace<ecs::WorldTransform>(
+        h, ecs::WorldTransform{ spawn_pos, spawn_angles, spawn_pos, spawn_rot, spawn_rot, glm::mat4(1.0f) });
+    m_registry.emplace<ecs::Visibility>(h, ecs::Visibility{ true, true, true, true, tpl_vis.body_group });
     m_registry.emplace<RenderTrackedTag>(h);
     m_registry.emplace<HierarchyVisit>(h);
 
-    NpcComponent npc = tplNpcCopy;
-    npc.isTemplate = false;
-    npc.templateEntityId = tplExtId;
-    npc.ownerMaker = makerHandle;
-    npc.goalKind = NpcGoalKind::None;
-    npc.goalEntity = entt::null;
-    npc.reservedHint = entt::null;
-    npc.hasMoveGoal = false;
+    NpcComponent npc = tpl_npc_copy;
+    npc.is_template = false;
+    npc.template_entity_id = tpl_ext_id;
+    npc.owner_maker = maker_handle;
+    npc.goal_kind = NpcGoalKind::None;
+    npc.goal_entity = entt::null;
+    npc.reserved_hint = entt::null;
+    npc.has_move_goal = false;
     npc.waypoints.clear();
-    npc.busyActive = false;
-    npc.groundedOnce = true;
-    npc.lastProgressPos = spawnPos;
+    npc.busy_active = false;
+    npc.grounded_once = true;
+    npc.last_progress_pos = spawn_pos;
     m_registry.emplace<NpcComponent>(h, std::move(npc));
 
-    if (const auto* tplAnim = m_registry.try_get<AnimComponent>(tplHandle)) {
-        AnimComponent ac = *tplAnim;
-        ac.cycle = static_cast<float>(NextRandom() % 1000u) / 1000.0f;
-        ac.prevCycle = ac.cycle;
-        ac.prevSeq = -1;
-        ac.blendWeight = 1.0f;
-        ac.prevBlendWeight = 1.0f;
+    if (const auto* tpl_anim = m_registry.try_get<AnimComponent>(tpl_handle)) {
+        AnimComponent ac = *tpl_anim;
+        ac.cycle = static_cast<float>(next_random() % 1000u) / 1000.0f;
+        ac.prev_cycle = ac.cycle;
+        ac.prev_seq = -1;
+        ac.blend_weight = 1.0f;
+        ac.prev_blend_weight = 1.0f;
         m_registry.emplace<AnimComponent>(h, ac);
     }
 
-    m_entityHandles[newExtId] = h;
-    if (!tplTag.targetName.empty()) {
-        m_targetIndex[ToLowerAscii(tplTag.targetName)].push_back(h);
+    m_entity_handles[new_ext_id] = h;
+    if (!tpl_tag.target_name.empty()) {
+        m_target_index[util::to_lower_ascii(tpl_tag.target_name)].push_back(h);
     }
 
-    maker->totalSpawned += 1;
-    maker->liveChildren += 1;
-    if (maker->spawnFrequency > 0.0f) {
-        maker->nextSpawnTime = m_simTime + maker->spawnFrequency;
+    maker->total_spawned += 1;
+    maker->live_children += 1;
+    if (maker->spawn_frequency > 0.0f) {
+        maker->next_spawn_time = m_sim_time + maker->spawn_frequency;
     }
 
     // Fire OnSpawnNPC with !activator = newly spawned NPC
-    if (auto* makerIo = m_registry.try_get<EntityIoComponent>(makerHandle)) {
-        const uint32_t makerId = m_registry.get<ecs::EntityId>(makerHandle).value;
-        m_ioQueue.FireOutputList(m_simTime, newExtId, makerId, makerIo->outputs, "OnSpawnNPC");
-        if (!maker->infiniteChildren && maker->maxNpcCount > 0 &&
-            maker->totalSpawned >= maker->maxNpcCount && !maker->allSpawnedFired) {
-            maker->allSpawnedFired = true;
-            m_ioQueue.FireOutputList(m_simTime, newExtId, makerId, makerIo->outputs, "OnAllSpawned");
+    if (auto* maker_io = m_registry.try_get<EntityIoComponent>(maker_handle)) {
+        const uint32_t maker_id = m_registry.get<ecs::EntityId>(maker_handle).value;
+        m_io_queue.fire_output_list(m_sim_time, new_ext_id, maker_id, maker_io->outputs, "OnSpawnNPC");
+        if (!maker->infinite_children && maker->max_npc_count > 0 && maker->total_spawned >= maker->max_npc_count &&
+            !maker->all_spawned_fired) {
+            maker->all_spawned_fired = true;
+            m_io_queue.fire_output_list(m_sim_time, new_ext_id, maker_id, maker_io->outputs, "OnAllSpawned");
         }
     }
 
     return h;
 }
 
-void SimWorld::RunNpcMakerSystem() {
-    std::vector<entt::entity> readyMakers;
+void SimWorld::run_npc_maker_system() {
+    std::vector<entt::entity> ready_makers;
     auto view = m_registry.view<const ecs::Visibility, const NpcMakerComponent>();
     for (auto [h, vis, maker] : view.each()) {
         if (!vis.alive || !vis.enabled) continue;
-        if (maker.spawnFrequency <= 0.0f) continue;
-        if (m_simTime < maker.nextSpawnTime) continue;
-        if (maker.maxLiveChildren > 0 && maker.liveChildren >= maker.maxLiveChildren) continue;
-        if (!maker.infiniteChildren && maker.maxNpcCount > 0 && maker.totalSpawned >= maker.maxNpcCount) continue;
-        readyMakers.push_back(h);
+        if (maker.spawn_frequency <= 0.0f) continue;
+        if (m_sim_time < maker.next_spawn_time) continue;
+        if (maker.max_live_children > 0 && maker.live_children >= maker.max_live_children) continue;
+        if (!maker.infinite_children && maker.max_npc_count > 0 && maker.total_spawned >= maker.max_npc_count) {
+            continue;
+        }
+        ready_makers.push_back(h);
     }
 
-    for (entt::entity makerH : readyMakers) {
-        const uint32_t makerId = m_registry.get<ecs::EntityId>(makerH).value;
-        SpawnNpcFromMaker(makerH, false, makerId);
+    for (entt::entity maker_h : ready_makers) {
+        const uint32_t maker_id = m_registry.get<ecs::EntityId>(maker_h).value;
+        spawn_npc_from_maker(maker_h, false, maker_id);
     }
 }
 
-bool SimWorld::StartActBusyForNpc(entt::entity goalHandle, entt::entity npcHandle, std::string_view forcedHintName) {
-    if (goalHandle == entt::null || npcHandle == entt::null ||
-        !m_registry.valid(goalHandle) || !m_registry.valid(npcHandle)) {
+bool SimWorld::start_act_busy_for_npc(entt::entity goal_handle, entt::entity npc_handle,
+                                      std::string_view forced_hint_name) {
+    if (goal_handle == entt::null || npc_handle == entt::null || !m_registry.valid(goal_handle) ||
+        !m_registry.valid(npc_handle)) {
         return false;
     }
-    const auto* goal = m_registry.try_get<AiGoalActBusyComponent>(goalHandle);
-    auto* npc = m_registry.try_get<NpcComponent>(npcHandle);
-    const auto* npcWt = m_registry.try_get<ecs::WorldTransform>(npcHandle);
-    if (!goal || !npc || !npcWt || npc->isTemplate) return false;
+    const auto* goal = m_registry.try_get<AiGoalActBusyComponent>(goal_handle);
+    auto* npc = m_registry.try_get<NpcComponent>(npc_handle);
+    const auto* npc_wt = m_registry.try_get<ecs::WorldTransform>(npc_handle);
+    if (!goal || !npc || !npc_wt || npc->is_template) return false;
 
-    ReleaseNpcHint(npcHandle);
+    release_npc_hint(npc_handle);
 
-    const float rangeSq = goal->searchRange * goal->searchRange;
-    std::vector<entt::entity> matchingHints;
-    auto hintView = m_registry.view<const ecs::NameTag, const ecs::WorldTransform, const ecs::Visibility, const HintNodeComponent>();
-    for (auto [hh, hTag, hWt, hVis, hint] : hintView.each()) {
-        if (!hVis.alive || hint.disabled || hint.reservedBy != entt::null) continue;
-        if (hint.isAir != (npc->hull == NpcHullKind::Air)) continue;
+    const float range_sq = goal->search_range * goal->search_range;
+    std::vector<entt::entity> matching_hints;
+    auto hint_view =
+        m_registry.view<const ecs::NameTag, const ecs::WorldTransform, const ecs::Visibility, const HintNodeComponent>();
+    for (auto [hh, h_tag, h_wt, h_vis, hint] : hint_view.each()) {
+        if (!h_vis.alive || hint.disabled || hint.reserved_by != entt::null) continue;
+        if (hint.is_air != (npc->hull == NpcHullKind::Air)) continue;
 
-        if (!forcedHintName.empty()) {
-            if (!EqualsCI(hTag.targetName, forcedHintName)) continue;
+        if (!forced_hint_name.empty()) {
+            if (!util::equals_ignore_case(h_tag.target_name, forced_hint_name)) continue;
         } else {
             // Standard ActBusy work position hint (HINT_WORLD_WORK_POSITION = 12)
-            if (hint.hintType != 12) continue;
-            if (!npc->hintGroup.empty()) {
-                if (!EqualsCI(hint.group, npc->hintGroup)) continue;
+            if (hint.hint_type != 12) continue;
+            if (!npc->hint_group.empty()) {
+                if (!util::equals_ignore_case(hint.group, npc->hint_group)) continue;
             } else if (!hint.group.empty()) {
                 continue;
             }
         }
 
-        const glm::vec3 d = hWt.pos - npcWt->pos;
-        if (glm::dot(d, d) > rangeSq) continue;
-        matchingHints.push_back(hh);
+        const glm::vec3 d = h_wt.pos - npc_wt->pos;
+        if (glm::dot(d, d) > range_sq) continue;
+        matching_hints.push_back(hh);
     }
 
-    if (matchingHints.empty()) return false;
+    if (matching_hints.empty()) return false;
 
     // Pick a varied available hint so multiple citizens spread naturally across benches/spots
-    const entt::entity chosenHint = matchingHints[NextRandom() % matchingHints.size()];
-    auto& hint = m_registry.get<HintNodeComponent>(chosenHint);
-    const auto& hintWt = m_registry.get<ecs::WorldTransform>(chosenHint);
+    const entt::entity chosen_hint = matching_hints[next_random() % matching_hints.size()];
+    auto& hint = m_registry.get<HintNodeComponent>(chosen_hint);
+    const auto& hint_wt = m_registry.get<ecs::WorldTransform>(chosen_hint);
 
-    hint.reservedBy = npcHandle;
-    npc->reservedHint = chosenHint;
-    npc->goalKind = NpcGoalKind::ActBusy;
-    npc->goalEntity = goalHandle;
-    npc->busyActive = false;
+    hint.reserved_by = npc_handle;
+    npc->reserved_hint = chosen_hint;
+    npc->goal_kind = NpcGoalKind::ActBusy;
+    npc->goal_entity = goal_handle;
+    npc->busy_active = false;
 
-    glm::vec3 targetPos = hintWt.pos;
-    if (npc->hull == NpcHullKind::Ground && !m_collisionBvh.Empty()) {
-        if (auto hit = m_collisionBvh.TraceGround(targetPos, 32.0f, 128.0f)) {
-            targetPos.z = hit->z;
+    glm::vec3 target_pos = hint_wt.pos;
+    if (npc->hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+        if (auto hit = m_collision_bvh.trace_ground(target_pos, 32.0f, 128.0f)) {
+            target_pos.z = hit->z;
         }
     }
 
-    return AssignNpcMoveGoal(npcHandle, targetPos, false, true, hintWt.angles.y);
+    return assign_npc_move_goal(npc_handle, target_pos, false, true, hint_wt.angles.y);
 }
 
-bool SimWorld::StartActBusyLeaveForNpc(entt::entity goalHandle, entt::entity npcHandle) {
-    if (goalHandle == entt::null || npcHandle == entt::null ||
-        !m_registry.valid(goalHandle) || !m_registry.valid(npcHandle)) {
+bool SimWorld::start_act_busy_leave_for_npc(entt::entity goal_handle, entt::entity npc_handle) {
+    if (goal_handle == entt::null || npc_handle == entt::null || !m_registry.valid(goal_handle) ||
+        !m_registry.valid(npc_handle)) {
         return false;
     }
-    auto* npc = m_registry.try_get<NpcComponent>(npcHandle);
-    const auto* npcWt = m_registry.try_get<ecs::WorldTransform>(npcHandle);
-    if (!npc || !npcWt || npc->isTemplate) return false;
+    auto* npc = m_registry.try_get<NpcComponent>(npc_handle);
+    const auto* npc_wt = m_registry.try_get<ecs::WorldTransform>(npc_handle);
+    if (!npc || !npc_wt || npc->is_template) return false;
 
-    ReleaseNpcHint(npcHandle);
+    release_npc_hint(npc_handle);
 
     // Search for HINT_NPC_EXIT_POINT (903) nodes first
     std::vector<glm::vec3> exits;
-    auto hintView = m_registry.view<const ecs::WorldTransform, const ecs::Visibility, const HintNodeComponent>();
-    for (auto [hh, hWt, hVis, hint] : hintView.each()) {
-        if (!hVis.alive || hint.disabled) continue;
-        if (hint.hintType == 903) {
-            exits.push_back(hWt.pos);
+    auto hint_view = m_registry.view<const ecs::WorldTransform, const ecs::Visibility, const HintNodeComponent>();
+    for (auto [hh, h_wt, h_vis, hint] : hint_view.each()) {
+        if (!h_vis.alive || hint.disabled) continue;
+        if (hint.hint_type == 903) {
+            exits.push_back(h_wt.pos);
         }
     }
     // Fallback to info_npc_spawn_destination points
     if (exits.empty()) {
-        auto destView = m_registry.view<const ecs::WorldTransform, const ecs::Visibility, const SpawnDestinationComponent>();
-        for (auto [dh, dWt, dVis, dest] : destView.each()) {
-            if (dVis.alive) exits.push_back(dWt.pos);
+        auto dest_view =
+            m_registry.view<const ecs::WorldTransform, const ecs::Visibility, const SpawnDestinationComponent>();
+        for (auto [dh, d_wt, d_vis, dest] : dest_view.each()) {
+            if (d_vis.alive) exits.push_back(d_wt.pos);
         }
     }
     if (exits.empty()) {
         // No exit node in map: finish leave immediately
-        if (auto* goalIo = m_registry.try_get<EntityIoComponent>(goalHandle)) {
-            const uint32_t npcId = m_registry.get<ecs::EntityId>(npcHandle).value;
-            const uint32_t goalId = m_registry.get<ecs::EntityId>(goalHandle).value;
-            m_ioQueue.FireOutputList(m_simTime, npcId, goalId, goalIo->outputs, "OnNPCLeft");
+        if (auto* goal_io = m_registry.try_get<EntityIoComponent>(goal_handle)) {
+            const uint32_t npc_id = m_registry.get<ecs::EntityId>(npc_handle).value;
+            const uint32_t goal_id = m_registry.get<ecs::EntityId>(goal_handle).value;
+            m_io_queue.fire_output_list(m_sim_time, npc_id, goal_id, goal_io->outputs, "OnNPCLeft");
         }
-        if (npc->ownerMaker != entt::null) {
-            DespawnNpc(npcHandle);
+        if (npc->owner_maker != entt::null) {
+            despawn_npc(npc_handle);
         } else {
-            npc->goalKind = NpcGoalKind::None;
+            npc->goal_kind = NpcGoalKind::None;
         }
         return true;
     }
 
     // Prefer an exit that is at least 128 units away so the NPC visibly walks out
-    glm::vec3 chosenExit = exits[NextRandom() % exits.size()];
-    float bestDistSq = -1.0f;
+    glm::vec3 chosen_exit = exits[next_random() % exits.size()];
+    float best_dist_sq = -1.0f;
     for (const glm::vec3& e : exits) {
-        const glm::vec3 d = e - npcWt->pos;
+        const glm::vec3 d = e - npc_wt->pos;
         const float d2 = glm::dot(d, d);
-        if (d2 > 128.0f * 128.0f && (bestDistSq < 0.0f || d2 < bestDistSq)) {
-            bestDistSq = d2;
-            chosenExit = e;
+        if (d2 > 128.0f * 128.0f && (best_dist_sq < 0.0f || d2 < best_dist_sq)) {
+            best_dist_sq = d2;
+            chosen_exit = e;
         }
     }
 
-    npc->goalKind = NpcGoalKind::ActBusyLeave;
-    npc->goalEntity = goalHandle;
-    npc->busyActive = false;
-    return AssignNpcMoveGoal(npcHandle, chosenExit, false, false, 0.0f);
+    npc->goal_kind = NpcGoalKind::ActBusyLeave;
+    npc->goal_entity = goal_handle;
+    npc->busy_active = false;
+    return assign_npc_move_goal(npc_handle, chosen_exit, false, false, 0.0f);
 }
 
-void SimWorld::RunActBusySystem() {
+void SimWorld::run_act_busy_system() {
     // 1. Assign idle actors for active ai_goal_actbusy controllers
-    auto goalView = m_registry.view<const ecs::Visibility, const AiGoalActBusyComponent>();
-    std::vector<std::pair<entt::entity, entt::entity>> toAssign;
-    for (auto [gh, gVis, goal] : goalView.each()) {
-        if (!gVis.alive || !goal.active || goal.actorName.empty()) continue;
-        auto npcView = m_registry.view<const ecs::NameTag, const ecs::Visibility, const NpcComponent>();
-        for (auto [nh, nTag, nVis, npc] : npcView.each()) {
-            if (!nVis.alive || npc.isTemplate) continue;
-            if (npc.goalKind != NpcGoalKind::None) continue;
-            if (m_simTime < npc.waitUntil) continue;
-            if (TargetNameMatches(goal.actorName, nTag.targetName)) {
-                toAssign.emplace_back(gh, nh);
+    auto goal_view = m_registry.view<const ecs::Visibility, const AiGoalActBusyComponent>();
+    std::vector<std::pair<entt::entity, entt::entity>> to_assign;
+    for (auto [gh, g_vis, goal] : goal_view.each()) {
+        if (!g_vis.alive || !goal.active || goal.actor_name.empty()) continue;
+        auto npc_view = m_registry.view<const ecs::NameTag, const ecs::Visibility, const NpcComponent>();
+        for (auto [nh, n_tag, n_vis, npc] : npc_view.each()) {
+            if (!n_vis.alive || npc.is_template) continue;
+            if (npc.goal_kind != NpcGoalKind::None) continue;
+            if (m_sim_time < npc.wait_until) continue;
+            if (target_name_matches(goal.actor_name, n_tag.target_name)) {
+                to_assign.emplace_back(gh, nh);
             }
         }
     }
-    for (const auto& [gh, nh] : toAssign) {
-        StartActBusyForNpc(gh, nh);
+    for (const auto& [gh, nh] : to_assign) {
+        start_act_busy_for_npc(gh, nh);
     }
 
     // 2. Progress NPCs executing ActBusy or ActBusyLeave
-    std::vector<entt::entity> toDespawn;
-    auto npcView = m_registry.view<const ecs::EntityId, const ecs::Visibility, NpcComponent>();
-    for (auto [nh, id, vis, npc] : npcView.each()) {
-        if (!vis.alive || npc.isTemplate) continue;
+    std::vector<entt::entity> to_despawn;
+    auto npc_view = m_registry.view<const ecs::EntityId, const ecs::Visibility, NpcComponent>();
+    for (auto [nh, id, vis, npc] : npc_view.each()) {
+        if (!vis.alive || npc.is_template) continue;
 
-        if (npc.goalKind == NpcGoalKind::ActBusy) {
-            if (!npc.hasMoveGoal && !npc.busyActive) {
+        if (npc.goal_kind == NpcGoalKind::ActBusy) {
+            if (!npc.has_move_goal && !npc.busy_active) {
                 // Arrived at hint node: start busy animation & timer
-                npc.busyActive = true;
-                const float duration = 6.0f + 6.0f * (static_cast<float>(NextRandom()) / 4294967296.0f);
-                npc.busyFinishTime = m_simTime + duration;
+                npc.busy_active = true;
+                const float duration = 6.0f + 6.0f * (static_cast<float>(next_random()) / 4294967296.0f);
+                npc.busy_finish_time = m_sim_time + duration;
 
-                if (npc.reservedHint != entt::null && m_registry.valid(npc.reservedHint)) {
-                    const auto& hint = m_registry.get<HintNodeComponent>(npc.reservedHint);
+                if (npc.reserved_hint != entt::null && m_registry.valid(npc.reserved_hint)) {
+                    const auto& hint = m_registry.get<HintNodeComponent>(npc.reserved_hint);
                     if (auto* ac = m_registry.try_get<AnimComponent>(nh)) {
-                        const int32_t busySeq = FindSequenceForActivityOrName(ac->skeletonIndex, hint.hintActivity, npc.idleSeq);
-                        if (busySeq >= 0) {
-                            StartSequenceOnEntity(nh, *ac, busySeq, true, id.value);
-                            ac->playbackRate = 1.0f;
+                        const int32_t busy_seq =
+                            find_sequence_for_activity_or_name(ac->skeleton_index, hint.hint_activity, npc.idle_seq);
+                        if (busy_seq >= 0) {
+                            start_sequence_on_entity(nh, *ac, busy_seq, true, id.value);
+                            ac->playback_rate = 1.0f;
                         }
                     }
-                    if (auto* hintIo = m_registry.try_get<EntityIoComponent>(npc.reservedHint)) {
-                        const uint32_t hintId = m_registry.get<ecs::EntityId>(npc.reservedHint).value;
-                        m_ioQueue.FireOutputList(m_simTime, id.value, hintId, hintIo->outputs, "OnNPCStartedUsing");
+                    if (auto* hint_io = m_registry.try_get<EntityIoComponent>(npc.reserved_hint)) {
+                        const uint32_t hint_id = m_registry.get<ecs::EntityId>(npc.reserved_hint).value;
+                        m_io_queue.fire_output_list(m_sim_time, id.value, hint_id, hint_io->outputs,
+                                                    "OnNPCStartedUsing");
                     }
                 }
-                if (npc.goalEntity != entt::null && m_registry.valid(npc.goalEntity)) {
-                    if (auto* goalIo = m_registry.try_get<EntityIoComponent>(npc.goalEntity)) {
-                        const uint32_t goalId = m_registry.get<ecs::EntityId>(npc.goalEntity).value;
-                        m_ioQueue.FireOutputList(m_simTime, id.value, goalId, goalIo->outputs, "OnNPCStartedBusy");
+                if (npc.goal_entity != entt::null && m_registry.valid(npc.goal_entity)) {
+                    if (auto* goal_io = m_registry.try_get<EntityIoComponent>(npc.goal_entity)) {
+                        const uint32_t goal_id = m_registry.get<ecs::EntityId>(npc.goal_entity).value;
+                        m_io_queue.fire_output_list(m_sim_time, id.value, goal_id, goal_io->outputs,
+                                                    "OnNPCStartedBusy");
                     }
                 }
-            } else if (npc.busyActive && m_simTime >= npc.busyFinishTime) {
+            } else if (npc.busy_active && m_sim_time >= npc.busy_finish_time) {
                 // Finished busy period
-                const entt::entity hintH = npc.reservedHint;
-                const entt::entity goalH = npc.goalEntity;
-                if (hintH != entt::null && m_registry.valid(hintH)) {
-                    if (auto* hintIo = m_registry.try_get<EntityIoComponent>(hintH)) {
-                        const uint32_t hintId = m_registry.get<ecs::EntityId>(hintH).value;
-                        m_ioQueue.FireOutputList(m_simTime, id.value, hintId, hintIo->outputs, "OnNPCStoppedUsing");
+                const entt::entity hint_h = npc.reserved_hint;
+                const entt::entity goal_h = npc.goal_entity;
+                if (hint_h != entt::null && m_registry.valid(hint_h)) {
+                    if (auto* hint_io = m_registry.try_get<EntityIoComponent>(hint_h)) {
+                        const uint32_t hint_id = m_registry.get<ecs::EntityId>(hint_h).value;
+                        m_io_queue.fire_output_list(m_sim_time, id.value, hint_id, hint_io->outputs,
+                                                    "OnNPCStoppedUsing");
                     }
                 }
-                ReleaseNpcHint(nh);
-                npc.goalKind = NpcGoalKind::None;
-                npc.goalEntity = entt::null;
-                npc.waitUntil = m_simTime + 2.0;
+                release_npc_hint(nh);
+                npc.goal_kind = NpcGoalKind::None;
+                npc.goal_entity = entt::null;
+                npc.wait_until = m_sim_time + 2.0;
 
-                if (goalH != entt::null && m_registry.valid(goalH)) {
-                    if (auto* goalIo = m_registry.try_get<EntityIoComponent>(goalH)) {
-                        const uint32_t goalId = m_registry.get<ecs::EntityId>(goalH).value;
-                        m_ioQueue.FireOutputList(m_simTime, id.value, goalId, goalIo->outputs, "OnNPCFinishedBusy");
+                if (goal_h != entt::null && m_registry.valid(goal_h)) {
+                    if (auto* goal_io = m_registry.try_get<EntityIoComponent>(goal_h)) {
+                        const uint32_t goal_id = m_registry.get<ecs::EntityId>(goal_h).value;
+                        m_io_queue.fire_output_list(m_sim_time, id.value, goal_id, goal_io->outputs,
+                                                    "OnNPCFinishedBusy");
                     }
                 }
             }
-        } else if (npc.goalKind == NpcGoalKind::ActBusyLeave) {
-            if (!npc.hasMoveGoal) {
-                const entt::entity goalH = npc.goalEntity;
-                npc.goalKind = NpcGoalKind::None;
-                npc.goalEntity = entt::null;
-                if (goalH != entt::null && m_registry.valid(goalH)) {
-                    if (auto* goalIo = m_registry.try_get<EntityIoComponent>(goalH)) {
-                        const uint32_t goalId = m_registry.get<ecs::EntityId>(goalH).value;
-                        m_ioQueue.FireOutputList(m_simTime, id.value, goalId, goalIo->outputs, "OnNPCLeft");
+        } else if (npc.goal_kind == NpcGoalKind::ActBusyLeave) {
+            if (!npc.has_move_goal) {
+                const entt::entity goal_h = npc.goal_entity;
+                npc.goal_kind = NpcGoalKind::None;
+                npc.goal_entity = entt::null;
+                if (goal_h != entt::null && m_registry.valid(goal_h)) {
+                    if (auto* goal_io = m_registry.try_get<EntityIoComponent>(goal_h)) {
+                        const uint32_t goal_id = m_registry.get<ecs::EntityId>(goal_h).value;
+                        m_io_queue.fire_output_list(m_sim_time, id.value, goal_id, goal_io->outputs, "OnNPCLeft");
                     }
                 }
-                if (npc.ownerMaker != entt::null) {
-                    toDespawn.push_back(nh);
+                if (npc.owner_maker != entt::null) {
+                    to_despawn.push_back(nh);
                 }
             }
         }
     }
 
-    for (entt::entity dh : toDespawn) {
-        DespawnNpc(dh);
+    for (entt::entity dh : to_despawn) {
+        despawn_npc(dh);
     }
 }
 
-bool SimWorld::StartScriptedSequence(entt::entity seqHandle, bool moveOnly, uint32_t activatorId) {
-    if (seqHandle == entt::null || !m_registry.valid(seqHandle)) return false;
-    auto* ss = m_registry.try_get<ScriptedSequenceComponent>(seqHandle);
-    const auto* ssWt = m_registry.try_get<ecs::WorldTransform>(seqHandle);
-    if (!ss || !ssWt) return false;
+bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, uint32_t activator_id) {
+    if (seq_handle == entt::null || !m_registry.valid(seq_handle)) return false;
+    auto* ss = m_registry.try_get<ScriptedSequenceComponent>(seq_handle);
+    const auto* ss_wt = m_registry.try_get<ecs::WorldTransform>(seq_handle);
+    if (!ss || !ss_wt) return false;
     if (ss->started && !ss->repeatable) return false;
 
     // Locate target NPC (matching m_iszEntity, skipping templates)
-    entt::entity npcH = entt::null;
-    if (!ss->targetNpcName.empty()) {
-        const auto it = m_targetIndex.find(ToLowerAscii(ss->targetNpcName));
-        if (it != m_targetIndex.end()) {
+    entt::entity npc_h = entt::null;
+    if (!ss->target_npc_name.empty()) {
+        const auto it = m_target_index.find(util::to_lower_ascii(ss->target_npc_name));
+        if (it != m_target_index.end()) {
             for (entt::entity cand : it->second) {
                 if (!m_registry.valid(cand)) continue;
-                const auto* cVis = m_registry.try_get<ecs::Visibility>(cand);
-                const auto* cNpc = m_registry.try_get<NpcComponent>(cand);
-                if (cVis && cVis->alive && cNpc && !cNpc->isTemplate) {
-                    npcH = cand;
+                const auto* c_vis = m_registry.try_get<ecs::Visibility>(cand);
+                const auto* c_npc = m_registry.try_get<NpcComponent>(cand);
+                if (c_vis && c_vis->alive && c_npc && !c_npc->is_template) {
+                    npc_h = cand;
                     break;
                 }
             }
         }
     }
-    if (npcH == entt::null) return false;
+    if (npc_h == entt::null) return false;
 
-    ReleaseNpcHint(npcH);
-    auto& npc = m_registry.get<NpcComponent>(npcH);
-    auto& npcLt = m_registry.get<ecs::LocalTransform>(npcH);
-    auto& npcWt = m_registry.get<ecs::WorldTransform>(npcH);
+    release_npc_hint(npc_h);
+    auto& npc = m_registry.get<NpcComponent>(npc_h);
+    auto& npc_lt = m_registry.get<ecs::LocalTransform>(npc_h);
+    auto& npc_wt = m_registry.get<ecs::WorldTransform>(npc_h);
 
-    if (!moveOnly) {
+    if (!move_only) {
         ss->started = true;
     }
-    ss->moveOnly = moveOnly;
-    ss->phaseEndTime = 0.0;
-    ss->activeNpc = npcH;
-    npc.goalKind = NpcGoalKind::ScriptedSequence;
-    npc.goalEntity = seqHandle;
+    ss->move_only = move_only;
+    ss->phase_end_time = 0.0;
+    ss->active_npc = npc_h;
+    npc.goal_kind = NpcGoalKind::ScriptedSequence;
+    npc.goal_entity = seq_handle;
 
-    if (ss->moveTo == 4) {
+    if (ss->move_to == 4) {
         // Instantaneous teleport to sequence origin/angles
-        npcLt.origin = ssWt->pos;
-        npcLt.angles = ssWt->angles;
-        npcLt.localQuat = ssWt->rot;
-        npcWt.pos = ssWt->pos;
-        npcWt.prevPos = ssWt->pos;
-        npcWt.angles = ssWt->angles;
-        npcWt.rot = ssWt->rot;
-        npcWt.prevRot = ssWt->rot;
-        npc.hasMoveGoal = false;
-        npc.scriptPhase = moveOnly ? 0u : 2u;
-        if (moveOnly) {
-            npc.goalKind = NpcGoalKind::None;
-            npc.goalEntity = entt::null;
-            ss->activeNpc = entt::null;
+        npc_lt.origin = ss_wt->pos;
+        npc_lt.angles = ss_wt->angles;
+        npc_lt.local_quat = ss_wt->rot;
+        npc_wt.pos = ss_wt->pos;
+        npc_wt.prev_pos = ss_wt->pos;
+        npc_wt.angles = ss_wt->angles;
+        npc_wt.rot = ss_wt->rot;
+        npc_wt.prev_rot = ss_wt->rot;
+        npc.has_move_goal = false;
+        npc.script_phase = move_only ? 0u : 2u;
+        if (move_only) {
+            npc.goal_kind = NpcGoalKind::None;
+            npc.goal_entity = entt::null;
+            ss->active_npc = entt::null;
         }
-    } else if (ss->moveTo == 1 || ss->moveTo == 2 || moveOnly) {
-        const bool run = (ss->moveTo == 2);
-        AssignNpcMoveGoal(npcH, ssWt->pos, run, ss->moveTo != 5, ssWt->angles.y);
-        npc.scriptPhase = 1u;
+    } else if (ss->move_to == 1 || ss->move_to == 2 || move_only) {
+        const bool run = (ss->move_to == 2);
+        assign_npc_move_goal(npc_h, ss_wt->pos, run, ss->move_to != 5, ss_wt->angles.y);
+        npc.script_phase = 1u;
     } else {
-        // moveTo == 0 (No) or 5 (No-turn): start immediately in place
-        npc.hasMoveGoal = false;
-        npc.alignGoalYaw = (ss->moveTo != 5);
-        npc.goalYaw = ssWt->angles.y;
-        npc.scriptPhase = 2u;
+        // move_to == 0 (No) or 5 (No-turn): start immediately in place
+        npc.has_move_goal = false;
+        npc.align_goal_yaw = (ss->move_to != 5);
+        npc.goal_yaw = ss_wt->angles.y;
+        npc.script_phase = 2u;
     }
 
-    if (npc.scriptPhase == 2u) {
+    if (npc.script_phase == 2u) {
         // Immediately fire OnBeginSequence when no movement is required
-        if (auto* ssIo = m_registry.try_get<EntityIoComponent>(seqHandle)) {
-            const uint32_t ssId = m_registry.get<ecs::EntityId>(seqHandle).value;
-            m_ioQueue.FireOutputList(m_simTime, activatorId, ssId, ssIo->outputs, "OnBeginSequence");
+        if (auto* ss_io = m_registry.try_get<EntityIoComponent>(seq_handle)) {
+            const uint32_t ss_id = m_registry.get<ecs::EntityId>(seq_handle).value;
+            m_io_queue.fire_output_list(m_sim_time, activator_id, ss_id, ss_io->outputs, "OnBeginSequence");
         }
     }
     return true;
 }
 
-void SimWorld::CancelScriptedSequence(entt::entity seqHandle) {
-    if (seqHandle == entt::null || !m_registry.valid(seqHandle)) return;
-    auto* ss = m_registry.try_get<ScriptedSequenceComponent>(seqHandle);
+void SimWorld::cancel_scripted_sequence(entt::entity seq_handle) {
+    if (seq_handle == entt::null || !m_registry.valid(seq_handle)) return;
+    auto* ss = m_registry.try_get<ScriptedSequenceComponent>(seq_handle);
     if (!ss) return;
 
-    if (ss->activeNpc != entt::null && m_registry.valid(ss->activeNpc)) {
-        if (auto* ac = m_registry.try_get<AnimComponent>(ss->activeNpc)) {
-            ac->holdAnimation = false;
+    if (ss->active_npc != entt::null && m_registry.valid(ss->active_npc)) {
+        if (auto* ac = m_registry.try_get<AnimComponent>(ss->active_npc)) {
+            ac->hold_animation = false;
         }
-        if (auto* npc = m_registry.try_get<NpcComponent>(ss->activeNpc)) {
-            if (npc->goalKind == NpcGoalKind::ScriptedSequence && npc->goalEntity == seqHandle) {
-                npc->goalKind = NpcGoalKind::None;
-                npc->goalEntity = entt::null;
-                npc->hasMoveGoal = false;
-                npc->scriptPhase = 0u;
+        if (auto* npc = m_registry.try_get<NpcComponent>(ss->active_npc)) {
+            if (npc->goal_kind == NpcGoalKind::ScriptedSequence && npc->goal_entity == seq_handle) {
+                npc->goal_kind = NpcGoalKind::None;
+                npc->goal_entity = entt::null;
+                npc->has_move_goal = false;
+                npc->script_phase = 0u;
             }
         }
     }
-    ss->activeNpc = entt::null;
-    ss->phaseEndTime = 0.0;
-    if (auto* ssIo = m_registry.try_get<EntityIoComponent>(seqHandle)) {
-        const uint32_t ssId = m_registry.get<ecs::EntityId>(seqHandle).value;
-        m_ioQueue.FireOutputList(m_simTime, ssId, ssId, ssIo->outputs, "OnCancelSequence");
+    ss->active_npc = entt::null;
+    ss->phase_end_time = 0.0;
+    if (auto* ss_io = m_registry.try_get<EntityIoComponent>(seq_handle)) {
+        const uint32_t ss_id = m_registry.get<ecs::EntityId>(seq_handle).value;
+        m_io_queue.fire_output_list(m_sim_time, ss_id, ss_id, ss_io->outputs, "OnCancelSequence");
     }
 }
 
-void SimWorld::RunScriptedSequenceSystem() {
+void SimWorld::run_scripted_sequence_system() {
     auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, ScriptedSequenceComponent>();
-    for (auto [sh, sId, sVis, ss] : view.each()) {
-        if (!sVis.alive || ss.activeNpc == entt::null || !m_registry.valid(ss.activeNpc)) continue;
+    for (auto [sh, s_id, s_vis, ss] : view.each()) {
+        if (!s_vis.alive || ss.active_npc == entt::null || !m_registry.valid(ss.active_npc)) continue;
 
-        const entt::entity nh = ss.activeNpc;
-        const auto* nVis = m_registry.try_get<ecs::Visibility>(nh);
+        const entt::entity nh = ss.active_npc;
+        const auto* n_vis = m_registry.try_get<ecs::Visibility>(nh);
         auto* npc = m_registry.try_get<NpcComponent>(nh);
-        if (!nVis || !nVis->alive || !npc || npc->goalKind != NpcGoalKind::ScriptedSequence || npc->goalEntity != sh) {
-            ss.activeNpc = entt::null;
+        if (!n_vis || !n_vis->alive || !npc || npc->goal_kind != NpcGoalKind::ScriptedSequence ||
+            npc->goal_entity != sh) {
+            ss.active_npc = entt::null;
             continue;
         }
 
         auto* ac = m_registry.try_get<AnimComponent>(nh);
-        const uint32_t npcId = m_registry.get<ecs::EntityId>(nh).value;
-        auto* ssIo = m_registry.try_get<EntityIoComponent>(sh);
+        const uint32_t npc_id = m_registry.get<ecs::EntityId>(nh).value;
+        auto* ss_io = m_registry.try_get<EntityIoComponent>(sh);
 
-        if (npc->scriptPhase == 1u) {
+        if (npc->script_phase == 1u) {
             // Waiting for MoveTo arrival
-            if (!npc->hasMoveGoal) {
-                if (ss.moveOnly) {
-                    npc->goalKind = NpcGoalKind::None;
-                    npc->goalEntity = entt::null;
-                    npc->scriptPhase = 0u;
-                    ss.activeNpc = entt::null;
+            if (!npc->has_move_goal) {
+                if (ss.move_only) {
+                    npc->goal_kind = NpcGoalKind::None;
+                    npc->goal_entity = entt::null;
+                    npc->script_phase = 0u;
+                    ss.active_npc = entt::null;
                     continue;
                 }
-                npc->scriptPhase = 2u;
-                if (ssIo) {
-                    m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnBeginSequence");
+                npc->script_phase = 2u;
+                if (ss_io) {
+                    m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs, "OnBeginSequence");
                 }
             }
         }
 
-        auto stepAnimPhase = [&](std::string_view animName, bool holdAfter) -> bool {
-            if (animName.empty() || !ac) return true;
-            const int32_t seqIdx = FindSequenceForActivityOrName(ac->skeletonIndex, animName, -1);
-            if (seqIdx < 0) return true;
+        auto step_anim_phase = [&](std::string_view anim_name, bool hold_after) -> bool {
+            if (anim_name.empty() || !ac) return true;
+            const int32_t seq_idx = find_sequence_for_activity_or_name(ac->skeleton_index, anim_name, -1);
+            if (seq_idx < 0) return true;
 
-            bool isLooping = false;
+            bool is_looping = false;
             float dur = 0.0f;
-            if (ac->skeletonIndex < m_skeletons.size() &&
-                static_cast<size_t>(seqIdx) < m_skeletons[ac->skeletonIndex].sequences.size()) {
-                const auto& meta = m_skeletons[ac->skeletonIndex].sequences[static_cast<size_t>(seqIdx)];
-                isLooping = meta.looping;
+            if (ac->skeleton_index < m_skeletons.size() &&
+                static_cast<size_t>(seq_idx) < m_skeletons[ac->skeleton_index].sequences.size()) {
+                const auto& meta = m_skeletons[ac->skeleton_index].sequences[static_cast<size_t>(seq_idx)];
+                is_looping = meta.looping;
                 dur = meta.duration;
             }
-            if (ac->seq != seqIdx) {
-                StartSequenceOnEntity(nh, *ac, seqIdx, true, sId.value);
-                ac->playbackRate = 1.0f;
-                ac->holdAnimation = holdAfter;
-                ss.phaseEndTime = 0.0;
+            if (ac->seq != seq_idx) {
+                start_sequence_on_entity(nh, *ac, seq_idx, true, s_id.value);
+                ac->playback_rate = 1.0f;
+                ac->hold_animation = hold_after;
+                ss.phase_end_time = 0.0;
             }
-            if (isLooping || dur <= 1e-4f) {
-                if (ss.phaseEndTime <= 0.0) {
-                    ss.phaseEndTime = m_simTime + std::max(dur, 2.0f);
+            if (is_looping || dur <= 1e-4f) {
+                if (ss.phase_end_time <= 0.0) {
+                    ss.phase_end_time = m_sim_time + std::max(dur, 2.0f);
                 }
-                return m_simTime >= ss.phaseEndTime;
+                return m_sim_time >= ss.phase_end_time;
             }
             return ac->finished;
         };
 
-        if (npc->scriptPhase == 2u) {
+        if (npc->script_phase == 2u) {
             // Entry animation (optional)
-            if (stepAnimPhase(ss.entryAnim, true)) {
-                ss.phaseEndTime = 0.0;
-                npc->scriptPhase = 3u;
+            if (step_anim_phase(ss.entry_anim, true)) {
+                ss.phase_end_time = 0.0;
+                npc->script_phase = 3u;
             }
         }
 
-        if (npc->scriptPhase == 3u) {
+        if (npc->script_phase == 3u) {
             // Play animation (optional)
-            if (stepAnimPhase(ss.playAnim, true)) {
-                if (ssIo) {
-                    m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnEndSequence");
+            if (step_anim_phase(ss.play_anim, true)) {
+                if (ss_io) {
+                    m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs, "OnEndSequence");
                 }
-                ss.phaseEndTime = 0.0;
-                npc->scriptPhase = 4u;
+                ss.phase_end_time = 0.0;
+                npc->script_phase = 4u;
             }
         }
 
-        if (npc->scriptPhase == 4u) {
+        if (npc->script_phase == 4u) {
             // PostIdle animation (optional)
-            if (!ss.postIdleAnim.empty() && ac) {
-                if (ss.loopInPostIdle) {
-                    const int32_t seqIdx = FindSequenceForActivityOrName(ac->skeletonIndex, ss.postIdleAnim, -1);
-                    if (seqIdx >= 0 && ac->seq != seqIdx) {
-                        StartSequenceOnEntity(nh, *ac, seqIdx, true, sId.value);
-                        ac->playbackRate = 1.0f;
-                        ac->holdAnimation = true;
+            if (!ss.post_idle_anim.empty() && ac) {
+                if (ss.loop_in_post_idle) {
+                    const int32_t seq_idx =
+                        find_sequence_for_activity_or_name(ac->skeleton_index, ss.post_idle_anim, -1);
+                    if (seq_idx >= 0 && ac->seq != seq_idx) {
+                        start_sequence_on_entity(nh, *ac, seq_idx, true, s_id.value);
+                        ac->playback_rate = 1.0f;
+                        ac->hold_animation = true;
                     }
-                } else if (stepAnimPhase(ss.postIdleAnim, false)) {
-                    if (ssIo) {
-                        m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnPostIdleEndSequence");
+                } else if (step_anim_phase(ss.post_idle_anim, false)) {
+                    if (ss_io) {
+                        m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs,
+                                                    "OnPostIdleEndSequence");
                     }
-                    ac->holdAnimation = false;
-                    npc->goalKind = NpcGoalKind::None;
-                    npc->goalEntity = entt::null;
-                    npc->scriptPhase = 0u;
-                    ss.phaseEndTime = 0.0;
-                    ss.activeNpc = entt::null;
+                    ac->hold_animation = false;
+                    npc->goal_kind = NpcGoalKind::None;
+                    npc->goal_entity = entt::null;
+                    npc->script_phase = 0u;
+                    ss.phase_end_time = 0.0;
+                    ss.active_npc = entt::null;
                 }
             } else {
-                if (ssIo) {
-                    m_ioQueue.FireOutputList(m_simTime, npcId, sId.value, ssIo->outputs, "OnPostIdleEndSequence");
+                if (ss_io) {
+                    m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs,
+                                                "OnPostIdleEndSequence");
                 }
-                if (ac) ac->holdAnimation = false;
-                npc->goalKind = NpcGoalKind::None;
-                npc->goalEntity = entt::null;
-                npc->scriptPhase = 0u;
-                ss.phaseEndTime = 0.0;
-                ss.activeNpc = entt::null;
+                if (ac) ac->hold_animation = false;
+                npc->goal_kind = NpcGoalKind::None;
+                npc->goal_entity = entt::null;
+                npc->script_phase = 0u;
+                ss.phase_end_time = 0.0;
+                ss.active_npc = entt::null;
             }
         }
     }
 }
 
-bool SimWorld::StartScriptedSchedule(entt::entity schedHandle, uint32_t activatorId) {
-    (void)activatorId;
-    if (schedHandle == entt::null || !m_registry.valid(schedHandle)) return false;
-    const auto* sc = m_registry.try_get<AiScriptedScheduleComponent>(schedHandle);
-    if (!sc || sc->targetNpcName.empty()) return false;
+bool SimWorld::start_scripted_schedule(entt::entity sched_handle, uint32_t activator_id) {
+    (void)activator_id;
+    if (sched_handle == entt::null || !m_registry.valid(sched_handle)) return false;
+    const auto* sc = m_registry.try_get<AiScriptedScheduleComponent>(sched_handle);
+    if (!sc || sc->target_npc_name.empty()) return false;
 
-    const entt::entity goalEnt = !sc->goalEntName.empty()
-        ? FindFirstHandleByTarget(sc->goalEntName)
-        : entt::null;
+    const entt::entity goal_ent =
+        !sc->goal_ent_name.empty() ? find_first_handle_by_target(sc->goal_ent_name) : entt::null;
 
-    bool anyStarted = false;
-    auto npcView = m_registry.view<const ecs::NameTag, const ecs::Visibility, NpcComponent>();
-    for (auto [nh, tag, vis, npc] : npcView.each()) {
-        if (!vis.alive || npc.isTemplate) continue;
-        if (!TargetNameMatches(sc->targetNpcName, tag.targetName)) continue;
+    bool any_started = false;
+    auto npc_view = m_registry.view<const ecs::NameTag, const ecs::Visibility, NpcComponent>();
+    for (auto [nh, tag, vis, npc] : npc_view.each()) {
+        if (!vis.alive || npc.is_template) continue;
+        if (!target_name_matches(sc->target_npc_name, tag.target_name)) continue;
 
-        ReleaseNpcHint(nh);
+        release_npc_hint(nh);
         if (sc->schedule == 1) {
             // Forced Idle
-            npc.goalKind = NpcGoalKind::None;
-            npc.goalEntity = entt::null;
-            npc.hasMoveGoal = false;
+            npc.goal_kind = NpcGoalKind::None;
+            npc.goal_entity = entt::null;
+            npc.has_move_goal = false;
             npc.waypoints.clear();
-            anyStarted = true;
-        } else if (goalEnt != entt::null && m_registry.valid(goalEnt)) {
-            const auto& gWt = m_registry.get<ecs::WorldTransform>(goalEnt);
+            any_started = true;
+        } else if (goal_ent != entt::null && m_registry.valid(goal_ent)) {
+            const auto& g_wt = m_registry.get<ecs::WorldTransform>(goal_ent);
             const bool run = (sc->schedule == 3);
-            if (m_registry.try_get<PathCornerComponent>(goalEnt) != nullptr) {
-                npc.goalKind = NpcGoalKind::PathCorner;
-                npc.goalEntity = goalEnt;
-                AssignNpcMoveGoal(nh, gWt.pos, run, false, 0.0f);
+            if (m_registry.try_get<PathCornerComponent>(goal_ent) != nullptr) {
+                npc.goal_kind = NpcGoalKind::PathCorner;
+                npc.goal_entity = goal_ent;
+                assign_npc_move_goal(nh, g_wt.pos, run, false, 0.0f);
             } else {
-                npc.goalKind = NpcGoalKind::ScriptedSchedule;
-                npc.goalEntity = schedHandle;
-                AssignNpcMoveGoal(nh, gWt.pos, run, false, 0.0f);
+                npc.goal_kind = NpcGoalKind::ScriptedSchedule;
+                npc.goal_entity = sched_handle;
+                assign_npc_move_goal(nh, g_wt.pos, run, false, 0.0f);
             }
-            anyStarted = true;
+            any_started = true;
         }
     }
-    return anyStarted;
+    return any_started;
 }
 
-void SimWorld::RunNpcNavigationSystem(float fdt) {
+void SimWorld::run_npc_navigation_system(float fdt) {
     if (fdt <= 0.0f) return;
 
     // Gather active ground NPC positions for fast local separation steering.
@@ -931,203 +922,204 @@ void SimWorld::RunNpcNavigationSystem(float fdt) {
         glm::vec3 pos;
         float radius;
     };
-    std::vector<ActiveNpcPos> groundNpcs;
-    groundNpcs.reserve(32u);
+    std::vector<ActiveNpcPos> ground_npcs;
+    ground_npcs.reserve(32u);
 
-    auto collectView = m_registry.view<const ecs::LocalTransform, const ecs::Visibility, const NpcComponent>();
-    for (auto [h, lt, vis, npc] : collectView.each()) {
-        if (vis.alive && !npc.isTemplate && npc.hull == NpcHullKind::Ground) {
-            groundNpcs.push_back(ActiveNpcPos{ h, lt.origin, npc.separationRadius });
+    auto collect_view = m_registry.view<const ecs::LocalTransform, const ecs::Visibility, const NpcComponent>();
+    for (auto [h, lt, vis, npc] : collect_view.each()) {
+        if (vis.alive && !npc.is_template && npc.hull == NpcHullKind::Ground) {
+            ground_npcs.push_back(ActiveNpcPos{ h, lt.origin, npc.separation_radius });
         }
     }
 
-    auto view = m_registry.view<const ecs::EntityId, ecs::LocalTransform, ecs::WorldTransform, const ecs::Visibility, NpcComponent>();
+    auto view =
+        m_registry
+            .view<const ecs::EntityId, ecs::LocalTransform, ecs::WorldTransform, const ecs::Visibility, NpcComponent>();
     for (auto [h, id, lt, wt, vis, npc] : view.each()) {
-        if (!vis.alive || npc.isTemplate) continue;
+        if (!vis.alive || npc.is_template) continue;
 
         // Kick off initial path_corner patrol if configured via entity "target" keyvalue
-        if (npc.goalKind == NpcGoalKind::None && !npc.initialPathTarget.empty()) {
-            const entt::entity pcH = FindFirstHandleByTarget(npc.initialPathTarget);
-            if (pcH != entt::null && m_registry.valid(pcH) && m_registry.try_get<PathCornerComponent>(pcH)) {
-                const auto& pcWt = m_registry.get<ecs::WorldTransform>(pcH);
-                npc.goalKind = NpcGoalKind::PathCorner;
-                npc.goalEntity = pcH;
-                AssignNpcMoveGoal(h, pcWt.pos, false, false, 0.0f);
+        if (npc.goal_kind == NpcGoalKind::None && !npc.initial_path_target.empty()) {
+            const entt::entity pc_h = find_first_handle_by_target(npc.initial_path_target);
+            if (pc_h != entt::null && m_registry.valid(pc_h) && m_registry.try_get<PathCornerComponent>(pc_h)) {
+                const auto& pc_wt = m_registry.get<ecs::WorldTransform>(pc_h);
+                npc.goal_kind = NpcGoalKind::PathCorner;
+                npc.goal_entity = pc_h;
+                assign_npc_move_goal(h, pc_wt.pos, false, false, 0.0f);
             }
-            npc.initialPathTarget.clear();
+            npc.initial_path_target.clear();
         }
 
         // Advance path_corner chain upon arrival
-        if (npc.goalKind == NpcGoalKind::PathCorner && !npc.hasMoveGoal && m_simTime >= npc.waitUntil) {
-            if (npc.goalEntity != entt::null && m_registry.valid(npc.goalEntity)) {
-                const auto* pc = m_registry.try_get<PathCornerComponent>(npc.goalEntity);
-                if (auto* pcIo = m_registry.try_get<EntityIoComponent>(npc.goalEntity)) {
-                    const uint32_t pcId = m_registry.get<ecs::EntityId>(npc.goalEntity).value;
-                    m_ioQueue.FireOutputList(m_simTime, id.value, pcId, pcIo->outputs, "OnPass");
+        if (npc.goal_kind == NpcGoalKind::PathCorner && !npc.has_move_goal && m_sim_time >= npc.wait_until) {
+            if (npc.goal_entity != entt::null && m_registry.valid(npc.goal_entity)) {
+                const auto* pc = m_registry.try_get<PathCornerComponent>(npc.goal_entity);
+                if (auto* pc_io = m_registry.try_get<EntityIoComponent>(npc.goal_entity)) {
+                    const uint32_t pc_id = m_registry.get<ecs::EntityId>(npc.goal_entity).value;
+                    m_io_queue.fire_output_list(m_sim_time, id.value, pc_id, pc_io->outputs, "OnPass");
                 }
-                if (pc && !pc->nextTarget.empty()) {
-                    const entt::entity nextPc = FindFirstHandleByTarget(pc->nextTarget);
-                    if (nextPc != entt::null && m_registry.valid(nextPc)) {
-                        npc.goalEntity = nextPc;
-                        if (pc->speed > 1.0f) npc.walkSpeed = pc->speed;
-                        const auto& nextWt = m_registry.get<ecs::WorldTransform>(nextPc);
-                        AssignNpcMoveGoal(h, nextWt.pos, npc.running, false, 0.0f);
+                if (pc && !pc->next_target.empty()) {
+                    const entt::entity next_pc = find_first_handle_by_target(pc->next_target);
+                    if (next_pc != entt::null && m_registry.valid(next_pc)) {
+                        npc.goal_entity = next_pc;
+                        if (pc->speed > 1.0f) npc.walk_speed = pc->speed;
+                        const auto& next_wt = m_registry.get<ecs::WorldTransform>(next_pc);
+                        assign_npc_move_goal(h, next_wt.pos, npc.running, false, 0.0f);
                     } else {
-                        npc.goalKind = NpcGoalKind::None;
-                        npc.goalEntity = entt::null;
+                        npc.goal_kind = NpcGoalKind::None;
+                        npc.goal_entity = entt::null;
                     }
                 } else {
-                    npc.goalKind = NpcGoalKind::None;
-                    npc.goalEntity = entt::null;
+                    npc.goal_kind = NpcGoalKind::None;
+                    npc.goal_entity = entt::null;
                 }
             }
         }
 
         auto* ac = m_registry.try_get<AnimComponent>(h);
 
-        auto finishMoveGoal = [&](NpcComponent& n) {
-            n.hasMoveGoal = false;
+        auto finish_move_goal = [&](NpcComponent& n) {
+            n.has_move_goal = false;
             n.velocity = glm::vec3(0.0f);
-            if (n.goalKind == NpcGoalKind::PathCorner &&
-                n.goalEntity != entt::null && m_registry.valid(n.goalEntity)) {
-                if (const auto* pc = m_registry.try_get<PathCornerComponent>(n.goalEntity); pc && pc->wait > 0.0f) {
-                    n.waitUntil = m_simTime + pc->wait;
+            if (n.goal_kind == NpcGoalKind::PathCorner && n.goal_entity != entt::null &&
+                m_registry.valid(n.goal_entity)) {
+                if (const auto* pc = m_registry.try_get<PathCornerComponent>(n.goal_entity); pc && pc->wait > 0.0f) {
+                    n.wait_until = m_sim_time + pc->wait;
                 }
-            } else if (n.goalKind == NpcGoalKind::ScriptedSchedule) {
-                n.goalKind = NpcGoalKind::None;
-                n.goalEntity = entt::null;
+            } else if (n.goal_kind == NpcGoalKind::ScriptedSchedule) {
+                n.goal_kind = NpcGoalKind::None;
+                n.goal_entity = entt::null;
             }
         };
 
-        if (npc.hasMoveGoal && npc.waypointIdx < npc.waypoints.size()) {
-            const glm::vec3 target = npc.waypoints[npc.waypointIdx];
+        if (npc.has_move_goal && npc.waypoint_idx < npc.waypoints.size()) {
+            const glm::vec3 target = npc.waypoints[npc.waypoint_idx];
             glm::vec3 delta = target - lt.origin;
-            const float dist = (npc.hull == NpcHullKind::Air)
-                ? glm::length(delta)
-                : std::hypot(delta.x, delta.y);
-            const float arriveRadius = (npc.hull == NpcHullKind::Air) ? 28.0f : 18.0f;
+            const float dist = (npc.hull == NpcHullKind::Air) ? glm::length(delta) : std::hypot(delta.x, delta.y);
+            const float arrive_radius = (npc.hull == NpcHullKind::Air) ? 28.0f : 18.0f;
 
-            if (dist <= arriveRadius) {
-                npc.waypointIdx += 1u;
-                npc.stuckTimer = 0.0f;
-                npc.lastProgressPos = lt.origin;
-                if (npc.waypointIdx >= npc.waypoints.size()) {
-                    finishMoveGoal(npc);
+            if (dist <= arrive_radius) {
+                npc.waypoint_idx += 1u;
+                npc.stuck_timer = 0.0f;
+                npc.last_progress_pos = lt.origin;
+                if (npc.waypoint_idx >= npc.waypoints.size()) {
+                    finish_move_goal(npc);
                 }
             } else {
-                const float desiredSpeed = npc.running ? npc.runSpeed : npc.walkSpeed;
-                glm::vec3 dir = (npc.hull == NpcHullKind::Air)
-                    ? (delta / dist)
-                    : glm::vec3(delta.x / dist, delta.y / dist, 0.0f);
+                const float desired_speed = npc.running ? npc.run_speed : npc.walk_speed;
+                glm::vec3 dir =
+                    (npc.hull == NpcHullKind::Air) ? (delta / dist) : glm::vec3(delta.x / dist, delta.y / dist, 0.0f);
 
-                glm::vec3 desiredVel = dir * desiredSpeed;
+                glm::vec3 desired_vel = dir * desired_speed;
 
                 // Local separation steering for ground NPCs
                 if (npc.hull == NpcHullKind::Ground) {
                     glm::vec3 sep(0.0f);
-                    for (const ActiveNpcPos& other : groundNpcs) {
+                    for (const ActiveNpcPos& other : ground_npcs) {
                         if (other.handle == h) continue;
                         const glm::vec3 diff = lt.origin - other.pos;
                         if (std::abs(diff.z) > 64.0f) continue;
                         const float d2 = diff.x * diff.x + diff.y * diff.y;
-                        const float minSep = npc.separationRadius + other.radius;
-                        if (d2 > 1e-4f && d2 < minSep * minSep) {
+                        const float min_sep = npc.separation_radius + other.radius;
+                        if (d2 > 1e-4f && d2 < min_sep * min_sep) {
                             const float d = std::sqrt(d2);
-                            const float strength = (minSep - d) / minSep;
-                            sep.x += (diff.x / d) * strength * desiredSpeed * 1.25f;
-                            sep.y += (diff.y / d) * strength * desiredSpeed * 1.25f;
+                            const float strength = (min_sep - d) / min_sep;
+                            sep.x += (diff.x / d) * strength * desired_speed * 1.25f;
+                            sep.y += (diff.y / d) * strength * desired_speed * 1.25f;
                         }
                     }
-                    const float sepLen = std::hypot(sep.x, sep.y);
-                    const float maxSep = desiredSpeed * 0.85f;
-                    if (sepLen > maxSep && sepLen > 1e-4f) {
-                        sep.x *= (maxSep / sepLen);
-                        sep.y *= (maxSep / sepLen);
+                    const float sep_len = std::hypot(sep.x, sep.y);
+                    const float max_sep = desired_speed * 0.85f;
+                    if (sep_len > max_sep && sep_len > 1e-4f) {
+                        sep.x *= (max_sep / sep_len);
+                        sep.y *= (max_sep / sep_len);
                     }
-                    desiredVel.x += sep.x;
-                    desiredVel.y += sep.y;
-                    const float totalLen = std::hypot(desiredVel.x, desiredVel.y);
-                    if (totalLen > desiredSpeed * 1.15f) {
-                        desiredVel.x *= (desiredSpeed * 1.15f / totalLen);
-                        desiredVel.y *= (desiredSpeed * 1.15f / totalLen);
+                    desired_vel.x += sep.x;
+                    desired_vel.y += sep.y;
+                    const float total_len = std::hypot(desired_vel.x, desired_vel.y);
+                    if (total_len > desired_speed * 1.15f) {
+                        desired_vel.x *= (desired_speed * 1.15f / total_len);
+                        desired_vel.y *= (desired_speed * 1.15f / total_len);
                     }
                 }
 
                 // Smooth velocity blend to avoid sudden direction snaps
-                npc.velocity = glm::mix(npc.velocity, desiredVel, std::clamp(fdt * 8.0f, 0.0f, 1.0f));
-                const glm::vec3 prevOrigin = lt.origin;
+                npc.velocity = glm::mix(npc.velocity, desired_vel, std::clamp(fdt * 8.0f, 0.0f, 1.0f));
+                const glm::vec3 prev_origin = lt.origin;
                 lt.origin += npc.velocity * fdt;
 
                 // Grounding raycast against world brush/displacement BVH
-                if (npc.hull == NpcHullKind::Ground && !m_collisionBvh.Empty()) {
-                    if (auto hit = m_collisionBvh.TraceGround(lt.origin, 28.0f, 128.0f)) {
+                if (npc.hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+                    if (auto hit = m_collision_bvh.trace_ground(lt.origin, 28.0f, 128.0f)) {
                         lt.origin.z = hit->z;
-                        npc.groundedOnce = true;
+                        npc.grounded_once = true;
                     }
                 }
 
                 // Smooth yaw rotation toward velocity
-                const float horizSpeed = std::hypot(npc.velocity.x, npc.velocity.y);
-                if (horizSpeed > 4.0f) {
-                    const float targetYaw = glm::degrees(std::atan2(npc.velocity.y, npc.velocity.x));
-                    lt.angles.y = MoveYawToward(lt.angles.y, targetYaw, 240.0f * fdt);
-                    lt.localQuat = QAngleToQuat(lt.angles);
+                const float horiz_speed = std::hypot(npc.velocity.x, npc.velocity.y);
+                if (horiz_speed > 4.0f) {
+                    const float target_yaw = glm::degrees(std::atan2(npc.velocity.y, npc.velocity.x));
+                    lt.angles.y = math::move_yaw_toward(lt.angles.y, target_yaw, 240.0f * fdt);
+                    lt.local_quat = qangle_to_quat(lt.angles);
                 }
 
-                // Drive walk/run sequence with speed-matched playbackRate (prevents foot sliding)
+                // Drive walk/run sequence with speed-matched playback_rate (prevents foot sliding)
                 if (ac) {
-                    const int32_t moveSeq = npc.running ? npc.runSeq : npc.walkSeq;
-                    if (moveSeq >= 0 && ac->seq != moveSeq) {
-                        StartSequenceOnEntity(h, *ac, moveSeq, false, id.value);
+                    const int32_t move_seq = npc.running ? npc.run_seq : npc.walk_seq;
+                    if (move_seq >= 0 && ac->seq != move_seq) {
+                        start_sequence_on_entity(h, *ac, move_seq, false, id.value);
                     }
-                    const float actualStepDist = (npc.hull == NpcHullKind::Air)
-                        ? glm::distance(lt.origin, prevOrigin)
-                        : std::hypot(lt.origin.x - prevOrigin.x, lt.origin.y - prevOrigin.y);
-                    const float actualSpeed = actualStepDist / fdt;
-                    const float refSpeed = std::max(1.0f, npc.running ? npc.runRefSpeed : npc.walkRefSpeed);
-                    ac->playbackRate = std::clamp(actualSpeed / refSpeed, 0.45f, 1.75f);
+                    const float actual_step_dist =
+                        (npc.hull == NpcHullKind::Air)
+                            ? glm::distance(lt.origin, prev_origin)
+                            : std::hypot(lt.origin.x - prev_origin.x, lt.origin.y - prev_origin.y);
+                    const float actual_speed = actual_step_dist / fdt;
+                    const float ref_speed = std::max(1.0f, npc.running ? npc.run_ref_speed : npc.walk_ref_speed);
+                    ac->playback_rate = std::clamp(actual_speed / ref_speed, 0.45f, 1.75f);
                 }
 
                 // Stuck detection: guarantee no NPC stays stuck > 10 s (3D distance for Air NPCs)
-                const float progDist = (npc.hull == NpcHullKind::Air)
-                    ? glm::distance(lt.origin, npc.lastProgressPos)
-                    : std::hypot(lt.origin.x - npc.lastProgressPos.x, lt.origin.y - npc.lastProgressPos.y);
-                if (progDist >= 10.0f) {
-                    npc.lastProgressPos = lt.origin;
-                    npc.stuckTimer = 0.0f;
+                const float prog_dist =
+                    (npc.hull == NpcHullKind::Air)
+                        ? glm::distance(lt.origin, npc.last_progress_pos)
+                        : std::hypot(lt.origin.x - npc.last_progress_pos.x, lt.origin.y - npc.last_progress_pos.y);
+                if (prog_dist >= 10.0f) {
+                    npc.last_progress_pos = lt.origin;
+                    npc.stuck_timer = 0.0f;
                 } else {
-                    npc.stuckTimer += fdt;
-                    if (npc.stuckTimer >= 4.0f) {
+                    npc.stuck_timer += fdt;
+                    if (npc.stuck_timer >= 4.0f) {
                         // Advance past blocked waypoint or finish move goal
-                        npc.stuckTimer = 0.0f;
-                        npc.lastProgressPos = lt.origin;
-                        npc.waypointIdx += 1u;
-                        if (npc.waypointIdx >= npc.waypoints.size()) {
-                            finishMoveGoal(npc);
+                        npc.stuck_timer = 0.0f;
+                        npc.last_progress_pos = lt.origin;
+                        npc.waypoint_idx += 1u;
+                        if (npc.waypoint_idx >= npc.waypoints.size()) {
+                            finish_move_goal(npc);
                         }
                     }
                 }
             }
         } else {
             npc.velocity = glm::vec3(0.0f);
-            if (!npc.groundedOnce && npc.hull == NpcHullKind::Ground && !m_collisionBvh.Empty()) {
-                if (auto hit = m_collisionBvh.TraceGround(lt.origin, 28.0f, 128.0f)) {
+            if (!npc.grounded_once && npc.hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+                if (auto hit = m_collision_bvh.trace_ground(lt.origin, 28.0f, 128.0f)) {
                     lt.origin.z = hit->z;
-                    npc.groundedOnce = true;
+                    npc.grounded_once = true;
                 }
             }
-            if (npc.alignGoalYaw) {
-                lt.angles.y = MoveYawToward(lt.angles.y, npc.goalYaw, 240.0f * fdt);
-                lt.localQuat = QAngleToQuat(lt.angles);
-                if (std::abs(WrapAngleDeg(npc.goalYaw - lt.angles.y)) < 1.0f) {
-                    npc.alignGoalYaw = false;
+            if (npc.align_goal_yaw) {
+                lt.angles.y = math::move_yaw_toward(lt.angles.y, npc.goal_yaw, 240.0f * fdt);
+                lt.local_quat = qangle_to_quat(lt.angles);
+                if (std::abs(math::wrap_angle_deg(npc.goal_yaw - lt.angles.y)) < 1.0f) {
+                    npc.align_goal_yaw = false;
                 }
             }
-            if (ac && !npc.busyActive && npc.goalKind != NpcGoalKind::ScriptedSequence) {
-                if (npc.idleSeq >= 0 && ac->seq != npc.idleSeq) {
-                    StartSequenceOnEntity(h, *ac, npc.idleSeq, false, id.value);
+            if (ac && !npc.busy_active && npc.goal_kind != NpcGoalKind::ScriptedSequence) {
+                if (npc.idle_seq >= 0 && ac->seq != npc.idle_seq) {
+                    start_sequence_on_entity(h, *ac, npc.idle_seq, false, id.value);
                 }
-                ac->playbackRate = 1.0f;
+                ac->playback_rate = 1.0f;
             }
         }
 
@@ -1135,7 +1127,7 @@ void SimWorld::RunNpcNavigationSystem(float fdt) {
         if (!m_registry.any_of<ecs::ParentLink>(h)) {
             wt.pos = lt.origin;
             wt.angles = lt.angles;
-            wt.rot = QAngleToQuat(lt.angles);
+            wt.rot = qangle_to_quat(lt.angles);
         }
     }
 }

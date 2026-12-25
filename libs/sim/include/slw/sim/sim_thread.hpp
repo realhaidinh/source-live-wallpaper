@@ -21,28 +21,28 @@ public:
     SimThread(const SimThread&) = delete;
     SimThread& operator=(const SimThread&) = delete;
 
-    // Starts the background thread driving world and publishing snapshots into tripleBuffer.
-    // The caller must keep world, tripleBuffer, and pauseState alive until Stop() completes.
-    void Start(SimWorld& world, TripleBuffer<SimSnapshot>& tripleBuffer, const PauseState& pauseState);
+    // Starts the background thread driving world and publishing snapshots into triple_buffer.
+    // The caller must keep world, triple_buffer, and pause_state alive until stop() completes.
+    void start(SimWorld& world, TripleBuffer<SimSnapshot>& triple_buffer, const PauseState& pause_state);
 
     // Wakes the thread if paused and joins cleanly.
-    void Stop();
+    void stop();
 
     // Call whenever PauseState transitions so the thread wakes immediately on unpause.
-    void NotifyStateChanged() noexcept;
+    void notify_state_changed() noexcept;
 
-    [[nodiscard]] bool IsRunning() const noexcept { return m_running.load(std::memory_order_acquire); }
+    [[nodiscard]] bool is_running() const noexcept { return m_running.load(std::memory_order_acquire); }
 
 private:
-    void Run(std::stop_token st);
+    void run(std::stop_token st);
 
     SimWorld* m_world = nullptr;
-    TripleBuffer<SimSnapshot>* m_tripleBuffer = nullptr;
-    const PauseState* m_pauseState = nullptr;
+    TripleBuffer<SimSnapshot>* m_triple_buffer = nullptr;
+    const PauseState* m_pause_state = nullptr;
 
     std::atomic<bool> m_running{ false };
-    std::mutex m_wakeMutex;
-    std::condition_variable m_wakeCv;
+    std::mutex m_wake_mutex;
+    std::condition_variable m_wake_cv;
     std::jthread m_thread;
 };
 

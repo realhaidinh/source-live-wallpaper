@@ -23,91 +23,89 @@ enum class ShaderKind : uint8_t {
     Water,
     Sky,
     Sprite,
-    Patch,   // Only seen in raw unresolved ParseVmtRaw()
+    Patch,   // Only seen in raw unresolved parse_vmt_raw()
     Unknown, // Falls back to LightmappedGeneric rendering in M3 (Spec v3.1 Section 6.3)
 };
 
-[[nodiscard]] std::string_view ShaderKindName(ShaderKind kind) noexcept;
-[[nodiscard]] ShaderKind ClassifyShaderName(std::string_view shaderName) noexcept;
+[[nodiscard]] std::string_view shader_kind_name(ShaderKind kind) noexcept;
+[[nodiscard]] ShaderKind classify_shader_name(std::string_view shader_name) noexcept;
 
 struct VmtMaterial {
-    std::string materialPath;       // Normalized virtual path (e.g. "materials/brick/brickwall001a.vmt")
-    std::string rawShaderName;      // Lowercase shader name after Patch resolution
+    std::string material_path;   // Normalized virtual path (e.g. "materials/brick/brickwall001a.vmt")
+    std::string raw_shader_name; // Lowercase shader name after Patch resolution
     ShaderKind shader = ShaderKind::LightmappedGeneric;
-    bool usedFallback = false;      // True when rawShaderName was unsupported -> fallback to LightmappedGeneric
-    bool wasPatched = false;
-    uint32_t patchDepth = 0;
+    bool used_fallback = false; // True when raw_shader_name was unsupported -> fallback to LightmappedGeneric
+    bool was_patched = false;
+    uint32_t patch_depth = 0;
 
     // Normalized texture paths (e.g. "materials/brick/brickwall001a.vtf")
-    std::string baseTexture;
-    std::string baseTexture2;
-    std::string hdrCompressedTexture;
-    std::string bumpMap;
-    std::string normalMap;
-    std::string bumpMap2;
-    std::string envMap;
-    std::string envMapMask;
-    std::string detailTexture;
-    std::string refractTexture;
+    std::string base_texture;
+    std::string base_texture2;
+    std::string hdr_compressed_texture;
+    std::string bump_map;
+    std::string normal_map;
+    std::string bump_map2;
+    std::string env_map;
+    std::string env_map_mask;
+    std::string detail_texture;
+    std::string refract_texture;
 
-    bool alphaTest = false;
-    float alphaTestReference = 0.5f;
+    bool alpha_test = false;
+    float alpha_test_reference = 0.5f;
     bool translucent = false;
     bool additive = false;
-    bool noCull = false;
-    bool selfIllum = false;
-    bool noDraw = false;
+    bool no_cull = false;
+    bool self_illum = false;
+    bool no_draw = false;
     bool mod2x = false;
-    bool noSrgb = false;
-    bool noFog = false;
-    bool baseAlphaEnvMapMask = false;
-    bool normalMapAlphaEnvMapMask = false;
+    bool no_srgb = false;
+    bool no_fog = false;
+    bool base_alpha_env_map_mask = false;
+    bool normal_map_alpha_env_map_mask = false;
     float alpha = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
-    glm::vec3 envMapTint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 env_map_tint{ 1.0f, 1.0f, 1.0f };
 
     // Water parameters (M7)
-    bool isWaterAbove = true;
-    bool waterFogEnable = true;
-    float waterRefractAmount = 0.5f;
-    float waterReflectAmount = 0.5f;
-    float waterFogStart = 0.0f;
-    float waterFogEnd = 256.0f;
-    glm::vec3 waterFogColor{ 0.08f, 0.14f, 0.18f };
-    glm::vec3 waterRefractTint{ 1.0f, 1.0f, 1.0f };
-    glm::vec3 waterReflectTint{ 1.0f, 1.0f, 1.0f };
-    glm::vec2 waterScroll1{ 0.0f, 0.0f };
-    glm::vec2 waterScroll2{ 0.0f, 0.0f };
-    bool hasWaterScroll = false;
+    bool is_water_above = true;
+    bool water_fog_enable = true;
+    float water_refract_amount = 0.5f;
+    float water_reflect_amount = 0.5f;
+    float water_fog_start = 0.0f;
+    float water_fog_end = 256.0f;
+    glm::vec3 water_fog_color{ 0.08f, 0.14f, 0.18f };
+    glm::vec3 water_refract_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 water_reflect_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec2 water_scroll1{ 0.0f, 0.0f };
+    glm::vec2 water_scroll2{ 0.0f, 0.0f };
+    bool has_water_scroll = false;
 
     // TextureScroll proxy velocities (UV units / second)
-    glm::vec2 baseTexScroll{ 0.0f, 0.0f };
-    glm::vec2 tex2Scroll{ 0.0f, 0.0f };
-    glm::vec2 bumpTexScroll{ 0.0f, 0.0f };
+    glm::vec2 base_tex_scroll{ 0.0f, 0.0f };
+    glm::vec2 tex2_scroll{ 0.0f, 0.0f };
+    glm::vec2 bump_tex_scroll{ 0.0f, 0.0f };
 
     // VFS mount sources consulted while loading/resolving this material (for cache invalidation on map swap).
-    std::vector<vfs::MountSourceId> sourceIds;
+    std::vector<vfs::MountSourceId> source_ids;
 
     // Full merged KeyValues tree after Patch resolution and DX9/HDR subblock overrides.
-    KvNode resolvedKv;
+    KvNode resolved_kv;
 };
 
 // Converts a BSP material name ("brick/wall01") or VMT include ("materials/brick/wall01.vmt")
 // into a normalized VFS path ("materials/brick/wall01.vmt").
-[[nodiscard]] Result<std::string> NormalizeMaterialVmtPath(std::string_view materialOrPath);
+[[nodiscard]] Result<std::string> normalize_material_vmt_path(std::string_view material_or_path);
 
 // Converts a VMT texture value ("brick/wall01" or "brick/wall01.vtf") into a normalized VFS path
 // ("materials/brick/wall01.vtf"). Returns empty string if input is empty or special ("env_cubemap").
-[[nodiscard]] std::string NormalizeTextureVtfPath(std::string_view texParam);
+[[nodiscard]] std::string normalize_texture_vtf_path(std::string_view tex_param);
 
 // Parses a standalone VMT buffer without resolving Patch includes (useful for unit tests & fuzzing).
-[[nodiscard]] Result<VmtMaterial> ParseVmtRaw(std::string_view vmtText, std::string_view materialPath = {});
+[[nodiscard]] Result<VmtMaterial> parse_vmt_raw(std::string_view vmt_text, std::string_view material_path = {});
 
 // Loads and fully resolves a VMT material through the VFS, recursively applying Patch
 // ("include" / "insert" / "replace") with cycle and depth protection.
-[[nodiscard]] Result<VmtMaterial> LoadAndResolveVmt(
-    const vfs::FileSystem& vfs,
-    std::string_view materialNameOrPath,
-    uint32_t maxPatchDepth = 16);
+[[nodiscard]] Result<VmtMaterial>
+load_and_resolve_vmt(const vfs::FileSystem& vfs, std::string_view material_name_or_path, uint32_t max_patch_depth = 16);
 
 } // namespace slw::formats

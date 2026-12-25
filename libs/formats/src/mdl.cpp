@@ -1,143 +1,111 @@
 #include "slw/formats/mdl.hpp"
+
+#include "slw/core/binary_reader.hpp"
+#include "slw/core/math.hpp"
+#include "slw/core/string_util.hpp"
 #include "slw/formats/vmt.hpp"
 
 #include <glm/geometric.hpp>
 
 #include <algorithm>
-#include <cmath>
 #include <cstring>
 
 namespace slw::formats {
 
 namespace {
 
-template <typename T>
-T ReadLE(std::span<const std::byte> data, size_t offset) noexcept {
-    T val{};
-    std::memcpy(&val, data.data() + offset, sizeof(T));
-    return val;
-}
-
-bool HasRange(std::span<const std::byte> data, size_t offset, size_t length) noexcept {
-    return offset <= data.size() && length <= data.size() - offset;
-}
-
-bool HasArrayRange(std::span<const std::byte> data, size_t offset, size_t count, size_t stride) noexcept {
-    if (offset > data.size() || stride == 0) return false;
-    return count <= (data.size() - offset) / stride;
-}
-
-std::string ReadCStrBounded(std::span<const std::byte> data, size_t offset, size_t maxLen = 260) {
-    if (offset >= data.size()) return {};
-    const size_t avail = std::min(maxLen, data.size() - offset);
-    const char* p = reinterpret_cast<const char*>(data.data() + offset);
-    const size_t n = strnlen(p, avail);
-    return std::string(p, n);
-}
-
-// Source Engine VertexLitGeneric vertex color gamma 2.2 byte [0..255] -> linear float [0..1]
-float Gamma22ByteToLinear(uint8_t c) noexcept {
-    return std::pow(static_cast<float>(c) / 255.0f, 2.2f);
-}
-
 struct VvdVertexRaw {
     glm::vec3 position{ 0.0f };
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
     glm::vec2 uv{ 0.0f };
-    std::array<float, 3> boneWeights{ 1.0f, 0.0f, 0.0f };
-    std::array<uint8_t, 3> boneIndices{ 0u, 0u, 0u };
-    uint8_t numBones = 1u;
+    std::array<float, 3> bone_weights{ 1.0f, 0.0f, 0.0f };
+    std::array<uint8_t, 3> bone_indices{ 0u, 0u, 0u };
+    uint8_t num_bones = 1u;
 };
 
-Result<std::vector<VvdVertexRaw>> ParseVvdLod0(
-    std::span<const std::byte> vvdBytes,
-    int32_t expectedChecksum) {
+Result<std::vector<VvdVertexRaw>> parse_vvd_lod0(std::span<const std::byte> vvd_bytes, int32_t expected_checksum) {
 
-    constexpr size_t kVvdHeaderSize = 64;
-    constexpr size_t kVvdVertexSize = 48;
-    constexpr size_t kVvdFixupSize  = 12;
+    constexpr size_t k_vvd_header_size = 64;
+    constexpr size_t k_vvd_vertex_size = 48;
+    constexpr size_t k_vvd_fixup_size = 12;
 
-    if (!HasRange(vvdBytes, 0, kVvdHeaderSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "VVD buffer smaller than header");
+    if (!util::has_range(vvd_bytes, 0, k_vvd_header_size)) {
+        return make_error(ErrorCode::OutOfBounds, "VVD buffer smaller than header");
     }
-    if (std::memcmp(vvdBytes.data(), "IDSV", 4) != 0) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid VVD magic (expected IDSV)");
+    if (std::memcmp(vvd_bytes.data(), "IDSV", 4) != 0) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid VVD magic (expected IDSV)");
     }
-    const int32_t version = ReadLE<int32_t>(vvdBytes, 4);
+    const int32_t version = util::read_le<int32_t>(vvd_bytes, 4);
     if (version != 4) {
-        return MakeError(ErrorCode::UnsupportedFeature, "Unsupported VVD version {}", version);
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported VVD version {}", version);
     }
-    const int32_t checksum = ReadLE<int32_t>(vvdBytes, 8);
-    if (expectedChecksum != 0 && checksum != expectedChecksum) {
-        return MakeError(ErrorCode::InvalidFormat, "VVD checksum mismatch");
-    }
-
-    const int32_t numLod0Verts = ReadLE<int32_t>(vvdBytes, 16);
-    const int32_t numFixups = ReadLE<int32_t>(vvdBytes, 48);
-    const int32_t fixupStart = ReadLE<int32_t>(vvdBytes, 52);
-    const int32_t vertStart = ReadLE<int32_t>(vvdBytes, 56);
-
-    if (numLod0Verts < 0 || vertStart < 0 ||
-        !HasArrayRange(vvdBytes, static_cast<size_t>(vertStart), static_cast<size_t>(numLod0Verts), kVvdVertexSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "VVD vertex array out of bounds");
+    const int32_t checksum = util::read_le<int32_t>(vvd_bytes, 8);
+    if (expected_checksum != 0 && checksum != expected_checksum) {
+        return make_error(ErrorCode::InvalidFormat, "VVD checksum mismatch");
     }
 
-    auto readVert = [&](size_t idx) -> VvdVertexRaw {
-        const size_t base = static_cast<size_t>(vertStart) + idx * kVvdVertexSize;
+    const int32_t num_lod0_verts = util::read_le<int32_t>(vvd_bytes, 16);
+    const int32_t num_fixups = util::read_le<int32_t>(vvd_bytes, 48);
+    const int32_t fixup_start = util::read_le<int32_t>(vvd_bytes, 52);
+    const int32_t vert_start = util::read_le<int32_t>(vvd_bytes, 56);
+
+    if (num_lod0_verts < 0 || vert_start < 0 ||
+        !util::has_array_range(vvd_bytes, static_cast<size_t>(vert_start), static_cast<size_t>(num_lod0_verts),
+                               k_vvd_vertex_size)) {
+        return make_error(ErrorCode::OutOfBounds, "VVD vertex array out of bounds");
+    }
+
+    auto read_vert = [&](size_t idx) -> VvdVertexRaw {
+        const size_t base = static_cast<size_t>(vert_start) + idx * k_vvd_vertex_size;
         VvdVertexRaw v{};
         // mstudioboneweight_t (16 bytes at offset 0): float weight[3], char bone[3], byte numbones
-        v.boneWeights[0] = ReadLE<float>(vvdBytes, base + 0);
-        v.boneWeights[1] = ReadLE<float>(vvdBytes, base + 4);
-        v.boneWeights[2] = ReadLE<float>(vvdBytes, base + 8);
-        v.boneIndices[0] = std::to_integer<uint8_t>(vvdBytes[base + 12]);
-        v.boneIndices[1] = std::to_integer<uint8_t>(vvdBytes[base + 13]);
-        v.boneIndices[2] = std::to_integer<uint8_t>(vvdBytes[base + 14]);
-        v.numBones = std::min<uint8_t>(std::to_integer<uint8_t>(vvdBytes[base + 15]), 3u);
-        v.position = glm::vec3(
-            ReadLE<float>(vvdBytes, base + 16),
-            ReadLE<float>(vvdBytes, base + 20),
-            ReadLE<float>(vvdBytes, base + 24));
-        v.normal = glm::vec3(
-            ReadLE<float>(vvdBytes, base + 28),
-            ReadLE<float>(vvdBytes, base + 32),
-            ReadLE<float>(vvdBytes, base + 36));
-        v.uv = glm::vec2(
-            ReadLE<float>(vvdBytes, base + 40),
-            ReadLE<float>(vvdBytes, base + 44));
+        v.bone_weights[0] = util::read_le<float>(vvd_bytes, base + 0);
+        v.bone_weights[1] = util::read_le<float>(vvd_bytes, base + 4);
+        v.bone_weights[2] = util::read_le<float>(vvd_bytes, base + 8);
+        v.bone_indices[0] = std::to_integer<uint8_t>(vvd_bytes[base + 12]);
+        v.bone_indices[1] = std::to_integer<uint8_t>(vvd_bytes[base + 13]);
+        v.bone_indices[2] = std::to_integer<uint8_t>(vvd_bytes[base + 14]);
+        v.num_bones = std::min<uint8_t>(std::to_integer<uint8_t>(vvd_bytes[base + 15]), 3u);
+        v.position = glm::vec3(util::read_le<float>(vvd_bytes, base + 16), util::read_le<float>(vvd_bytes, base + 20),
+                               util::read_le<float>(vvd_bytes, base + 24));
+        v.normal = glm::vec3(util::read_le<float>(vvd_bytes, base + 28), util::read_le<float>(vvd_bytes, base + 32),
+                             util::read_le<float>(vvd_bytes, base + 36));
+        v.uv = glm::vec2(util::read_le<float>(vvd_bytes, base + 40), util::read_le<float>(vvd_bytes, base + 44));
         return v;
     };
 
     std::vector<VvdVertexRaw> out;
-    if (numFixups == 0) {
-        out.resize(static_cast<size_t>(numLod0Verts));
-        for (int32_t i = 0; i < numLod0Verts; ++i) {
-            out[static_cast<size_t>(i)] = readVert(static_cast<size_t>(i));
+    if (num_fixups == 0) {
+        out.resize(static_cast<size_t>(num_lod0_verts));
+        for (int32_t i = 0; i < num_lod0_verts; ++i) {
+            out[static_cast<size_t>(i)] = read_vert(static_cast<size_t>(i));
         }
         return out;
     }
 
-    if (numFixups < 0 || fixupStart < 0 ||
-        !HasArrayRange(vvdBytes, static_cast<size_t>(fixupStart), static_cast<size_t>(numFixups), kVvdFixupSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "VVD fixup table out of bounds");
+    if (num_fixups < 0 || fixup_start < 0 ||
+        !util::has_array_range(vvd_bytes, static_cast<size_t>(fixup_start), static_cast<size_t>(num_fixups),
+                               k_vvd_fixup_size)) {
+        return make_error(ErrorCode::OutOfBounds, "VVD fixup table out of bounds");
     }
 
-    out.reserve(static_cast<size_t>(numLod0Verts));
-    for (int32_t f = 0; f < numFixups; ++f) {
-        const size_t fo = static_cast<size_t>(fixupStart) + static_cast<size_t>(f) * kVvdFixupSize;
-        const int32_t lod = ReadLE<int32_t>(vvdBytes, fo + 0);
-        const int32_t srcId = ReadLE<int32_t>(vvdBytes, fo + 4);
-        const int32_t count = ReadLE<int32_t>(vvdBytes, fo + 8);
-        if (lod < 0 || srcId < 0 || count < 0) {
-            return MakeError(ErrorCode::InvalidFormat, "VVD fixup {} has negative field", f);
+    out.reserve(static_cast<size_t>(num_lod0_verts));
+    for (int32_t f = 0; f < num_fixups; ++f) {
+        const size_t fo = static_cast<size_t>(fixup_start) + static_cast<size_t>(f) * k_vvd_fixup_size;
+        const int32_t lod = util::read_le<int32_t>(vvd_bytes, fo + 0);
+        const int32_t src_id = util::read_le<int32_t>(vvd_bytes, fo + 4);
+        const int32_t count = util::read_le<int32_t>(vvd_bytes, fo + 8);
+        if (lod < 0 || src_id < 0 || count < 0) {
+            return make_error(ErrorCode::InvalidFormat, "VVD fixup {} has negative field", f);
         }
-        if (static_cast<uint64_t>(srcId) + static_cast<uint64_t>(count) > static_cast<uint64_t>(numLod0Verts)) {
-            return MakeError(ErrorCode::OutOfBounds, "VVD fixup range out of bounds");
+        if (static_cast<uint64_t>(src_id) + static_cast<uint64_t>(count) > static_cast<uint64_t>(num_lod0_verts)) {
+            return make_error(ErrorCode::OutOfBounds, "VVD fixup range out of bounds");
         }
-        if (static_cast<size_t>(count) > static_cast<size_t>(numLod0Verts) - out.size()) {
-            return MakeError(ErrorCode::OutOfBounds, "VVD fixup cumulative vertex count exceeds numLod0Verts");
+        if (static_cast<size_t>(count) > static_cast<size_t>(num_lod0_verts) - out.size()) {
+            return make_error(ErrorCode::OutOfBounds, "VVD fixup cumulative vertex count exceeds numLod0Verts");
         }
         for (int32_t k = 0; k < count; ++k) {
-            out.push_back(readVert(static_cast<size_t>(srcId + k)));
+            out.push_back(read_vert(static_cast<size_t>(src_id + k)));
         }
     }
     return out;
@@ -145,463 +113,470 @@ Result<std::vector<VvdVertexRaw>> ParseVvdLod0(
 
 } // namespace
 
-int32_t ParsedStaticModel::ResolveTextureIndex(int32_t skinFamily, int32_t skinRefIndex) const noexcept {
-    if (skinRefIndex < 0) return -1;
-    if (numSkinRef > 0 && numSkinFamilies > 0 &&
-        static_cast<uint32_t>(skinRefIndex) < numSkinRef) {
-        const uint32_t fam = (skinFamily >= 0 && static_cast<uint32_t>(skinFamily) < numSkinFamilies)
-                                 ? static_cast<uint32_t>(skinFamily)
+int32_t ParsedStaticModel::resolve_texture_index(int32_t skin_family, int32_t skin_ref_index) const noexcept {
+    if (skin_ref_index < 0) return -1;
+    if (num_skin_ref > 0 && num_skin_families > 0 && static_cast<uint32_t>(skin_ref_index) < num_skin_ref) {
+        const uint32_t fam = (skin_family >= 0 && static_cast<uint32_t>(skin_family) < num_skin_families)
+                                 ? static_cast<uint32_t>(skin_family)
                                  : 0u;
-        const size_t idx = static_cast<size_t>(fam) * numSkinRef + static_cast<size_t>(skinRefIndex);
-        if (idx < skinTable.size()) {
-            const int16_t texIdx = skinTable[idx];
-            if (texIdx >= 0 && static_cast<size_t>(texIdx) < textureNames.size()) {
-                return texIdx;
+        const size_t idx = static_cast<size_t>(fam) * num_skin_ref + static_cast<size_t>(skin_ref_index);
+        if (idx < skin_table.size()) {
+            const int16_t tex_idx = skin_table[idx];
+            if (tex_idx >= 0 && static_cast<size_t>(tex_idx) < texture_names.size()) {
+                return tex_idx;
             }
         }
     }
-    if (static_cast<size_t>(skinRefIndex) < textureNames.size()) {
-        return skinRefIndex;
+    if (static_cast<size_t>(skin_ref_index) < texture_names.size()) {
+        return skin_ref_index;
     }
     return -1;
 }
 
-uint32_t ParsedStaticModel::ActiveSubModelForBodyGroup(uint32_t bodyGroup, uint32_t bodyPartIndex) const noexcept {
-    if (bodyPartIndex >= bodyPartModelCounts.size() || bodyPartIndex >= bodyPartBaseValues.size()) {
+uint32_t ParsedStaticModel::active_sub_model_for_body_group(uint32_t body_group,
+                                                            uint32_t body_part_index) const noexcept {
+    if (body_part_index >= body_part_model_counts.size() || body_part_index >= body_part_base_values.size()) {
         return 0u;
     }
-    const uint32_t count = bodyPartModelCounts[bodyPartIndex];
-    const uint32_t base = bodyPartBaseValues[bodyPartIndex];
+    const uint32_t count = body_part_model_counts[body_part_index];
+    const uint32_t base = body_part_base_values[body_part_index];
     if (count <= 1u || base == 0u) return 0u;
-    return (bodyGroup / base) % count;
+    return (body_group / base) % count;
 }
 
-Result<ParsedStaticModel> ParseStaticModel(
-    std::string_view modelPath,
-    std::span<const std::byte> mdlBytes,
-    std::span<const std::byte> vvdBytes,
-    std::span<const std::byte> vtxBytes) {
+Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::span<const std::byte> mdl_bytes,
+                                             std::span<const std::byte> vvd_bytes,
+                                             std::span<const std::byte> vtx_bytes) {
 
-    constexpr size_t kMdlMinHeaderSize = 248;
-    constexpr size_t kMdlTextureSize   = 64;
-    constexpr size_t kMdlBodyPartSize  = 16;
-    constexpr size_t kMdlModelSize     = 148;
-    constexpr size_t kMdlMeshSize      = 116;
+    constexpr size_t k_mdl_min_header_size = 248;
+    constexpr size_t k_mdl_texture_size = 64;
+    constexpr size_t k_mdl_body_part_size = 16;
+    constexpr size_t k_mdl_model_size = 148;
+    constexpr size_t k_mdl_mesh_size = 116;
 
-    if (!HasRange(mdlBytes, 0, kMdlMinHeaderSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "MDL buffer smaller than header");
+    if (!util::has_range(mdl_bytes, 0, k_mdl_min_header_size)) {
+        return make_error(ErrorCode::OutOfBounds, "MDL buffer smaller than header");
     }
-    if (std::memcmp(mdlBytes.data(), "IDST", 4) != 0) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid MDL magic (expected IDST)");
+    if (std::memcmp(mdl_bytes.data(), "IDST", 4) != 0) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid MDL magic (expected IDST)");
     }
 
     ParsedStaticModel model{};
-    model.modelPath = std::string(modelPath);
-    model.version = ReadLE<int32_t>(mdlBytes, 4);
+    model.model_path = std::string(model_path);
+    model.version = util::read_le<int32_t>(mdl_bytes, 4);
     if (model.version < 44 || model.version > 49) {
-        return MakeError(ErrorCode::UnsupportedFeature, "Unsupported MDL version {}", model.version);
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported MDL version {}", model.version);
     }
-    model.checksum = ReadLE<int32_t>(mdlBytes, 8);
-    model.flags = ReadLE<uint32_t>(mdlBytes, 152);
+    model.checksum = util::read_le<int32_t>(mdl_bytes, 8);
+    model.flags = util::read_le<uint32_t>(mdl_bytes, 152);
 
     // 1. Textures table
-    const int32_t numTextures = ReadLE<int32_t>(mdlBytes, 204);
-    const int32_t textureIdx = ReadLE<int32_t>(mdlBytes, 208);
-    if (numTextures < 0 || textureIdx < 0 ||
-        !HasArrayRange(mdlBytes, static_cast<size_t>(textureIdx), static_cast<size_t>(numTextures), kMdlTextureSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "MDL texture table out of bounds");
+    const int32_t num_textures = util::read_le<int32_t>(mdl_bytes, 204);
+    const int32_t texture_idx = util::read_le<int32_t>(mdl_bytes, 208);
+    if (num_textures < 0 || texture_idx < 0 ||
+        !util::has_array_range(mdl_bytes, static_cast<size_t>(texture_idx), static_cast<size_t>(num_textures),
+                               k_mdl_texture_size)) {
+        return make_error(ErrorCode::OutOfBounds, "MDL texture table out of bounds");
     }
-    model.textureNames.reserve(static_cast<size_t>(numTextures));
-    for (int32_t t = 0; t < numTextures; ++t) {
-        const size_t entryOff = static_cast<size_t>(textureIdx) + static_cast<size_t>(t) * kMdlTextureSize;
-        const int32_t nameOff = ReadLE<int32_t>(mdlBytes, entryOff);
-        const int64_t absName = static_cast<int64_t>(entryOff) + nameOff;
-        if (absName < 0 || static_cast<size_t>(absName) >= mdlBytes.size()) {
-            model.textureNames.emplace_back();
+    model.texture_names.reserve(static_cast<size_t>(num_textures));
+    for (int32_t t = 0; t < num_textures; ++t) {
+        const size_t entry_off = static_cast<size_t>(texture_idx) + static_cast<size_t>(t) * k_mdl_texture_size;
+        const int32_t name_off = util::read_le<int32_t>(mdl_bytes, entry_off);
+        const int64_t abs_name = static_cast<int64_t>(entry_off) + name_off;
+        if (abs_name < 0 || static_cast<size_t>(abs_name) >= mdl_bytes.size()) {
+            model.texture_names.emplace_back();
         } else {
-            model.textureNames.push_back(ReadCStrBounded(mdlBytes, static_cast<size_t>(absName)));
+            model.texture_names.push_back(util::read_cstr_bounded(mdl_bytes, static_cast<size_t>(abs_name)));
         }
     }
 
-    // 2. cdMaterials search directories
-    const int32_t numCdTex = ReadLE<int32_t>(mdlBytes, 212);
-    const int32_t cdTexIdx = ReadLE<int32_t>(mdlBytes, 216);
-    if (numCdTex > 0 && cdTexIdx >= 0 &&
-        HasArrayRange(mdlBytes, static_cast<size_t>(cdTexIdx), static_cast<size_t>(numCdTex), 4u)) {
-        model.cdMaterials.reserve(static_cast<size_t>(numCdTex));
-        for (int32_t c = 0; c < numCdTex; ++c) {
-            const int32_t strOff = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(cdTexIdx) + static_cast<size_t>(c) * 4u);
-            if (strOff >= 0 && static_cast<size_t>(strOff) < mdlBytes.size()) {
-                model.cdMaterials.push_back(ReadCStrBounded(mdlBytes, static_cast<size_t>(strOff)));
+    // 2. cd_materials search directories
+    const int32_t num_cd_tex = util::read_le<int32_t>(mdl_bytes, 212);
+    const int32_t cd_tex_idx = util::read_le<int32_t>(mdl_bytes, 216);
+    if (num_cd_tex > 0 && cd_tex_idx >= 0 &&
+        util::has_array_range(mdl_bytes, static_cast<size_t>(cd_tex_idx), static_cast<size_t>(num_cd_tex), 4u)) {
+        model.cd_materials.reserve(static_cast<size_t>(num_cd_tex));
+        for (int32_t c = 0; c < num_cd_tex; ++c) {
+            const int32_t str_off =
+                util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(cd_tex_idx) + static_cast<size_t>(c) * 4u);
+            if (str_off >= 0 && static_cast<size_t>(str_off) < mdl_bytes.size()) {
+                model.cd_materials.push_back(util::read_cstr_bounded(mdl_bytes, static_cast<size_t>(str_off)));
             }
         }
     }
 
     // 3. Skin family table
-    const int32_t numSkinRef = ReadLE<int32_t>(mdlBytes, 220);
-    const int32_t numSkinFamilies = ReadLE<int32_t>(mdlBytes, 224);
-    const int32_t skinIdx = ReadLE<int32_t>(mdlBytes, 228);
-    if (numSkinRef > 0 && numSkinFamilies > 0 && skinIdx >= 0 &&
-        static_cast<size_t>(numSkinRef) <= (mdlBytes.size() / 2u) / static_cast<size_t>(numSkinFamilies)) {
-        const size_t totalEntries = static_cast<size_t>(numSkinRef) * static_cast<size_t>(numSkinFamilies);
-        if (HasArrayRange(mdlBytes, static_cast<size_t>(skinIdx), totalEntries, 2u)) {
-            model.numSkinRef = static_cast<uint32_t>(numSkinRef);
-            model.numSkinFamilies = static_cast<uint32_t>(numSkinFamilies);
-            model.skinTable.resize(totalEntries);
-            for (size_t i = 0; i < totalEntries; ++i) {
-                model.skinTable[i] = ReadLE<int16_t>(mdlBytes, static_cast<size_t>(skinIdx) + i * 2u);
+    const int32_t num_skin_ref = util::read_le<int32_t>(mdl_bytes, 220);
+    const int32_t num_skin_families = util::read_le<int32_t>(mdl_bytes, 224);
+    const int32_t skin_idx = util::read_le<int32_t>(mdl_bytes, 228);
+    if (num_skin_ref > 0 && num_skin_families > 0 && skin_idx >= 0 &&
+        static_cast<size_t>(num_skin_ref) <= (mdl_bytes.size() / 2u) / static_cast<size_t>(num_skin_families)) {
+        const size_t total_entries = static_cast<size_t>(num_skin_ref) * static_cast<size_t>(num_skin_families);
+        if (util::has_array_range(mdl_bytes, static_cast<size_t>(skin_idx), total_entries, 2u)) {
+            model.num_skin_ref = static_cast<uint32_t>(num_skin_ref);
+            model.num_skin_families = static_cast<uint32_t>(num_skin_families);
+            model.skin_table.resize(total_entries);
+            for (size_t i = 0; i < total_entries; ++i) {
+                model.skin_table[i] = util::read_le<int16_t>(mdl_bytes, static_cast<size_t>(skin_idx) + i * 2u);
             }
         }
     }
 
     // 4. Parse VVD LOD-0 vertex pool
-    auto vvdRes = ParseVvdLod0(vvdBytes, model.checksum);
-    if (!vvdRes) return std::unexpected(vvdRes.error());
-    const std::vector<VvdVertexRaw>& vvdVerts = *vvdRes;
+    auto vvd_res = parse_vvd_lod0(vvd_bytes, model.checksum);
+    if (!vvd_res) return std::unexpected(vvd_res.error());
+    const std::vector<VvdVertexRaw>& vvd_verts = *vvd_res;
 
     // 5. Parse VTX header (packed FileHeader_t = 36 bytes)
-    constexpr size_t kVtxHeaderSize     = 36;
-    constexpr size_t kVtxBodyPartSize   = 8;
-    constexpr size_t kVtxModelSize      = 8;
-    constexpr size_t kVtxLodSize        = 12;
-    constexpr size_t kVtxMeshSize       = 9;
-    constexpr size_t kVtxStripGroupSize = 25;
-    constexpr size_t kVtxVertexSize     = 9;
-    constexpr size_t kVtxStripSize      = 27;
+    constexpr size_t k_vtx_header_size = 36;
+    constexpr size_t k_vtx_body_part_size = 8;
+    constexpr size_t k_vtx_model_size = 8;
+    constexpr size_t k_vtx_lod_size = 12;
+    constexpr size_t k_vtx_mesh_size = 9;
+    constexpr size_t k_vtx_strip_group_size = 25;
+    constexpr size_t k_vtx_vertex_size = 9;
+    constexpr size_t k_vtx_strip_size = 27;
 
-    if (!HasRange(vtxBytes, 0, kVtxHeaderSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "VTX buffer smaller than header");
+    if (!util::has_range(vtx_bytes, 0, k_vtx_header_size)) {
+        return make_error(ErrorCode::OutOfBounds, "VTX buffer smaller than header");
     }
-    const int32_t vtxVersion = ReadLE<int32_t>(vtxBytes, 0);
-    if (vtxVersion != 7) {
-        return MakeError(ErrorCode::UnsupportedFeature, "Unsupported VTX version {}", vtxVersion);
+    const int32_t vtx_version = util::read_le<int32_t>(vtx_bytes, 0);
+    if (vtx_version != 7) {
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported VTX version {}", vtx_version);
     }
-    const int32_t vtxChecksum = ReadLE<int32_t>(vtxBytes, 16);
-    if (model.checksum != 0 && vtxChecksum != model.checksum) {
-        return MakeError(ErrorCode::InvalidFormat, "VTX checksum mismatch");
+    const int32_t vtx_checksum = util::read_le<int32_t>(vtx_bytes, 16);
+    if (model.checksum != 0 && vtx_checksum != model.checksum) {
+        return make_error(ErrorCode::InvalidFormat, "VTX checksum mismatch");
     }
-    const int32_t vtxNumBodyParts = ReadLE<int32_t>(vtxBytes, 28);
-    const int32_t vtxBpOffset = ReadLE<int32_t>(vtxBytes, 32);
+    const int32_t vtx_num_body_parts = util::read_le<int32_t>(vtx_bytes, 28);
+    const int32_t vtx_bp_offset = util::read_le<int32_t>(vtx_bytes, 32);
 
     // 6. Walk MDL bodyparts (model 0) in lockstep with VTX bodyparts (model 0, LOD 0)
-    const int32_t mdlNumBodyParts = ReadLE<int32_t>(mdlBytes, 232);
-    const int32_t mdlBpOffset = ReadLE<int32_t>(mdlBytes, 236);
-    if (mdlNumBodyParts < 0 || vtxNumBodyParts < 0 || mdlBpOffset < 0 || vtxBpOffset < 0) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid bodypart count/offset");
+    const int32_t mdl_num_body_parts = util::read_le<int32_t>(mdl_bytes, 232);
+    const int32_t mdl_bp_offset = util::read_le<int32_t>(mdl_bytes, 236);
+    if (mdl_num_body_parts < 0 || vtx_num_body_parts < 0 || mdl_bp_offset < 0 || vtx_bp_offset < 0) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid bodypart count/offset");
     }
 
-    const int32_t bpCount = std::min(mdlNumBodyParts, vtxNumBodyParts);
-    uint32_t globalVhvMeshIdx = 0;
+    const int32_t bp_count = std::min(mdl_num_body_parts, vtx_num_body_parts);
+    uint32_t global_vhv_mesh_idx = 0;
 
-    for (int32_t bp = 0; bp < bpCount; ++bp) {
-        const size_t mdlBpOff = static_cast<size_t>(mdlBpOffset) + static_cast<size_t>(bp) * kMdlBodyPartSize;
-        const size_t vtxBpOff = static_cast<size_t>(vtxBpOffset) + static_cast<size_t>(bp) * kVtxBodyPartSize;
-        if (!HasRange(mdlBytes, mdlBpOff, kMdlBodyPartSize) ||
-            !HasRange(vtxBytes, vtxBpOff, kVtxBodyPartSize)) {
+    for (int32_t bp = 0; bp < bp_count; ++bp) {
+        const size_t mdl_bp_off = static_cast<size_t>(mdl_bp_offset) + static_cast<size_t>(bp) * k_mdl_body_part_size;
+        const size_t vtx_bp_off = static_cast<size_t>(vtx_bp_offset) + static_cast<size_t>(bp) * k_vtx_body_part_size;
+        if (!util::has_range(mdl_bytes, mdl_bp_off, k_mdl_body_part_size) ||
+            !util::has_range(vtx_bytes, vtx_bp_off, k_vtx_body_part_size)) {
             break;
         }
 
-        const int32_t mdlNumModels = ReadLE<int32_t>(mdlBytes, mdlBpOff + 4);
-        const int32_t mdlBase = ReadLE<int32_t>(mdlBytes, mdlBpOff + 8);
-        const int32_t mdlModelOffRel = ReadLE<int32_t>(mdlBytes, mdlBpOff + 12);
-        const int32_t vtxNumModels = ReadLE<int32_t>(vtxBytes, vtxBpOff + 0);
-        const int32_t vtxModelOffRel = ReadLE<int32_t>(vtxBytes, vtxBpOff + 4);
-        if (mdlNumModels <= 0 || vtxNumModels <= 0) {
-            model.bodyPartBaseValues.push_back(1u);
-            model.bodyPartModelCounts.push_back(0u);
+        const int32_t mdl_num_models = util::read_le<int32_t>(mdl_bytes, mdl_bp_off + 4);
+        const int32_t mdl_base = util::read_le<int32_t>(mdl_bytes, mdl_bp_off + 8);
+        const int32_t mdl_model_off_rel = util::read_le<int32_t>(mdl_bytes, mdl_bp_off + 12);
+        const int32_t vtx_num_models = util::read_le<int32_t>(vtx_bytes, vtx_bp_off + 0);
+        const int32_t vtx_model_off_rel = util::read_le<int32_t>(vtx_bytes, vtx_bp_off + 4);
+        if (mdl_num_models <= 0 || vtx_num_models <= 0) {
+            model.body_part_base_values.push_back(1u);
+            model.body_part_model_counts.push_back(0u);
             continue;
         }
-        const int32_t subModelCount = std::min(mdlNumModels, vtxNumModels);
-        model.bodyPartBaseValues.push_back(mdlBase > 0 ? static_cast<uint32_t>(mdlBase) : 0u);
-        model.bodyPartModelCounts.push_back(static_cast<uint32_t>(subModelCount));
+        const int32_t sub_model_count = std::min(mdl_num_models, vtx_num_models);
+        model.body_part_base_values.push_back(mdl_base > 0 ? static_cast<uint32_t>(mdl_base) : 0u);
+        model.body_part_model_counts.push_back(static_cast<uint32_t>(sub_model_count));
 
-        for (int32_t sub = 0; sub < subModelCount; ++sub) {
-            const int64_t mdlModelOff = static_cast<int64_t>(mdlBpOff) + mdlModelOffRel + static_cast<int64_t>(sub) * kMdlModelSize;
-            const int64_t vtxModelOff = static_cast<int64_t>(vtxBpOff) + vtxModelOffRel + static_cast<int64_t>(sub) * kVtxModelSize;
-            if (mdlModelOff < 0 || vtxModelOff < 0 ||
-                !HasRange(mdlBytes, static_cast<size_t>(mdlModelOff), kMdlModelSize) ||
-                !HasRange(vtxBytes, static_cast<size_t>(vtxModelOff), kVtxModelSize)) {
+        for (int32_t sub = 0; sub < sub_model_count; ++sub) {
+            const int64_t mdl_model_off =
+                static_cast<int64_t>(mdl_bp_off) + mdl_model_off_rel + static_cast<int64_t>(sub) * k_mdl_model_size;
+            const int64_t vtx_model_off =
+                static_cast<int64_t>(vtx_bp_off) + vtx_model_off_rel + static_cast<int64_t>(sub) * k_vtx_model_size;
+            if (mdl_model_off < 0 || vtx_model_off < 0 ||
+                !util::has_range(mdl_bytes, static_cast<size_t>(mdl_model_off), k_mdl_model_size) ||
+                !util::has_range(vtx_bytes, static_cast<size_t>(vtx_model_off), k_vtx_model_size)) {
                 break;
             }
 
-            const int32_t mdlNumMeshes = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 72);
-            const int32_t mdlMeshOffRel = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 76);
-            const int32_t mdlVertByteIdx = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlModelOff) + 84);
-            const int64_t modelBaseVert = (mdlVertByteIdx >= 0) ? (static_cast<int64_t>(mdlVertByteIdx) / 48) : 0;
+            const int32_t mdl_num_meshes = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_model_off) + 72);
+            const int32_t mdl_mesh_off_rel = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_model_off) + 76);
+            const int32_t mdl_vert_byte_idx =
+                util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_model_off) + 84);
+            const int64_t model_base_vert =
+                (mdl_vert_byte_idx >= 0) ? (static_cast<int64_t>(mdl_vert_byte_idx) / 48) : 0;
 
-            const int32_t vtxNumLods = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxModelOff) + 0);
-            const int32_t vtxLodOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxModelOff) + 4);
-            if (mdlNumMeshes <= 0 || vtxNumLods <= 0) continue;
+            const int32_t vtx_num_lods = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_model_off) + 0);
+            const int32_t vtx_lod_off_rel = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_model_off) + 4);
+            if (mdl_num_meshes <= 0 || vtx_num_lods <= 0) continue;
 
-            const int64_t vtxLod0Off = vtxModelOff + vtxLodOffRel;
-            if (vtxLod0Off < 0 || !HasRange(vtxBytes, static_cast<size_t>(vtxLod0Off), kVtxLodSize)) {
+            const int64_t vtx_lod0_off = vtx_model_off + vtx_lod_off_rel;
+            if (vtx_lod0_off < 0 || !util::has_range(vtx_bytes, static_cast<size_t>(vtx_lod0_off), k_vtx_lod_size)) {
                 continue;
             }
 
-            const int32_t vtxNumMeshes = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxLod0Off) + 0);
-            const int32_t vtxMeshOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxLod0Off) + 4);
-            const int32_t meshCount = std::min(mdlNumMeshes, vtxNumMeshes);
+            const int32_t vtx_num_meshes = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_lod0_off) + 0);
+            const int32_t vtx_mesh_off_rel = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_lod0_off) + 4);
+            const int32_t mesh_count = std::min(mdl_num_meshes, vtx_num_meshes);
 
-            for (int32_t m = 0; m < meshCount; ++m) {
-                const uint32_t thisVhvMeshIdx = (sub == 0) ? globalVhvMeshIdx++ : UINT32_MAX;
-                const int64_t mdlMeshOff = mdlModelOff + mdlMeshOffRel + static_cast<int64_t>(m) * kMdlMeshSize;
-                const int64_t vtxMeshOff = vtxLod0Off + vtxMeshOffRel + static_cast<int64_t>(m) * kVtxMeshSize;
-                if (mdlMeshOff < 0 || vtxMeshOff < 0 ||
-                    !HasRange(mdlBytes, static_cast<size_t>(mdlMeshOff), kMdlMeshSize) ||
-                    !HasRange(vtxBytes, static_cast<size_t>(vtxMeshOff), kVtxMeshSize)) {
+            for (int32_t m = 0; m < mesh_count; ++m) {
+                const uint32_t this_vhv_mesh_idx = (sub == 0) ? global_vhv_mesh_idx++ : UINT32_MAX;
+                const int64_t mdl_mesh_off =
+                    mdl_model_off + mdl_mesh_off_rel + static_cast<int64_t>(m) * k_mdl_mesh_size;
+                const int64_t vtx_mesh_off =
+                    vtx_lod0_off + vtx_mesh_off_rel + static_cast<int64_t>(m) * k_vtx_mesh_size;
+                if (mdl_mesh_off < 0 || vtx_mesh_off < 0 ||
+                    !util::has_range(mdl_bytes, static_cast<size_t>(mdl_mesh_off), k_mdl_mesh_size) ||
+                    !util::has_range(vtx_bytes, static_cast<size_t>(vtx_mesh_off), k_vtx_mesh_size)) {
                     break;
                 }
 
-                const int32_t skinRef = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlMeshOff) + 0);
-                const int32_t meshVertOff = ReadLE<int32_t>(mdlBytes, static_cast<size_t>(mdlMeshOff) + 12);
+                const int32_t skin_ref = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_mesh_off) + 0);
+                const int32_t mesh_vert_off = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_mesh_off) + 12);
 
-                const int32_t numStripGroups = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxMeshOff) + 0);
-                const int32_t sgOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(vtxMeshOff) + 4);
+                const int32_t num_strip_groups =
+                    util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_mesh_off) + 0);
+                const int32_t sg_off_rel = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_mesh_off) + 4);
 
-                ModelMesh outMesh{};
-                outMesh.skinRefIndex = skinRef;
-                outMesh.bodyPartIndex = static_cast<uint32_t>(bp);
-                outMesh.subModelIndex = static_cast<uint32_t>(sub);
+                ModelMesh out_mesh{};
+                out_mesh.skin_ref_index = skin_ref;
+                out_mesh.body_part_index = static_cast<uint32_t>(bp);
+                out_mesh.sub_model_index = static_cast<uint32_t>(sub);
 
-            for (int32_t sg = 0; sg < numStripGroups; ++sg) {
-                const int64_t sgOff = vtxMeshOff + sgOffRel + static_cast<int64_t>(sg) * kVtxStripGroupSize;
-                if (sgOff < 0 || !HasRange(vtxBytes, static_cast<size_t>(sgOff), kVtxStripGroupSize)) {
-                    continue;
-                }
-
-                const int32_t sgNumVerts   = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(sgOff) + 0);
-                const int32_t sgVertOffRel = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(sgOff) + 4);
-                const int32_t sgNumIdx     = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(sgOff) + 8);
-                const int32_t sgIdxOffRel  = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(sgOff) + 12);
-                const int32_t sgNumStrips  = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(sgOff) + 16);
-                const int32_t sgStripRel   = ReadLE<int32_t>(vtxBytes, static_cast<size_t>(sgOff) + 20);
-
-                if (sgNumVerts <= 0 || sgNumIdx <= 0 || sgNumStrips <= 0) continue;
-
-                const int64_t vertsBase = sgOff + sgVertOffRel;
-                const int64_t idxBase   = sgOff + sgIdxOffRel;
-                const int64_t stripBase = sgOff + sgStripRel;
-                if (vertsBase < 0 || idxBase < 0 || stripBase < 0 ||
-                    !HasArrayRange(vtxBytes, static_cast<size_t>(vertsBase), static_cast<size_t>(sgNumVerts), kVtxVertexSize) ||
-                    !HasArrayRange(vtxBytes, static_cast<size_t>(idxBase), static_cast<size_t>(sgNumIdx), 2u) ||
-                    !HasArrayRange(vtxBytes, static_cast<size_t>(stripBase), static_cast<size_t>(sgNumStrips), kVtxStripSize)) {
-                    continue;
-                }
-
-                const uint32_t localVertBase = static_cast<uint32_t>(outMesh.vertices.size());
-                outMesh.vertices.reserve(outMesh.vertices.size() + static_cast<size_t>(sgNumVerts));
-                std::vector<uint8_t> vertValid(static_cast<size_t>(sgNumVerts), 0u);
-
-                for (int32_t vi = 0; vi < sgNumVerts; ++vi) {
-                    const size_t vo = static_cast<size_t>(vertsBase) + static_cast<size_t>(vi) * kVtxVertexSize;
-                    const uint16_t origMeshVertId = ReadLE<uint16_t>(vtxBytes, vo + 4);
-                    const int64_t vvdIdx = modelBaseVert + meshVertOff + static_cast<int64_t>(origMeshVertId);
-                    ModelVertex mv{};
-                    mv.vhvMeshIndex = thisVhvMeshIdx;
-                    mv.vhvVertexIndex = origMeshVertId;
-                    if (vvdIdx >= 0 && static_cast<size_t>(vvdIdx) < vvdVerts.size()) {
-                        const auto& srcV = vvdVerts[static_cast<size_t>(vvdIdx)];
-                        mv.position = srcV.position;
-                        mv.normal = srcV.normal;
-                        mv.uv = srcV.uv;
-                        mv.boneWeights = srcV.boneWeights;
-                        mv.boneIndices = srcV.boneIndices;
-                        mv.numBones = srcV.numBones;
-                        vertValid[static_cast<size_t>(vi)] = 1u;
-                    }
-                    outMesh.vertices.push_back(mv);
-                }
-
-                auto emitTri = [&](uint16_t localA, uint16_t localB, uint16_t localC) {
-                    if (localA >= static_cast<uint32_t>(sgNumVerts) ||
-                        localB >= static_cast<uint32_t>(sgNumVerts) ||
-                        localC >= static_cast<uint32_t>(sgNumVerts)) {
-                        return;
-                    }
-                    if (!vertValid[localA] || !vertValid[localB] || !vertValid[localC]) {
-                        return;
-                    }
-                    if (localA == localB || localB == localC || localA == localC) {
-                        return;
-                    }
-                    const uint32_t ia = localVertBase + localA;
-                    uint32_t ib = localVertBase + localB;
-                    uint32_t ic = localVertBase + localC;
-
-                    // Source VTX triangles are CW; align outward CCW using average vertex normal.
-                    const glm::vec3& pa = outMesh.vertices[ia].position;
-                    const glm::vec3& pb = outMesh.vertices[ib].position;
-                    const glm::vec3& pc = outMesh.vertices[ic].position;
-                    const glm::vec3 triCross = glm::cross(pb - pa, pc - pa);
-                    const glm::vec3 avgN = outMesh.vertices[ia].normal + outMesh.vertices[ib].normal + outMesh.vertices[ic].normal;
-                    if (glm::dot(triCross, avgN) < 0.0f) {
-                        std::swap(ib, ic);
-                    }
-
-                    outMesh.indices.push_back(ia);
-                    outMesh.indices.push_back(ib);
-                    outMesh.indices.push_back(ic);
-                };
-
-                for (int32_t s = 0; s < sgNumStrips; ++s) {
-                    const size_t so = static_cast<size_t>(stripBase) + static_cast<size_t>(s) * kVtxStripSize;
-                    const int32_t stripNumIdx = ReadLE<int32_t>(vtxBytes, so + 0);
-                    const int32_t stripIdxOff = ReadLE<int32_t>(vtxBytes, so + 4);
-                    // OptimizedModel::StripHeader_t (#pragma pack(1)): numBones at 16..17, flags at 18.
-                    const uint8_t stripFlags  = std::to_integer<uint8_t>(vtxBytes[so + 18]);
-                    if (stripNumIdx < 3 || stripIdxOff < 0 ||
-                        static_cast<uint64_t>(stripIdxOff) + static_cast<uint64_t>(stripNumIdx) > static_cast<uint64_t>(sgNumIdx)) {
+                for (int32_t sg = 0; sg < num_strip_groups; ++sg) {
+                    const int64_t sg_off =
+                        vtx_mesh_off + sg_off_rel + static_cast<int64_t>(sg) * k_vtx_strip_group_size;
+                    if (sg_off < 0 ||
+                        !util::has_range(vtx_bytes, static_cast<size_t>(sg_off), k_vtx_strip_group_size)) {
                         continue;
                     }
 
-                    auto readSgIdx = [&](int32_t k) -> uint16_t {
-                        return ReadLE<uint16_t>(vtxBytes, static_cast<size_t>(idxBase) + static_cast<size_t>(stripIdxOff + k) * 2u);
+                    const int32_t sg_num_verts = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(sg_off) + 0);
+                    const int32_t sg_vert_off_rel = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(sg_off) + 4);
+                    const int32_t sg_num_idx = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(sg_off) + 8);
+                    const int32_t sg_idx_off_rel = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(sg_off) + 12);
+                    const int32_t sg_num_strips = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(sg_off) + 16);
+                    const int32_t sg_strip_rel = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(sg_off) + 20);
+
+                    if (sg_num_verts <= 0 || sg_num_idx <= 0 || sg_num_strips <= 0) continue;
+
+                    const int64_t verts_base = sg_off + sg_vert_off_rel;
+                    const int64_t idx_base = sg_off + sg_idx_off_rel;
+                    const int64_t strip_base = sg_off + sg_strip_rel;
+                    if (verts_base < 0 || idx_base < 0 || strip_base < 0 ||
+                        !util::has_array_range(vtx_bytes, static_cast<size_t>(verts_base),
+                                               static_cast<size_t>(sg_num_verts), k_vtx_vertex_size) ||
+                        !util::has_array_range(vtx_bytes, static_cast<size_t>(idx_base),
+                                               static_cast<size_t>(sg_num_idx), 2u) ||
+                        !util::has_array_range(vtx_bytes, static_cast<size_t>(strip_base),
+                                               static_cast<size_t>(sg_num_strips), k_vtx_strip_size)) {
+                        continue;
+                    }
+
+                    const uint32_t local_vert_base = static_cast<uint32_t>(out_mesh.vertices.size());
+                    out_mesh.vertices.reserve(out_mesh.vertices.size() + static_cast<size_t>(sg_num_verts));
+                    std::vector<uint8_t> vert_valid(static_cast<size_t>(sg_num_verts), 0u);
+
+                    for (int32_t vi = 0; vi < sg_num_verts; ++vi) {
+                        const size_t vo = static_cast<size_t>(verts_base) + static_cast<size_t>(vi) * k_vtx_vertex_size;
+                        const uint16_t orig_mesh_vert_id = util::read_le<uint16_t>(vtx_bytes, vo + 4);
+                        const int64_t vvd_idx =
+                            model_base_vert + mesh_vert_off + static_cast<int64_t>(orig_mesh_vert_id);
+                        ModelVertex mv{};
+                        mv.vhv_mesh_index = this_vhv_mesh_idx;
+                        mv.vhv_vertex_index = orig_mesh_vert_id;
+                        if (vvd_idx >= 0 && static_cast<size_t>(vvd_idx) < vvd_verts.size()) {
+                            const auto& src_v = vvd_verts[static_cast<size_t>(vvd_idx)];
+                            mv.position = src_v.position;
+                            mv.normal = src_v.normal;
+                            mv.uv = src_v.uv;
+                            mv.bone_weights = src_v.bone_weights;
+                            mv.bone_indices = src_v.bone_indices;
+                            mv.num_bones = src_v.num_bones;
+                            vert_valid[static_cast<size_t>(vi)] = 1u;
+                        }
+                        out_mesh.vertices.push_back(mv);
+                    }
+
+                    auto emit_tri = [&](uint16_t local_a, uint16_t local_b, uint16_t local_c) {
+                        if (local_a >= static_cast<uint32_t>(sg_num_verts) ||
+                            local_b >= static_cast<uint32_t>(sg_num_verts) ||
+                            local_c >= static_cast<uint32_t>(sg_num_verts)) {
+                            return;
+                        }
+                        if (!vert_valid[local_a] || !vert_valid[local_b] || !vert_valid[local_c]) {
+                            return;
+                        }
+                        if (local_a == local_b || local_b == local_c || local_a == local_c) {
+                            return;
+                        }
+                        const uint32_t ia = local_vert_base + local_a;
+                        uint32_t ib = local_vert_base + local_b;
+                        uint32_t ic = local_vert_base + local_c;
+
+                        // Source VTX triangles are CW; align outward CCW using average vertex normal.
+                        const glm::vec3& pa = out_mesh.vertices[ia].position;
+                        const glm::vec3& pb = out_mesh.vertices[ib].position;
+                        const glm::vec3& pc = out_mesh.vertices[ic].position;
+                        const glm::vec3 tri_cross = glm::cross(pb - pa, pc - pa);
+                        const glm::vec3 avg_n =
+                            out_mesh.vertices[ia].normal + out_mesh.vertices[ib].normal + out_mesh.vertices[ic].normal;
+                        if (glm::dot(tri_cross, avg_n) < 0.0f) {
+                            std::swap(ib, ic);
+                        }
+
+                        out_mesh.indices.push_back(ia);
+                        out_mesh.indices.push_back(ib);
+                        out_mesh.indices.push_back(ic);
                     };
 
-                    if ((stripFlags & 0x02u) != 0u) {
-                        // STRIP_IS_TRISTRIP
-                        for (int32_t k = 0; k + 2 < stripNumIdx; ++k) {
-                            const uint16_t a = readSgIdx(k);
-                            const uint16_t b = readSgIdx(k + 1);
-                            const uint16_t c = readSgIdx(k + 2);
-                            if ((k & 1) == 0) emitTri(a, b, c);
-                            else emitTri(a, c, b);
+                    for (int32_t s = 0; s < sg_num_strips; ++s) {
+                        const size_t so = static_cast<size_t>(strip_base) + static_cast<size_t>(s) * k_vtx_strip_size;
+                        const int32_t strip_num_idx = util::read_le<int32_t>(vtx_bytes, so + 0);
+                        const int32_t strip_idx_off = util::read_le<int32_t>(vtx_bytes, so + 4);
+                        // OptimizedModel::StripHeader_t (#pragma pack(1)): numBones at 16..17, flags at 18.
+                        const uint8_t strip_flags = std::to_integer<uint8_t>(vtx_bytes[so + 18]);
+                        if (strip_num_idx < 3 || strip_idx_off < 0 ||
+                            static_cast<uint64_t>(strip_idx_off) + static_cast<uint64_t>(strip_num_idx) >
+                                static_cast<uint64_t>(sg_num_idx)) {
+                            continue;
                         }
-                    } else {
-                        // STRIP_IS_TRILIST (0x01)
-                        for (int32_t k = 0; k + 2 < stripNumIdx; k += 3) {
-                            emitTri(readSgIdx(k), readSgIdx(k + 1), readSgIdx(k + 2));
+
+                        auto read_sg_idx = [&](int32_t k) -> uint16_t {
+                            return util::read_le<uint16_t>(vtx_bytes, static_cast<size_t>(idx_base) +
+                                                                          static_cast<size_t>(strip_idx_off + k) * 2u);
+                        };
+
+                        if ((strip_flags & 0x02u) != 0u) {
+                            // STRIP_IS_TRISTRIP
+                            for (int32_t k = 0; k + 2 < strip_num_idx; ++k) {
+                                const uint16_t a = read_sg_idx(k);
+                                const uint16_t b = read_sg_idx(k + 1);
+                                const uint16_t c = read_sg_idx(k + 2);
+                                if ((k & 1) == 0) {
+                                    emit_tri(a, b, c);
+                                } else {
+                                    emit_tri(a, c, b);
+                                }
+                            }
+                        } else {
+                            // STRIP_IS_TRILIST (0x01)
+                            for (int32_t k = 0; k + 2 < strip_num_idx; k += 3) {
+                                emit_tri(read_sg_idx(k), read_sg_idx(k + 1), read_sg_idx(k + 2));
+                            }
                         }
                     }
                 }
-            }
 
-            if (!outMesh.indices.empty()) {
-                model.meshes.push_back(std::move(outMesh));
+                if (!out_mesh.indices.empty()) {
+                    model.meshes.push_back(std::move(out_mesh));
+                }
             }
-        }
         }
     }
 
     return model;
 }
 
-Result<ParsedStaticModel> LoadStaticModelFromVfs(
-    const vfs::FileSystem& vfs,
-    std::string_view modelPath) {
+Result<ParsedStaticModel> load_static_model_from_vfs(const vfs::FileSystem& vfs, std::string_view model_path) {
 
-    std::string base(modelPath);
-    std::replace(base.begin(), base.end(), '\\', '/');
-    if (base.size() >= 4) {
-        const std::string_view tail(base.data() + base.size() - 4, 4);
-        if ((tail[0] == '.') &&
-            (tail[1] == 'm' || tail[1] == 'M') &&
-            (tail[2] == 'd' || tail[2] == 'D') &&
-            (tail[3] == 'l' || tail[3] == 'L')) {
-            base.resize(base.size() - 4);
-        }
+    std::string base(model_path);
+    util::normalize_slashes_in_place(base);
+    if (util::ends_with_ignore_case(base, ".mdl")) {
+        base.resize(base.size() - 4);
     }
 
-    const std::string mdlPath = base + ".mdl";
-    const std::string vvdPath = base + ".vvd";
-    const std::string vtxPath = base + ".dx90.vtx";
+    const std::string mdl_path = base + ".mdl";
+    const std::string vvd_path = base + ".vvd";
+    const std::string vtx_path = base + ".dx90.vtx";
 
-    auto mdlFile = vfs.ReadFile(mdlPath);
-    if (!mdlFile) return std::unexpected(mdlFile.error());
-    auto vvdFile = vfs.ReadFile(vvdPath);
-    if (!vvdFile) return std::unexpected(vvdFile.error());
-    auto vtxFile = vfs.ReadFile(vtxPath);
-    if (!vtxFile) {
-        vtxFile = vfs.ReadFile(base + ".vtx");
-        if (!vtxFile) return std::unexpected(vtxFile.error());
+    auto mdl_file = vfs.read_file(mdl_path);
+    if (!mdl_file) return std::unexpected(mdl_file.error());
+    auto vvd_file = vfs.read_file(vvd_path);
+    if (!vvd_file) return std::unexpected(vvd_file.error());
+    auto vtx_file = vfs.read_file(vtx_path);
+    if (!vtx_file) {
+        vtx_file = vfs.read_file(base + ".vtx");
+        if (!vtx_file) return std::unexpected(vtx_file.error());
     }
 
-    return ParseStaticModel(mdlPath, mdlFile->data, vvdFile->data, vtxFile->data);
+    return parse_static_model(mdl_path, mdl_file->data, vvd_file->data, vtx_file->data);
 }
 
-Result<VhvFile> ParseVhv(std::span<const std::byte> vhvBytes) {
-    constexpr size_t kVhvHeaderSize = 40;
-    constexpr size_t kVhvMeshSize   = 28;
+Result<VhvFile> parse_vhv(std::span<const std::byte> vhv_bytes) {
+    constexpr size_t k_vhv_header_size = 40;
+    constexpr size_t k_vhv_mesh_size = 28;
 
-    if (!HasRange(vhvBytes, 0, kVhvHeaderSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "VHV buffer smaller than header");
+    if (!util::has_range(vhv_bytes, 0, k_vhv_header_size)) {
+        return make_error(ErrorCode::OutOfBounds, "VHV buffer smaller than header");
     }
 
     VhvFile out{};
-    out.version = ReadLE<int32_t>(vhvBytes, 0);
+    out.version = util::read_le<int32_t>(vhv_bytes, 0);
     if (out.version != 2) {
-        return MakeError(ErrorCode::UnsupportedFeature, "Unsupported VHV version {}", out.version);
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported VHV version {}", out.version);
     }
-    out.checksum = ReadLE<int32_t>(vhvBytes, 4);
-    const int32_t vertexFlags = ReadLE<int32_t>(vhvBytes, 8);
-    const int32_t vertexSize  = ReadLE<int32_t>(vhvBytes, 12);
-    const int32_t numMeshes   = ReadLE<int32_t>(vhvBytes, 20);
+    out.checksum = util::read_le<int32_t>(vhv_bytes, 4);
+    const int32_t vertex_flags = util::read_le<int32_t>(vhv_bytes, 8);
+    const int32_t vertex_size = util::read_le<int32_t>(vhv_bytes, 12);
+    const int32_t num_meshes = util::read_le<int32_t>(vhv_bytes, 20);
 
-    if ((vertexFlags & 0x04) == 0 || vertexSize != 4 || numMeshes < 0) {
-        return MakeError(ErrorCode::UnsupportedFeature,
-                         "Unsupported VHV vertex layout (flags={}, size={}, meshes={})",
-                         vertexFlags, vertexSize, numMeshes);
+    if ((vertex_flags & 0x04) == 0 || vertex_size != 4 || num_meshes < 0) {
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported VHV vertex layout (flags={}, size={}, meshes={})",
+                          vertex_flags, vertex_size, num_meshes);
     }
-    if (!HasArrayRange(vhvBytes, kVhvHeaderSize, static_cast<size_t>(numMeshes), kVhvMeshSize)) {
-        return MakeError(ErrorCode::OutOfBounds, "VHV mesh table out of bounds");
+    if (!util::has_array_range(vhv_bytes, k_vhv_header_size, static_cast<size_t>(num_meshes), k_vhv_mesh_size)) {
+        return make_error(ErrorCode::OutOfBounds, "VHV mesh table out of bounds");
     }
 
-    out.meshColors.reserve(static_cast<size_t>(numMeshes));
-    for (int32_t m = 0; m < numMeshes; ++m) {
-        const size_t mo = kVhvHeaderSize + static_cast<size_t>(m) * kVhvMeshSize;
-        const int32_t lod = ReadLE<int32_t>(vhvBytes, mo + 0);
-        const int32_t count = ReadLE<int32_t>(vhvBytes, mo + 4);
-        const int32_t offset = ReadLE<int32_t>(vhvBytes, mo + 8);
+    out.mesh_colors.reserve(static_cast<size_t>(num_meshes));
+    for (int32_t m = 0; m < num_meshes; ++m) {
+        const size_t mo = k_vhv_header_size + static_cast<size_t>(m) * k_vhv_mesh_size;
+        const int32_t lod = util::read_le<int32_t>(vhv_bytes, mo + 0);
+        const int32_t count = util::read_le<int32_t>(vhv_bytes, mo + 4);
+        const int32_t offset = util::read_le<int32_t>(vhv_bytes, mo + 8);
         if (lod != 0) continue;
         if (count < 0 || offset < 0 ||
-            !HasArrayRange(vhvBytes, static_cast<size_t>(offset), static_cast<size_t>(count), 4u)) {
-            return MakeError(ErrorCode::OutOfBounds, "VHV mesh {} vertex color array out of bounds", m);
+            !util::has_array_range(vhv_bytes, static_cast<size_t>(offset), static_cast<size_t>(count), 4u)) {
+            return make_error(ErrorCode::OutOfBounds, "VHV mesh {} vertex color array out of bounds", m);
         }
 
         // Source stores BGRA8888 vertex lighting colors in gamma 2.2 space scaled by OVERBRIGHT (2.0);
         // in linear space, pow((c / 255) * 2.0, 2.2) = pow(c / 255, 2.2) * 4.5947934f.
-        constexpr float kLinearOverbrightScale = 4.5947934f;
+        constexpr float k_linear_overbright_scale = 4.5947934f;
         std::vector<glm::vec3> colors(static_cast<size_t>(count));
         for (int32_t i = 0; i < count; ++i) {
             const size_t co = static_cast<size_t>(offset) + static_cast<size_t>(i) * 4u;
-            const uint8_t b = std::to_integer<uint8_t>(vhvBytes[co + 0]);
-            const uint8_t g = std::to_integer<uint8_t>(vhvBytes[co + 1]);
-            const uint8_t r = std::to_integer<uint8_t>(vhvBytes[co + 2]);
-            colors[static_cast<size_t>(i)] = glm::vec3(
-                Gamma22ByteToLinear(r) * kLinearOverbrightScale,
-                Gamma22ByteToLinear(g) * kLinearOverbrightScale,
-                Gamma22ByteToLinear(b) * kLinearOverbrightScale);
+            const uint8_t b = std::to_integer<uint8_t>(vhv_bytes[co + 0]);
+            const uint8_t g = std::to_integer<uint8_t>(vhv_bytes[co + 1]);
+            const uint8_t r = std::to_integer<uint8_t>(vhv_bytes[co + 2]);
+            colors[static_cast<size_t>(i)] = glm::vec3(math::gamma22_byte_to_linear(r) * k_linear_overbright_scale,
+                                                       math::gamma22_byte_to_linear(g) * k_linear_overbright_scale,
+                                                       math::gamma22_byte_to_linear(b) * k_linear_overbright_scale);
         }
-        out.meshColors.push_back(std::move(colors));
+        out.mesh_colors.push_back(std::move(colors));
     }
 
     return out;
 }
 
-std::string ResolveModelMaterialVmtPath(
-    const vfs::FileSystem& vfs,
-    const ParsedStaticModel& model,
-    int32_t textureIndex) {
+std::string resolve_model_material_vmt_path(const vfs::FileSystem& vfs, const ParsedStaticModel& model,
+                                            int32_t texture_index) {
 
-    if (textureIndex < 0 || static_cast<size_t>(textureIndex) >= model.textureNames.size()) {
+    if (texture_index < 0 || static_cast<size_t>(texture_index) >= model.texture_names.size()) {
         return {};
     }
-    const std::string& texName = model.textureNames[static_cast<size_t>(textureIndex)];
-    if (texName.empty()) return {};
+    const std::string& tex_name = model.texture_names[static_cast<size_t>(texture_index)];
+    if (tex_name.empty()) return {};
 
-    for (const std::string& dir : model.cdMaterials) {
+    for (const std::string& dir : model.cd_materials) {
         std::string combined = dir;
-        std::replace(combined.begin(), combined.end(), '\\', '/');
+        util::normalize_slashes_in_place(combined);
         if (!combined.empty() && combined.back() != '/') combined.push_back('/');
-        combined += texName;
-        auto norm = NormalizeMaterialVmtPath(combined);
-        if (norm && vfs.Exists(*norm)) {
+        combined += tex_name;
+        auto norm = normalize_material_vmt_path(combined);
+        if (norm && vfs.exists(*norm)) {
             return *norm;
         }
     }
 
-    auto direct = NormalizeMaterialVmtPath(texName);
-    if (direct && vfs.Exists(*direct)) {
+    auto direct = normalize_material_vmt_path(tex_name);
+    if (direct && vfs.exists(*direct)) {
         return *direct;
     }
     return {};

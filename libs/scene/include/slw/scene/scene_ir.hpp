@@ -23,7 +23,7 @@
 
 namespace slw::scene {
 
-inline constexpr uint32_t kInvalidIndex = UINT32_MAX;
+inline constexpr uint32_t k_invalid_index = UINT32_MAX;
 
 // Interleaved world/displacement/brush vertex (64 bytes, 16-byte aligned).
 // Winding convention: standard mathematical CCW when viewed from the front face
@@ -31,11 +31,11 @@ inline constexpr uint32_t kInvalidIndex = UINT32_MAX;
 struct WorldVertex {
     glm::vec3 position{ 0.0f };
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
-    glm::vec2 baseUv{ 0.0f };
-    glm::vec2 lightmapUv{ 0.0f };
-    float blendAlpha = 0.0f;            // Displacement texture blend factor [0, 1] for WorldVertexTransition
+    glm::vec2 base_uv{ 0.0f };
+    glm::vec2 lightmap_uv{ 0.0f };
+    float blend_alpha = 0.0f;                    // Displacement texture blend factor [0, 1] for WorldVertexTransition
     glm::vec4 tangent{ 1.0f, 0.0f, 0.0f, 1.0f }; // Reserved for M7 world-space normal mapping (xyz=S, w=sign)
-    float bumpLmStrideU = 0.0f;         // > 0 for bumped RNM lightmap (step between [flat][b1][b2][b3])
+    float bump_lm_stride_u = 0.0f;               // > 0 for bumped RNM lightmap (step between [flat][b1][b2][b3])
 };
 
 // Interleaved static prop vertex (44 bytes).
@@ -43,7 +43,7 @@ struct PropVertex {
     glm::vec3 position{ 0.0f };
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
     glm::vec2 uv{ 0.0f };
-    glm::vec3 vertexColor{ 1.0f }; // Linearized .vhv per-vertex lighting color (1,1,1 when unused)
+    glm::vec3 vertex_color{ 1.0f }; // Linearized .vhv per-vertex lighting color (1,1,1 when unused)
 };
 
 // Interleaved GPU-skinned dynamic prop / NPC vertex (64 bytes, 16-byte aligned).
@@ -51,181 +51,181 @@ struct SkinnedVertex {
     glm::vec3 position{ 0.0f };
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
     glm::vec2 uv{ 0.0f };
-    glm::vec4 boneWeights{ 1.0f, 0.0f, 0.0f, 0.0f };
-    std::array<uint32_t, 4> boneIndices{ 0u, 0u, 0u, 0u };
+    glm::vec4 bone_weights{ 1.0f, 0.0f, 0.0f, 0.0f };
+    std::array<uint32_t, 4> bone_indices{ 0u, 0u, 0u, 0u };
 };
 static_assert(sizeof(SkinnedVertex) == 64u);
 
 // Up to 4 strongest static WorldLights baked per prop instance.
 struct PropLocalLight {
-    glm::vec4 posAndType{ 0.0f };     // xyz = position (or direction to light for type 3), w = type (0=none,1=point,2=spot,3=dir)
-    glm::vec4 colorAndConst{ 0.0f };  // rgb = linear HDR intensity, w = constant attenuation
-    glm::vec4 linQuadStop{ 0.0f };    // x = linearAttn, y = quadraticAttn, z = stopDot, w = stopDot2
-    glm::vec4 spotDirRadius{ 0.0f };  // xyz = normalized spot direction (from light), w = radius (0=infinite)
+    glm::vec4 pos_and_type{
+        0.0f
+    };    // xyz = position (or direction to light for type 3), w = type (0=none,1=point,2=spot,3=dir)
+    glm::vec4 color_and_const{ 0.0f }; // rgb = linear HDR intensity, w = constant attenuation
+    glm::vec4 lin_quad_stop{ 0.0f };   // x = linear_attn, y = quadratic_attn, z = stop_dot, w = stop_dot2
+    glm::vec4 spot_dir_radius{ 0.0f }; // xyz = normalized spot direction (from light), w = radius (0=infinite)
 };
 
 enum class RenderPassKind : uint8_t {
-    Opaque      = 0,
-    AlphaTest   = 1,
+    Opaque = 0,
+    AlphaTest = 1,
     Translucent = 2,
 };
 
 struct PropBatch {
-    uint32_t firstIndex = 0;
-    uint32_t indexCount = 0;
-    uint32_t materialIndex = 0;
-    RenderPassKind passKind = RenderPassKind::Opaque;
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+    uint32_t material_index = 0;
+    RenderPassKind pass_kind = RenderPassKind::Opaque;
     int32_t cluster = -1;
-    bool is3DSkybox = false;
-    bool useVhv = false;
-    bool isSkinned = false;                 // True -> indexes into skinnedIndices/skinnedVertices
-    uint32_t skeletonIndex = kInvalidIndex; // Index into WorldScene::skeletons when isSkinned
-    uint32_t entityId = kInvalidIndex;      // kInvalidIndex = static prop; else dynamic entity index
-    uint32_t bodyPartIndex = kInvalidIndex; // kInvalidIndex = always active; else SetBodyGroup gated
-    uint32_t subModelIndex = 0;
-    uint32_t bodyPartBase = 1;
-    uint32_t bodyPartModelCount = 1;
-    glm::vec3 boundsMin{ 0.0f };
-    glm::vec3 boundsMax{ 0.0f };
-    glm::vec3 sortCenter{ 0.0f };
-    std::array<glm::vec3, 6> ambientCube{}; // +X, -X, +Y, -Y, +Z, -Z linear HDR
-    uint32_t lightCount = 0;
+    bool is_3d_skybox = false;
+    bool use_vhv = false;
+    bool is_skinned = false;                   // True -> indexes into skinned_indices/skinned_vertices
+    uint32_t skeleton_index = k_invalid_index; // Index into WorldScene::skeletons when is_skinned
+    uint32_t entity_id = k_invalid_index;      // k_invalid_index = static prop; else dynamic entity index
+    uint32_t body_part_index = k_invalid_index; // k_invalid_index = always active; else SetBodyGroup gated
+    uint32_t sub_model_index = 0;
+    uint32_t body_part_base = 1;
+    uint32_t body_part_model_count = 1;
+    glm::vec3 bounds_min{ 0.0f };
+    glm::vec3 bounds_max{ 0.0f };
+    glm::vec3 sort_center{ 0.0f };
+    std::array<glm::vec3, 6> ambient_cube{}; // +X, -X, +Y, -Y, +Z, -Z linear HDR
+    uint32_t light_count = 0;
     std::array<PropLocalLight, 4> lights{};
 };
 
 struct SceneTexture {
-    std::string vtfPath;
-    bool isSrgb = true; // True for albedo/skybox (non-HDR); false for normal/bump/mask/UV88/RGBA16F
-    bool isCubemap = false;
+    std::string vtf_path;
+    bool is_srgb = true; // True for albedo/skybox (non-HDR); false for normal/bump/mask/UV88/RGBA16F
+    bool is_cubemap = false;
     bool decoded = false;
-    vfs::MountSourceId sourceId = 0;
+    vfs::MountSourceId source_id = 0;
     formats::VtfTexture texture;
 };
 
 struct SceneMaterial {
-    std::string vmtPath;
+    std::string vmt_path;
     formats::ShaderKind shader = formats::ShaderKind::LightmappedGeneric;
-    RenderPassKind passKind = RenderPassKind::Opaque;
-    bool usedFallback = false;
+    RenderPassKind pass_kind = RenderPassKind::Opaque;
+    bool used_fallback = false;
 
-    uint32_t baseTextureIdx = kInvalidIndex;
-    uint32_t baseTexture2Idx = kInvalidIndex;
-    uint32_t bumpTextureIdx = kInvalidIndex;
-    uint32_t normalTextureIdx = kInvalidIndex;
-    uint32_t envMapCubemapIdx = kInvalidIndex;
-    uint32_t envMapMaskIdx = kInvalidIndex;
+    uint32_t base_texture_idx = k_invalid_index;
+    uint32_t base_texture2_idx = k_invalid_index;
+    uint32_t bump_texture_idx = k_invalid_index;
+    uint32_t normal_texture_idx = k_invalid_index;
+    uint32_t env_map_cubemap_idx = k_invalid_index;
+    uint32_t env_map_mask_idx = k_invalid_index;
 
-    bool alphaTest = false;
-    float alphaTestReference = 0.5f;
+    bool alpha_test = false;
+    float alpha_test_reference = 0.5f;
     bool translucent = false;
     bool additive = false;
-    bool noCull = false;
-    bool selfIllum = false;
+    bool no_cull = false;
+    bool self_illum = false;
     bool mod2x = false;
-    bool noSrgb = false;
-    bool noFog = false;
-    bool baseAlphaEnvMapMask = false;
-    bool normalMapAlphaEnvMapMask = false;
-    bool wantsNearestCubemap = false; // True when VMT specified "$envmap" "env_cubemap"
+    bool no_srgb = false;
+    bool no_fog = false;
+    bool base_alpha_env_map_mask = false;
+    bool normal_map_alpha_env_map_mask = false;
+    bool wants_nearest_cubemap = false; // True when VMT specified "$envmap" "env_cubemap"
     float alpha = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
-    glm::vec3 envMapTint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 env_map_tint{ 1.0f, 1.0f, 1.0f };
 
     // Water parameters (M7)
-    bool isWaterAbove = true;
-    bool waterFogEnable = true;
-    float waterRefractAmount = 0.5f;
-    float waterReflectAmount = 0.5f;
-    float waterFogStart = 0.0f;
-    float waterFogEnd = 256.0f;
-    glm::vec3 waterFogColor{ 0.08f, 0.14f, 0.18f };
-    glm::vec3 waterRefractTint{ 1.0f, 1.0f, 1.0f };
-    glm::vec3 waterReflectTint{ 1.0f, 1.0f, 1.0f };
-    glm::vec2 waterScroll1{ 0.0f, 0.0f };
-    glm::vec2 waterScroll2{ 0.0f, 0.0f };
+    bool is_water_above = true;
+    bool water_fog_enable = true;
+    float water_refract_amount = 0.5f;
+    float water_reflect_amount = 0.5f;
+    float water_fog_start = 0.0f;
+    float water_fog_end = 256.0f;
+    glm::vec3 water_fog_color{ 0.08f, 0.14f, 0.18f };
+    glm::vec3 water_refract_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 water_reflect_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec2 water_scroll1{ 0.0f, 0.0f };
+    glm::vec2 water_scroll2{ 0.0f, 0.0f };
 
     // TextureScroll proxy velocities (UV/s)
-    glm::vec2 baseTexScroll{ 0.0f, 0.0f };
-    glm::vec2 tex2Scroll{ 0.0f, 0.0f };
-    glm::vec2 bumpTexScroll{ 0.0f, 0.0f };
+    glm::vec2 base_tex_scroll{ 0.0f, 0.0f };
+    glm::vec2 tex2_scroll{ 0.0f, 0.0f };
+    glm::vec2 bump_tex_scroll{ 0.0f, 0.0f };
 
-    std::vector<vfs::MountSourceId> sourceIds;
+    std::vector<vfs::MountSourceId> source_ids;
 };
 
 struct DrawBatch {
-    uint32_t firstIndex = 0;
-    uint32_t indexCount = 0;
-    uint32_t materialIndex = 0;
-    RenderPassKind passKind = RenderPassKind::Opaque;
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+    uint32_t material_index = 0;
+    RenderPassKind pass_kind = RenderPassKind::Opaque;
     int32_t cluster = -1; // BSP visibility cluster (-1 = always visible, bypass PVS)
-    bool is3DSkybox = false;
-    bool isDisplacement = false;
-    bool isWater = false;
-    uint32_t entityId = kInvalidIndex; // kInvalidIndex = static world; else index into entities[]
-    uint32_t envMapCubemapIdx = kInvalidIndex; // Per-batch resolved env_cubemap texture index (M7)
-    bool isHorizontalWater = false;            // True for above-water horizontal planes (planar reflection candidate)
-    float waterPlaneZ = 0.0f;
-    float waterApproxArea = 0.0f;
-    glm::vec3 boundsMin{ 0.0f };
-    glm::vec3 boundsMax{ 0.0f };
-    glm::vec3 sortCenter{ 0.0f }; // Used for back-to-front sorting of Translucent batches
+    bool is_3d_skybox = false;
+    bool is_displacement = false;
+    bool is_water = false;
+    uint32_t entity_id = k_invalid_index;           // k_invalid_index = static world; else index into entities[]
+    uint32_t env_map_cubemap_idx = k_invalid_index; // Per-batch resolved env_cubemap texture index (M7)
+    bool is_horizontal_water = false; // True for above-water horizontal planes (planar reflection candidate)
+    float water_plane_z = 0.0f;
+    float water_approx_area = 0.0f;
+    glm::vec3 bounds_min{ 0.0f };
+    glm::vec3 bounds_max{ 0.0f };
+    glm::vec3 sort_center{ 0.0f }; // Used for back-to-front sorting of Translucent batches
 };
 
 struct SpriteInstanceMeta {
-    uint32_t entityId = kInvalidIndex;
-    uint32_t materialIndex = kInvalidIndex;
+    uint32_t entity_id = k_invalid_index;
+    uint32_t material_index = k_invalid_index;
     glm::vec3 origin{ 0.0f };
     glm::vec3 color{ 1.0f }; // sRGB 0..1
     float alpha = 1.0f;
     float scale = 1.0f;
-    float hdrColorScale = 1.0f;
-    float baseWidth = 64.0f;
-    float baseHeight = 64.0f;
-    int32_t renderMode = 5;
-    bool initialVisible = true;
-    bool is3DSkybox = false;
+    float hdr_color_scale = 1.0f;
+    float base_width = 64.0f;
+    float base_height = 64.0f;
+    int32_t render_mode = 5;
+    bool initial_visible = true;
+    bool is_3d_skybox = false;
     int32_t cluster = -1;
 };
 
 struct DynamicEntityMeta {
-    uint32_t entityId = 0; // Index into WorldScene::entities
-    glm::vec3 initialOrigin{ 0.0f };
-    glm::vec3 initialAngles{ 0.0f };
-    glm::vec3 localMins{ 0.0f };
-    glm::vec3 localMaxs{ 0.0f };
-    bool initialVisible = true;
-    uint32_t initialBodyGroup = 0;
-    bool is3DSkybox = false;
+    uint32_t entity_id = 0; // Index into WorldScene::entities
+    glm::vec3 initial_origin{ 0.0f };
+    glm::vec3 initial_angles{ 0.0f };
+    glm::vec3 local_mins{ 0.0f };
+    glm::vec3 local_maxs{ 0.0f };
+    bool initial_visible = true;
+    uint32_t initial_body_group = 0;
+    bool is_3d_skybox = false;
     int32_t cluster = -1;
-    uint32_t skeletonIndex = kInvalidIndex; // Index into WorldScene::skeletons (M9)
-    int32_t initialSequence = 0;
-    bool holdAnimation = false;
-    bool randomAnimation = false;
-    float playbackRate = 1.0f;
+    uint32_t skeleton_index = k_invalid_index; // Index into WorldScene::skeletons (M9)
+    int32_t initial_sequence = 0;
+    bool hold_animation = false;
+    bool random_animation = false;
+    float playback_rate = 1.0f;
 };
 
 // 2D Skybox cubemap face order matching Source naming: bk, dn, ft, lf, rt, up.
 enum class SkyFace : uint8_t {
-    Back  = 0, // bk
-    Down  = 1, // dn
+    Back = 0, // bk
+    Down = 1, // dn
     Front = 2, // ft
-    Left  = 3, // lf
+    Left = 3, // lf
     Right = 4, // rt
-    Up    = 5, // up
+    Up = 5, // up
 };
 
 struct Skybox2D {
-    std::string skyName;
-    // Indices into WorldScene::textures (kInvalidIndex if missing)
-    std::array<uint32_t, 6> faceTextureIndices{
-        kInvalidIndex, kInvalidIndex, kInvalidIndex,
-        kInvalidIndex, kInvalidIndex, kInvalidIndex
-    };
-    bool isHdr = false;
+    std::string sky_name;
+    // Indices into WorldScene::textures (k_invalid_index if missing)
+    std::array<uint32_t, 6> face_texture_indices{ k_invalid_index, k_invalid_index, k_invalid_index,
+                                                  k_invalid_index, k_invalid_index, k_invalid_index };
+    bool is_hdr = false;
 
-    [[nodiscard]] bool IsComplete() const noexcept {
-        for (uint32_t idx : faceTextureIndices) {
-            if (idx == kInvalidIndex) return false;
+    [[nodiscard]] bool is_complete() const noexcept {
+        for (uint32_t idx : face_texture_indices) {
+            if (idx == k_invalid_index) return false;
         }
         return true;
     }
@@ -237,121 +237,118 @@ struct FrustumPlanes {
     std::array<glm::vec4, 6> planes{};
 
     // Extracts frustum planes from a Vulkan [0, 1] depth view-projection matrix (row/col Gribb-Hartmann).
-    [[nodiscard]] static FrustumPlanes FromViewProjVulkanZO(const glm::mat4& viewProj) noexcept;
+    [[nodiscard]] static FrustumPlanes from_view_proj_vulkan_zo(const glm::mat4& view_proj) noexcept;
 
-    [[nodiscard]] bool IntersectsAabb(const glm::vec3& bMin, const glm::vec3& bMax) const noexcept;
+    [[nodiscard]] bool intersects_aabb(const glm::vec3& b_min, const glm::vec3& b_max) const noexcept;
 };
 
 struct VisibleBatchLists {
-    std::vector<uint32_t> sky3DOpaque;
-    std::vector<uint32_t> sky3DAlphaTest;
-    std::vector<uint32_t> sky3DTranslucent;
-    std::vector<uint32_t> worldOpaque;
-    std::vector<uint32_t> worldAlphaTest;
-    std::vector<uint32_t> worldTranslucent; // Sorted back-to-front relative to cameraPos
+    std::vector<uint32_t> sky3d_opaque;
+    std::vector<uint32_t> sky3d_alpha_test;
+    std::vector<uint32_t> sky3d_translucent;
+    std::vector<uint32_t> world_opaque;
+    std::vector<uint32_t> world_alpha_test;
+    std::vector<uint32_t> world_translucent; // Sorted back-to-front relative to camera_pos
 };
 
 struct SunLightInfo {
-    glm::vec3 dirToSun{ 0.0f, 0.0f, 1.0f }; // Normalized direction toward the sun
-    glm::vec3 linearColor{ 1.0f, 0.96f, 0.9f };
+    glm::vec3 dir_to_sun{ 0.0f, 0.0f, 1.0f }; // Normalized direction toward the sun
+    glm::vec3 linear_color{ 1.0f, 0.96f, 0.9f };
     float intensity = 0.0f;
 };
 
 struct SceneLight {
-    uint32_t entityId = kInvalidIndex;
+    uint32_t entity_id = k_invalid_index;
     ecs::LightKind kind = ecs::LightKind::Point;
     glm::vec3 origin{ 0.0f };
     glm::vec3 dir{ 0.0f, 0.0f, -1.0f }; // Spot direction FROM light, or Directional dir TO light
-    glm::vec3 linearColor{ 1.0f };
+    glm::vec3 linear_color{ 1.0f };
     float intensity = 1.0f;
     float radius = 256.0f;
-    float constantAttn = 0.0f;
-    float linearAttn = 0.0f;
-    float quadraticAttn = 1.0f;
-    float stopDot = 0.0f;
-    float stopDot2 = 0.0f;
-    float spotExponent = 1.0f;
-    int32_t styleIndex = 0;
-    std::string customPattern;
-    uint32_t flags = ecs::kLightFlagEnabled;
-    bool startsOn = true;
+    float constant_attn = 0.0f;
+    float linear_attn = 0.0f;
+    float quadratic_attn = 1.0f;
+    float stop_dot = 0.0f;
+    float stop_dot2 = 0.0f;
+    float spot_exponent = 1.0f;
+    int32_t style_index = 0;
+    std::string custom_pattern;
+    uint32_t flags = ecs::k_light_flag_enabled;
+    bool starts_on = true;
 };
 
 struct WorldScene {
-    std::string mapName;
-    bool usingHdr = false;
+    std::string map_name;
+    bool using_hdr = false;
 
     std::vector<WorldVertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<DrawBatch> batches;
-    std::vector<PropVertex> propVertices;
-    std::vector<uint32_t> propIndices;
-    std::vector<SkinnedVertex> skinnedVertices;
-    std::vector<uint32_t> skinnedIndices;
-    std::vector<PropBatch> propBatches;
+    std::vector<PropVertex> prop_vertices;
+    std::vector<uint32_t> prop_indices;
+    std::vector<SkinnedVertex> skinned_vertices;
+    std::vector<uint32_t> skinned_indices;
+    std::vector<PropBatch> prop_batches;
     std::vector<formats::ParsedSkeleton> skeletons;
     std::vector<SceneMaterial> materials;
     std::vector<SceneTexture> textures;
-    LightmapAtlas lightmapAtlas;
+    LightmapAtlas lightmap_atlas;
 
-    Skybox2D skybox2D;
-    std::optional<formats::SkyCameraInfo> skybox3D;
-    std::optional<formats::FogControllerInfo> fogController;
-    std::optional<formats::ResolvedCamera> initialCamera;
-    std::vector<glm::vec3> cubemapOrigins;
+    Skybox2D skybox_2d;
+    std::optional<formats::SkyCameraInfo> skybox_3d;
+    std::optional<formats::FogControllerInfo> fog_controller;
+    std::optional<formats::ResolvedCamera> initial_camera;
+    std::vector<glm::vec3> cubemap_origins;
     std::vector<SpriteInstanceMeta> sprites;
-    std::optional<SunLightInfo> sunLight;
-    std::vector<SceneLight> staticLights;  // From BspWorldLight (flagged kLightFlagBakedInLightmap)
-    std::vector<SceneLight> dynamicLights; // Non-baked/toggleable/animated HL2 light entities
-    bool hasWater = false;
+    std::optional<SunLightInfo> sun_light;
+    std::vector<SceneLight> static_lights; // From BspWorldLight (flagged k_light_flag_baked_in_lightmap)
+    std::vector<SceneLight> dynamic_lights; // Non-baked/toggleable/animated HL2 light entities
+    bool has_water = false;
 
     // M6 simulation metadata (consumed by slw::sim::SimWorld)
     formats::EntityList entities;
-    std::vector<DynamicEntityMeta> dynamicEntities;
+    std::vector<DynamicEntityMeta> dynamic_entities;
 
     // M10 navigation nodegraph (loaded from maps/graphs/<map>.ain or entity fallback)
-    formats::AinGraph navGraph;
+    formats::AinGraph nav_graph;
 
     // Visibility acceleration data copied from BSP for CPU PVS culling (Spec v3.1 Section 7.3)
-    std::vector<formats::BspPlane> bspPlanes;
-    std::vector<formats::BspNode> bspNodes;
-    std::vector<int16_t> leafClusters; // Indexed by leaf index
-    int32_t worldHeadNode = 0;
+    std::vector<formats::BspPlane> bsp_planes;
+    std::vector<formats::BspNode> bsp_nodes;
+    std::vector<int16_t> leaf_clusters; // Indexed by leaf index
+    int32_t world_head_node = 0;
     formats::BspVisibility visibility;
 
     // Statistics
-    uint32_t worldFaceCount = 0;
-    uint32_t displacementCount = 0;
-    uint32_t staticBrushEntityCount = 0;
-    uint32_t dynamicBrushEntityCount = 0;
-    uint32_t skippedDisabledBrushCount = 0;
-    uint32_t skippedToolFaceCount = 0;
-    uint32_t staticPropCount = 0;
-    uint32_t staticPropVhvCount = 0;
-    uint32_t dynamicPropCount = 0;
-    uint32_t skinnedPropCount = 0;
-    uint32_t npcCount = 0;
-    uint32_t bumpedLightmapFaceCount = 0;
-    uint32_t cubemapCount = 0;
-    uint32_t waterBatchCount = 0;
-    uint32_t spriteCount = 0;
+    uint32_t world_face_count = 0;
+    uint32_t displacement_count = 0;
+    uint32_t static_brush_entity_count = 0;
+    uint32_t dynamic_brush_entity_count = 0;
+    uint32_t skipped_disabled_brush_count = 0;
+    uint32_t skipped_tool_face_count = 0;
+    uint32_t static_prop_count = 0;
+    uint32_t static_prop_vhv_count = 0;
+    uint32_t dynamic_prop_count = 0;
+    uint32_t skinned_prop_count = 0;
+    uint32_t npc_count = 0;
+    uint32_t bumped_lightmap_face_count = 0;
+    uint32_t cubemap_count = 0;
+    uint32_t water_batch_count = 0;
+    uint32_t sprite_count = 0;
 
-    // Traverses the stored BSP tree to find the cluster containing worldPoint (-1 if outside).
-    [[nodiscard]] int32_t FindClusterForPoint(const glm::vec3& worldPoint) const noexcept;
+    // Traverses the stored BSP tree to find the cluster containing world_point (-1 if outside).
+    [[nodiscard]] int32_t find_cluster_for_point(const glm::vec3& world_point) const noexcept;
 
     // Performs CPU PVS + frustum culling and sorts translucent batches back-to-front.
-    // Pass sky3DFrustum == nullptr to skip 3D skybox frustum test (still collects 3D sky batches if skybox3D exists).
-    [[nodiscard]] VisibleBatchLists CollectVisibleBatches(
-        const glm::vec3& cameraPos,
-        const FrustumPlanes& worldFrustum,
-        const FrustumPlanes* sky3DFrustum = nullptr) const;
+    // Pass sky3d_frustum == nullptr to skip 3D skybox frustum test (still collects 3D sky batches if skybox_3d exists).
+    [[nodiscard]] VisibleBatchLists collect_visible_batches(const glm::vec3& camera_pos,
+                                                            const FrustumPlanes& world_frustum,
+                                                            const FrustumPlanes* sky3d_frustum = nullptr) const;
 };
 
 // Extracts solid static world brush + displacement triangles (excluding 3D skybox, water, and
 // translucent surfaces) for M10 NavCollisionBvh grounding raycasts.
-void ExtractSolidWorldTriangles(
-    const WorldScene& scene,
-    std::vector<glm::vec3>& outPositions,
-    std::vector<uint32_t>& outIndices);
+void extract_solid_world_triangles(const WorldScene& scene, std::vector<glm::vec3>& out_positions,
+                                   std::vector<uint32_t>& out_indices);
 
 } // namespace slw::scene

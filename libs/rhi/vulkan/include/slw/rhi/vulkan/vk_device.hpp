@@ -18,33 +18,33 @@ using HWND = HWND__*;
 
 namespace slw::rhi::vk {
 
-inline constexpr uint32_t kFramesInFlight = 2;
-inline constexpr uint32_t kMaxBindlessTextures = 2048;
-inline constexpr uint32_t kMaxBindlessCubemaps = 128;
-inline constexpr uint32_t kMaxPushConstantBytes = 128;
+inline constexpr uint32_t k_frames_in_flight = 2;
+inline constexpr uint32_t k_max_bindless_textures = 2048;
+inline constexpr uint32_t k_max_bindless_cubemaps = 128;
+inline constexpr uint32_t k_max_push_constant_bytes = 128;
 
 // Standalone loader check (used by M1 daemon scaffold).
-[[nodiscard]] VoidResult ProbeVulkanLoader();
+[[nodiscard]] VoidResult probe_vulkan_loader();
 
 // Helper to load a compiled .spv shader file from disk.
-[[nodiscard]] Result<std::vector<std::byte>> LoadSpirvFile(const std::filesystem::path& path);
+[[nodiscard]] Result<std::vector<std::byte>> load_spirv_file(const std::filesystem::path& path);
 
 struct DeviceCreateInfo {
     HWND hwnd = nullptr;
     uint32_t width = 1280;
     uint32_t height = 720;
-    bool enableValidation = false;
-    bool lowPriorityQueue = false;     // Request VK_QUEUE_GLOBAL_PRIORITY_LOW when supported (yields to DWM)
-    bool preferMailboxPresent = false; // Prefer MAILBOX over FIFO to prevent DWM/VSync stalls under fps_cap
-    std::filesystem::path pipelineCachePath; // Optional persistent VkPipelineCache file path
+    bool enable_validation = false;
+    bool low_priority_queue = false;     // Request VK_QUEUE_GLOBAL_PRIORITY_LOW when supported (yields to DWM)
+    bool prefer_mailbox_present = false; // Prefer MAILBOX over FIFO to prevent DWM/VSync stalls under fps_cap
+    std::filesystem::path pipeline_cache_path; // Optional persistent VkPipelineCache file path
 };
 
 struct FrameContext {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkImage swapchainImage = VK_NULL_HANDLE;
-    VkImageView swapchainView = VK_NULL_HANDLE;
-    uint32_t swapchainImageIndex = 0;
-    uint32_t frameSlot = 0;
+    VkImage swapchain_image = VK_NULL_HANDLE;
+    VkImageView swapchain_view = VK_NULL_HANDLE;
+    uint32_t swapchain_image_index = 0;
+    uint32_t frame_slot = 0;
     uint32_t width = 0;
     uint32_t height = 0;
 };
@@ -55,8 +55,8 @@ struct VkTextureInfo {
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0;
     uint32_t height = 0;
-    uint32_t mipLevels = 1;
-    uint32_t bindlessIndex = kInvalidBindlessIndex;
+    uint32_t mip_levels = 1;
+    uint32_t bindless_index = k_invalid_bindless_index;
 };
 
 // Minimal Vulkan 1.3 RHI device:
@@ -71,102 +71,88 @@ public:
     VkDeviceContext(const VkDeviceContext&) = delete;
     VkDeviceContext& operator=(const VkDeviceContext&) = delete;
 
-    [[nodiscard]] VoidResult Initialize(const DeviceCreateInfo& info);
-    void Shutdown();
-    void SavePipelineCache() const;
+    [[nodiscard]] VoidResult initialize(const DeviceCreateInfo& info);
+    void shutdown();
+    void save_pipeline_cache() const;
 
-    [[nodiscard]] VoidResult ResizeSwapchain(uint32_t width, uint32_t height);
-    void WaitIdle() const;
+    [[nodiscard]] VoidResult resize_swapchain(uint32_t width, uint32_t height);
+    void wait_idle() const;
 
     // Frame lifecycle
-    // Returns false in outAcquired (with VoidResult OK) if window is minimized or swapchain was recreated.
-    [[nodiscard]] Result<bool> BeginFrame(FrameContext& outFrame);
-    [[nodiscard]] VoidResult EndFrameAndPresent(const FrameContext& frame);
+    // Returns false (with Result OK) if window is minimized or swapchain was recreated.
+    [[nodiscard]] Result<bool> begin_frame(FrameContext& out_frame);
+    [[nodiscard]] VoidResult end_frame_and_present(const FrameContext& frame);
 
     // Resource creation / destruction
-    [[nodiscard]] Result<BufferHandle> CreateBuffer(
-        const BufferDesc& desc,
-        std::span<const std::byte> initialData = {});
-    void DestroyBuffer(BufferHandle handle);
+    [[nodiscard]] Result<BufferHandle> create_buffer(const BufferDesc& desc,
+                                                     std::span<const std::byte> initial_data = {});
+    void destroy_buffer(BufferHandle handle);
 
-    [[nodiscard]] Result<TextureHandle> CreateTexture(
-        const TextureDesc& desc,
-        std::span<const TextureSubresourceUpload> uploads = {});
-    void DestroyTexture(TextureHandle handle);
+    [[nodiscard]] Result<TextureHandle> create_texture(const TextureDesc& desc,
+                                                       std::span<const TextureSubresourceUpload> uploads = {});
+    void destroy_texture(TextureHandle handle);
 
-    [[nodiscard]] Result<PipelineHandle> CreateGraphicsPipeline(const GraphicsPipelineDesc& desc);
-    [[nodiscard]] Result<PipelineHandle> CreateComputePipeline(const ComputePipelineDesc& desc);
-    void DestroyPipeline(PipelineHandle handle);
+    [[nodiscard]] Result<PipelineHandle> create_graphics_pipeline(const GraphicsPipelineDesc& desc);
+    [[nodiscard]] Result<PipelineHandle> create_compute_pipeline(const ComputePipelineDesc& desc);
+    void destroy_pipeline(PipelineHandle handle);
 
     // Accessors for M3.3 renderer command recording
-    [[nodiscard]] VkBuffer GetVkBuffer(BufferHandle handle) const noexcept;
-    [[nodiscard]] VkTextureInfo GetVkTexture(TextureHandle handle) const noexcept;
-    [[nodiscard]] uint32_t GetBindlessIndex(TextureHandle handle) const noexcept;
-    [[nodiscard]] VkPipeline GetVkPipeline(PipelineHandle handle) const noexcept;
+    [[nodiscard]] VkBuffer get_vk_buffer(BufferHandle handle) const noexcept;
+    [[nodiscard]] VkTextureInfo get_vk_texture(TextureHandle handle) const noexcept;
+    [[nodiscard]] uint32_t get_bindless_index(TextureHandle handle) const noexcept;
+    [[nodiscard]] VkPipeline get_vk_pipeline(PipelineHandle handle) const noexcept;
 
-    // Reads back a 1x BGRA8/RGBA8 texture (must have kTextureUsageTransferSrc) into tightly packed BGRA8 bytes.
-    // Restores the image to currentLayout after the copy.
-    [[nodiscard]] VoidResult ReadbackTextureBgra8(
-        TextureHandle handle,
-        VkImageLayout currentLayout,
-        std::vector<uint8_t>& outBgra8,
-        uint32_t& outWidth,
-        uint32_t& outHeight);
+    // Reads back a 1x BGRA8/RGBA8 texture (must have k_texture_usage_transfer_src) into tightly packed BGRA8 bytes.
+    // Restores the image to current_layout after the copy.
+    [[nodiscard]] VoidResult readback_texture_bgra8(TextureHandle handle, VkImageLayout current_layout,
+                                                    std::vector<uint8_t>& out_bgra8, uint32_t& out_width,
+                                                    uint32_t& out_height);
 
     // Executes a one-shot command buffer synchronously on the graphics queue (used for offscreen capture).
-    [[nodiscard]] VoidResult SubmitOneShot(const std::function<void(VkCommandBuffer)>& recordFn);
+    [[nodiscard]] VoidResult submit_one_shot(const std::function<void(VkCommandBuffer)>& record_fn);
 
-    [[nodiscard]] VkPipelineLayout SharedPipelineLayout() const noexcept;
-    [[nodiscard]] VkDescriptorSet BindlessDescriptorSet() const noexcept;
-    void BindGlobalStorageBuffer(BufferHandle handle);
-    void BindGlobalUniformBuffer(BufferHandle handle);
-    void BindGlobalExposureBuffer(BufferHandle handle);
-    void BindGlobalWaterMaterialsBuffer(BufferHandle handle);
-    // Updates Set 0 binding 7 (no UPDATE_AFTER_BIND_BIT); caller must ensure GPU is idle (e.g. WaitIdle).
-    void BindGlobalDepthMsaa(TextureHandle handle);
+    [[nodiscard]] VkPipelineLayout shared_pipeline_layout() const noexcept;
+    [[nodiscard]] VkDescriptorSet bindless_descriptor_set() const noexcept;
+    void bind_global_storage_buffer(BufferHandle handle);
+    void bind_global_uniform_buffer(BufferHandle handle);
+    void bind_global_exposure_buffer(BufferHandle handle);
+    void bind_global_water_materials_buffer(BufferHandle handle);
+    // Updates Set 0 binding 7 (no UPDATE_AFTER_BIND_BIT); caller must ensure GPU is idle (e.g. wait_idle).
+    void bind_global_depth_msaa(TextureHandle handle);
     // Updates Set 0 bindings 8..12 (clustered forward + skeletal skinning SSBOs); caller must ensure GPU is idle.
-    void BindGlobalLightsBuffer(BufferHandle handle);
-    void BindGlobalClusterBuffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices);
-    void BindGlobalBoneMatricesBuffer(BufferHandle handle);
-    [[nodiscard]] VkFormat SwapchainVkFormat() const noexcept;
-    [[nodiscard]] TextureFormat SwapchainFormat() const noexcept;
-    [[nodiscard]] uint32_t SwapchainWidth() const noexcept;
-    [[nodiscard]] uint32_t SwapchainHeight() const noexcept;
-    [[nodiscard]] bool SupportsFormatAsHdrColorTarget(TextureFormat format) const noexcept;
-    [[nodiscard]] bool SupportsSampledMsaaDepth() const noexcept;
-    [[nodiscard]] bool SupportsDemoteToHelperInvocation() const noexcept;
-    [[nodiscard]] VkDevice RawDevice() const noexcept;
-    [[nodiscard]] float TimestampPeriodNs() const noexcept;
-    [[nodiscard]] uint32_t TimestampValidBits() const noexcept;
-    void TrimUploadStaging();
+    void bind_global_lights_buffer(BufferHandle handle);
+    void bind_global_cluster_buffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices);
+    void bind_global_bone_matrices_buffer(BufferHandle handle);
+    [[nodiscard]] VkFormat swapchain_vk_format() const noexcept;
+    [[nodiscard]] TextureFormat swapchain_format() const noexcept;
+    [[nodiscard]] uint32_t swapchain_width() const noexcept;
+    [[nodiscard]] uint32_t swapchain_height() const noexcept;
+    [[nodiscard]] bool supports_format_as_hdr_color_target(TextureFormat format) const noexcept;
+    [[nodiscard]] bool supports_sampled_msaa_depth() const noexcept;
+    [[nodiscard]] bool supports_demote_to_helper_invocation() const noexcept;
+    [[nodiscard]] VkDevice raw_device() const noexcept;
+    [[nodiscard]] float timestamp_period_ns() const noexcept;
+    [[nodiscard]] uint32_t timestamp_valid_bits() const noexcept;
+    void trim_upload_staging();
 
     // Convenience command helpers
-    static void CmdTransitionImage(
-        VkCommandBuffer cmd,
-        VkImage image,
-        VkImageAspectFlags aspect,
-        VkImageLayout oldLayout,
-        VkImageLayout newLayout,
-        VkPipelineStageFlags2 srcStage,
-        VkAccessFlags2 srcAccess,
-        VkPipelineStageFlags2 dstStage,
-        VkAccessFlags2 dstAccess,
-        uint32_t baseMip = 0,
-        uint32_t mipCount = 1,
-        uint32_t baseLayer = 0,
-        uint32_t layerCount = 1) noexcept;
+    static void cmd_transition_image(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect,
+                                     VkImageLayout old_layout, VkImageLayout new_layout,
+                                     VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
+                                     VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access, uint32_t base_mip = 0,
+                                     uint32_t mip_count = 1, uint32_t base_layer = 0,
+                                     uint32_t layer_count = 1) noexcept;
 
     // Sets a Vulkan negative-height viewport matching Source/DirectX clip-space Y orientation.
-    static void CmdSetNegativeYViewportAndScissor(
-        VkCommandBuffer cmd,
-        uint32_t width,
-        uint32_t height) noexcept;
+    static void cmd_set_negative_y_viewport_and_scissor(VkCommandBuffer cmd, uint32_t width, uint32_t height) noexcept;
 
 private:
+    void bind_global_buffer(uint32_t binding, VkDescriptorType type, BufferHandle handle);
+
     struct Impl;
     std::unique_ptr<Impl> m_impl;
 };
 
-[[nodiscard]] VkFormat ToVkFormat(TextureFormat fmt) noexcept;
+[[nodiscard]] VkFormat to_vk_format(TextureFormat fmt) noexcept;
 
 } // namespace slw::rhi::vk

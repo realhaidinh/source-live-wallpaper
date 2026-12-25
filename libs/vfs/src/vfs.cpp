@@ -1,245 +1,230 @@
 #include "slw/vfs/vfs.hpp"
+#include "slw/core/hash.hpp"
 #include "slw/core/log.hpp"
+#include "slw/core/string_util.hpp"
 #include "slw/vfs/gameinfo.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <fstream>
 #include <mutex>
+#include <span>
 #include <unordered_set>
 
 namespace slw::vfs {
 
 namespace {
 
-constexpr size_t kMaxLooseFileBytes = 256ull * 1024ull * 1024ull;
+constexpr size_t k_max_loose_file_bytes = 256ull * 1024ull * 1024ull;
 
-std::string ToLowerAscii(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
-}
-
-bool IsVpkChunkFile(const std::filesystem::path& path) {
-    const std::string stem = ToLowerAscii(path.stem().string());
+bool is_vpk_chunk_file(const std::filesystem::path& path) {
+    const std::string stem = util::to_lower_ascii(path.stem().string());
     if (stem.size() < 5 || stem[stem.size() - 4] != '_') {
         return false;
     }
-    for (size_t i = stem.size() - 3; i < stem.size(); ++i) {
-        if (stem[i] < '0' || stem[i] > '9') {
-            return false;
-        }
-    }
-    return true;
+    return util::is_all_digits(std::string_view(stem).substr(stem.size() - 3));
 }
 
-bool LooseFileExists(const std::filesystem::path& root, std::string_view normalizedPath) {
+bool loose_file_exists(const std::filesystem::path& root, std::string_view normalized_path) {
     std::error_code ec;
-    const auto full = root / std::filesystem::path(normalizedPath);
+    const auto full = root / std::filesystem::path(normalized_path);
     return std::filesystem::is_regular_file(full, ec);
 }
 
-Result<std::vector<std::byte>> ReadLooseFile(const std::filesystem::path& root, std::string_view normalizedPath) {
-    const auto full = root / std::filesystem::path(normalizedPath);
+Result<std::vector<std::byte>> read_loose_file(const std::filesystem::path& root, std::string_view normalized_path) {
+    const auto full = root / std::filesystem::path(normalized_path);
     std::ifstream ifs(full, std::ios::in | std::ios::binary);
     if (!ifs.is_open()) {
-        return MakeError(ErrorCode::IoError, "Unable to open loose file: {}", full.string());
+        return make_error(ErrorCode::IoError, "Unable to open loose file: {}", full.string());
     }
 
     ifs.seekg(0, std::ios::end);
-    const std::streamoff sizeOff = ifs.tellg();
-    if (sizeOff < 0 || static_cast<uint64_t>(sizeOff) > kMaxLooseFileBytes) {
-        return MakeError(ErrorCode::OutOfBounds, "Loose file size invalid or exceeds cap: {}", full.string());
+    const std::streamoff size_off = ifs.tellg();
+    if (size_off < 0 || static_cast<uint64_t>(size_off) > k_max_loose_file_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "Loose file size invalid or exceeds cap: {}", full.string());
     }
 
-    std::vector<std::byte> out(static_cast<size_t>(sizeOff));
+    std::vector<std::byte> out(static_cast<size_t>(size_off));
     if (!out.empty()) {
         ifs.seekg(0, std::ios::beg);
-        ifs.read(reinterpret_cast<char*>(out.data()), sizeOff);
+        ifs.read(reinterpret_cast<char*>(out.data()), size_off);
         if (!ifs) {
-            return MakeError(ErrorCode::IoError, "Failed to read loose file: {}", full.string());
+            return make_error(ErrorCode::IoError, "Failed to read loose file: {}", full.string());
         }
     }
     return out;
 }
 
 // Resolves a gameinfo .vpk path like "hl2_textures.vpk" -> "hl2_textures_dir.vpk" if present.
-std::filesystem::path ResolveVpkDiskPath(const std::filesystem::path& declaredPath) {
+std::filesystem::path resolve_vpk_disk_path(const std::filesystem::path& declared_path) {
     std::error_code ec;
-    const std::string extLower = ToLowerAscii(declaredPath.extension().string());
-    if (extLower != ".vpk") {
+    const std::string ext_lower = util::to_lower_ascii(declared_path.extension().string());
+    if (ext_lower != ".vpk") {
         return {};
     }
 
-    const std::string stemLower = ToLowerAscii(declaredPath.stem().string());
-    if (!stemLower.ends_with("_dir")) {
-        auto dirCandidate = declaredPath.parent_path() / (declaredPath.stem().string() + "_dir.vpk");
-        if (std::filesystem::is_regular_file(dirCandidate, ec)) {
-            return dirCandidate;
+    const std::string stem_lower = util::to_lower_ascii(declared_path.stem().string());
+    if (!stem_lower.ends_with("_dir")) {
+        auto dir_candidate = declared_path.parent_path() / (declared_path.stem().string() + "_dir.vpk");
+        if (std::filesystem::is_regular_file(dir_candidate, ec)) {
+            return dir_candidate;
         }
     }
 
-    if (std::filesystem::is_regular_file(declaredPath, ec)) {
-        return declaredPath;
+    if (std::filesystem::is_regular_file(declared_path, ec)) {
+        return declared_path;
     }
     return {};
 }
 
 } // namespace
 
-Result<std::string> NormalizeVirtualPath(std::string_view rawPath) {
-    if (rawPath.empty()) {
-        return MakeError(ErrorCode::InvalidFormat, "Empty virtual path");
+Result<std::string> normalize_virtual_path(std::string_view raw_path) {
+    if (raw_path.empty()) {
+        return make_error(ErrorCode::InvalidFormat, "Empty virtual path");
     }
-    if (rawPath.front() == '/' || rawPath.front() == '\\') {
-        return MakeError(ErrorCode::InvalidFormat, "Absolute virtual path rejected: {}", rawPath);
+    if (raw_path.front() == '/' || raw_path.front() == '\\') {
+        return make_error(ErrorCode::InvalidFormat, "Absolute virtual path rejected: {}", raw_path);
     }
-    if (rawPath.size() >= 2 && rawPath[1] == ':') {
-        return MakeError(ErrorCode::InvalidFormat, "Drive-qualified path rejected: {}", rawPath);
+    if (raw_path.size() >= 2 && raw_path[1] == ':') {
+        return make_error(ErrorCode::InvalidFormat, "Drive-qualified path rejected: {}", raw_path);
     }
 
     std::string out;
-    out.reserve(rawPath.size());
+    out.reserve(raw_path.size());
 
     size_t i = 0;
-    while (i < rawPath.size()) {
-        while (i < rawPath.size() && (rawPath[i] == '/' || rawPath[i] == '\\')) {
+    while (i < raw_path.size()) {
+        while (i < raw_path.size() && (raw_path[i] == '/' || raw_path[i] == '\\')) {
             ++i;
         }
-        if (i >= rawPath.size()) {
+        if (i >= raw_path.size()) {
             break;
         }
         const size_t start = i;
-        while (i < rawPath.size() && rawPath[i] != '/' && rawPath[i] != '\\') {
+        while (i < raw_path.size() && raw_path[i] != '/' && raw_path[i] != '\\') {
             ++i;
         }
-        const std::string_view seg = rawPath.substr(start, i - start);
+        const std::string_view seg = raw_path.substr(start, i - start);
         if (seg == ".") {
             continue;
         }
         if (seg == "..") {
-            return MakeError(ErrorCode::InvalidFormat, "Path traversal '..' rejected: {}", rawPath);
+            return make_error(ErrorCode::InvalidFormat, "Path traversal '..' rejected: {}", raw_path);
         }
         if (!out.empty()) {
             out.push_back('/');
         }
         for (char c : seg) {
-            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            out.push_back(util::to_lower_ascii_char(c));
         }
     }
 
     if (out.empty()) {
-        return MakeError(ErrorCode::InvalidFormat, "Normalized virtual path is empty");
+        return make_error(ErrorCode::InvalidFormat, "Normalized virtual path is empty");
     }
     return out;
 }
 
-MountSourceId FileSystem::AddUserOverrideDir(std::filesystem::path dir) {
-    const MountSourceId id = NextSourceId();
+MountSourceId FileSystem::add_user_override_dir(std::filesystem::path dir) {
+    const MountSourceId id = next_source_id();
     std::unique_lock lock(m_mutex);
-    m_overrideDirs.push_back(DirMount{ id, std::move(dir) });
+    m_override_dirs.push_back(DirMount{ id, std::move(dir) });
     return id;
 }
 
-void FileSystem::ClearUserOverrideDirs() {
+void FileSystem::clear_user_override_dirs() {
     std::unique_lock lock(m_mutex);
-    m_overrideDirs.clear();
+    m_override_dirs.clear();
 }
 
-Result<MountSourceId> FileSystem::MountPakfile(std::vector<std::byte> zipBytes) {
-    auto pakRes = PakfileArchive::OpenFromMemory(std::move(zipBytes));
-    if (!pakRes) {
-        return std::unexpected(pakRes.error());
+Result<MountSourceId> FileSystem::mount_pakfile(std::vector<std::byte> zip_bytes) {
+    auto pak_res = PakfileArchive::open_from_memory(std::move(zip_bytes));
+    if (!pak_res) {
+        return std::unexpected(pak_res.error());
     }
 
-    const MountSourceId id = NextSourceId();
-    std::shared_ptr<PakfileArchive> sharedPak(std::move(*pakRes));
+    const MountSourceId id = next_source_id();
+    std::shared_ptr<PakfileArchive> shared_pak(std::move(*pak_res));
 
     std::unique_lock lock(m_mutex);
-    m_activePak = PakMount{ id, std::move(sharedPak) };
+    m_active_pak = PakMount{ id, std::move(shared_pak) };
     return id;
 }
 
-void FileSystem::UnmountPakfile() {
+void FileSystem::unmount_pakfile() {
     std::unique_lock lock(m_mutex);
-    m_activePak = PakMount{};
+    m_active_pak = PakMount{};
 }
 
-MountSourceId FileSystem::ActivePakfileSourceId() const noexcept {
+MountSourceId FileSystem::active_pakfile_source_id() const noexcept {
     std::shared_lock lock(m_mutex);
-    return m_activePak.sourceId;
+    return m_active_pak.source_id;
 }
 
-Result<MountSourceId> FileSystem::AddGameVpk(const std::filesystem::path& dirVpkPath) {
-    auto vpkRes = VpkArchive::Open(dirVpkPath);
-    if (!vpkRes) {
-        return std::unexpected(vpkRes.error());
+Result<MountSourceId> FileSystem::add_game_vpk(const std::filesystem::path& dir_vpk_path) {
+    auto vpk_res = VpkArchive::open(dir_vpk_path);
+    if (!vpk_res) {
+        return std::unexpected(vpk_res.error());
     }
-    return AddGameVpkArchive(std::shared_ptr<VpkArchive>(std::move(*vpkRes)));
+    return add_game_vpk_archive(std::shared_ptr<VpkArchive>(std::move(*vpk_res)));
 }
 
-MountSourceId FileSystem::AddGameVpkArchive(std::shared_ptr<VpkArchive> archive) {
-    const MountSourceId id = NextSourceId();
+MountSourceId FileSystem::add_game_vpk_archive(std::shared_ptr<VpkArchive> archive) {
+    const MountSourceId id = next_source_id();
     std::unique_lock lock(m_mutex);
-    m_gameMounts.push_back(GameMount{ id, MountLayerKind::GameVpk, {}, std::move(archive) });
+    m_game_mounts.push_back(GameMount{ id, MountLayerKind::GameVpk, {}, std::move(archive) });
     return id;
 }
 
-MountSourceId FileSystem::AddGameLooseDir(std::filesystem::path dir) {
-    const MountSourceId id = NextSourceId();
+MountSourceId FileSystem::add_game_loose_dir(std::filesystem::path dir) {
+    const MountSourceId id = next_source_id();
     std::unique_lock lock(m_mutex);
-    m_gameMounts.push_back(GameMount{ id, MountLayerKind::GameLooseDir, std::move(dir), {} });
+    m_game_mounts.push_back(GameMount{ id, MountLayerKind::GameLooseDir, std::move(dir), {} });
     return id;
 }
 
-void FileSystem::ClearGameMounts() {
+void FileSystem::clear_game_mounts() {
     std::unique_lock lock(m_mutex);
-    m_gameMounts.clear();
+    m_game_mounts.clear();
 }
 
-size_t FileSystem::GameMountCount() const noexcept {
+size_t FileSystem::game_mount_count() const noexcept {
     std::shared_lock lock(m_mutex);
-    return m_gameMounts.size();
+    return m_game_mounts.size();
 }
 
-VoidResult FileSystem::MountGameDirectory(const std::filesystem::path& gameDir) {
-    auto entriesRes = LoadGameInfoSearchPaths(gameDir);
-    if (!entriesRes) {
-        return std::unexpected(entriesRes.error());
+VoidResult FileSystem::mount_game_directory(const std::filesystem::path& game_dir) {
+    auto entries_res = load_game_info_search_paths(game_dir);
+    if (!entries_res) {
+        return std::unexpected(entries_res.error());
     }
 
-    std::vector<GameMount> newMounts;
-    std::unordered_set<std::string> seenKeys;
+    std::vector<GameMount> new_mounts;
+    std::unordered_set<std::string> seen_keys;
     std::error_code ec;
 
-    auto tryAddDir = [&](const std::filesystem::path& dir) {
+    auto try_add_dir = [&](const std::filesystem::path& dir) {
         if (!std::filesystem::is_directory(dir, ec)) return;
-        const std::string key = "D:" + ToLowerAscii(dir.lexically_normal().string());
-        if (!seenKeys.insert(key).second) return;
-        newMounts.push_back(GameMount{ NextSourceId(), MountLayerKind::GameLooseDir, dir, {} });
+        const std::string key = "D:" + util::to_lower_ascii(dir.lexically_normal().string());
+        if (!seen_keys.insert(key).second) return;
+        new_mounts.push_back(GameMount{ next_source_id(), MountLayerKind::GameLooseDir, dir, {} });
     };
 
-    auto tryAddVpk = [&](const std::filesystem::path& vpkPath) {
-        if (vpkPath.empty() || !std::filesystem::is_regular_file(vpkPath, ec)) return;
-        const std::string key = "V:" + ToLowerAscii(vpkPath.lexically_normal().string());
-        if (!seenKeys.insert(key).second) return;
-        auto vpkRes = VpkArchive::Open(vpkPath);
-        if (!vpkRes) {
-            log::Warn("Skipping unreadable VPK '{}': {}", vpkPath.string(), vpkRes.error().message);
+    auto try_add_vpk = [&](const std::filesystem::path& vpk_path) {
+        if (vpk_path.empty() || !std::filesystem::is_regular_file(vpk_path, ec)) return;
+        const std::string key = "V:" + util::to_lower_ascii(vpk_path.lexically_normal().string());
+        if (!seen_keys.insert(key).second) return;
+        auto vpk_res = VpkArchive::open(vpk_path);
+        if (!vpk_res) {
+            log::warn("Skipping unreadable VPK '{}': {}", vpk_path.string(), vpk_res.error().message);
             return;
         }
-        newMounts.push_back(GameMount{
-            NextSourceId(),
-            MountLayerKind::GameVpk,
-            {},
-            std::shared_ptr<VpkArchive>(std::move(*vpkRes))
-        });
+        new_mounts.push_back(GameMount{
+            next_source_id(), MountLayerKind::GameVpk, {}, std::shared_ptr<VpkArchive>(std::move(*vpk_res)) });
     };
 
-    for (const auto& entry : *entriesRes) {
-        if (entry.isWildcard) {
+    for (const auto& entry : *entries_res) {
+        if (entry.is_wildcard) {
             if (!std::filesystem::is_directory(entry.resolved, ec)) {
                 continue;
             }
@@ -250,109 +235,108 @@ VoidResult FileSystem::MountGameDirectory(const std::filesystem::path& gameDir) 
             std::sort(children.begin(), children.end());
             for (const auto& child : children) {
                 if (std::filesystem::is_directory(child, ec)) {
-                    tryAddDir(child);
+                    try_add_dir(child);
                 } else if (std::filesystem::is_regular_file(child, ec) &&
-                           ToLowerAscii(child.extension().string()) == ".vpk" &&
-                           !IsVpkChunkFile(child)) {
-                    tryAddVpk(child);
+                           util::to_lower_ascii(child.extension().string()) == ".vpk" && !is_vpk_chunk_file(child)) {
+                    try_add_vpk(child);
                 }
             }
             continue;
         }
 
-        if (ToLowerAscii(entry.resolved.extension().string()) == ".vpk") {
-            tryAddVpk(ResolveVpkDiskPath(entry.resolved));
+        if (util::to_lower_ascii(entry.resolved.extension().string()) == ".vpk") {
+            try_add_vpk(resolve_vpk_disk_path(entry.resolved));
         } else {
-            tryAddDir(entry.resolved);
+            try_add_dir(entry.resolved);
         }
     }
 
     {
         std::unique_lock lock(m_mutex);
-        m_gameMounts = std::move(newMounts);
+        m_game_mounts = std::move(new_mounts);
     }
 
-    log::Info("Mounted game directory '{}' ({} active search mounts)", gameDir.string(), GameMountCount());
+    log::info("Mounted game directory '{}' ({} active search mounts)", game_dir.string(), game_mount_count());
     return {};
 }
 
-bool FileSystem::Exists(std::string_view virtualPath) const {
-    auto normRes = NormalizeVirtualPath(virtualPath);
-    if (!normRes) {
+bool FileSystem::exists(std::string_view virtual_path) const {
+    auto norm_res = normalize_virtual_path(virtual_path);
+    if (!norm_res) {
         return false;
     }
-    const std::string& norm = *normRes;
+    const std::string& norm = *norm_res;
 
     std::shared_lock lock(m_mutex);
 
-    for (const auto& ov : m_overrideDirs) {
-        if (LooseFileExists(ov.root, norm)) return true;
+    for (const auto& ov : m_override_dirs) {
+        if (loose_file_exists(ov.root, norm)) return true;
     }
-    if (m_activePak.archive && m_activePak.archive->Contains(norm)) {
+    if (m_active_pak.archive && m_active_pak.archive->contains(norm)) {
         return true;
     }
-    for (const auto& gm : m_gameMounts) {
+    for (const auto& gm : m_game_mounts) {
         if (gm.kind == MountLayerKind::GameVpk) {
-            if (gm.vpk && gm.vpk->Contains(norm)) return true;
+            if (gm.vpk && gm.vpk->contains(norm)) return true;
         } else {
-            if (LooseFileExists(gm.dirRoot, norm)) return true;
+            if (loose_file_exists(gm.dir_root, norm)) return true;
         }
     }
     return false;
 }
 
-Result<ReadFileResult> FileSystem::ReadFile(std::string_view virtualPath) const {
-    auto normRes = NormalizeVirtualPath(virtualPath);
-    if (!normRes) {
-        return std::unexpected(normRes.error());
+Result<ReadFileResult> FileSystem::read_file(std::string_view virtual_path) const {
+    auto norm_res = normalize_virtual_path(virtual_path);
+    if (!norm_res) {
+        return std::unexpected(norm_res.error());
     }
-    const std::string& norm = *normRes;
+    const std::string& norm = *norm_res;
 
     // Locate the highest-priority source under a shared lock, then perform I/O without holding the lock.
     enum class TargetKind { None, Loose, Pak, Vpk };
-    TargetKind targetKind = TargetKind::None;
-    MountSourceId sourceId = 0;
-    MountLayerKind layerKind = MountLayerKind::GameLooseDir;
-    std::filesystem::path looseRoot;
-    std::shared_ptr<PakfileArchive> pakArchive;
-    std::shared_ptr<VpkArchive> vpkArchive;
+    TargetKind target_kind = TargetKind::None;
+    MountSourceId source_id = 0;
+    MountLayerKind layer_kind = MountLayerKind::GameLooseDir;
+    std::filesystem::path loose_root;
+    std::shared_ptr<PakfileArchive> pak_archive;
+    std::shared_ptr<VpkArchive> vpk_archive;
 
     {
         std::shared_lock lock(m_mutex);
 
-        for (const auto& ov : m_overrideDirs) {
-            if (LooseFileExists(ov.root, norm)) {
-                targetKind = TargetKind::Loose;
-                sourceId = ov.sourceId;
-                layerKind = MountLayerKind::UserOverride;
-                looseRoot = ov.root;
+        for (const auto& ov : m_override_dirs) {
+            if (loose_file_exists(ov.root, norm)) {
+                target_kind = TargetKind::Loose;
+                source_id = ov.source_id;
+                layer_kind = MountLayerKind::UserOverride;
+                loose_root = ov.root;
                 break;
             }
         }
 
-        if (targetKind == TargetKind::None && m_activePak.archive && m_activePak.archive->Contains(norm)) {
-            targetKind = TargetKind::Pak;
-            sourceId = m_activePak.sourceId;
-            layerKind = MountLayerKind::BspPakfile;
-            pakArchive = m_activePak.archive;
+        if (target_kind == TargetKind::None && m_active_pak.archive && m_active_pak.archive->contains(norm)) {
+            target_kind = TargetKind::Pak;
+            source_id = m_active_pak.source_id;
+            layer_kind = MountLayerKind::BspPakfile;
+            pak_archive = m_active_pak.archive;
         }
 
-        if (targetKind == TargetKind::None) {
-            for (const auto& gm : m_gameMounts) {
+        if (target_kind == TargetKind::None) {
+            for (const auto& gm : m_game_mounts) {
                 if (gm.kind == MountLayerKind::GameVpk) {
-                    if (gm.vpk && gm.vpk->Contains(norm)) {
-                        targetKind = TargetKind::Vpk;
-                        sourceId = gm.sourceId;
-                        layerKind = MountLayerKind::GameVpk;
-                        vpkArchive = gm.vpk;
+                    if (gm.vpk && gm.vpk->contains(norm)) {
+                        target_kind = TargetKind::Vpk;
+                        source_id = gm.source_id;
+                        layer_kind = MountLayerKind::GameVpk;
+                        vpk_archive = gm.vpk;
                         break;
                     }
                 } else {
-                    if (LooseFileExists(gm.dirRoot, norm)) {
-                        targetKind = TargetKind::Loose;
-                        sourceId = gm.sourceId;
-                        layerKind = MountLayerKind::GameLooseDir;
-                        looseRoot = gm.dirRoot;
+                    if (loose_file_exists(gm.dir_root, norm)) {
+                        target_kind = TargetKind::Loose;
+                        source_id = gm.source_id;
+                        layer_kind = MountLayerKind::GameLooseDir;
+                        loose_root = gm.dir_root;
                         break;
                     }
                 }
@@ -360,138 +344,124 @@ Result<ReadFileResult> FileSystem::ReadFile(std::string_view virtualPath) const 
         }
     }
 
-    switch (targetKind) {
+    switch (target_kind) {
     case TargetKind::Loose: {
-        auto data = ReadLooseFile(looseRoot, norm);
+        auto data = read_loose_file(loose_root, norm);
         if (!data) return std::unexpected(data.error());
-        return ReadFileResult{ std::move(*data), sourceId, layerKind };
+        return ReadFileResult{ std::move(*data), source_id, layer_kind };
     }
     case TargetKind::Pak: {
-        auto data = pakArchive->ReadFile(norm);
+        auto data = pak_archive->read_file(norm);
         if (!data) return std::unexpected(data.error());
-        return ReadFileResult{ std::move(*data), sourceId, layerKind };
+        return ReadFileResult{ std::move(*data), source_id, layer_kind };
     }
     case TargetKind::Vpk: {
-        auto data = vpkArchive->ReadFile(norm);
+        auto data = vpk_archive->read_file(norm);
         if (!data) return std::unexpected(data.error());
-        return ReadFileResult{ std::move(*data), sourceId, layerKind };
+        return ReadFileResult{ std::move(*data), source_id, layer_kind };
     }
     case TargetKind::None:
         break;
     }
 
-    return MakeError(ErrorCode::IoError, "File not found in VFS: {}", norm);
+    return make_error(ErrorCode::IoError, "File not found in VFS: {}", norm);
 }
 
 namespace {
 
-void HashBytesFnv64(uint64_t& hash, const void* data, size_t len) noexcept {
-    const auto* bytes = static_cast<const uint8_t*>(data);
-    for (size_t i = 0; i < len; ++i) {
-        hash ^= static_cast<uint64_t>(bytes[i]);
-        hash *= 1099511628211ull;
-    }
+void hash_string_fnv64(uint64_t& hash, std::string_view s) noexcept {
+    hash = util::fnv1a_64_update_u64(hash, static_cast<uint64_t>(s.size()));
+    hash = util::fnv1a_64_update(hash, s);
 }
 
-void HashStringFnv64(uint64_t& hash, std::string_view s) noexcept {
-    const uint64_t len = s.size();
-    HashBytesFnv64(hash, &len, sizeof(len));
-    HashBytesFnv64(hash, s.data(), s.size());
-}
-
-void HashFileStatFnv64(uint64_t& hash, const std::filesystem::path& fullPath) noexcept {
+void hash_file_stat_fnv64(uint64_t& hash, const std::filesystem::path& full_path) noexcept {
     std::error_code ec;
-    const auto size = std::filesystem::file_size(fullPath, ec);
-    const uint64_t sizeVal = ec ? UINT64_MAX : static_cast<uint64_t>(size);
-    HashBytesFnv64(hash, &sizeVal, sizeof(sizeVal));
+    const auto size = std::filesystem::file_size(full_path, ec);
+    const uint64_t size_val = ec ? UINT64_MAX : static_cast<uint64_t>(size);
+    hash = util::fnv1a_64_update_u64(hash, size_val);
 
     ec.clear();
-    const auto ftime = std::filesystem::last_write_time(fullPath, ec);
-    const int64_t mtimeVal = ec ? INT64_MIN : ftime.time_since_epoch().count();
-    HashBytesFnv64(hash, &mtimeVal, sizeof(mtimeVal));
+    const auto ftime = std::filesystem::last_write_time(full_path, ec);
+    const int64_t mtime_val = ec ? INT64_MIN : ftime.time_since_epoch().count();
+    hash = util::fnv1a_64_update_u64(hash, static_cast<uint64_t>(mtime_val));
 }
 
-void CollectLooseFiles(
-    const std::filesystem::path& root,
-    std::string_view normPrefix,
-    std::string_view lowerExt,
-    std::unordered_set<std::string>& outSet) {
+void collect_loose_files(const std::filesystem::path& root, std::string_view norm_prefix, std::string_view lower_ext,
+                         std::unordered_set<std::string>& out_set) {
     std::error_code ec;
-    std::filesystem::path scanRoot = root;
-    if (!normPrefix.empty()) {
-        std::string prefixDir(normPrefix);
-        while (!prefixDir.empty() && prefixDir.back() == '/') {
-            prefixDir.pop_back();
+    std::filesystem::path scan_root = root;
+    if (!norm_prefix.empty()) {
+        std::string prefix_dir(norm_prefix);
+        while (!prefix_dir.empty() && prefix_dir.back() == '/') {
+            prefix_dir.pop_back();
         }
-        if (!prefixDir.empty()) {
-            scanRoot = root / std::filesystem::path(prefixDir);
+        if (!prefix_dir.empty()) {
+            scan_root = root / std::filesystem::path(prefix_dir);
         }
     }
-    if (!std::filesystem::is_directory(scanRoot, ec)) {
+    if (!std::filesystem::is_directory(scan_root, ec)) {
         return;
     }
 
-    for (std::filesystem::recursive_directory_iterator it(scanRoot, ec), end; it != end && !ec; it.increment(ec)) {
+    for (std::filesystem::recursive_directory_iterator it(scan_root, ec), end; it != end && !ec; it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
         const auto rel = std::filesystem::relative(it->path(), root, ec);
         if (ec) {
             ec.clear();
             continue;
         }
-        auto normRes = NormalizeVirtualPath(rel.generic_string());
-        if (!normRes) continue;
-        const std::string& norm = *normRes;
-        if (!normPrefix.empty() && !norm.starts_with(normPrefix)) continue;
-        if (!lowerExt.empty() && !norm.ends_with(lowerExt)) continue;
-        outSet.insert(norm);
+        auto norm_res = normalize_virtual_path(rel.generic_string());
+        if (!norm_res) continue;
+        const std::string& norm = *norm_res;
+        if (!norm_prefix.empty() && !norm.starts_with(norm_prefix)) continue;
+        if (!lower_ext.empty() && !norm.ends_with(lower_ext)) continue;
+        out_set.insert(norm);
     }
 }
 
 } // namespace
 
-std::vector<std::string> FileSystem::ListFiles(
-    std::string_view prefix,
-    std::string_view extension,
-    bool includePakfile) const {
-    std::string normPrefix = ToLowerAscii(prefix);
-    std::replace(normPrefix.begin(), normPrefix.end(), '\\', '/');
-    const std::string lowerExt = ToLowerAscii(extension);
+std::vector<std::string> FileSystem::list_files(std::string_view prefix, std::string_view extension,
+                                                bool include_pakfile) const {
+    std::string norm_prefix = util::to_lower_ascii(prefix);
+    util::normalize_slashes_in_place(norm_prefix);
+    const std::string lower_ext = util::to_lower_ascii(extension);
 
     std::unordered_set<std::string> found;
     auto consider = [&](std::string_view path) {
-        if (!normPrefix.empty() && !path.starts_with(normPrefix)) return;
-        if (!lowerExt.empty() && !path.ends_with(lowerExt)) return;
+        if (!norm_prefix.empty() && !path.starts_with(norm_prefix)) return;
+        if (!lower_ext.empty() && !path.ends_with(lower_ext)) return;
         found.emplace(path);
     };
 
-    std::vector<std::filesystem::path> looseRoots;
+    std::vector<std::filesystem::path> loose_roots;
     std::vector<std::shared_ptr<VpkArchive>> vpks;
     std::shared_ptr<PakfileArchive> pak;
     {
         std::shared_lock lock(m_mutex);
-        for (const auto& ov : m_overrideDirs) {
-            looseRoots.push_back(ov.root);
+        for (const auto& ov : m_override_dirs) {
+            loose_roots.push_back(ov.root);
         }
-        if (includePakfile && m_activePak.archive) {
-            pak = m_activePak.archive;
+        if (include_pakfile && m_active_pak.archive) {
+            pak = m_active_pak.archive;
         }
-        for (const auto& gm : m_gameMounts) {
+        for (const auto& gm : m_game_mounts) {
             if (gm.kind == MountLayerKind::GameVpk && gm.vpk) {
                 vpks.push_back(gm.vpk);
             } else if (gm.kind == MountLayerKind::GameLooseDir) {
-                looseRoots.push_back(gm.dirRoot);
+                loose_roots.push_back(gm.dir_root);
             }
         }
     }
 
-    for (const auto& root : looseRoots) {
-        CollectLooseFiles(root, normPrefix, lowerExt, found);
+    for (const auto& root : loose_roots) {
+        collect_loose_files(root, norm_prefix, lower_ext, found);
     }
     if (pak) {
-        pak->ForEachFile(consider);
+        pak->for_each_file(consider);
     }
     for (const auto& vpk : vpks) {
-        vpk->ForEachFile(consider);
+        vpk->for_each_file(consider);
     }
 
     std::vector<std::string> sorted(found.begin(), found.end());
@@ -499,52 +469,50 @@ std::vector<std::string> FileSystem::ListFiles(
     return sorted;
 }
 
-uint64_t FileSystem::ComputeMountFingerprint(std::string_view targetVirtualPath) const {
-    uint64_t hash = 14695981039346656037ull; // FNV-1a 64-bit offset basis
+uint64_t FileSystem::compute_mount_fingerprint(std::string_view target_virtual_path) const {
+    uint64_t hash = util::k_fnv1a_64_basis;
 
-    std::string normTarget;
-    if (auto normRes = NormalizeVirtualPath(targetVirtualPath)) {
-        normTarget = std::move(*normRes);
+    std::string norm_target;
+    if (auto norm_res = normalize_virtual_path(target_virtual_path)) {
+        norm_target = std::move(*norm_res);
     } else {
-        normTarget = ToLowerAscii(targetVirtualPath);
+        norm_target = util::to_lower_ascii(target_virtual_path);
     }
-    HashStringFnv64(hash, normTarget);
+    hash_string_fnv64(hash, norm_target);
 
-    std::vector<std::filesystem::path> overrideRoots;
-    std::vector<std::pair<MountLayerKind, std::filesystem::path>> gamePaths;
+    std::vector<std::filesystem::path> override_roots;
+    std::vector<std::pair<MountLayerKind, std::filesystem::path>> game_paths;
     {
         std::shared_lock lock(m_mutex);
-        for (const auto& ov : m_overrideDirs) {
-            overrideRoots.push_back(ov.root);
+        for (const auto& ov : m_override_dirs) {
+            override_roots.push_back(ov.root);
         }
-        for (const auto& gm : m_gameMounts) {
+        for (const auto& gm : m_game_mounts) {
             if (gm.kind == MountLayerKind::GameVpk && gm.vpk) {
-                gamePaths.emplace_back(MountLayerKind::GameVpk, gm.vpk->Path());
+                game_paths.emplace_back(MountLayerKind::GameVpk, gm.vpk->path());
             } else if (gm.kind == MountLayerKind::GameLooseDir) {
-                gamePaths.emplace_back(MountLayerKind::GameLooseDir, gm.dirRoot);
+                game_paths.emplace_back(MountLayerKind::GameLooseDir, gm.dir_root);
             }
         }
     }
 
-    const uint64_t ovCount = overrideRoots.size();
-    HashBytesFnv64(hash, &ovCount, sizeof(ovCount));
-    for (const auto& root : overrideRoots) {
-        HashStringFnv64(hash, ToLowerAscii(root.lexically_normal().generic_string()));
-        if (!normTarget.empty() && LooseFileExists(root, normTarget)) {
-            HashFileStatFnv64(hash, root / std::filesystem::path(normTarget));
+    hash = util::fnv1a_64_update_u64(hash, static_cast<uint64_t>(override_roots.size()));
+    for (const auto& root : override_roots) {
+        hash_string_fnv64(hash, util::to_lower_ascii(root.lexically_normal().generic_string()));
+        if (!norm_target.empty() && loose_file_exists(root, norm_target)) {
+            hash_file_stat_fnv64(hash, root / std::filesystem::path(norm_target));
         }
     }
 
-    const uint64_t gmCount = gamePaths.size();
-    HashBytesFnv64(hash, &gmCount, sizeof(gmCount));
-    for (const auto& [kind, path] : gamePaths) {
-        const uint8_t k = static_cast<uint8_t>(kind);
-        HashBytesFnv64(hash, &k, sizeof(k));
-        HashStringFnv64(hash, ToLowerAscii(path.lexically_normal().generic_string()));
+    hash = util::fnv1a_64_update_u64(hash, static_cast<uint64_t>(game_paths.size()));
+    for (const auto& [kind, path] : game_paths) {
+        const std::byte k{ static_cast<uint8_t>(kind) };
+        hash = util::fnv1a_64_update(hash, std::span<const std::byte>(&k, 1));
+        hash_string_fnv64(hash, util::to_lower_ascii(path.lexically_normal().generic_string()));
         if (kind == MountLayerKind::GameVpk) {
-            HashFileStatFnv64(hash, path);
-        } else if (!normTarget.empty() && LooseFileExists(path, normTarget)) {
-            HashFileStatFnv64(hash, path / std::filesystem::path(normTarget));
+            hash_file_stat_fnv64(hash, path);
+        } else if (!norm_target.empty() && loose_file_exists(path, norm_target)) {
+            hash_file_stat_fnv64(hash, path / std::filesystem::path(norm_target));
         }
     }
 

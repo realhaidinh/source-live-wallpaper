@@ -1,35 +1,20 @@
 #include "slw/vfs/pakfile.hpp"
+#include "slw/core/binary_reader.hpp"
 #include "slw/vfs/lzma.hpp"
 #include "slw/vfs/vfs.hpp"
 
 #include <miniz.h>
 
-#include <cstring>
-
 namespace slw::vfs {
 
 namespace {
 
-constexpr uint16_t kZipMethodStored  = 0;
-constexpr uint16_t kZipMethodDeflate = 8;
-constexpr uint16_t kZipMethodLzma    = 14;
-constexpr size_t kZipLocalHeaderFixedSize = 30;
-constexpr uint32_t kZipLocalHeaderSig = 0x04034B50u;
-constexpr size_t kMaxPakfileEntryBytes = 256ull * 1024ull * 1024ull;
-
-uint16_t ReadU16LE(std::span<const std::byte> s, size_t offset) noexcept {
-    const auto b0 = std::to_integer<uint16_t>(s[offset]);
-    const auto b1 = std::to_integer<uint16_t>(s[offset + 1]);
-    return static_cast<uint16_t>(b0 | static_cast<uint16_t>(b1 << 8u));
-}
-
-uint32_t ReadU32LE(std::span<const std::byte> s, size_t offset) noexcept {
-    const auto b0 = std::to_integer<uint32_t>(s[offset]);
-    const auto b1 = std::to_integer<uint32_t>(s[offset + 1]);
-    const auto b2 = std::to_integer<uint32_t>(s[offset + 2]);
-    const auto b3 = std::to_integer<uint32_t>(s[offset + 3]);
-    return b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
-}
+constexpr uint16_t k_zip_method_stored = 0;
+constexpr uint16_t k_zip_method_deflate = 8;
+constexpr uint16_t k_zip_method_lzma = 14;
+constexpr size_t k_zip_local_header_fixed_size = 30;
+constexpr uint32_t k_zip_local_header_sig = 0x04034B50u;
+constexpr size_t k_max_pakfile_entry_bytes = 256ull * 1024ull * 1024ull;
 
 } // namespace
 
@@ -47,22 +32,22 @@ struct PakfileArchive::ZipState {
 PakfileArchive::PakfileArchive() : m_zip(std::make_unique<ZipState>()) {}
 PakfileArchive::~PakfileArchive() = default;
 
-VoidResult PakfileArchive::InitFromSpan(std::span<const std::byte> view) {
+VoidResult PakfileArchive::init_from_span(std::span<const std::byte> view) {
     m_view = view;
     if (m_view.empty()) {
-        return MakeError(ErrorCode::InvalidFormat, "Empty ZIP pakfile");
+        return make_error(ErrorCode::InvalidFormat, "Empty ZIP pakfile");
     }
 
     mz_zip_zero_struct(&m_zip->archive);
     if (!mz_zip_reader_init_mem(&m_zip->archive, m_view.data(), m_view.size(), 0)) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid ZIP archive in BSP pakfile");
+        return make_error(ErrorCode::InvalidFormat, "Invalid ZIP archive in BSP pakfile");
     }
     m_zip->initialized = true;
 
-    const mz_uint numFiles = mz_zip_reader_get_num_files(&m_zip->archive);
-    m_entries.reserve(numFiles);
+    const mz_uint num_files = mz_zip_reader_get_num_files(&m_zip->archive);
+    m_entries.reserve(num_files);
 
-    for (mz_uint i = 0; i < numFiles; ++i) {
+    for (mz_uint i = 0; i < num_files; ++i) {
         mz_zip_archive_file_stat stat{};
         if (!mz_zip_reader_file_stat(&m_zip->archive, i, &stat)) {
             continue;
@@ -71,21 +56,18 @@ VoidResult PakfileArchive::InitFromSpan(std::span<const std::byte> view) {
             continue;
         }
 
-        auto norm = NormalizeVirtualPath(stat.m_filename);
+        auto norm = normalize_virtual_path(stat.m_filename);
         if (!norm) {
-            return MakeError(
-                ErrorCode::InvalidFormat,
-                "Unsafe path inside ZIP pakfile: '{}'",
-                stat.m_filename);
+            return make_error(ErrorCode::InvalidFormat, "Unsafe path inside ZIP pakfile: '{}'", stat.m_filename);
         }
 
         EntryMeta meta{};
-        meta.zipIndex = static_cast<uint32_t>(i);
+        meta.zip_index = static_cast<uint32_t>(i);
         meta.method = static_cast<uint16_t>(stat.m_method);
         meta.crc32 = static_cast<uint32_t>(stat.m_crc32);
-        meta.compSize = static_cast<uint64_t>(stat.m_comp_size);
-        meta.uncompSize = static_cast<uint64_t>(stat.m_uncomp_size);
-        meta.localHeaderOffset = static_cast<uint64_t>(stat.m_local_header_ofs);
+        meta.comp_size = static_cast<uint64_t>(stat.m_comp_size);
+        meta.uncomp_size = static_cast<uint64_t>(stat.m_uncomp_size);
+        meta.local_header_offset = static_cast<uint64_t>(stat.m_local_header_ofs);
 
         m_entries.insert_or_assign(std::move(*norm), meta);
     }
@@ -93,127 +75,114 @@ VoidResult PakfileArchive::InitFromSpan(std::span<const std::byte> view) {
     return {};
 }
 
-Result<std::unique_ptr<PakfileArchive>> PakfileArchive::OpenFromMemory(std::vector<std::byte> zipBytes) {
+Result<std::unique_ptr<PakfileArchive>> PakfileArchive::open_from_memory(std::vector<std::byte> zip_bytes) {
     auto pak = std::make_unique<PakfileArchive>();
-    pak->m_ownedBytes = std::move(zipBytes);
-    if (auto res = pak->InitFromSpan(pak->m_ownedBytes); !res) {
+    pak->m_owned_bytes = std::move(zip_bytes);
+    if (auto res = pak->init_from_span(pak->m_owned_bytes); !res) {
         return std::unexpected(res.error());
     }
     return pak;
 }
 
-Result<std::unique_ptr<PakfileArchive>> PakfileArchive::OpenNonOwning(std::span<const std::byte> zipBytes) {
+Result<std::unique_ptr<PakfileArchive>> PakfileArchive::open_non_owning(std::span<const std::byte> zip_bytes) {
     auto pak = std::make_unique<PakfileArchive>();
-    if (auto res = pak->InitFromSpan(zipBytes); !res) {
+    if (auto res = pak->init_from_span(zip_bytes); !res) {
         return std::unexpected(res.error());
     }
     return pak;
 }
 
-bool PakfileArchive::Contains(std::string_view normalizedPath) const noexcept {
-    return m_entries.find(normalizedPath) != m_entries.end();
+bool PakfileArchive::contains(std::string_view normalized_path) const noexcept {
+    return m_entries.find(normalized_path) != m_entries.end();
 }
 
-Result<std::vector<std::byte>> PakfileArchive::ReadMethod14(
-    std::string_view normalizedPath,
-    const EntryMeta& meta) const {
+Result<std::vector<std::byte>> PakfileArchive::read_method14(std::string_view normalized_path,
+                                                             const EntryMeta& meta) const {
 
-    if (meta.uncompSize > kMaxPakfileEntryBytes) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "Pakfile LZMA entry '{}' exceeds max size ({} bytes)",
-            normalizedPath,
-            meta.uncompSize);
+    if (meta.uncomp_size > k_max_pakfile_entry_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "Pakfile LZMA entry '{}' exceeds max size ({} bytes)",
+                          normalized_path, meta.uncomp_size);
     }
 
     // Parse local file header directly from m_view with strict bounds checks to extract raw Method 14 stream.
-    if (meta.localHeaderOffset > m_view.size() ||
-        kZipLocalHeaderFixedSize > m_view.size() - static_cast<size_t>(meta.localHeaderOffset)) {
-        return MakeError(ErrorCode::OutOfBounds, "ZIP local header out of bounds for '{}'", normalizedPath);
+    if (meta.local_header_offset > m_view.size() ||
+        !util::has_range(m_view, static_cast<size_t>(meta.local_header_offset), k_zip_local_header_fixed_size)) {
+        return make_error(ErrorCode::OutOfBounds, "ZIP local header out of bounds for '{}'", normalized_path);
     }
 
-    const size_t lfhOfs = static_cast<size_t>(meta.localHeaderOffset);
-    if (ReadU32LE(m_view, lfhOfs) != kZipLocalHeaderSig) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid ZIP local header signature for '{}'", normalizedPath);
+    const size_t lfh_ofs = static_cast<size_t>(meta.local_header_offset);
+    if (util::read_u32_le(m_view, lfh_ofs) != k_zip_local_header_sig) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid ZIP local header signature for '{}'", normalized_path);
     }
 
-    const uint16_t nameLen = ReadU16LE(m_view, lfhOfs + 26);
-    const uint16_t extraLen = ReadU16LE(m_view, lfhOfs + 28);
-    const size_t headerTotal = kZipLocalHeaderFixedSize + static_cast<size_t>(nameLen) + static_cast<size_t>(extraLen);
-    if (headerTotal > m_view.size() - lfhOfs) {
-        return MakeError(ErrorCode::OutOfBounds, "ZIP local header name/extra out of bounds for '{}'", normalizedPath);
+    const uint16_t name_len = util::read_u16_le(m_view, lfh_ofs + 26);
+    const uint16_t extra_len = util::read_u16_le(m_view, lfh_ofs + 28);
+    const size_t header_total =
+        k_zip_local_header_fixed_size + static_cast<size_t>(name_len) + static_cast<size_t>(extra_len);
+    if (header_total > m_view.size() - lfh_ofs) {
+        return make_error(ErrorCode::OutOfBounds, "ZIP local header name/extra out of bounds for '{}'",
+                          normalized_path);
     }
 
-    const size_t dataOfs = lfhOfs + headerTotal;
-    if (meta.compSize > m_view.size() - dataOfs) {
-        return MakeError(ErrorCode::OutOfBounds, "ZIP Method 14 payload out of bounds for '{}'", normalizedPath);
+    const size_t data_ofs = lfh_ofs + header_total;
+    if (meta.comp_size > m_view.size() - data_ofs) {
+        return make_error(ErrorCode::OutOfBounds, "ZIP Method 14 payload out of bounds for '{}'", normalized_path);
     }
 
-    std::span<const std::byte> rawPayload = m_view.subspan(dataOfs, static_cast<size_t>(meta.compSize));
-    auto decompressed = DecompressZipMethod14(rawPayload, meta.uncompSize, kMaxPakfileEntryBytes);
+    const std::span<const std::byte> raw_payload = m_view.subspan(data_ofs, static_cast<size_t>(meta.comp_size));
+    auto decompressed = decompress_zip_method14(raw_payload, meta.uncomp_size, k_max_pakfile_entry_bytes);
     if (!decompressed) {
         return std::unexpected(decompressed.error());
     }
 
-    const mz_ulong computedCrc = decompressed->empty()
-        ? MZ_CRC32_INIT
-        : mz_crc32(
-              MZ_CRC32_INIT,
-              reinterpret_cast<const unsigned char*>(decompressed->data()),
-              decompressed->size());
-    if (static_cast<uint32_t>(computedCrc) != meta.crc32) {
-        return MakeError(
-            ErrorCode::InvalidFormat,
-            "Pakfile LZMA CRC32 mismatch for '{}': got 0x{:08X}, expected 0x{:08X}",
-            normalizedPath,
-            static_cast<uint32_t>(computedCrc),
-            meta.crc32);
+    const mz_ulong computed_crc =
+        decompressed->empty() ? MZ_CRC32_INIT
+                              : mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(decompressed->data()),
+                                         decompressed->size());
+    if (static_cast<uint32_t>(computed_crc) != meta.crc32) {
+        return make_error(ErrorCode::InvalidFormat,
+                          "Pakfile LZMA CRC32 mismatch for '{}': got 0x{:08X}, expected 0x{:08X}", normalized_path,
+                          static_cast<uint32_t>(computed_crc), meta.crc32);
     }
 
     return decompressed;
 }
 
-Result<std::vector<std::byte>> PakfileArchive::ReadFile(std::string_view normalizedPath) const {
-    auto it = m_entries.find(normalizedPath);
+Result<std::vector<std::byte>> PakfileArchive::read_file(std::string_view normalized_path) const {
+    auto it = m_entries.find(normalized_path);
     if (it == m_entries.end()) {
-        return MakeError(ErrorCode::IoError, "File not found in pakfile: {}", normalizedPath);
+        return make_error(ErrorCode::IoError, "File not found in pakfile: {}", normalized_path);
     }
 
     const EntryMeta& meta = it->second;
-    if (meta.uncompSize > kMaxPakfileEntryBytes) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "Pakfile entry '{}' exceeds max size ({} bytes)",
-            normalizedPath,
-            meta.uncompSize);
+    if (meta.uncomp_size > k_max_pakfile_entry_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "Pakfile entry '{}' exceeds max size ({} bytes)", normalized_path,
+                          meta.uncomp_size);
     }
 
-    if (meta.method == kZipMethodLzma) {
-        return ReadMethod14(normalizedPath, meta);
+    if (meta.method == k_zip_method_lzma) {
+        return read_method14(normalized_path, meta);
     }
 
-    if (meta.method != kZipMethodStored && meta.method != kZipMethodDeflate) {
-        return MakeError(
-            ErrorCode::UnsupportedFeature,
-            "Unsupported ZIP compression method {} for '{}'",
-            meta.method,
-            normalizedPath);
+    if (meta.method != k_zip_method_stored && meta.method != k_zip_method_deflate) {
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported ZIP compression method {} for '{}'", meta.method,
+                          normalized_path);
     }
 
-    std::vector<std::byte> out(static_cast<size_t>(meta.uncompSize));
-    if (meta.uncompSize == 0) {
+    std::vector<std::byte> out(static_cast<size_t>(meta.uncomp_size));
+    if (meta.uncomp_size == 0) {
         return out;
     }
 
-    std::scoped_lock lock(m_zipMutex);
-    if (!mz_zip_reader_extract_to_mem(&m_zip->archive, meta.zipIndex, out.data(), out.size(), 0)) {
-        return MakeError(ErrorCode::InvalidFormat, "miniz extraction failed for '{}'", normalizedPath);
+    std::scoped_lock lock(m_zip_mutex);
+    if (!mz_zip_reader_extract_to_mem(&m_zip->archive, meta.zip_index, out.data(), out.size(), 0)) {
+        return make_error(ErrorCode::InvalidFormat, "miniz extraction failed for '{}'", normalized_path);
     }
 
     return out;
 }
 
-void PakfileArchive::ForEachFile(const std::function<void(std::string_view)>& callback) const {
+void PakfileArchive::for_each_file(const std::function<void(std::string_view)>& callback) const {
     for (const auto& [path, _] : m_entries) {
         callback(path);
     }

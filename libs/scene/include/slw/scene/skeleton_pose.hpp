@@ -13,7 +13,7 @@
 
 namespace slw::scene {
 
-inline constexpr uint32_t kMaxPoseParams = 8u;
+inline constexpr uint32_t k_max_pose_params = 8u;
 
 // Local-space bone transform in TRS (position + unit rotation quaternion).
 struct BonePose {
@@ -35,47 +35,33 @@ static_assert(sizeof(SkinMatrix3x4) == 48u);
 // Parameters for evaluating an animated skeleton on the Render thread (from interpolated AnimState).
 struct AnimEvalParams {
     int32_t sequence = 0;
-    float cycle = 0.0f;        // Normalized [0, 1]
-    int32_t prevSequence = -1; // Previous sequence for crossfade (<0 = disabled)
-    float prevCycle = 0.0f;    // Normalized [0, 1] for prevSequence
-    float blendWeight = 1.0f;  // 0 = 100% prevSequence, 1 = 100% sequence
-    std::array<float, kMaxPoseParams> poseParams{};
-    uint32_t poseParamCount = 0;
+    float cycle = 0.0f;         // Normalized [0, 1]
+    int32_t prev_sequence = -1; // Previous sequence for crossfade (<0 = disabled)
+    float prev_cycle = 0.0f;    // Normalized [0, 1] for prev_sequence
+    float blend_weight = 1.0f;  // 0 = 100% prev_sequence, 1 = 100% sequence
+    std::array<float, k_max_pose_params> pose_params{};
+    uint32_t pose_param_count = 0;
 };
 
-// Evaluates a single AnimClip at normalized cycle [0, 1] into outPose (resized to skel.bones.size()).
-void SampleAnimClip(
-    const formats::ParsedSkeleton& skel,
-    int32_t animIdx,
-    float cycle,
-    std::vector<BonePose>& outPose);
+// Evaluates a single AnimClip at normalized cycle [0, 1] into out_pose (resized to skel.bones.size()).
+void sample_anim_clip(const formats::ParsedSkeleton& skel, int32_t anim_idx, float cycle,
+                      std::vector<BonePose>& out_pose);
 
-// Evaluates a SequenceDesc (1D/2D pose-parameter blend grid + autolayers) into outPose.
-void EvaluateSequencePose(
-    const formats::ParsedSkeleton& skel,
-    int32_t seqIdx,
-    float cycle,
-    std::span<const float> poseParams,
-    std::vector<BonePose>& outPose,
-    uint32_t depth = 0u);
+// Evaluates a SequenceDesc (1D/2D pose-parameter blend grid + autolayers) into out_pose.
+void evaluate_sequence_pose(const formats::ParsedSkeleton& skel, int32_t seq_idx, float cycle,
+                            std::span<const float> pose_params, std::vector<BonePose>& out_pose, uint32_t depth = 0u);
 
-// Evaluates full AnimEvalParams (with TRS slerp/nlerp crossfade between prevSequence and sequence).
-void EvaluateSkeletonPose(
-    const formats::ParsedSkeleton& skel,
-    const AnimEvalParams& params,
-    std::vector<BonePose>& outPose);
+// Evaluates full AnimEvalParams (with TRS slerp/nlerp crossfade between prev_sequence and sequence).
+void evaluate_skeleton_pose(const formats::ParsedSkeleton& skel, const AnimEvalParams& params,
+                            std::vector<BonePose>& out_pose);
 
-// Converts local BonePose[] into GPU-ready model-space skinning matrices (worldBone * poseToBone).
-void ComputeSkinMatrices(
-    const formats::ParsedSkeleton& skel,
-    std::span<const BonePose> localPoses,
-    std::vector<SkinMatrix3x4>& outMatrices);
+// Converts local BonePose[] into GPU-ready model-space skinning matrices (world_bone * pose_to_bone).
+void compute_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const BonePose> local_poses,
+                           std::vector<SkinMatrix3x4>& out_matrices);
 
 // Convenience: evaluates pose and produces GPU skinning matrices in one call.
-void EvaluateSkeletonSkinMatrices(
-    const formats::ParsedSkeleton& skel,
-    const AnimEvalParams& params,
-    std::vector<SkinMatrix3x4>& outMatrices,
-    std::vector<BonePose>* scratchPose = nullptr);
+void evaluate_skeleton_skin_matrices(const formats::ParsedSkeleton& skel, const AnimEvalParams& params,
+                                     std::vector<SkinMatrix3x4>& out_matrices,
+                                     std::vector<BonePose>* scratch_pose = nullptr);
 
 } // namespace slw::scene

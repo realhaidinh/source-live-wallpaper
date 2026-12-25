@@ -1,70 +1,38 @@
 #include "slw/scene/scene_cache.hpp"
+#include "slw/core/binary_reader.hpp"
+#include "slw/core/hash.hpp"
 #include "slw/core/log.hpp"
+#include "slw/core/string_util.hpp"
 
-#include <algorithm>
-#include <cctype>
 #include <cstddef>
-#include <cstring>
 #include <fstream>
-#include <limits>
 #include <span>
-#include <type_traits>
 #include <vector>
 
 namespace slw::scene {
 
 namespace {
 
-constexpr uint64_t kMaxCacheFileBytes = 512ull * 1024ull * 1024ull; // 512 MiB sanity cap
-constexpr uint32_t kMaxVectorElements = 32u * 1024u * 1024u;
-constexpr uint32_t kMaxStringBytes    = 1u * 1024u * 1024u;
+constexpr uint64_t k_max_cache_file_bytes = 512ull * 1024ull * 1024ull; // 512 MiB sanity cap
 
 struct CacheFileHeader {
-    uint32_t magic = kSceneCacheMagic;
-    uint32_t version = kSceneCacheVersion;
-    uint64_t sourceFingerprint = 0;
-    uint32_t optionsHash = 0;
+    uint32_t magic = k_scene_cache_magic;
+    uint32_t version = k_scene_cache_version;
+    uint64_t source_fingerprint = 0;
+    uint32_t options_hash = 0;
     uint32_t reserved = 0;
-    uint64_t payloadSize = 0;
-    uint64_t payloadChecksum = 0;
+    uint64_t payload_size = 0;
+    uint64_t payload_checksum = 0;
 };
 static_assert(sizeof(CacheFileHeader) == 40);
 
-uint64_t Fnv1a64(std::span<const std::byte> bytes) noexcept {
-    uint64_t h = 14695981039346656037ull;
-    for (std::byte b : bytes) {
-        h ^= static_cast<uint64_t>(b);
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
-std::string NormalizeMapVirtualPath(std::string_view mapNameOrPath) {
-    std::string lower(mapNameOrPath);
-    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    std::replace(lower.begin(), lower.end(), '\\', '/');
-    if (!lower.ends_with(".bsp")) {
-        lower += ".bsp";
-    }
-    if (!lower.starts_with("maps/")) {
-        lower = "maps/" + lower;
-    }
-    return lower;
-}
-
-std::string SanitizeMapCacheKey(std::string_view mapName) {
-    std::string s(mapName);
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    std::replace(s.begin(), s.end(), '\\', '/');
-    if (s.starts_with("maps/")) s.erase(0, 5);
-    if (s.ends_with(".bsp")) s.erase(s.size() - 4);
+std::string sanitize_map_cache_key(std::string_view map_name) {
+    std::string s = util::to_lower_ascii(map_name);
+    util::normalize_slashes_in_place(s);
+    const std::string_view stem = util::strip_map_path_to_stem(s);
     std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
+    out.reserve(stem.size());
+    for (char c : stem) {
         if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
             out.push_back(c);
         } else {
@@ -75,336 +43,164 @@ std::string SanitizeMapCacheKey(std::string_view mapName) {
     return out;
 }
 
-class BinaryWriter {
-public:
-    explicit BinaryWriter(size_t reserveBytes = 1024 * 1024) {
-        m_buf.reserve(reserveBytes);
-    }
-
-    template <typename T>
-    void WritePod(const T& v) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        const auto* p = reinterpret_cast<const std::byte*>(&v);
-        m_buf.insert(m_buf.end(), p, p + sizeof(T));
-    }
-
-    void WriteBool(bool b) {
-        const uint8_t v = b ? 1u : 0u;
-        WritePod(v);
-    }
-
-    void WriteString(std::string_view s) {
-        const uint32_t len = static_cast<uint32_t>(s.size());
-        WritePod(len);
-        if (len > 0) {
-            const auto* p = reinterpret_cast<const std::byte*>(s.data());
-            m_buf.insert(m_buf.end(), p, p + len);
-        }
-    }
-
-    template <typename T>
-    void WritePodVector(const std::vector<T>& vec) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        const uint32_t count = static_cast<uint32_t>(vec.size());
-        WritePod(count);
-        if (count > 0) {
-            const auto* p = reinterpret_cast<const std::byte*>(vec.data());
-            m_buf.insert(m_buf.end(), p, p + static_cast<size_t>(count) * sizeof(T));
-        }
-    }
-
-    template <typename T>
-    void WriteOptionalPod(const std::optional<T>& opt) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        WriteBool(opt.has_value());
-        if (opt.has_value()) {
-            WritePod(*opt);
-        }
-    }
-
-    [[nodiscard]] std::span<const std::byte> Bytes() const noexcept {
-        return m_buf;
-    }
-
-private:
-    std::vector<std::byte> m_buf;
-};
-
-class BinaryReader {
-public:
-    explicit BinaryReader(std::span<const std::byte> data) noexcept : m_data(data) {}
-
-    [[nodiscard]] size_t Remaining() const noexcept { return m_data.size() - m_pos; }
-    [[nodiscard]] bool AtEnd() const noexcept { return m_pos == m_data.size(); }
-
-    template <typename T>
-    [[nodiscard]] bool ReadPod(T& out) noexcept {
-        static_assert(std::is_trivially_copyable_v<T>);
-        if (Remaining() < sizeof(T)) return false;
-        std::memcpy(&out, m_data.data() + m_pos, sizeof(T));
-        m_pos += sizeof(T);
-        return true;
-    }
-
-    [[nodiscard]] bool ReadBool(bool& out) noexcept {
-        uint8_t v = 0;
-        if (!ReadPod(v)) return false;
-        out = (v != 0u);
-        return true;
-    }
-
-    [[nodiscard]] bool ReadString(std::string& out) {
-        uint32_t len = 0;
-        if (!ReadPod(len) || len > kMaxStringBytes || Remaining() < len) return false;
-        out.resize(len);
-        if (len > 0) {
-            std::memcpy(out.data(), m_data.data() + m_pos, len);
-            m_pos += len;
-        }
-        return true;
-    }
-
-    template <typename T>
-    [[nodiscard]] bool ReadPodVector(std::vector<T>& out, uint32_t maxCount = kMaxVectorElements) {
-        static_assert(std::is_trivially_copyable_v<T>);
-        uint32_t count = 0;
-        if (!ReadPod(count) || count > maxCount) return false;
-        const uint64_t byteCount = static_cast<uint64_t>(count) * sizeof(T);
-        if (byteCount > Remaining()) return false;
-        out.resize(count);
-        if (byteCount > 0) {
-            std::memcpy(out.data(), m_data.data() + m_pos, static_cast<size_t>(byteCount));
-            m_pos += static_cast<size_t>(byteCount);
-        }
-        return true;
-    }
-
-    template <typename T>
-    [[nodiscard]] bool ReadOptionalPod(std::optional<T>& out) noexcept {
-        static_assert(std::is_trivially_copyable_v<T>);
-        bool present = false;
-        if (!ReadBool(present)) return false;
-        if (!present) {
-            out.reset();
-            return true;
-        }
-        T val{};
-        if (!ReadPod(val)) return false;
-        out = val;
-        return true;
-    }
-
-private:
-    std::span<const std::byte> m_data;
-    size_t m_pos = 0;
-};
-
-void WriteMaterial(BinaryWriter& w, const SceneMaterial& m) {
-    w.WriteString(m.vmtPath);
-    w.WritePod(m.shader);
-    w.WritePod(m.passKind);
-    w.WriteBool(m.usedFallback);
-    w.WritePod(m.baseTextureIdx);
-    w.WritePod(m.baseTexture2Idx);
-    w.WritePod(m.bumpTextureIdx);
-    w.WritePod(m.normalTextureIdx);
-    w.WritePod(m.envMapCubemapIdx);
-    w.WritePod(m.envMapMaskIdx);
-    w.WriteBool(m.alphaTest);
-    w.WritePod(m.alphaTestReference);
-    w.WriteBool(m.translucent);
-    w.WriteBool(m.additive);
-    w.WriteBool(m.noCull);
-    w.WriteBool(m.selfIllum);
-    w.WriteBool(m.mod2x);
-    w.WriteBool(m.noSrgb);
-    w.WriteBool(m.noFog);
-    w.WriteBool(m.baseAlphaEnvMapMask);
-    w.WriteBool(m.normalMapAlphaEnvMapMask);
-    w.WriteBool(m.wantsNearestCubemap);
-    w.WritePod(m.alpha);
-    w.WritePod(m.color);
-    w.WritePod(m.envMapTint);
-    w.WriteBool(m.isWaterAbove);
-    w.WriteBool(m.waterFogEnable);
-    w.WritePod(m.waterRefractAmount);
-    w.WritePod(m.waterReflectAmount);
-    w.WritePod(m.waterFogStart);
-    w.WritePod(m.waterFogEnd);
-    w.WritePod(m.waterFogColor);
-    w.WritePod(m.waterRefractTint);
-    w.WritePod(m.waterReflectTint);
-    w.WritePod(m.waterScroll1);
-    w.WritePod(m.waterScroll2);
-    w.WritePod(m.baseTexScroll);
-    w.WritePod(m.tex2Scroll);
-    w.WritePod(m.bumpTexScroll);
-    w.WritePodVector(m.sourceIds);
+void write_material(util::BinaryWriter& w, const SceneMaterial& m) {
+    w.write_string(m.vmt_path);
+    w.write_pod(m.shader);
+    w.write_pod(m.pass_kind);
+    w.write_bool(m.used_fallback);
+    w.write_pod(m.base_texture_idx);
+    w.write_pod(m.base_texture2_idx);
+    w.write_pod(m.bump_texture_idx);
+    w.write_pod(m.normal_texture_idx);
+    w.write_pod(m.env_map_cubemap_idx);
+    w.write_pod(m.env_map_mask_idx);
+    w.write_bool(m.alpha_test);
+    w.write_pod(m.alpha_test_reference);
+    w.write_bool(m.translucent);
+    w.write_bool(m.additive);
+    w.write_bool(m.no_cull);
+    w.write_bool(m.self_illum);
+    w.write_bool(m.mod2x);
+    w.write_bool(m.no_srgb);
+    w.write_bool(m.no_fog);
+    w.write_bool(m.base_alpha_env_map_mask);
+    w.write_bool(m.normal_map_alpha_env_map_mask);
+    w.write_bool(m.wants_nearest_cubemap);
+    w.write_pod(m.alpha);
+    w.write_pod(m.color);
+    w.write_pod(m.env_map_tint);
+    w.write_bool(m.is_water_above);
+    w.write_bool(m.water_fog_enable);
+    w.write_pod(m.water_refract_amount);
+    w.write_pod(m.water_reflect_amount);
+    w.write_pod(m.water_fog_start);
+    w.write_pod(m.water_fog_end);
+    w.write_pod(m.water_fog_color);
+    w.write_pod(m.water_refract_tint);
+    w.write_pod(m.water_reflect_tint);
+    w.write_pod(m.water_scroll1);
+    w.write_pod(m.water_scroll2);
+    w.write_pod(m.base_tex_scroll);
+    w.write_pod(m.tex2_scroll);
+    w.write_pod(m.bump_tex_scroll);
+    w.write_pod_vector(m.source_ids);
 }
 
-bool ReadMaterial(BinaryReader& r, SceneMaterial& m) {
-    return r.ReadString(m.vmtPath) &&
-           r.ReadPod(m.shader) &&
-           r.ReadPod(m.passKind) &&
-           r.ReadBool(m.usedFallback) &&
-           r.ReadPod(m.baseTextureIdx) &&
-           r.ReadPod(m.baseTexture2Idx) &&
-           r.ReadPod(m.bumpTextureIdx) &&
-           r.ReadPod(m.normalTextureIdx) &&
-           r.ReadPod(m.envMapCubemapIdx) &&
-           r.ReadPod(m.envMapMaskIdx) &&
-           r.ReadBool(m.alphaTest) &&
-           r.ReadPod(m.alphaTestReference) &&
-           r.ReadBool(m.translucent) &&
-           r.ReadBool(m.additive) &&
-           r.ReadBool(m.noCull) &&
-           r.ReadBool(m.selfIllum) &&
-           r.ReadBool(m.mod2x) &&
-           r.ReadBool(m.noSrgb) &&
-           r.ReadBool(m.noFog) &&
-           r.ReadBool(m.baseAlphaEnvMapMask) &&
-           r.ReadBool(m.normalMapAlphaEnvMapMask) &&
-           r.ReadBool(m.wantsNearestCubemap) &&
-           r.ReadPod(m.alpha) &&
-           r.ReadPod(m.color) &&
-           r.ReadPod(m.envMapTint) &&
-           r.ReadBool(m.isWaterAbove) &&
-           r.ReadBool(m.waterFogEnable) &&
-           r.ReadPod(m.waterRefractAmount) &&
-           r.ReadPod(m.waterReflectAmount) &&
-           r.ReadPod(m.waterFogStart) &&
-           r.ReadPod(m.waterFogEnd) &&
-           r.ReadPod(m.waterFogColor) &&
-           r.ReadPod(m.waterRefractTint) &&
-           r.ReadPod(m.waterReflectTint) &&
-           r.ReadPod(m.waterScroll1) &&
-           r.ReadPod(m.waterScroll2) &&
-           r.ReadPod(m.baseTexScroll) &&
-           r.ReadPod(m.tex2Scroll) &&
-           r.ReadPod(m.bumpTexScroll) &&
-           r.ReadPodVector(m.sourceIds);
+bool read_material(util::BinaryReader& r, SceneMaterial& m) {
+    return r.read_string(m.vmt_path) && r.read_pod(m.shader) && r.read_pod(m.pass_kind) &&
+           r.read_bool(m.used_fallback) && r.read_pod(m.base_texture_idx) && r.read_pod(m.base_texture2_idx) &&
+           r.read_pod(m.bump_texture_idx) && r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
+           r.read_pod(m.env_map_mask_idx) && r.read_bool(m.alpha_test) && r.read_pod(m.alpha_test_reference) &&
+           r.read_bool(m.translucent) && r.read_bool(m.additive) && r.read_bool(m.no_cull) &&
+           r.read_bool(m.self_illum) && r.read_bool(m.mod2x) && r.read_bool(m.no_srgb) && r.read_bool(m.no_fog) &&
+           r.read_bool(m.base_alpha_env_map_mask) && r.read_bool(m.normal_map_alpha_env_map_mask) &&
+           r.read_bool(m.wants_nearest_cubemap) && r.read_pod(m.alpha) && r.read_pod(m.color) &&
+           r.read_pod(m.env_map_tint) && r.read_bool(m.is_water_above) && r.read_bool(m.water_fog_enable) &&
+           r.read_pod(m.water_refract_amount) && r.read_pod(m.water_reflect_amount) && r.read_pod(m.water_fog_start) &&
+           r.read_pod(m.water_fog_end) && r.read_pod(m.water_fog_color) && r.read_pod(m.water_refract_tint) &&
+           r.read_pod(m.water_reflect_tint) && r.read_pod(m.water_scroll1) && r.read_pod(m.water_scroll2) &&
+           r.read_pod(m.base_tex_scroll) && r.read_pod(m.tex2_scroll) && r.read_pod(m.bump_tex_scroll) &&
+           r.read_pod_vector(m.source_ids);
 }
 
-void WriteTexture(BinaryWriter& w, const SceneTexture& t) {
-    w.WriteString(t.vtfPath);
-    w.WriteBool(t.isSrgb);
-    w.WriteBool(t.isCubemap);
-    w.WriteBool(t.decoded);
-    w.WritePod(t.sourceId);
-    w.WritePod(t.texture.header);
-    w.WritePod(t.texture.gpuFormat);
-    w.WriteBool(t.texture.isHdrLinear);
-    w.WritePodVector(t.texture.slices);
-    w.WritePodVector(t.texture.pixelData);
+void write_texture(util::BinaryWriter& w, const SceneTexture& t) {
+    w.write_string(t.vtf_path);
+    w.write_bool(t.is_srgb);
+    w.write_bool(t.is_cubemap);
+    w.write_bool(t.decoded);
+    w.write_pod(t.source_id);
+    w.write_pod(t.texture.header);
+    w.write_pod(t.texture.gpu_format);
+    w.write_bool(t.texture.is_hdr_linear);
+    w.write_pod_vector(t.texture.slices);
+    w.write_pod_vector(t.texture.pixel_data);
 }
 
-bool ReadTexture(BinaryReader& r, SceneTexture& t) {
-    if (!r.ReadString(t.vtfPath) ||
-        !r.ReadBool(t.isSrgb) ||
-        !r.ReadBool(t.isCubemap) ||
-        !r.ReadBool(t.decoded) ||
-        !r.ReadPod(t.sourceId) ||
-        !r.ReadPod(t.texture.header) ||
-        !r.ReadPod(t.texture.gpuFormat) ||
-        !r.ReadBool(t.texture.isHdrLinear) ||
-        !r.ReadPodVector(t.texture.slices) ||
-        !r.ReadPodVector(t.texture.pixelData, 128u * 1024u * 1024u)) {
+bool read_texture(util::BinaryReader& r, SceneTexture& t) {
+    if (!r.read_string(t.vtf_path) || !r.read_bool(t.is_srgb) || !r.read_bool(t.is_cubemap) ||
+        !r.read_bool(t.decoded) || !r.read_pod(t.source_id) || !r.read_pod(t.texture.header) ||
+        !r.read_pod(t.texture.gpu_format) || !r.read_bool(t.texture.is_hdr_linear) ||
+        !r.read_pod_vector(t.texture.slices) || !r.read_pod_vector(t.texture.pixel_data, 128u * 1024u * 1024u)) {
         return false;
     }
-    // Validate slice offsets against pixelData size to defend against malformed cache files.
+    // Validate slice offsets against pixel_data size to defend against malformed cache files.
     for (const auto& s : t.texture.slices) {
-        if (s.dataOffset > t.texture.pixelData.size() ||
-            s.dataSize > t.texture.pixelData.size() - s.dataOffset) {
+        if (s.data_offset > t.texture.pixel_data.size() || s.data_size > t.texture.pixel_data.size() - s.data_offset) {
             return false;
         }
     }
     return true;
 }
 
-void WriteSceneLight(BinaryWriter& w, const SceneLight& l) {
-    w.WritePod(l.entityId);
-    w.WritePod(l.kind);
-    w.WritePod(l.origin);
-    w.WritePod(l.dir);
-    w.WritePod(l.linearColor);
-    w.WritePod(l.intensity);
-    w.WritePod(l.radius);
-    w.WritePod(l.constantAttn);
-    w.WritePod(l.linearAttn);
-    w.WritePod(l.quadraticAttn);
-    w.WritePod(l.stopDot);
-    w.WritePod(l.stopDot2);
-    w.WritePod(l.spotExponent);
-    w.WritePod(l.styleIndex);
-    w.WriteString(l.customPattern);
-    w.WritePod(l.flags);
-    w.WriteBool(l.startsOn);
+void write_scene_light(util::BinaryWriter& w, const SceneLight& l) {
+    w.write_pod(l.entity_id);
+    w.write_pod(l.kind);
+    w.write_pod(l.origin);
+    w.write_pod(l.dir);
+    w.write_pod(l.linear_color);
+    w.write_pod(l.intensity);
+    w.write_pod(l.radius);
+    w.write_pod(l.constant_attn);
+    w.write_pod(l.linear_attn);
+    w.write_pod(l.quadratic_attn);
+    w.write_pod(l.stop_dot);
+    w.write_pod(l.stop_dot2);
+    w.write_pod(l.spot_exponent);
+    w.write_pod(l.style_index);
+    w.write_string(l.custom_pattern);
+    w.write_pod(l.flags);
+    w.write_bool(l.starts_on);
 }
 
-bool ReadSceneLight(BinaryReader& r, SceneLight& l) {
-    return r.ReadPod(l.entityId) &&
-           r.ReadPod(l.kind) &&
-           r.ReadPod(l.origin) &&
-           r.ReadPod(l.dir) &&
-           r.ReadPod(l.linearColor) &&
-           r.ReadPod(l.intensity) &&
-           r.ReadPod(l.radius) &&
-           r.ReadPod(l.constantAttn) &&
-           r.ReadPod(l.linearAttn) &&
-           r.ReadPod(l.quadraticAttn) &&
-           r.ReadPod(l.stopDot) &&
-           r.ReadPod(l.stopDot2) &&
-           r.ReadPod(l.spotExponent) &&
-           r.ReadPod(l.styleIndex) &&
-           r.ReadString(l.customPattern) &&
-           r.ReadPod(l.flags) &&
-           r.ReadBool(l.startsOn);
+bool read_scene_light(util::BinaryReader& r, SceneLight& l) {
+    return r.read_pod(l.entity_id) && r.read_pod(l.kind) && r.read_pod(l.origin) && r.read_pod(l.dir) &&
+           r.read_pod(l.linear_color) && r.read_pod(l.intensity) && r.read_pod(l.radius) &&
+           r.read_pod(l.constant_attn) && r.read_pod(l.linear_attn) && r.read_pod(l.quadratic_attn) &&
+           r.read_pod(l.stop_dot) && r.read_pod(l.stop_dot2) && r.read_pod(l.spot_exponent) &&
+           r.read_pod(l.style_index) && r.read_string(l.custom_pattern) && r.read_pod(l.flags) &&
+           r.read_bool(l.starts_on);
 }
 
-void WriteEntityList(BinaryWriter& w, const formats::EntityList& list) {
+void write_entity_list(util::BinaryWriter& w, const formats::EntityList& list) {
     const uint32_t count = static_cast<uint32_t>(list.entities.size());
-    w.WritePod(count);
+    w.write_pod(count);
     for (const auto& ent : list.entities) {
-        const uint32_t propCount = static_cast<uint32_t>(ent.properties.size());
-        w.WritePod(propCount);
+        const uint32_t prop_count = static_cast<uint32_t>(ent.properties.size());
+        w.write_pod(prop_count);
         for (const auto& p : ent.properties) {
-            w.WriteString(p.key);
-            w.WriteString(p.value);
+            w.write_string(p.key);
+            w.write_string(p.value);
         }
-        const uint32_t outCount = static_cast<uint32_t>(ent.outputs.size());
-        w.WritePod(outCount);
+        const uint32_t out_count = static_cast<uint32_t>(ent.outputs.size());
+        w.write_pod(out_count);
         for (const auto& o : ent.outputs) {
-            w.WriteString(o.outputName);
-            w.WriteString(o.target);
-            w.WriteString(o.input);
-            w.WriteString(o.parameter);
-            w.WritePod(o.delay);
-            w.WritePod(o.timesToFire);
+            w.write_string(o.output_name);
+            w.write_string(o.target);
+            w.write_string(o.input);
+            w.write_string(o.parameter);
+            w.write_pod(o.delay);
+            w.write_pod(o.times_to_fire);
         }
     }
 }
 
-bool ReadEntityList(BinaryReader& r, formats::EntityList& list) {
+bool read_entity_list(util::BinaryReader& r, formats::EntityList& list) {
     uint32_t count = 0;
-    if (!r.ReadPod(count) || count > 262144u) return false;
+    if (!r.read_pod(count) || count > 262144u) return false;
     list.entities.resize(count);
     for (auto& ent : list.entities) {
-        uint32_t propCount = 0;
-        if (!r.ReadPod(propCount) || propCount > 4096u) return false;
-        ent.properties.resize(propCount);
+        uint32_t prop_count = 0;
+        if (!r.read_pod(prop_count) || prop_count > 4096u) return false;
+        ent.properties.resize(prop_count);
         for (auto& p : ent.properties) {
-            if (!r.ReadString(p.key) || !r.ReadString(p.value)) return false;
+            if (!r.read_string(p.key) || !r.read_string(p.value)) return false;
         }
-        uint32_t outCount = 0;
-        if (!r.ReadPod(outCount) || outCount > 4096u) return false;
-        ent.outputs.resize(outCount);
+        uint32_t out_count = 0;
+        if (!r.read_pod(out_count) || out_count > 4096u) return false;
+        ent.outputs.resize(out_count);
         for (auto& o : ent.outputs) {
-            if (!r.ReadString(o.outputName) ||
-                !r.ReadString(o.target) ||
-                !r.ReadString(o.input) ||
-                !r.ReadString(o.parameter) ||
-                !r.ReadPod(o.delay) ||
-                !r.ReadPod(o.timesToFire)) {
+            if (!r.read_string(o.output_name) || !r.read_string(o.target) || !r.read_string(o.input) ||
+                !r.read_string(o.parameter) || !r.read_pod(o.delay) || !r.read_pod(o.times_to_fire)) {
                 return false;
             }
         }
@@ -412,323 +208,285 @@ bool ReadEntityList(BinaryReader& r, formats::EntityList& list) {
     return true;
 }
 
-void WriteSkeleton(BinaryWriter& w, const formats::ParsedSkeleton& s) {
-    w.WriteString(s.modelPath);
-    w.WritePod(s.version);
-    w.WritePod(s.checksum);
-    w.WriteString(s.animBlockFileName);
+void write_skeleton(util::BinaryWriter& w, const formats::ParsedSkeleton& s) {
+    w.write_string(s.model_path);
+    w.write_pod(s.version);
+    w.write_pod(s.checksum);
+    w.write_string(s.anim_block_file_name);
 
-    const uint32_t boneCount = static_cast<uint32_t>(s.bones.size());
-    w.WritePod(boneCount);
+    const uint32_t bone_count = static_cast<uint32_t>(s.bones.size());
+    w.write_pod(bone_count);
     for (const auto& b : s.bones) {
-        w.WriteString(b.name);
-        w.WritePod(b.parent);
-        w.WritePod(b.pos);
-        w.WritePod(b.quat);
-        w.WritePod(b.rot);
-        w.WritePod(b.posScale);
-        w.WritePod(b.rotScale);
-        w.WritePod(b.poseToBone);
-        w.WritePod(b.flags);
+        w.write_string(b.name);
+        w.write_pod(b.parent);
+        w.write_pod(b.pos);
+        w.write_pod(b.quat);
+        w.write_pod(b.rot);
+        w.write_pod(b.pos_scale);
+        w.write_pod(b.rot_scale);
+        w.write_pod(b.pose_to_bone);
+        w.write_pod(b.flags);
     }
 
-    const uint32_t ppCount = static_cast<uint32_t>(s.poseParams.size());
-    w.WritePod(ppCount);
-    for (const auto& p : s.poseParams) {
-        w.WriteString(p.name);
-        w.WritePod(p.flags);
-        w.WritePod(p.start);
-        w.WritePod(p.end);
-        w.WritePod(p.loop);
+    const uint32_t pp_count = static_cast<uint32_t>(s.pose_params.size());
+    w.write_pod(pp_count);
+    for (const auto& p : s.pose_params) {
+        w.write_string(p.name);
+        w.write_pod(p.flags);
+        w.write_pod(p.start);
+        w.write_pod(p.end);
+        w.write_pod(p.loop);
     }
 
-    const uint32_t animCount = static_cast<uint32_t>(s.anims.size());
-    w.WritePod(animCount);
+    const uint32_t anim_count = static_cast<uint32_t>(s.anims.size());
+    w.write_pod(anim_count);
     for (const auto& a : s.anims) {
-        w.WriteString(a.name);
-        w.WritePod(a.fps);
-        w.WritePod(a.flags);
-        w.WritePod(a.numFrames);
-        const uint32_t trackCount = static_cast<uint32_t>(a.tracks.size());
-        w.WritePod(trackCount);
+        w.write_string(a.name);
+        w.write_pod(a.fps);
+        w.write_pod(a.flags);
+        w.write_pod(a.num_frames);
+        const uint32_t track_count = static_cast<uint32_t>(a.tracks.size());
+        w.write_pod(track_count);
         for (const auto& t : a.tracks) {
-            w.WritePod(t.boneIndex);
-            w.WriteBool(t.isDelta);
-            w.WritePodVector(t.positions);
-            w.WritePodVector(t.rotations);
+            w.write_pod(t.bone_index);
+            w.write_bool(t.is_delta);
+            w.write_pod_vector(t.positions);
+            w.write_pod_vector(t.rotations);
         }
     }
 
-    const uint32_t seqCount = static_cast<uint32_t>(s.sequences.size());
-    w.WritePod(seqCount);
+    const uint32_t seq_count = static_cast<uint32_t>(s.sequences.size());
+    w.write_pod(seq_count);
     for (const auto& seq : s.sequences) {
-        w.WriteString(seq.name);
-        w.WriteString(seq.activityName);
-        w.WritePod(seq.flags);
-        w.WritePod(seq.activity);
-        w.WritePod(seq.actWeight);
-        w.WritePod(seq.bbMin);
-        w.WritePod(seq.bbMax);
-        w.WritePod(seq.groupSize);
-        w.WritePod(seq.paramIndex);
-        w.WritePod(seq.paramStart);
-        w.WritePod(seq.paramEnd);
-        w.WritePod(seq.fadeInTime);
-        w.WritePod(seq.fadeOutTime);
-        w.WritePod(seq.cyclePoseIndex);
-        w.WritePodVector(seq.animIndices);
-        w.WritePodVector(seq.boneWeights);
-        w.WritePodVector(seq.poseKeys);
-        w.WritePodVector(seq.autoLayers);
-        w.WriteString(seq.sourceModel);
+        w.write_string(seq.name);
+        w.write_string(seq.activity_name);
+        w.write_pod(seq.flags);
+        w.write_pod(seq.activity);
+        w.write_pod(seq.act_weight);
+        w.write_pod(seq.bb_min);
+        w.write_pod(seq.bb_max);
+        w.write_pod(seq.group_size);
+        w.write_pod(seq.param_index);
+        w.write_pod(seq.param_start);
+        w.write_pod(seq.param_end);
+        w.write_pod(seq.fade_in_time);
+        w.write_pod(seq.fade_out_time);
+        w.write_pod(seq.cycle_pose_index);
+        w.write_pod_vector(seq.anim_indices);
+        w.write_pod_vector(seq.bone_weights);
+        w.write_pod_vector(seq.pose_keys);
+        w.write_pod_vector(seq.auto_layers);
+        w.write_string(seq.source_model);
     }
 
-    w.WritePod(s.localAnimCount);
-    w.WritePod(s.localSeqCount);
-    w.WritePod(s.includedModelCount);
-    w.WritePod(s.animBlockCount);
-    w.WritePod(s.sectionAnimCount);
-    w.WritePod(s.frameAnimCount);
+    w.write_pod(s.local_anim_count);
+    w.write_pod(s.local_seq_count);
+    w.write_pod(s.included_model_count);
+    w.write_pod(s.anim_block_count);
+    w.write_pod(s.section_anim_count);
+    w.write_pod(s.frame_anim_count);
 }
 
-bool ReadSkeleton(BinaryReader& r, formats::ParsedSkeleton& s) {
-    if (!r.ReadString(s.modelPath) ||
-        !r.ReadPod(s.version) ||
-        !r.ReadPod(s.checksum) ||
-        !r.ReadString(s.animBlockFileName)) {
+bool read_skeleton(util::BinaryReader& r, formats::ParsedSkeleton& s) {
+    if (!r.read_string(s.model_path) || !r.read_pod(s.version) || !r.read_pod(s.checksum) ||
+        !r.read_string(s.anim_block_file_name)) {
         return false;
     }
 
-    uint32_t boneCount = 0;
-    if (!r.ReadPod(boneCount) || boneCount > 1024u) return false;
-    s.bones.resize(boneCount);
+    uint32_t bone_count = 0;
+    if (!r.read_pod(bone_count) || bone_count > 1024u) return false;
+    s.bones.resize(bone_count);
     for (auto& b : s.bones) {
-        if (!r.ReadString(b.name) ||
-            !r.ReadPod(b.parent) ||
-            !r.ReadPod(b.pos) ||
-            !r.ReadPod(b.quat) ||
-            !r.ReadPod(b.rot) ||
-            !r.ReadPod(b.posScale) ||
-            !r.ReadPod(b.rotScale) ||
-            !r.ReadPod(b.poseToBone) ||
-            !r.ReadPod(b.flags)) {
+        if (!r.read_string(b.name) || !r.read_pod(b.parent) || !r.read_pod(b.pos) || !r.read_pod(b.quat) ||
+            !r.read_pod(b.rot) || !r.read_pod(b.pos_scale) || !r.read_pod(b.rot_scale) || !r.read_pod(b.pose_to_bone) ||
+            !r.read_pod(b.flags)) {
             return false;
         }
     }
 
-    uint32_t ppCount = 0;
-    if (!r.ReadPod(ppCount) || ppCount > 256u) return false;
-    s.poseParams.resize(ppCount);
-    for (auto& p : s.poseParams) {
-        if (!r.ReadString(p.name) ||
-            !r.ReadPod(p.flags) ||
-            !r.ReadPod(p.start) ||
-            !r.ReadPod(p.end) ||
-            !r.ReadPod(p.loop)) {
+    uint32_t pp_count = 0;
+    if (!r.read_pod(pp_count) || pp_count > 256u) return false;
+    s.pose_params.resize(pp_count);
+    for (auto& p : s.pose_params) {
+        if (!r.read_string(p.name) || !r.read_pod(p.flags) || !r.read_pod(p.start) || !r.read_pod(p.end) ||
+            !r.read_pod(p.loop)) {
             return false;
         }
     }
 
-    uint32_t animCount = 0;
-    if (!r.ReadPod(animCount) || animCount > 16384u) return false;
-    s.anims.resize(animCount);
+    uint32_t anim_count = 0;
+    if (!r.read_pod(anim_count) || anim_count > 16384u) return false;
+    s.anims.resize(anim_count);
     for (auto& a : s.anims) {
-        if (!r.ReadString(a.name) ||
-            !r.ReadPod(a.fps) ||
-            !r.ReadPod(a.flags) ||
-            !r.ReadPod(a.numFrames)) {
+        if (!r.read_string(a.name) || !r.read_pod(a.fps) || !r.read_pod(a.flags) || !r.read_pod(a.num_frames)) {
             return false;
         }
-        uint32_t trackCount = 0;
-        if (!r.ReadPod(trackCount) || trackCount > 1024u) return false;
-        a.tracks.resize(trackCount);
+        uint32_t track_count = 0;
+        if (!r.read_pod(track_count) || track_count > 1024u) return false;
+        a.tracks.resize(track_count);
         for (auto& t : a.tracks) {
-            if (!r.ReadPod(t.boneIndex) ||
-                !r.ReadBool(t.isDelta) ||
-                !r.ReadPodVector(t.positions, 65536u) ||
-                !r.ReadPodVector(t.rotations, 65536u)) {
+            if (!r.read_pod(t.bone_index) || !r.read_bool(t.is_delta) || !r.read_pod_vector(t.positions, 65536u) ||
+                !r.read_pod_vector(t.rotations, 65536u)) {
                 return false;
             }
         }
     }
 
-    uint32_t seqCount = 0;
-    if (!r.ReadPod(seqCount) || seqCount > 16384u) return false;
-    s.sequences.resize(seqCount);
+    uint32_t seq_count = 0;
+    if (!r.read_pod(seq_count) || seq_count > 16384u) return false;
+    s.sequences.resize(seq_count);
     for (auto& seq : s.sequences) {
-        if (!r.ReadString(seq.name) ||
-            !r.ReadString(seq.activityName) ||
-            !r.ReadPod(seq.flags) ||
-            !r.ReadPod(seq.activity) ||
-            !r.ReadPod(seq.actWeight) ||
-            !r.ReadPod(seq.bbMin) ||
-            !r.ReadPod(seq.bbMax) ||
-            !r.ReadPod(seq.groupSize) ||
-            !r.ReadPod(seq.paramIndex) ||
-            !r.ReadPod(seq.paramStart) ||
-            !r.ReadPod(seq.paramEnd) ||
-            !r.ReadPod(seq.fadeInTime) ||
-            !r.ReadPod(seq.fadeOutTime) ||
-            !r.ReadPod(seq.cyclePoseIndex) ||
-            !r.ReadPodVector(seq.animIndices, 4096u) ||
-            !r.ReadPodVector(seq.boneWeights, 1024u) ||
-            !r.ReadPodVector(seq.poseKeys, 512u) ||
-            !r.ReadPodVector(seq.autoLayers, 256u) ||
-            !r.ReadString(seq.sourceModel)) {
+        if (!r.read_string(seq.name) || !r.read_string(seq.activity_name) || !r.read_pod(seq.flags) ||
+            !r.read_pod(seq.activity) || !r.read_pod(seq.act_weight) || !r.read_pod(seq.bb_min) ||
+            !r.read_pod(seq.bb_max) || !r.read_pod(seq.group_size) || !r.read_pod(seq.param_index) ||
+            !r.read_pod(seq.param_start) || !r.read_pod(seq.param_end) || !r.read_pod(seq.fade_in_time) ||
+            !r.read_pod(seq.fade_out_time) || !r.read_pod(seq.cycle_pose_index) ||
+            !r.read_pod_vector(seq.anim_indices, 4096u) || !r.read_pod_vector(seq.bone_weights, 1024u) ||
+            !r.read_pod_vector(seq.pose_keys, 512u) || !r.read_pod_vector(seq.auto_layers, 256u) ||
+            !r.read_string(seq.source_model)) {
             return false;
         }
     }
 
-    return r.ReadPod(s.localAnimCount) &&
-           r.ReadPod(s.localSeqCount) &&
-           r.ReadPod(s.includedModelCount) &&
-           r.ReadPod(s.animBlockCount) &&
-           r.ReadPod(s.sectionAnimCount) &&
-           r.ReadPod(s.frameAnimCount);
+    return r.read_pod(s.local_anim_count) && r.read_pod(s.local_seq_count) && r.read_pod(s.included_model_count) &&
+           r.read_pod(s.anim_block_count) && r.read_pod(s.section_anim_count) && r.read_pod(s.frame_anim_count);
 }
 
 } // namespace
 
-uint32_t HashBuildOptions(const SceneBuildOptions& options) noexcept {
-    uint32_t h = 2166136261u;
-    auto mix = [&](uint32_t v) {
-        h ^= v;
-        h *= 16777619u;
-    };
-    mix(options.decodeTextures ? 1u : 0u);
-    mix(options.initialLightmapAtlasSize);
-    mix(options.maxLightmapAtlasSize);
-    mix(options.hideWindowImposter ? 1u : 0u);
+uint32_t hash_build_options(const SceneBuildOptions& options) noexcept {
+    uint32_t h = util::k_fnv1a_32_basis;
+    h = util::fnv1a_32_update(h, options.decode_textures ? 1u : 0u);
+    h = util::fnv1a_32_update(h, options.initial_lightmap_atlas_size);
+    h = util::fnv1a_32_update(h, options.max_lightmap_atlas_size);
+    h = util::fnv1a_32_update(h, options.hide_window_imposter ? 1u : 0u);
     return h;
 }
 
-std::filesystem::path SceneCachePathForMap(
-    const std::filesystem::path& cacheDir,
-    std::string_view mapName) {
-    return cacheDir / (SanitizeMapCacheKey(mapName) + ".slwcache");
+std::filesystem::path scene_cache_path_for_map(const std::filesystem::path& cache_dir, std::string_view map_name) {
+    return cache_dir / (sanitize_map_cache_key(map_name) + ".slwcache");
 }
 
-VoidResult SaveSceneCache(
-    const std::filesystem::path& cachePath,
-    const WorldScene& scene,
-    uint64_t sourceFingerprint,
-    const SceneBuildOptions& options) {
-    BinaryWriter w(4 * 1024 * 1024);
+VoidResult save_scene_cache(const std::filesystem::path& cache_path, const WorldScene& scene,
+                            uint64_t source_fingerprint, const SceneBuildOptions& options) {
+    util::BinaryWriter w(4 * 1024 * 1024);
 
-    w.WriteString(scene.mapName);
-    w.WriteBool(scene.usingHdr);
+    w.write_string(scene.map_name);
+    w.write_bool(scene.using_hdr);
 
-    w.WritePodVector(scene.vertices);
-    w.WritePodVector(scene.indices);
-    w.WritePodVector(scene.batches);
-    w.WritePodVector(scene.propVertices);
-    w.WritePodVector(scene.propIndices);
-    w.WritePodVector(scene.skinnedVertices);
-    w.WritePodVector(scene.skinnedIndices);
-    w.WritePodVector(scene.propBatches);
+    w.write_pod_vector(scene.vertices);
+    w.write_pod_vector(scene.indices);
+    w.write_pod_vector(scene.batches);
+    w.write_pod_vector(scene.prop_vertices);
+    w.write_pod_vector(scene.prop_indices);
+    w.write_pod_vector(scene.skinned_vertices);
+    w.write_pod_vector(scene.skinned_indices);
+    w.write_pod_vector(scene.prop_batches);
 
-    const uint32_t skelCount = static_cast<uint32_t>(scene.skeletons.size());
-    w.WritePod(skelCount);
+    const uint32_t skel_count = static_cast<uint32_t>(scene.skeletons.size());
+    w.write_pod(skel_count);
     for (const auto& sk : scene.skeletons) {
-        WriteSkeleton(w, sk);
+        write_skeleton(w, sk);
     }
 
-    const uint32_t matCount = static_cast<uint32_t>(scene.materials.size());
-    w.WritePod(matCount);
+    const uint32_t mat_count = static_cast<uint32_t>(scene.materials.size());
+    w.write_pod(mat_count);
     for (const auto& m : scene.materials) {
-        WriteMaterial(w, m);
+        write_material(w, m);
     }
 
-    const uint32_t texCount = static_cast<uint32_t>(scene.textures.size());
-    w.WritePod(texCount);
+    const uint32_t tex_count = static_cast<uint32_t>(scene.textures.size());
+    w.write_pod(tex_count);
     for (const auto& t : scene.textures) {
-        WriteTexture(w, t);
+        write_texture(w, t);
     }
 
-    w.WritePod(scene.lightmapAtlas.width);
-    w.WritePod(scene.lightmapAtlas.height);
-    w.WritePod(scene.lightmapAtlas.defaultU);
-    w.WritePod(scene.lightmapAtlas.defaultV);
-    w.WritePod(scene.lightmapAtlas.packedFaceCount);
-    w.WritePodVector(scene.lightmapAtlas.rgba16fData);
+    w.write_pod(scene.lightmap_atlas.width);
+    w.write_pod(scene.lightmap_atlas.height);
+    w.write_pod(scene.lightmap_atlas.default_u);
+    w.write_pod(scene.lightmap_atlas.default_v);
+    w.write_pod(scene.lightmap_atlas.packed_face_count);
+    w.write_pod_vector(scene.lightmap_atlas.rgba16f_data);
 
-    w.WriteString(scene.skybox2D.skyName);
-    w.WritePod(scene.skybox2D.faceTextureIndices);
-    w.WriteBool(scene.skybox2D.isHdr);
+    w.write_string(scene.skybox_2d.sky_name);
+    w.write_pod(scene.skybox_2d.face_texture_indices);
+    w.write_bool(scene.skybox_2d.is_hdr);
 
-    w.WriteOptionalPod(scene.skybox3D);
-    w.WriteOptionalPod(scene.fogController);
-    w.WriteOptionalPod(scene.initialCamera);
-    w.WritePodVector(scene.cubemapOrigins);
-    w.WritePodVector(scene.sprites);
-    w.WriteOptionalPod(scene.sunLight);
+    w.write_optional_pod(scene.skybox_3d);
+    w.write_optional_pod(scene.fog_controller);
+    w.write_optional_pod(scene.initial_camera);
+    w.write_pod_vector(scene.cubemap_origins);
+    w.write_pod_vector(scene.sprites);
+    w.write_optional_pod(scene.sun_light);
 
-    const uint32_t staticLightCount = static_cast<uint32_t>(scene.staticLights.size());
-    w.WritePod(staticLightCount);
-    for (const auto& l : scene.staticLights) WriteSceneLight(w, l);
+    const uint32_t static_light_count = static_cast<uint32_t>(scene.static_lights.size());
+    w.write_pod(static_light_count);
+    for (const auto& l : scene.static_lights)
+        write_scene_light(w, l);
 
-    const uint32_t dynLightCount = static_cast<uint32_t>(scene.dynamicLights.size());
-    w.WritePod(dynLightCount);
-    for (const auto& l : scene.dynamicLights) WriteSceneLight(w, l);
+    const uint32_t dyn_light_count = static_cast<uint32_t>(scene.dynamic_lights.size());
+    w.write_pod(dyn_light_count);
+    for (const auto& l : scene.dynamic_lights)
+        write_scene_light(w, l);
 
-    w.WriteBool(scene.hasWater);
+    w.write_bool(scene.has_water);
 
-    WriteEntityList(w, scene.entities);
-    w.WritePodVector(scene.dynamicEntities);
+    write_entity_list(w, scene.entities);
+    w.write_pod_vector(scene.dynamic_entities);
 
-    w.WritePod(scene.navGraph.version);
-    w.WritePod(scene.navGraph.mapVersion);
-    w.WritePodVector(scene.navGraph.nodes);
-    w.WritePodVector(scene.navGraph.links);
+    w.write_pod(scene.nav_graph.version);
+    w.write_pod(scene.nav_graph.map_version);
+    w.write_pod_vector(scene.nav_graph.nodes);
+    w.write_pod_vector(scene.nav_graph.links);
 
-    w.WritePodVector(scene.bspPlanes);
-    w.WritePodVector(scene.bspNodes);
-    w.WritePodVector(scene.leafClusters);
-    w.WritePod(scene.worldHeadNode);
-    w.WritePod(scene.visibility.numClusters);
-    w.WritePod(scene.visibility.rowBytes);
-    w.WritePodVector(scene.visibility.pvsBits);
+    w.write_pod_vector(scene.bsp_planes);
+    w.write_pod_vector(scene.bsp_nodes);
+    w.write_pod_vector(scene.leaf_clusters);
+    w.write_pod(scene.world_head_node);
+    w.write_pod(scene.visibility.num_clusters);
+    w.write_pod(scene.visibility.row_bytes);
+    w.write_pod_vector(scene.visibility.pvs_bits);
 
-    w.WritePod(scene.worldFaceCount);
-    w.WritePod(scene.displacementCount);
-    w.WritePod(scene.staticBrushEntityCount);
-    w.WritePod(scene.dynamicBrushEntityCount);
-    w.WritePod(scene.skippedDisabledBrushCount);
-    w.WritePod(scene.skippedToolFaceCount);
-    w.WritePod(scene.staticPropCount);
-    w.WritePod(scene.staticPropVhvCount);
-    w.WritePod(scene.dynamicPropCount);
-    w.WritePod(scene.skinnedPropCount);
-    w.WritePod(scene.npcCount);
-    w.WritePod(scene.bumpedLightmapFaceCount);
-    w.WritePod(scene.cubemapCount);
-    w.WritePod(scene.waterBatchCount);
-    w.WritePod(scene.spriteCount);
+    w.write_pod(scene.world_face_count);
+    w.write_pod(scene.displacement_count);
+    w.write_pod(scene.static_brush_entity_count);
+    w.write_pod(scene.dynamic_brush_entity_count);
+    w.write_pod(scene.skipped_disabled_brush_count);
+    w.write_pod(scene.skipped_tool_face_count);
+    w.write_pod(scene.static_prop_count);
+    w.write_pod(scene.static_prop_vhv_count);
+    w.write_pod(scene.dynamic_prop_count);
+    w.write_pod(scene.skinned_prop_count);
+    w.write_pod(scene.npc_count);
+    w.write_pod(scene.bumped_lightmap_face_count);
+    w.write_pod(scene.cubemap_count);
+    w.write_pod(scene.water_batch_count);
+    w.write_pod(scene.sprite_count);
 
-    const auto payload = w.Bytes();
+    const std::span<const std::byte> payload = w.bytes();
     CacheFileHeader hdr{};
-    hdr.magic = kSceneCacheMagic;
-    hdr.version = kSceneCacheVersion;
-    hdr.sourceFingerprint = sourceFingerprint;
-    hdr.optionsHash = HashBuildOptions(options);
+    hdr.magic = k_scene_cache_magic;
+    hdr.version = k_scene_cache_version;
+    hdr.source_fingerprint = source_fingerprint;
+    hdr.options_hash = hash_build_options(options);
     hdr.reserved = 0;
-    hdr.payloadSize = payload.size();
-    hdr.payloadChecksum = Fnv1a64(payload);
+    hdr.payload_size = payload.size();
+    hdr.payload_checksum = util::fnv1a_64(payload);
 
     std::error_code ec;
-    if (cachePath.has_parent_path()) {
-        std::filesystem::create_directories(cachePath.parent_path(), ec);
+    if (cache_path.has_parent_path()) {
+        std::filesystem::create_directories(cache_path.parent_path(), ec);
         if (ec) {
-            return MakeError(ErrorCode::IoError, "Unable to create cache dir '{}': {}",
-                             cachePath.parent_path().string(), ec.message());
+            return make_error(ErrorCode::IoError, "Unable to create cache dir '{}': {}",
+                              cache_path.parent_path().string(), ec.message());
         }
     }
 
-    const std::filesystem::path tmpPath = cachePath.string() + ".tmp";
+    const std::filesystem::path tmp_path = cache_path.string() + ".tmp";
     {
-        std::ofstream ofs(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+        std::ofstream ofs(tmp_path, std::ios::out | std::ios::binary | std::ios::trunc);
         if (!ofs.is_open()) {
-            return MakeError(ErrorCode::IoError, "Unable to open temp cache file: {}", tmpPath.string());
+            return make_error(ErrorCode::IoError, "Unable to open temp cache file: {}", tmp_path.string());
         }
         ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
         if (!payload.empty()) {
@@ -736,270 +494,241 @@ VoidResult SaveSceneCache(
         }
         ofs.flush();
         if (!ofs.good()) {
-            return MakeError(ErrorCode::IoError, "Failed while writing cache file: {}", tmpPath.string());
+            return make_error(ErrorCode::IoError, "Failed while writing cache file: {}", tmp_path.string());
         }
     }
 
-    std::filesystem::rename(tmpPath, cachePath, ec);
+    std::filesystem::rename(tmp_path, cache_path, ec);
     if (ec) {
         std::error_code ec2;
-        std::filesystem::copy_file(tmpPath, cachePath, std::filesystem::copy_options::overwrite_existing, ec2);
-        std::filesystem::remove(tmpPath, ec);
+        std::filesystem::copy_file(tmp_path, cache_path, std::filesystem::copy_options::overwrite_existing, ec2);
+        std::filesystem::remove(tmp_path, ec);
         if (ec2) {
-            return MakeError(ErrorCode::IoError, "Failed to commit cache file '{}': {}", cachePath.string(), ec2.message());
+            return make_error(ErrorCode::IoError, "Failed to commit cache file '{}': {}", cache_path.string(),
+                              ec2.message());
         }
     }
     return {};
 }
 
-Result<WorldScene> LoadSceneCache(
-    const std::filesystem::path& cachePath,
-    uint64_t expectedFingerprint,
-    const SceneBuildOptions& expectedOptions) {
-    std::ifstream ifs(cachePath, std::ios::in | std::ios::binary | std::ios::ate);
+Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uint64_t expected_fingerprint,
+                                    const SceneBuildOptions& expected_options) {
+    std::ifstream ifs(cache_path, std::ios::in | std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
-        return MakeError(ErrorCode::IoError, "Cache file not found: {}", cachePath.string());
+        return make_error(ErrorCode::IoError, "Cache file not found: {}", cache_path.string());
     }
-    const std::streamoff totalSize = ifs.tellg();
-    if (totalSize < static_cast<std::streamoff>(sizeof(CacheFileHeader)) ||
-        static_cast<uint64_t>(totalSize) > kMaxCacheFileBytes) {
-        return MakeError(ErrorCode::OutOfBounds, "Invalid cache file size ({})", totalSize);
+    const std::streamoff total_size = ifs.tellg();
+    if (total_size < static_cast<std::streamoff>(sizeof(CacheFileHeader)) ||
+        static_cast<uint64_t>(total_size) > k_max_cache_file_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "Invalid cache file size ({})", total_size);
     }
 
     ifs.seekg(0, std::ios::beg);
     CacheFileHeader hdr{};
     ifs.read(reinterpret_cast<char*>(&hdr), sizeof(hdr));
     if (!ifs) {
-        return MakeError(ErrorCode::IoError, "Failed reading cache header");
+        return make_error(ErrorCode::IoError, "Failed reading cache header");
     }
 
-    if (hdr.magic != kSceneCacheMagic) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid cache magic");
+    if (hdr.magic != k_scene_cache_magic) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid cache magic");
     }
-    if (hdr.version != kSceneCacheVersion) {
-        return MakeError(ErrorCode::InvalidFormat, "Cache version mismatch (got {}, expected {})",
-                         hdr.version, kSceneCacheVersion);
+    if (hdr.version != k_scene_cache_version) {
+        return make_error(ErrorCode::InvalidFormat, "Cache version mismatch (got {}, expected {})", hdr.version,
+                          k_scene_cache_version);
     }
-    if (hdr.sourceFingerprint != expectedFingerprint) {
-        return MakeError(ErrorCode::InvalidFormat, "Cache source fingerprint mismatch");
+    if (hdr.source_fingerprint != expected_fingerprint) {
+        return make_error(ErrorCode::InvalidFormat, "Cache source fingerprint mismatch");
     }
-    if (hdr.optionsHash != HashBuildOptions(expectedOptions)) {
-        return MakeError(ErrorCode::InvalidFormat, "Cache build options mismatch");
+    if (hdr.options_hash != hash_build_options(expected_options)) {
+        return make_error(ErrorCode::InvalidFormat, "Cache build options mismatch");
     }
-    if (hdr.payloadSize != static_cast<uint64_t>(totalSize) - sizeof(CacheFileHeader)) {
-        return MakeError(ErrorCode::OutOfBounds, "Cache payload size mismatch");
+    if (hdr.payload_size != static_cast<uint64_t>(total_size) - sizeof(CacheFileHeader)) {
+        return make_error(ErrorCode::OutOfBounds, "Cache payload size mismatch");
     }
 
-    std::vector<std::byte> payload(static_cast<size_t>(hdr.payloadSize));
+    std::vector<std::byte> payload(static_cast<size_t>(hdr.payload_size));
     if (!payload.empty()) {
         ifs.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
         if (!ifs) {
-            return MakeError(ErrorCode::IoError, "Failed reading cache payload");
+            return make_error(ErrorCode::IoError, "Failed reading cache payload");
         }
     }
 
-    if (Fnv1a64(payload) != hdr.payloadChecksum) {
-        return MakeError(ErrorCode::InvalidFormat, "Cache checksum mismatch (corrupted file)");
+    if (util::fnv1a_64(payload) != hdr.payload_checksum) {
+        return make_error(ErrorCode::InvalidFormat, "Cache checksum mismatch (corrupted file)");
     }
 
-    BinaryReader r(payload);
+    util::BinaryReader r(payload);
     WorldScene scene{};
 
-    if (!r.ReadString(scene.mapName) ||
-        !r.ReadBool(scene.usingHdr) ||
-        !r.ReadPodVector(scene.vertices) ||
-        !r.ReadPodVector(scene.indices) ||
-        !r.ReadPodVector(scene.batches) ||
-        !r.ReadPodVector(scene.propVertices) ||
-        !r.ReadPodVector(scene.propIndices) ||
-        !r.ReadPodVector(scene.skinnedVertices) ||
-        !r.ReadPodVector(scene.skinnedIndices) ||
-        !r.ReadPodVector(scene.propBatches)) {
-        return MakeError(ErrorCode::InvalidFormat, "Corrupt geometry section in cache");
+    if (!r.read_string(scene.map_name) || !r.read_bool(scene.using_hdr) || !r.read_pod_vector(scene.vertices) ||
+        !r.read_pod_vector(scene.indices) || !r.read_pod_vector(scene.batches) ||
+        !r.read_pod_vector(scene.prop_vertices) || !r.read_pod_vector(scene.prop_indices) ||
+        !r.read_pod_vector(scene.skinned_vertices) || !r.read_pod_vector(scene.skinned_indices) ||
+        !r.read_pod_vector(scene.prop_batches)) {
+        return make_error(ErrorCode::InvalidFormat, "Corrupt geometry section in cache");
     }
 
-    uint32_t skelCount = 0;
-    if (!r.ReadPod(skelCount) || skelCount > 4096u) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid skeleton count in cache");
+    uint32_t skel_count = 0;
+    if (!r.read_pod(skel_count) || skel_count > 4096u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid skeleton count in cache");
     }
-    scene.skeletons.resize(skelCount);
+    scene.skeletons.resize(skel_count);
     for (auto& sk : scene.skeletons) {
-        if (!ReadSkeleton(r, sk)) {
-            return MakeError(ErrorCode::InvalidFormat, "Corrupt skeleton entry in cache");
+        if (!read_skeleton(r, sk)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt skeleton entry in cache");
         }
     }
 
-    uint32_t matCount = 0;
-    if (!r.ReadPod(matCount) || matCount > 65536u) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid material count in cache");
+    uint32_t mat_count = 0;
+    if (!r.read_pod(mat_count) || mat_count > 65536u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid material count in cache");
     }
-    scene.materials.resize(matCount);
+    scene.materials.resize(mat_count);
     for (auto& m : scene.materials) {
-        if (!ReadMaterial(r, m)) {
-            return MakeError(ErrorCode::InvalidFormat, "Corrupt material entry in cache");
+        if (!read_material(r, m)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt material entry in cache");
         }
     }
 
-    uint32_t texCount = 0;
-    if (!r.ReadPod(texCount) || texCount > 65536u) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid texture count in cache");
+    uint32_t tex_count = 0;
+    if (!r.read_pod(tex_count) || tex_count > 65536u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid texture count in cache");
     }
-    scene.textures.resize(texCount);
+    scene.textures.resize(tex_count);
     for (auto& t : scene.textures) {
-        if (!ReadTexture(r, t)) {
-            return MakeError(ErrorCode::InvalidFormat, "Corrupt texture entry in cache");
+        if (!read_texture(r, t)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt texture entry in cache");
         }
     }
 
-    if (!r.ReadPod(scene.lightmapAtlas.width) ||
-        !r.ReadPod(scene.lightmapAtlas.height) ||
-        !r.ReadPod(scene.lightmapAtlas.defaultU) ||
-        !r.ReadPod(scene.lightmapAtlas.defaultV) ||
-        !r.ReadPod(scene.lightmapAtlas.packedFaceCount) ||
-        !r.ReadPodVector(scene.lightmapAtlas.rgba16fData, 64u * 1024u * 1024u)) {
-        return MakeError(ErrorCode::InvalidFormat, "Corrupt lightmap atlas in cache");
+    if (!r.read_pod(scene.lightmap_atlas.width) || !r.read_pod(scene.lightmap_atlas.height) ||
+        !r.read_pod(scene.lightmap_atlas.default_u) || !r.read_pod(scene.lightmap_atlas.default_v) ||
+        !r.read_pod(scene.lightmap_atlas.packed_face_count) ||
+        !r.read_pod_vector(scene.lightmap_atlas.rgba16f_data, 64u * 1024u * 1024u)) {
+        return make_error(ErrorCode::InvalidFormat, "Corrupt lightmap atlas in cache");
     }
 
-    if (!r.ReadString(scene.skybox2D.skyName) ||
-        !r.ReadPod(scene.skybox2D.faceTextureIndices) ||
-        !r.ReadBool(scene.skybox2D.isHdr) ||
-        !r.ReadOptionalPod(scene.skybox3D) ||
-        !r.ReadOptionalPod(scene.fogController) ||
-        !r.ReadOptionalPod(scene.initialCamera) ||
-        !r.ReadPodVector(scene.cubemapOrigins) ||
-        !r.ReadPodVector(scene.sprites) ||
-        !r.ReadOptionalPod(scene.sunLight)) {
-        return MakeError(ErrorCode::InvalidFormat, "Corrupt atmosphere/skybox section in cache");
+    if (!r.read_string(scene.skybox_2d.sky_name) || !r.read_pod(scene.skybox_2d.face_texture_indices) ||
+        !r.read_bool(scene.skybox_2d.is_hdr) || !r.read_optional_pod(scene.skybox_3d) ||
+        !r.read_optional_pod(scene.fog_controller) || !r.read_optional_pod(scene.initial_camera) ||
+        !r.read_pod_vector(scene.cubemap_origins) || !r.read_pod_vector(scene.sprites) ||
+        !r.read_optional_pod(scene.sun_light)) {
+        return make_error(ErrorCode::InvalidFormat, "Corrupt atmosphere/skybox section in cache");
     }
 
-    uint32_t staticLightCount = 0;
-    if (!r.ReadPod(staticLightCount) || staticLightCount > 65536u) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid static light count in cache");
+    uint32_t static_light_count = 0;
+    if (!r.read_pod(static_light_count) || static_light_count > 65536u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid static light count in cache");
     }
-    scene.staticLights.resize(staticLightCount);
-    for (auto& l : scene.staticLights) {
-        if (!ReadSceneLight(r, l)) {
-            return MakeError(ErrorCode::InvalidFormat, "Corrupt static light in cache");
+    scene.static_lights.resize(static_light_count);
+    for (auto& l : scene.static_lights) {
+        if (!read_scene_light(r, l)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt static light in cache");
         }
     }
 
-    uint32_t dynLightCount = 0;
-    if (!r.ReadPod(dynLightCount) || dynLightCount > 65536u) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid dynamic light count in cache");
+    uint32_t dyn_light_count = 0;
+    if (!r.read_pod(dyn_light_count) || dyn_light_count > 65536u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid dynamic light count in cache");
     }
-    scene.dynamicLights.resize(dynLightCount);
-    for (auto& l : scene.dynamicLights) {
-        if (!ReadSceneLight(r, l)) {
-            return MakeError(ErrorCode::InvalidFormat, "Corrupt dynamic light in cache");
+    scene.dynamic_lights.resize(dyn_light_count);
+    for (auto& l : scene.dynamic_lights) {
+        if (!read_scene_light(r, l)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt dynamic light in cache");
         }
     }
 
-    if (!r.ReadBool(scene.hasWater) ||
-        !ReadEntityList(r, scene.entities) ||
-        !r.ReadPodVector(scene.dynamicEntities) ||
-        !r.ReadPod(scene.navGraph.version) ||
-        !r.ReadPod(scene.navGraph.mapVersion) ||
-        !r.ReadPodVector(scene.navGraph.nodes, formats::kMaxAinNodes) ||
-        !r.ReadPodVector(scene.navGraph.links, formats::kMaxAinLinks) ||
-        !r.ReadPodVector(scene.bspPlanes) ||
-        !r.ReadPodVector(scene.bspNodes) ||
-        !r.ReadPodVector(scene.leafClusters) ||
-        !r.ReadPod(scene.worldHeadNode) ||
-        !r.ReadPod(scene.visibility.numClusters) ||
-        !r.ReadPod(scene.visibility.rowBytes) ||
-        !r.ReadPodVector(scene.visibility.pvsBits, 64u * 1024u * 1024u)) {
-        return MakeError(ErrorCode::InvalidFormat, "Corrupt entity/visibility section in cache");
+    if (!r.read_bool(scene.has_water) || !read_entity_list(r, scene.entities) ||
+        !r.read_pod_vector(scene.dynamic_entities) || !r.read_pod(scene.nav_graph.version) ||
+        !r.read_pod(scene.nav_graph.map_version) ||
+        !r.read_pod_vector(scene.nav_graph.nodes, formats::k_max_ain_nodes) ||
+        !r.read_pod_vector(scene.nav_graph.links, formats::k_max_ain_links) || !r.read_pod_vector(scene.bsp_planes) ||
+        !r.read_pod_vector(scene.bsp_nodes) || !r.read_pod_vector(scene.leaf_clusters) ||
+        !r.read_pod(scene.world_head_node) || !r.read_pod(scene.visibility.num_clusters) ||
+        !r.read_pod(scene.visibility.row_bytes) || !r.read_pod_vector(scene.visibility.pvs_bits, 64u * 1024u * 1024u)) {
+        return make_error(ErrorCode::InvalidFormat, "Corrupt entity/visibility section in cache");
     }
 
-    if (!r.ReadPod(scene.worldFaceCount) ||
-        !r.ReadPod(scene.displacementCount) ||
-        !r.ReadPod(scene.staticBrushEntityCount) ||
-        !r.ReadPod(scene.dynamicBrushEntityCount) ||
-        !r.ReadPod(scene.skippedDisabledBrushCount) ||
-        !r.ReadPod(scene.skippedToolFaceCount) ||
-        !r.ReadPod(scene.staticPropCount) ||
-        !r.ReadPod(scene.staticPropVhvCount) ||
-        !r.ReadPod(scene.dynamicPropCount) ||
-        !r.ReadPod(scene.skinnedPropCount) ||
-        !r.ReadPod(scene.npcCount) ||
-        !r.ReadPod(scene.bumpedLightmapFaceCount) ||
-        !r.ReadPod(scene.cubemapCount) ||
-        !r.ReadPod(scene.waterBatchCount) ||
-        !r.ReadPod(scene.spriteCount)) {
-        return MakeError(ErrorCode::InvalidFormat, "Corrupt stats section in cache");
+    if (!r.read_pod(scene.world_face_count) || !r.read_pod(scene.displacement_count) ||
+        !r.read_pod(scene.static_brush_entity_count) || !r.read_pod(scene.dynamic_brush_entity_count) ||
+        !r.read_pod(scene.skipped_disabled_brush_count) || !r.read_pod(scene.skipped_tool_face_count) ||
+        !r.read_pod(scene.static_prop_count) || !r.read_pod(scene.static_prop_vhv_count) ||
+        !r.read_pod(scene.dynamic_prop_count) || !r.read_pod(scene.skinned_prop_count) ||
+        !r.read_pod(scene.npc_count) || !r.read_pod(scene.bumped_lightmap_face_count) ||
+        !r.read_pod(scene.cubemap_count) || !r.read_pod(scene.water_batch_count) || !r.read_pod(scene.sprite_count)) {
+        return make_error(ErrorCode::InvalidFormat, "Corrupt stats section in cache");
     }
 
-    if (!r.AtEnd()) {
-        return MakeError(ErrorCode::InvalidFormat, "Unexpected trailing bytes in cache");
+    if (!r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Unexpected trailing bytes in cache");
     }
 
     return scene;
 }
 
-Result<WorldScene> LoadWorldSceneCached(
-    vfs::FileSystem& vfs,
-    std::string_view mapNameOrPath,
-    const std::filesystem::path& cacheDir,
-    const SceneBuildOptions& options,
-    SceneCacheStats* outStats) {
-    if (outStats) *outStats = SceneCacheStats{};
+Result<WorldScene> load_world_scene_cached(vfs::FileSystem& vfs, std::string_view map_name_or_path,
+                                           const std::filesystem::path& cache_dir, const SceneBuildOptions& options,
+                                           SceneCacheStats* out_stats) {
+    if (out_stats) *out_stats = SceneCacheStats{};
 
-    const std::string virtualPath = NormalizeMapVirtualPath(mapNameOrPath);
-    const uint64_t fingerprint = vfs.ComputeMountFingerprint(virtualPath);
-    if (outStats) outStats->sourceFingerprint = fingerprint;
+    const std::string virtual_path = util::normalize_map_virtual_path(map_name_or_path);
+    const uint64_t fingerprint = vfs.compute_mount_fingerprint(virtual_path);
+    if (out_stats) out_stats->source_fingerprint = fingerprint;
 
-    const std::filesystem::path cachePath = SceneCachePathForMap(cacheDir, mapNameOrPath);
+    const std::filesystem::path cache_path = scene_cache_path_for_map(cache_dir, map_name_or_path);
 
-    if (!cacheDir.empty()) {
-        auto cached = LoadSceneCache(cachePath, fingerprint, options);
+    if (!cache_dir.empty()) {
+        auto cached = load_scene_cache(cache_path, fingerprint, options);
         if (cached) {
             std::error_code ec;
-            const auto sz = std::filesystem::file_size(cachePath, ec);
-            if (outStats) {
-                outStats->cacheHit = true;
-                outStats->cacheBytes = ec ? 0u : static_cast<uint64_t>(sz);
+            const auto sz = std::filesystem::file_size(cache_path, ec);
+            if (out_stats) {
+                out_stats->cache_hit = true;
+                out_stats->cache_bytes = ec ? 0u : static_cast<uint64_t>(sz);
             }
-            log::Info("Scene cache HIT for '{}' ({:.1f} MB)",
-                      cached->mapName, static_cast<double>(ec ? 0u : sz) / (1024.0 * 1024.0));
+            log::info("Scene cache HIT for '{}' ({:.1f} MB)", cached->map_name,
+                      static_cast<double>(ec ? 0u : sz) / (1024.0 * 1024.0));
             return cached;
         }
-        log::Info("Scene cache MISS for '{}' ({}); building from BSP", mapNameOrPath, cached.error().message);
+        log::info("Scene cache MISS for '{}' ({}); building from BSP", map_name_or_path, cached.error().message);
     }
 
-    auto built = LoadWorldSceneFromVfs(vfs, mapNameOrPath, options);
+    auto built = load_world_scene_from_vfs(vfs, map_name_or_path, options);
     if (!built) {
         return built;
     }
 
-    if (!cacheDir.empty()) {
-        if (auto saveRes = SaveSceneCache(cachePath, *built, fingerprint, options); !saveRes) {
-            log::Warn("Failed to save scene cache '{}': {}", cachePath.string(), saveRes.error().message);
+    if (!cache_dir.empty()) {
+        if (auto save_res = save_scene_cache(cache_path, *built, fingerprint, options); !save_res) {
+            log::warn("Failed to save scene cache '{}': {}", cache_path.string(), save_res.error().message);
         } else {
             std::error_code ec;
-            const auto sz = std::filesystem::file_size(cachePath, ec);
-            if (outStats) outStats->cacheBytes = ec ? 0u : static_cast<uint64_t>(sz);
-            log::Info("Saved scene cache '{}' ({:.1f} MB)",
-                      cachePath.string(), static_cast<double>(ec ? 0u : sz) / (1024.0 * 1024.0));
+            const auto sz = std::filesystem::file_size(cache_path, ec);
+            if (out_stats) out_stats->cache_bytes = ec ? 0u : static_cast<uint64_t>(sz);
+            log::info("Saved scene cache '{}' ({:.1f} MB)", cache_path.string(),
+                      static_cast<double>(ec ? 0u : sz) / (1024.0 * 1024.0));
         }
     }
 
     return built;
 }
 
-Result<uint32_t> ClearDiskCache(const std::filesystem::path& cacheDir) {
-    if (cacheDir.empty()) return 0u;
+Result<uint32_t> clear_disk_cache(const std::filesystem::path& cache_dir) {
+    if (cache_dir.empty()) return 0u;
     std::error_code ec;
-    if (!std::filesystem::is_directory(cacheDir, ec)) {
+    if (!std::filesystem::is_directory(cache_dir, ec)) {
         return 0u;
     }
     uint32_t removed = 0;
-    for (std::filesystem::directory_iterator it(cacheDir, ec), end; it != end && !ec; it.increment(ec)) {
+    for (std::filesystem::directory_iterator it(cache_dir, ec), end; it != end && !ec; it.increment(ec)) {
         if (!it->is_regular_file(ec)) continue;
         const std::string ext = it->path().extension().string();
         const std::string name = it->path().filename().string();
         if (ext == ".slwcache" || ext == ".tmp" || name == "vk_pipeline_cache.bin") {
-            std::error_code rmEc;
-            if (std::filesystem::remove(it->path(), rmEc) && !rmEc) {
+            std::error_code rm_ec;
+            if (std::filesystem::remove(it->path(), rm_ec) && !rm_ec) {
                 ++removed;
             }
         }

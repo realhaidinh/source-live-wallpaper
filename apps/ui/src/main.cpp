@@ -1,5 +1,6 @@
 #include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
+#include "slw/core/string_util.hpp"
 #include "slw/ipc/pipe_win32.hpp"
 #include "slw/ipc/protocol.hpp"
 
@@ -8,55 +9,54 @@
 #include <imgui_impl_win32.h>
 
 #include <windows.h>
+
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <string>
-#include <string_view>
 #include <vector>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace {
 
-constexpr wchar_t kUiWindowClass[]       = L"SlwUiWindowClass";
-constexpr wchar_t kUiSingleInstance[]    = L"Local\\SlwUiSingleInstance";
+constexpr wchar_t k_ui_window_class[] = L"SlwUiWindowClass";
+constexpr wchar_t k_ui_single_instance[] = L"Local\\SlwUiSingleInstance";
 
 struct Dx11State {
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
-    IDXGISwapChain* swapChain = nullptr;
+    IDXGISwapChain* swap_chain = nullptr;
     ID3D11RenderTargetView* rtv = nullptr;
-    UINT resizeWidth = 0;
-    UINT resizeHeight = 0;
+    UINT resize_width = 0;
+    UINT resize_height = 0;
 };
 
 Dx11State g_dx{};
 
-void CreateRenderTarget() {
-    ID3D11Texture2D* backBuffer = nullptr;
-    if (SUCCEEDED(g_dx.swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer))) && backBuffer) {
-        g_dx.device->CreateRenderTargetView(backBuffer, nullptr, &g_dx.rtv);
-        backBuffer->Release();
+void create_render_target() {
+    ID3D11Texture2D* back_buffer = nullptr;
+    if (SUCCEEDED(g_dx.swap_chain->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) && back_buffer) {
+        g_dx.device->CreateRenderTargetView(back_buffer, nullptr, &g_dx.rtv);
+        back_buffer->Release();
     }
 }
 
-void CleanupRenderTarget() {
+void cleanup_render_target() {
     if (g_dx.rtv) {
         g_dx.rtv->Release();
         g_dx.rtv = nullptr;
     }
 }
 
-bool CreateDeviceD3D(HWND hWnd) {
+bool create_device_d3d(HWND hwnd) {
     DXGI_SWAP_CHAIN_DESC sd{};
     sd.BufferCount = 2;
     sd.BufferDesc.Width = 0;
@@ -66,83 +66,81 @@ bool CreateDeviceD3D(HWND hWnd) {
     sd.BufferDesc.RefreshRate.Denominator = 1;
     sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    sd.OutputWindow = hWnd;
+    sd.OutputWindow = hwnd;
     sd.SampleDesc.Count = 1;
     sd.SampleDesc.Quality = 0;
     sd.Windowed = TRUE;
     sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
 
-    UINT createFlags = 0;
-    D3D_FEATURE_LEVEL featureLevel{};
+    UINT create_flags = 0;
+    D3D_FEATURE_LEVEL feature_level{};
     const D3D_FEATURE_LEVEL levels[2] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-    HRESULT res = D3D11CreateDeviceAndSwapChain(
-        nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createFlags,
-        levels, 2, D3D11_SDK_VERSION, &sd,
-        &g_dx.swapChain, &g_dx.device, &featureLevel, &g_dx.context);
+    HRESULT res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, create_flags, levels, 2,
+                                                D3D11_SDK_VERSION, &sd, &g_dx.swap_chain, &g_dx.device, &feature_level,
+                                                &g_dx.context);
     if (res == DXGI_ERROR_UNSUPPORTED) {
-        res = D3D11CreateDeviceAndSwapChain(
-            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, createFlags,
-            levels, 2, D3D11_SDK_VERSION, &sd,
-            &g_dx.swapChain, &g_dx.device, &featureLevel, &g_dx.context);
+        res = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, create_flags, levels, 2,
+                                            D3D11_SDK_VERSION, &sd, &g_dx.swap_chain, &g_dx.device, &feature_level,
+                                            &g_dx.context);
     }
     if (FAILED(res)) return false;
 
-    CreateRenderTarget();
+    create_render_target();
     return true;
 }
 
-void CleanupDeviceD3D() {
-    CleanupRenderTarget();
-    if (g_dx.swapChain) { g_dx.swapChain->Release(); g_dx.swapChain = nullptr; }
-    if (g_dx.context)   { g_dx.context->Release();   g_dx.context = nullptr; }
-    if (g_dx.device)    { g_dx.device->Release();    g_dx.device = nullptr; }
+void cleanup_device_d3d() {
+    cleanup_render_target();
+    if (g_dx.swap_chain) {
+        g_dx.swap_chain->Release();
+        g_dx.swap_chain = nullptr;
+    }
+    if (g_dx.context) {
+        g_dx.context->Release();
+        g_dx.context = nullptr;
+    }
+    if (g_dx.device) {
+        g_dx.device->Release();
+        g_dx.device = nullptr;
+    }
 }
 
-LRESULT WINAPI UiWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) {
+LRESULT WINAPI ui_wnd_proc(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_param) {
+    if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, w_param, l_param)) {
         return true;
     }
     switch (msg) {
     case WM_SIZE:
-        if (wParam == SIZE_MINIMIZED) return 0;
-        g_dx.resizeWidth = LOWORD(lParam);
-        g_dx.resizeHeight = HIWORD(lParam);
+        if (w_param == SIZE_MINIMIZED) return 0;
+        g_dx.resize_width = LOWORD(l_param);
+        g_dx.resize_height = HIWORD(l_param);
         return 0;
     case WM_SYSCOMMAND:
-        if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
+        if ((w_param & 0xfff0) == SC_KEYMENU) return 0;
         break;
     case WM_DESTROY:
         PostQuitMessage(0);
         return 0;
     }
-    return DefWindowProcW(hWnd, msg, wParam, lParam);
+    return DefWindowProcW(hwnd, msg, w_param, l_param);
 }
 
-std::filesystem::path ExeDirectory() {
-    wchar_t exePath[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    return std::filesystem::path(exePath).parent_path();
+std::filesystem::path exe_directory() {
+    wchar_t exe_path[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    return std::filesystem::path(exe_path).parent_path();
 }
 
-std::string ToLowerAscii(std::string_view sv) {
-    std::string out(sv);
-    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    return out;
-}
+bool launch_daemon_process() {
+    const std::filesystem::path daemon_exe = exe_directory() / "slw-daemon.exe";
+    if (!slw::util::file_exists_nothrow(daemon_exe)) return false;
 
-bool LaunchDaemonProcess() {
-    const std::filesystem::path daemonExe = ExeDirectory() / "slw-daemon.exe";
-    std::error_code ec;
-    if (!std::filesystem::exists(daemonExe, ec)) return false;
-
-    std::wstring cmdLine = L"\"" + daemonExe.wstring() + L"\"";
+    std::wstring cmd_line = L"\"" + daemon_exe.wstring() + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(daemonExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
-                        0, nullptr, ExeDirectory().c_str(), &si, &pi)) {
+    if (!CreateProcessW(daemon_exe.c_str(), cmd_line.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        exe_directory().c_str(), &si, &pi)) {
         return false;
     }
     CloseHandle(pi.hThread);
@@ -151,20 +149,20 @@ bool LaunchDaemonProcess() {
 }
 
 struct UiCliOptions {
-    std::wstring pipeName = slw::ipc::kDefaultPipeName;
-    bool selfTest = false;
+    std::wstring pipe_name = slw::ipc::k_default_pipe_name;
+    bool self_test = false;
 };
 
-UiCliOptions ParseCli() {
+UiCliOptions parse_cli() {
     UiCliOptions opt{};
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return opt;
     for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"--ipc-pipe") == 0 && i + 1 < argc) {
-            opt.pipeName = argv[++i];
+            opt.pipe_name = argv[++i];
         } else if (wcscmp(argv[i], L"--self-test") == 0) {
-            opt.selfTest = true;
+            opt.self_test = true;
         }
     }
     LocalFree(argv);
@@ -173,7 +171,7 @@ UiCliOptions ParseCli() {
 
 struct UiAppState {
     slw::ipc::PipeClient client;
-    std::wstring pipeName = slw::ipc::kDefaultPipeName;
+    std::wstring pipe_name = slw::ipc::k_default_pipe_name;
 
     bool connected = false;
     slw::Config config{};
@@ -182,178 +180,180 @@ struct UiAppState {
     std::vector<slw::ipc::MonitorEntry> monitors;
 
     // Editable UI fields
-    char mapFilter[128]{};
-    std::string selectedMap;
-    int fpsCapIndex = 0; // 0 = 30, 1 = 60
+    char map_filter[128]{};
+    std::string selected_map;
+    int fps_cap_index = 0; // 0 = 30, 1 = 60
     float exposure = 1.0f;
-    bool pauseOnBattery = true;
-    bool enableDiskCache = true;
-    std::string monitorSelector;
-    char gameDirBuf[512]{};
+    bool pause_on_battery = true;
+    bool enable_disk_cache = true;
+    std::string monitor_selector;
+    char game_dir_buf[512]{};
 
-    bool useCameraOverride = false;
-    float camOrigin[3]{ 0.0f, 0.0f, 0.0f };
-    float camAngles[3]{ 0.0f, 0.0f, 0.0f };
-    float camFov = 75.0f;
+    bool use_camera_override = false;
+    float cam_origin[3]{ 0.0f, 0.0f, 0.0f };
+    float cam_angles[3]{ 0.0f, 0.0f, 0.0f };
+    float cam_fov = 75.0f;
 
-    std::string statusText = "Connecting to slw-daemon...";
-    bool statusIsError = false;
-    std::chrono::steady_clock::time_point lastPollTime{};
+    std::string status_text = "Connecting to slw-daemon...";
+    bool status_is_error = false;
+    std::chrono::steady_clock::time_point last_poll_time{};
 
-    void SetStatus(std::string msg, bool isErr = false) {
-        statusText = std::move(msg);
-        statusIsError = isErr;
+    void set_status(std::string msg, bool is_err = false) {
+        status_text = std::move(msg);
+        status_is_error = is_err;
     }
 
-    void SyncEditorsFromConfig() {
-        selectedMap = config.map;
-        fpsCapIndex = (config.fpsCap == 60u) ? 1 : 0;
+    void sync_editors_from_config() {
+        selected_map = config.map;
+        fps_cap_index = (config.fps_cap == 60u) ? 1 : 0;
         exposure = config.exposure;
-        pauseOnBattery = config.pauseOnBattery;
-        enableDiskCache = config.enableDiskCache;
-        monitorSelector = config.monitor;
-        const std::string gd = config.gameDir.generic_string();
-        std::snprintf(gameDirBuf, sizeof(gameDirBuf), "%s", gd.c_str());
+        pause_on_battery = config.pause_on_battery;
+        enable_disk_cache = config.enable_disk_cache;
+        monitor_selector = config.monitor;
+        const std::string gd = config.game_dir.generic_string();
+        std::snprintf(game_dir_buf, sizeof(game_dir_buf), "%s", gd.c_str());
 
-        useCameraOverride = config.cameraOverride.has_value();
-        if (config.cameraOverride.has_value()) {
-            camOrigin[0] = config.cameraOverride->origin.x;
-            camOrigin[1] = config.cameraOverride->origin.y;
-            camOrigin[2] = config.cameraOverride->origin.z;
-            camAngles[0] = config.cameraOverride->angles.x;
-            camAngles[1] = config.cameraOverride->angles.y;
-            camAngles[2] = config.cameraOverride->angles.z;
-            camFov = config.cameraOverride->fov;
+        use_camera_override = config.camera_override.has_value();
+        if (config.camera_override.has_value()) {
+            cam_origin[0] = config.camera_override->origin.x;
+            cam_origin[1] = config.camera_override->origin.y;
+            cam_origin[2] = config.camera_override->origin.z;
+            cam_angles[0] = config.camera_override->angles.x;
+            cam_angles[1] = config.camera_override->angles.y;
+            cam_angles[2] = config.camera_override->angles.z;
+            cam_fov = config.camera_override->fov;
         }
     }
 
-    bool RefreshAll() {
+    bool refresh_all() {
         if (!connected) return false;
 
-        if (auto r = client.SendRequest(slw::ipc::MsgType::GetConfig); r && r->msgType == slw::ipc::MsgType::ConfigData) {
-            if (auto cfg = slw::ipc::DeserializeConfigData(r->payload)) {
+        if (auto r = client.send_request(slw::ipc::MsgType::GetConfig);
+            r && r->msg_type == slw::ipc::MsgType::ConfigData) {
+            if (auto cfg = slw::ipc::deserialize_config_data(r->payload)) {
                 config = std::move(*cfg);
-                SyncEditorsFromConfig();
+                sync_editors_from_config();
             }
         } else if (!r) {
             connected = false;
-            SetStatus("Disconnected from daemon: " + r.error().message, true);
+            set_status("Disconnected from daemon: " + r.error().message, true);
             return false;
         }
 
-        if (auto r = client.SendRequest(slw::ipc::MsgType::ListMaps); r && r->msgType == slw::ipc::MsgType::MapList) {
-            if (auto ml = slw::ipc::DeserializeMapList(r->payload)) {
+        if (auto r = client.send_request(slw::ipc::MsgType::ListMaps); r && r->msg_type == slw::ipc::MsgType::MapList) {
+            if (auto ml = slw::ipc::deserialize_map_list(r->payload)) {
                 maps = std::move(*ml);
             }
         }
 
-        if (auto r = client.SendRequest(slw::ipc::MsgType::ListMonitors); r && r->msgType == slw::ipc::MsgType::MonitorList) {
-            if (auto mons = slw::ipc::DeserializeMonitorList(r->payload)) {
+        if (auto r = client.send_request(slw::ipc::MsgType::ListMonitors);
+            r && r->msg_type == slw::ipc::MsgType::MonitorList) {
+            if (auto mons = slw::ipc::deserialize_monitor_list(r->payload)) {
                 monitors = std::move(*mons);
             }
         }
 
-        PollTelemetry();
+        poll_telemetry();
         return true;
     }
 
-    void PollTelemetry() {
+    void poll_telemetry() {
         if (!connected) return;
-        auto r = client.SendRequest(slw::ipc::MsgType::QueryTelemetry);
+        auto r = client.send_request(slw::ipc::MsgType::QueryTelemetry);
         if (!r) {
             connected = false;
-            SetStatus("Lost connection to slw-daemon", true);
+            set_status("Lost connection to slw-daemon", true);
             return;
         }
-        if (r->msgType == slw::ipc::MsgType::Telemetry) {
-            if (auto t = slw::ipc::DeserializeTelemetry(r->payload)) {
+        if (r->msg_type == slw::ipc::MsgType::Telemetry) {
+            if (auto t = slw::ipc::deserialize_telemetry(r->payload)) {
                 telemetry = std::move(*t);
             }
         }
-        lastPollTime = std::chrono::steady_clock::now();
+        last_poll_time = std::chrono::steady_clock::now();
     }
 
-    bool TryConnect() {
-        if (auto r = client.Connect(pipeName, 1000u); !r) {
+    bool try_connect() {
+        if (auto r = client.connect(pipe_name, 1000u); !r) {
             connected = false;
-            SetStatus("slw-daemon is not running (" + r.error().message + ")", true);
+            set_status("slw-daemon is not running (" + r.error().message + ")", true);
             return false;
         }
         connected = true;
-        SetStatus("Connected to slw-daemon v" + client.DaemonVersion(), false);
-        RefreshAll();
+        set_status("Connected to slw-daemon v" + client.daemon_version(), false);
+        refresh_all();
         return true;
     }
 
-    void HandleAckResponse(const slw::Result<slw::ipc::Frame>& r) {
+    void handle_ack_response(const slw::Result<slw::ipc::Frame>& r) {
         if (!r) {
             connected = false;
-            SetStatus("IPC error: " + r.error().message, true);
+            set_status("IPC error: " + r.error().message, true);
             return;
         }
-        if (r->msgType == slw::ipc::MsgType::Ack) {
-            if (auto a = slw::ipc::DeserializeAck(r->payload)) {
-                SetStatus(a->message, false);
+        if (r->msg_type == slw::ipc::MsgType::Ack) {
+            if (auto a = slw::ipc::deserialize_ack(r->payload)) {
+                set_status(a->message, false);
             } else {
-                SetStatus("OK", false);
+                set_status("OK", false);
             }
-        } else if (r->msgType == slw::ipc::MsgType::Error) {
-            if (auto e = slw::ipc::DeserializeError(r->payload)) {
-                SetStatus("Error: " + e->message, true);
+        } else if (r->msg_type == slw::ipc::MsgType::Error) {
+            if (auto e = slw::ipc::deserialize_error(r->payload)) {
+                set_status("Error: " + e->message, true);
             } else {
-                SetStatus("Daemon returned error", true);
+                set_status("Daemon returned error", true);
             }
         }
     }
 
-    void SendLoadMap(const std::string& mapName) {
-        const auto payload = slw::ipc::SerializeLoadMap(slw::ipc::LoadMapPayload{ mapName, true });
-        HandleAckResponse(client.SendRequest(slw::ipc::MsgType::LoadMap, payload));
-        PollTelemetry();
+    void send_load_map(const std::string& map_name) {
+        const auto payload = slw::ipc::serialize_load_map(slw::ipc::LoadMapPayload{ map_name, true });
+        handle_ack_response(client.send_request(slw::ipc::MsgType::LoadMap, payload));
+        poll_telemetry();
     }
 
-    void SendApplySettings() {
-        const uint32_t fps = (fpsCapIndex == 1) ? 60u : 30u;
+    void send_apply_settings() {
+        const uint32_t fps = (fps_cap_index == 1) ? 60u : 30u;
         {
-            const auto p = slw::ipc::SerializeSetFpsCap(slw::ipc::SetFpsCapPayload{ fps, true });
-            HandleAckResponse(client.SendRequest(slw::ipc::MsgType::SetFpsCap, p));
+            const auto p = slw::ipc::serialize_set_fps_cap(slw::ipc::SetFpsCapPayload{ fps, true });
+            handle_ack_response(client.send_request(slw::ipc::MsgType::SetFpsCap, p));
             if (!connected) return;
         }
         {
             slw::ipc::SetSettingsPayload sp{};
             sp.exposure = exposure;
-            sp.pauseOnBattery = pauseOnBattery;
-            sp.monitor = monitorSelector;
-            sp.enableDiskCache = enableDiskCache;
-            sp.gameDir = gameDirBuf;
+            sp.pause_on_battery = pause_on_battery;
+            sp.monitor = monitor_selector;
+            sp.enable_disk_cache = enable_disk_cache;
+            sp.game_dir = game_dir_buf;
             sp.persist = true;
-            const auto p = slw::ipc::SerializeSetSettings(sp);
-            HandleAckResponse(client.SendRequest(slw::ipc::MsgType::SetSettings, p));
+            const auto p = slw::ipc::serialize_set_settings(sp);
+            handle_ack_response(client.send_request(slw::ipc::MsgType::SetSettings, p));
         }
         if (connected) {
-            if (auto r = client.SendRequest(slw::ipc::MsgType::ListMaps);
-                r && r->msgType == slw::ipc::MsgType::MapList) {
-                if (auto ml = slw::ipc::DeserializeMapList(r->payload)) {
+            if (auto r = client.send_request(slw::ipc::MsgType::ListMaps);
+                r && r->msg_type == slw::ipc::MsgType::MapList) {
+                if (auto ml = slw::ipc::deserialize_map_list(r->payload)) {
                     maps = std::move(*ml);
                 }
             }
         }
-        PollTelemetry();
+        poll_telemetry();
     }
 
-    void SendCameraMode() {
+    void send_camera_mode() {
         slw::ipc::SetCameraModePayload cp{};
-        cp.useOverride = useCameraOverride;
-        cp.origin = { camOrigin[0], camOrigin[1], camOrigin[2] };
-        cp.angles = { camAngles[0], camAngles[1], camAngles[2] };
-        cp.fov = camFov;
+        cp.use_override = use_camera_override;
+        cp.origin = { cam_origin[0], cam_origin[1], cam_origin[2] };
+        cp.angles = { cam_angles[0], cam_angles[1], cam_angles[2] };
+        cp.fov = cam_fov;
         cp.persist = true;
-        const auto p = slw::ipc::SerializeSetCameraMode(cp);
-        HandleAckResponse(client.SendRequest(slw::ipc::MsgType::SetCameraMode, p));
+        const auto p = slw::ipc::serialize_set_camera_mode(cp);
+        handle_ack_response(client.send_request(slw::ipc::MsgType::SetCameraMode, p));
     }
 };
 
-void ApplyDarkTheme() {
+void apply_dark_theme() {
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
     style.WindowRounding = 0.0f;
@@ -365,42 +365,41 @@ void ApplyDarkTheme() {
     style.ItemSpacing = ImVec2(8.0f, 7.0f);
 
     ImVec4* c = style.Colors;
-    c[ImGuiCol_WindowBg]       = ImVec4(0.09f, 0.10f, 0.12f, 1.00f);
-    c[ImGuiCol_ChildBg]        = ImVec4(0.12f, 0.13f, 0.16f, 1.00f);
-    c[ImGuiCol_FrameBg]        = ImVec4(0.16f, 0.18f, 0.22f, 1.00f);
+    c[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.10f, 0.12f, 1.00f);
+    c[ImGuiCol_ChildBg] = ImVec4(0.12f, 0.13f, 0.16f, 1.00f);
+    c[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.18f, 0.22f, 1.00f);
     c[ImGuiCol_FrameBgHovered] = ImVec4(0.22f, 0.25f, 0.30f, 1.00f);
-    c[ImGuiCol_FrameBgActive]  = ImVec4(0.26f, 0.30f, 0.36f, 1.00f);
-    c[ImGuiCol_Button]         = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
-    c[ImGuiCol_ButtonHovered]  = ImVec4(0.26f, 0.50f, 0.82f, 1.00f);
-    c[ImGuiCol_ButtonActive]   = ImVec4(0.16f, 0.36f, 0.64f, 1.00f);
-    c[ImGuiCol_Header]         = ImVec4(0.20f, 0.42f, 0.72f, 0.65f);
-    c[ImGuiCol_HeaderHovered]  = ImVec4(0.24f, 0.48f, 0.80f, 0.80f);
-    c[ImGuiCol_HeaderActive]   = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
-    c[ImGuiCol_Tab]            = ImVec4(0.14f, 0.16f, 0.20f, 1.00f);
-    c[ImGuiCol_TabHovered]     = ImVec4(0.24f, 0.48f, 0.80f, 0.85f);
-    c[ImGuiCol_TabSelected]    = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.26f, 0.30f, 0.36f, 1.00f);
+    c[ImGuiCol_Button] = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.50f, 0.82f, 1.00f);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.36f, 0.64f, 1.00f);
+    c[ImGuiCol_Header] = ImVec4(0.20f, 0.42f, 0.72f, 0.65f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.24f, 0.48f, 0.80f, 0.80f);
+    c[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
+    c[ImGuiCol_Tab] = ImVec4(0.14f, 0.16f, 0.20f, 1.00f);
+    c[ImGuiCol_TabHovered] = ImVec4(0.24f, 0.48f, 0.80f, 0.85f);
+    c[ImGuiCol_TabSelected] = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
 }
 
-void DrawUi(UiAppState& app) {
+void draw_ui(UiAppState& app) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->Pos);
     ImGui::SetNextWindowSize(vp->Size);
 
-    constexpr ImGuiWindowFlags kRootFlags =
-        ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-        ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
+    constexpr ImGuiWindowFlags k_root_flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                              ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
 
-    ImGui::Begin("Source Live Wallpaper Settings", nullptr, kRootFlags);
+    ImGui::Begin("Source Live Wallpaper Settings", nullptr, k_root_flags);
 
     // Top header bar
     ImGui::Text("Source Live Wallpaper Engine  v0.2");
     ImGui::SameLine(std::max(280.0f, ImGui::GetWindowWidth() - 250.0f));
     if (app.connected) {
         if (app.telemetry.paused) {
-            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "PAUSED (%s)", app.telemetry.pauseReasons.c_str());
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "PAUSED (%s)", app.telemetry.pause_reasons.c_str());
         } else {
-            ImGui::TextColored(ImVec4(0.35f, 0.88f, 0.45f, 1.0f), "RUNNING  %.1f/%u FPS",
-                               app.telemetry.fps, app.telemetry.fpsCap);
+            ImGui::TextColored(ImVec4(0.35f, 0.88f, 0.45f, 1.0f), "RUNNING  %.1f/%u FPS", app.telemetry.fps,
+                               app.telemetry.fps_cap);
         }
     } else {
         ImGui::TextColored(ImVec4(0.95f, 0.38f, 0.35f, 1.0f), "DISCONNECTED");
@@ -413,87 +412,85 @@ void DrawUi(UiAppState& app) {
                            "Start slw-daemon to configure your live wallpaper.");
         ImGui::Spacing();
         if (ImGui::Button("Reconnect", ImVec2(140, 32))) {
-            app.TryConnect();
+            app.try_connect();
         }
         ImGui::SameLine();
         if (ImGui::Button("Launch slw-daemon", ImVec2(160, 32))) {
-            if (LaunchDaemonProcess()) {
-                app.SetStatus("Launched slw-daemon.exe; waiting to connect...", false);
+            if (launch_daemon_process()) {
+                app.set_status("Launched slw-daemon.exe; waiting to connect...", false);
                 Sleep(400);
-                app.TryConnect();
+                app.try_connect();
             } else {
-                app.SetStatus("Failed to launch slw-daemon.exe", true);
+                app.set_status("Failed to launch slw-daemon.exe", true);
             }
         }
     } else {
-        const float footerHeight = 34.0f;
-        ImGui::BeginChild("MainTabsRegion", ImVec2(0, -footerHeight), false);
+        const float footer_height = 34.0f;
+        ImGui::BeginChild("MainTabsRegion", ImVec2(0, -footer_height), false);
         if (ImGui::BeginTabBar("SettingsTabs")) {
             // --- Tab 1: Maps ---
             if (ImGui::BeginTabItem("Maps")) {
-                ImGui::Text("Active Map: %s   (Last Load: %.1f ms, Cache: %s)",
-                            app.telemetry.currentMap.c_str(),
-                            app.telemetry.lastLoadMs,
-                            app.telemetry.lastLoadCacheHit ? "HIT" : "MISS");
+                ImGui::Text("Active Map: %s   (Last Load: %.1f ms, Cache: %s)", app.telemetry.current_map.c_str(),
+                            app.telemetry.last_load_ms, app.telemetry.last_load_cache_hit ? "HIT" : "MISS");
                 ImGui::Spacing();
 
                 ImGui::SetNextItemWidth(-190.0f);
-                ImGui::InputTextWithHint("##MapFilter", "Search maps (e.g. background01)...",
-                                         app.mapFilter, sizeof(app.mapFilter));
+                ImGui::InputTextWithHint("##MapFilter", "Search maps (e.g. background01)...", app.map_filter,
+                                         sizeof(app.map_filter));
                 ImGui::SameLine();
                 if (ImGui::Button("Refresh", ImVec2(80, 0))) {
-                    app.RefreshAll();
+                    app.refresh_all();
                 }
                 ImGui::SameLine();
-                const bool canLoad = !app.selectedMap.empty();
-                if (!canLoad) ImGui::BeginDisabled();
+                const bool can_load = !app.selected_map.empty();
+                if (!can_load) ImGui::BeginDisabled();
                 if (ImGui::Button("Load Map", ImVec2(95, 0))) {
-                    app.SendLoadMap(app.selectedMap);
+                    app.send_load_map(app.selected_map);
                 }
-                if (!canLoad) ImGui::EndDisabled();
+                if (!can_load) ImGui::EndDisabled();
 
-                const std::string filterLower = ToLowerAscii(app.mapFilter);
+                const std::string filter_lower = slw::util::to_lower_ascii(app.map_filter);
 
                 ImGui::BeginChild("MapListScroll", ImVec2(0, 0), true);
                 if (app.maps.empty()) {
                     ImGui::TextDisabled("No maps reported yet. Waiting for VFS mount or check game_dir.");
                 } else {
                     // Show HL2 background01..07 maps first for convenience
-                    bool anyBg = false;
+                    bool any_bg = false;
                     for (const auto& m : app.maps) {
-                        const std::string ml = ToLowerAscii(m);
+                        const std::string ml = slw::util::to_lower_ascii(m);
                         if (!ml.starts_with("background")) continue;
-                        if (!filterLower.empty() && ml.find(filterLower) == std::string::npos) continue;
-                        if (!anyBg) {
+                        if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
+                        if (!any_bg) {
                             ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "HL2 Background Maps");
-                            anyBg = true;
+                            any_bg = true;
                         }
-                        const bool isSelected = (app.selectedMap == m);
-                        const bool isActive = (app.telemetry.currentMap == m);
-                        const std::string label = isActive ? (m + "  [Active]") : m;
-                        if (ImGui::Selectable(label.c_str(), isSelected, ImGuiSelectableFlags_AllowDoubleClick)) {
-                            app.selectedMap = m;
+                        const bool is_selected = (app.selected_map == m);
+                        const bool is_active = (app.telemetry.current_map == m);
+                        const std::string label = is_active ? (m + "  [Active]") : m;
+                        if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
+                            app.selected_map = m;
                             if (ImGui::IsMouseDoubleClicked(0)) {
-                                app.SendLoadMap(m);
+                                app.send_load_map(m);
                             }
                         }
                     }
-                    if (anyBg) {
+                    if (any_bg) {
                         ImGui::Spacing();
                         ImGui::Separator();
                         ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "All Maps");
                     }
                     for (const auto& m : app.maps) {
-                        const std::string ml = ToLowerAscii(m);
+                        const std::string ml = slw::util::to_lower_ascii(m);
                         if (ml.starts_with("background")) continue;
-                        if (!filterLower.empty() && ml.find(filterLower) == std::string::npos) continue;
-                        const bool isSelected = (app.selectedMap == m);
-                        const bool isActive = (app.telemetry.currentMap == m);
-                        const std::string label = isActive ? (m + "  [Active]") : m;
-                        if (ImGui::Selectable(label.c_str(), isSelected, ImGuiSelectableFlags_AllowDoubleClick)) {
-                            app.selectedMap = m;
+                        if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
+                        const bool is_selected = (app.selected_map == m);
+                        const bool is_active = (app.telemetry.current_map == m);
+                        const std::string label = is_active ? (m + "  [Active]") : m;
+                        if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
+                            app.selected_map = m;
                             if (ImGui::IsMouseDoubleClicked(0)) {
-                                app.SendLoadMap(m);
+                                app.send_load_map(m);
                             }
                         }
                     }
@@ -507,31 +504,33 @@ void DrawUi(UiAppState& app) {
                 ImGui::Spacing();
 
                 // Monitor selector
-                std::string currentMonLabel = "Primary Monitor";
-                if (app.monitorSelector == "span" || app.monitorSelector == "all") {
-                    currentMonLabel = "Span All Monitors";
-                } else if (!app.monitorSelector.empty() && app.monitorSelector != "primary") {
-                    currentMonLabel = app.monitorSelector;
+                std::string current_mon_label = "Primary Monitor";
+                if (app.monitor_selector == "span" || app.monitor_selector == "all") {
+                    current_mon_label = "Span All Monitors";
+                } else if (!app.monitor_selector.empty() && app.monitor_selector != "primary") {
+                    current_mon_label = app.monitor_selector;
                     for (const auto& m : app.monitors) {
-                        if (m.deviceName == app.monitorSelector) {
-                            currentMonLabel = m.friendlyName;
+                        if (m.device_name == app.monitor_selector) {
+                            current_mon_label = m.friendly_name;
                             break;
                         }
                     }
                 }
 
-                if (ImGui::BeginCombo("Target Monitor", currentMonLabel.c_str())) {
-                    if (ImGui::Selectable("Primary Monitor", app.monitorSelector.empty() || app.monitorSelector == "primary")) {
-                        app.monitorSelector.clear();
+                if (ImGui::BeginCombo("Target Monitor", current_mon_label.c_str())) {
+                    if (ImGui::Selectable("Primary Monitor",
+                                          app.monitor_selector.empty() || app.monitor_selector == "primary")) {
+                        app.monitor_selector.clear();
                     }
-                    if (ImGui::Selectable("Span All Monitors", app.monitorSelector == "span" || app.monitorSelector == "all")) {
-                        app.monitorSelector = "span";
+                    if (ImGui::Selectable("Span All Monitors",
+                                          app.monitor_selector == "span" || app.monitor_selector == "all")) {
+                        app.monitor_selector = "span";
                     }
                     ImGui::Separator();
                     for (const auto& m : app.monitors) {
-                        const bool sel = (app.monitorSelector == m.deviceName);
-                        if (ImGui::Selectable(m.friendlyName.c_str(), sel)) {
-                            app.monitorSelector = m.deviceName;
+                        const bool sel = (app.monitor_selector == m.device_name);
+                        if (ImGui::Selectable(m.friendly_name.c_str(), sel)) {
+                            app.monitor_selector = m.device_name;
                         }
                     }
                     ImGui::EndCombo();
@@ -539,9 +538,9 @@ void DrawUi(UiAppState& app) {
 
                 ImGui::Text("FPS Cap:");
                 ImGui::SameLine();
-                ImGui::RadioButton("30 FPS", &app.fpsCapIndex, 0);
+                ImGui::RadioButton("30 FPS", &app.fps_cap_index, 0);
                 ImGui::SameLine();
-                ImGui::RadioButton("60 FPS", &app.fpsCapIndex, 1);
+                ImGui::RadioButton("60 FPS", &app.fps_cap_index, 1);
 
                 ImGui::SliderFloat("Exposure", &app.exposure, 0.1f, 4.0f, "%.2f");
                 ImGui::SameLine();
@@ -549,31 +548,31 @@ void DrawUi(UiAppState& app) {
                     app.exposure = 1.0f;
                 }
 
-                ImGui::Checkbox("Pause automatically on battery power", &app.pauseOnBattery);
-                ImGui::Checkbox("Enable persistent Disk Cache (Scene IR + VkPipelineCache)", &app.enableDiskCache);
+                ImGui::Checkbox("Pause automatically on battery power", &app.pause_on_battery);
+                ImGui::Checkbox("Enable persistent Disk Cache (Scene IR + VkPipelineCache)", &app.enable_disk_cache);
 
                 ImGui::Spacing();
                 ImGui::Separator();
                 ImGui::Spacing();
 
                 if (ImGui::Button("Apply & Save Settings", ImVec2(180, 32))) {
-                    app.SendApplySettings();
+                    app.send_apply_settings();
                 }
                 ImGui::SameLine();
                 if (app.telemetry.paused) {
                     if (ImGui::Button("Resume Wallpaper", ImVec2(150, 32))) {
-                        app.HandleAckResponse(app.client.SendRequest(slw::ipc::MsgType::Resume));
-                        app.PollTelemetry();
+                        app.handle_ack_response(app.client.send_request(slw::ipc::MsgType::Resume));
+                        app.poll_telemetry();
                     }
                 } else {
                     if (ImGui::Button("Pause Wallpaper", ImVec2(150, 32))) {
-                        app.HandleAckResponse(app.client.SendRequest(slw::ipc::MsgType::Pause));
-                        app.PollTelemetry();
+                        app.handle_ack_response(app.client.send_request(slw::ipc::MsgType::Pause));
+                        app.poll_telemetry();
                     }
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Clear Disk Cache", ImVec2(140, 32))) {
-                    app.HandleAckResponse(app.client.SendRequest(slw::ipc::MsgType::ClearCache));
+                    app.handle_ack_response(app.client.send_request(slw::ipc::MsgType::ClearCache));
                 }
 
                 ImGui::EndTabItem();
@@ -582,21 +581,21 @@ void DrawUi(UiAppState& app) {
             // --- Tab 3: Camera ---
             if (ImGui::BeginTabItem("Camera")) {
                 ImGui::Spacing();
-                int camMode = app.useCameraOverride ? 1 : 0;
-                ImGui::RadioButton("Map Scripted Camera (point_viewcontrol + env_zoom)", &camMode, 0);
-                ImGui::RadioButton("Custom Static Camera Override", &camMode, 1);
-                app.useCameraOverride = (camMode == 1);
+                int cam_mode = app.use_camera_override ? 1 : 0;
+                ImGui::RadioButton("Map Scripted Camera (point_viewcontrol + env_zoom)", &cam_mode, 0);
+                ImGui::RadioButton("Custom Static Camera Override", &cam_mode, 1);
+                app.use_camera_override = (cam_mode == 1);
 
                 ImGui::Spacing();
-                if (!app.useCameraOverride) ImGui::BeginDisabled();
-                ImGui::DragFloat3("Origin (X, Y, Z)", app.camOrigin, 1.0f, -32768.0f, 32768.0f, "%.2f");
-                ImGui::DragFloat3("Angles (Pitch, Yaw, Roll)", app.camAngles, 0.5f, -360.0f, 360.0f, "%.2f");
-                ImGui::SliderFloat("4:3 Horizontal FOV", &app.camFov, 20.0f, 130.0f, "%.1f deg");
-                if (!app.useCameraOverride) ImGui::EndDisabled();
+                if (!app.use_camera_override) ImGui::BeginDisabled();
+                ImGui::DragFloat3("Origin (X, Y, Z)", app.cam_origin, 1.0f, -32768.0f, 32768.0f, "%.2f");
+                ImGui::DragFloat3("Angles (Pitch, Yaw, Roll)", app.cam_angles, 0.5f, -360.0f, 360.0f, "%.2f");
+                ImGui::SliderFloat("4:3 Horizontal FOV", &app.cam_fov, 20.0f, 130.0f, "%.1f deg");
+                if (!app.use_camera_override) ImGui::EndDisabled();
 
                 ImGui::Spacing();
                 if (ImGui::Button("Apply Camera Mode", ImVec2(170, 32))) {
-                    app.SendCameraMode();
+                    app.send_camera_mode();
                 }
                 ImGui::EndTabItem();
             }
@@ -604,15 +603,15 @@ void DrawUi(UiAppState& app) {
             // --- Tab 4: Game & Telemetry ---
             if (ImGui::BeginTabItem("Game & Telemetry")) {
                 ImGui::Spacing();
-                ImGui::InputTextWithHint("Game Directory", "Leave blank to auto-detect HL2 via Steam",
-                                         app.gameDirBuf, sizeof(app.gameDirBuf));
+                ImGui::InputTextWithHint("Game Directory", "Leave blank to auto-detect HL2 via Steam", app.game_dir_buf,
+                                         sizeof(app.game_dir_buf));
                 if (ImGui::Button("Save Game Directory")) {
-                    app.SendApplySettings();
+                    app.send_apply_settings();
                 }
                 ImGui::SameLine();
                 if (ImGui::Button("Reload slw.toml")) {
-                    app.HandleAckResponse(app.client.SendRequest(slw::ipc::MsgType::ReloadConfig));
-                    app.RefreshAll();
+                    app.handle_ack_response(app.client.send_request(slw::ipc::MsgType::ReloadConfig));
+                    app.refresh_all();
                 }
 
                 ImGui::Spacing();
@@ -628,23 +627,20 @@ void DrawUi(UiAppState& app) {
                         ImGui::TableSetColumnIndex(1);
                         ImGui::TextUnformatted(v.c_str());
                     };
-                    row("Daemon Version", app.client.DaemonVersion());
-                    row("Desktop Host Mode", app.telemetry.desktopMode);
-                    row("Active Monitor", app.telemetry.activeMonitor);
-                    row("Current Map", app.telemetry.currentMap);
-                    row("Last Map Load", std::format("{:.1f} ms ({})",
-                                                     app.telemetry.lastLoadMs,
-                                                     app.telemetry.lastLoadCacheHit ? "Cache HIT" : "Cache MISS"));
-                    row("Frame Rate", std::format("{:.1f} / {} FPS", app.telemetry.fps, app.telemetry.fpsCap));
-                    row("CPU Record / Wall", std::format("{:.3f} ms / {:.2f} ms",
-                                                         app.telemetry.avgRecCpuMs, app.telemetry.avgWallMs));
-                    row("Draw Calls", std::format("{}", app.telemetry.drawCalls));
-                    row("Working Set RAM", std::format("{:.1f} MB", app.telemetry.ramMb));
-                    row("Total Frames", std::format("{}", app.telemetry.totalFrames));
+                    row("Daemon Version", app.client.daemon_version());
+                    row("Desktop Host Mode", app.telemetry.desktop_mode);
+                    row("Active Monitor", app.telemetry.active_monitor);
+                    row("Current Map", app.telemetry.current_map);
+                    row("Last Map Load", std::format("{:.1f} ms ({})", app.telemetry.last_load_ms,
+                                                     app.telemetry.last_load_cache_hit ? "Cache HIT" : "Cache MISS"));
+                    row("Frame Rate", std::format("{:.1f} / {} FPS", app.telemetry.fps, app.telemetry.fps_cap));
+                    row("CPU Record / Wall",
+                        std::format("{:.3f} ms / {:.2f} ms", app.telemetry.avg_rec_cpu_ms, app.telemetry.avg_wall_ms));
+                    row("Draw Calls", std::format("{}", app.telemetry.draw_calls));
+                    row("Working Set RAM", std::format("{:.1f} MB", app.telemetry.ram_mb));
+                    row("Total Frames", std::format("{}", app.telemetry.total_frames));
                     row("GPU Recoveries", std::format("{}", app.telemetry.recoveries));
-                    row("State", app.telemetry.paused
-                                     ? ("Paused (" + app.telemetry.pauseReasons + ")")
-                                     : "Running");
+                    row("State", app.telemetry.paused ? ("Paused (" + app.telemetry.pause_reasons + ")") : "Running");
                     ImGui::EndTable();
                 }
 
@@ -658,10 +654,10 @@ void DrawUi(UiAppState& app) {
 
     // Bottom status bar
     ImGui::Separator();
-    if (app.statusIsError) {
-        ImGui::TextColored(ImVec4(0.95f, 0.42f, 0.38f, 1.0f), "%s", app.statusText.c_str());
+    if (app.status_is_error) {
+        ImGui::TextColored(ImVec4(0.95f, 0.42f, 0.38f, 1.0f), "%s", app.status_text.c_str());
     } else {
-        ImGui::TextColored(ImVec4(0.72f, 0.82f, 0.92f, 1.0f), "%s", app.statusText.c_str());
+        ImGui::TextColored(ImVec4(0.72f, 0.82f, 0.92f, 1.0f), "%s", app.status_text.c_str());
     }
 
     ImGui::End();
@@ -669,57 +665,54 @@ void DrawUi(UiAppState& app) {
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    const UiCliOptions cli = ParseCli();
+    const UiCliOptions cli = parse_cli();
 
-    HANDLE singleMutex = nullptr;
-    if (!cli.selfTest) {
-        singleMutex = CreateMutexW(nullptr, TRUE, kUiSingleInstance);
-        if (singleMutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-            if (HWND existing = FindWindowW(kUiWindowClass, nullptr)) {
+    HANDLE single_mutex = nullptr;
+    if (!cli.self_test) {
+        single_mutex = CreateMutexW(nullptr, TRUE, k_ui_single_instance);
+        if (single_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+            if (HWND existing = FindWindowW(k_ui_window_class, nullptr)) {
                 ShowWindow(existing, SW_RESTORE);
                 SetForegroundWindow(existing);
             }
-            CloseHandle(singleMutex);
+            CloseHandle(single_mutex);
             return 0;
         }
     }
 
     WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
     wc.style = CS_CLASSDC;
-    wc.lpfnWndProc = UiWndProc;
-    wc.hInstance = hInstance;
+    wc.lpfnWndProc = ui_wnd_proc;
+    wc.hInstance = h_instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = kUiWindowClass;
+    wc.lpszClassName = k_ui_window_class;
     RegisterClassExW(&wc);
 
-    HWND hwnd = CreateWindowExW(
-        0, kUiWindowClass, L"Source Live Wallpaper — Settings",
-        WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 760, 560,
-        nullptr, nullptr, hInstance, nullptr);
+    HWND hwnd = CreateWindowExW(0, k_ui_window_class, L"Source Live Wallpaper — Settings", WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 760, 560, nullptr, nullptr, h_instance, nullptr);
 
     if (!hwnd) {
-        UnregisterClassW(kUiWindowClass, hInstance);
-        if (singleMutex) CloseHandle(singleMutex);
+        UnregisterClassW(k_ui_window_class, h_instance);
+        if (single_mutex) CloseHandle(single_mutex);
         return 1;
     }
 
     // Enable dark title bar on Windows 10/11 when supported.
-    const BOOL darkMode = TRUE;
-    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &darkMode, sizeof(darkMode));
+    const BOOL dark_mode = TRUE;
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_mode, sizeof(dark_mode));
 
-    if (!CreateDeviceD3D(hwnd)) {
-        CleanupDeviceD3D();
+    if (!create_device_d3d(hwnd)) {
+        cleanup_device_d3d();
         DestroyWindow(hwnd);
-        UnregisterClassW(kUiWindowClass, hInstance);
-        if (singleMutex) CloseHandle(singleMutex);
+        UnregisterClassW(k_ui_window_class, h_instance);
+        if (single_mutex) CloseHandle(single_mutex);
         return 1;
     }
 
-    if (!cli.selfTest) {
+    if (!cli.self_test) {
         ShowWindow(hwnd, SW_SHOWDEFAULT);
         UpdateWindow(hwnd);
     }
@@ -729,17 +722,17 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // Keep portable directory clean; no imgui.ini clutter.
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    ApplyDarkTheme();
+    apply_dark_theme();
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_dx.device, g_dx.context);
 
     UiAppState app{};
-    app.pipeName = cli.pipeName;
-    app.TryConnect();
+    app.pipe_name = cli.pipe_name;
+    app.try_connect();
 
     bool done = false;
-    int selfTestFrames = 0;
+    int self_test_frames = 0;
     while (!done) {
         MSG msg{};
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -749,18 +742,18 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         }
         if (done) break;
 
-        if (g_dx.resizeWidth != 0 && g_dx.resizeHeight != 0) {
-            CleanupRenderTarget();
-            g_dx.swapChain->ResizeBuffers(0, g_dx.resizeWidth, g_dx.resizeHeight, DXGI_FORMAT_UNKNOWN, 0);
-            g_dx.resizeWidth = 0;
-            g_dx.resizeHeight = 0;
-            CreateRenderTarget();
+        if (g_dx.resize_width != 0 && g_dx.resize_height != 0) {
+            cleanup_render_target();
+            g_dx.swap_chain->ResizeBuffers(0, g_dx.resize_width, g_dx.resize_height, DXGI_FORMAT_UNKNOWN, 0);
+            g_dx.resize_width = 0;
+            g_dx.resize_height = 0;
+            create_render_target();
         }
 
         if (app.connected) {
             const auto now = std::chrono::steady_clock::now();
-            if (now - app.lastPollTime >= std::chrono::milliseconds(500)) {
-                app.PollTelemetry();
+            if (now - app.last_poll_time >= std::chrono::milliseconds(500)) {
+                app.poll_telemetry();
             }
         }
 
@@ -768,31 +761,31 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
 
-        DrawUi(app);
+        draw_ui(app);
 
         ImGui::Render();
-        const float clearColor[4] = { 0.09f, 0.10f, 0.12f, 1.0f };
+        const float clear_color[4] = { 0.09f, 0.10f, 0.12f, 1.0f };
         g_dx.context->OMSetRenderTargets(1, &g_dx.rtv, nullptr);
-        g_dx.context->ClearRenderTargetView(g_dx.rtv, clearColor);
+        g_dx.context->ClearRenderTargetView(g_dx.rtv, clear_color);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-        g_dx.swapChain->Present(1, 0);
+        g_dx.swap_chain->Present(1, 0);
 
-        if (cli.selfTest && ++selfTestFrames >= 3) {
+        if (cli.self_test && ++self_test_frames >= 3) {
             done = true;
         }
     }
 
-    app.client.Disconnect();
+    app.client.disconnect();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
-    CleanupDeviceD3D();
+    cleanup_device_d3d();
     DestroyWindow(hwnd);
-    UnregisterClassW(kUiWindowClass, hInstance);
-    if (singleMutex) {
-        ReleaseMutex(singleMutex);
-        CloseHandle(singleMutex);
+    UnregisterClassW(k_ui_window_class, h_instance);
+    if (single_mutex) {
+        ReleaseMutex(single_mutex);
+        CloseHandle(single_mutex);
     }
     return 0;
 }

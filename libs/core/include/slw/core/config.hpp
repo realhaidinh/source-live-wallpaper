@@ -19,20 +19,20 @@ struct CameraOverride {
 };
 
 struct Config {
-    std::filesystem::path gameDir;
+    std::filesystem::path game_dir;
     std::string map = "background05";
-    uint32_t fpsCap = 30;
+    uint32_t fps_cap = 30;
     float exposure = 1.0f;
-    bool pauseOnBattery = true;
+    bool pause_on_battery = true;
     std::string monitor; // "" or "primary" = primary monitor; "all"/"span" = virtual desktop; or device name/index
-    bool enableDiskCache = true;
-    std::filesystem::path cacheDir; // Empty = <exe_dir>/cache
-    std::optional<CameraOverride> cameraOverride;
+    bool enable_disk_cache = true;
+    std::filesystem::path cache_dir; // Empty = <exe_dir>/cache
+    std::optional<CameraOverride> camera_override;
 };
 
-[[nodiscard]] Result<Config> ParseConfig(std::string_view tomlText);
-[[nodiscard]] Result<Config> LoadConfigFile(const std::filesystem::path& path);
-[[nodiscard]] std::string SerializeConfig(const Config& cfg);
-[[nodiscard]] VoidResult SaveConfigFile(const std::filesystem::path& path, const Config& cfg);
+[[nodiscard]] Result<Config> parse_config(std::string_view toml_text);
+[[nodiscard]] Result<Config> load_config_file(const std::filesystem::path& path);
+[[nodiscard]] std::string serialize_config(const Config& cfg);
+[[nodiscard]] VoidResult save_config_file(const std::filesystem::path& path, const Config& cfg);
 
 } // namespace slw

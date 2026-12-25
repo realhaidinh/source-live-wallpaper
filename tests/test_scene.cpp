@@ -24,8 +24,7 @@ struct TempDirGuard {
     std::filesystem::path path;
     explicit TempDirGuard(std::string_view tag) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() /
-               ("slw_scene_" + std::string(tag) + "_" + std::to_string(stamp));
+        path = std::filesystem::temp_directory_path() / ("slw_scene_" + std::string(tag) + "_" + std::to_string(stamp));
         std::filesystem::create_directories(path);
     }
     ~TempDirGuard() {
@@ -34,7 +33,7 @@ struct TempDirGuard {
     }
 };
 
-void WriteTextFile(const std::filesystem::path& path, std::string_view text) {
+void write_text_file(const std::filesystem::path& path, std::string_view text) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream ofs(path, std::ios::out | std::ios::binary);
     REQUIRE(ofs.is_open());
@@ -44,10 +43,10 @@ void WriteTextFile(const std::filesystem::path& path, std::string_view text) {
 } // namespace
 
 TEST_CASE("Half-float conversion and LightmapAtlasPacker border clamping + dynamic resize") {
-    CHECK(slw::scene::HalfToFloat(slw::scene::FloatToHalf(0.0f)) == doctest::Approx(0.0f));
-    CHECK(slw::scene::HalfToFloat(slw::scene::FloatToHalf(1.0f)) == doctest::Approx(1.0f));
-    CHECK(slw::scene::HalfToFloat(slw::scene::FloatToHalf(4.5f)) == doctest::Approx(4.5f));
-    CHECK(slw::scene::HalfToFloat(slw::scene::FloatToHalf(100.0f)) == doctest::Approx(100.0f));
+    CHECK(slw::scene::half_to_float(slw::scene::float_to_half(0.0f)) == doctest::Approx(0.0f));
+    CHECK(slw::scene::half_to_float(slw::scene::float_to_half(1.0f)) == doctest::Approx(1.0f));
+    CHECK(slw::scene::half_to_float(slw::scene::float_to_half(4.5f)) == doctest::Approx(4.5f));
+    CHECK(slw::scene::half_to_float(slw::scene::float_to_half(100.0f)) == doctest::Approx(100.0f));
 
     // Start tiny (64x64) and force resize to 128x64 / 128x128
     slw::scene::LightmapAtlasPacker packer(64, 512);
@@ -55,33 +54,33 @@ TEST_CASE("Half-float conversion and LightmapAtlasPacker border clamping + dynam
 
     std::vector<uint32_t> ids;
     for (int i = 0; i < 5; ++i) {
-        auto id = packer.AddLightmap(32, 32, block);
+        auto id = packer.add_lightmap(32, 32, block);
         REQUIRE(id.has_value());
         ids.push_back(*id);
     }
 
-    const auto atlas = packer.Finalize();
-    const auto rect0 = packer.FinalRect(ids[0]);
+    const auto atlas = packer.finalize();
+    const auto rect0 = packer.final_rect(ids[0]);
     CHECK(atlas.width >= 128);
-    CHECK(atlas.packedFaceCount == 5);
-    REQUIRE(atlas.rgba16fData.size() == static_cast<size_t>(atlas.width) * atlas.height * 4u);
+    CHECK(atlas.packed_face_count == 5);
+    REQUIRE(atlas.rgba16f_data.size() == static_cast<size_t>(atlas.width) * atlas.height * 4u);
 
     // Check default fallback white texel at (1, 1)
-    const size_t whiteIdx = (1u * atlas.width + 1u) * 4u;
-    CHECK(slw::scene::HalfToFloat(atlas.rgba16fData[whiteIdx + 0u]) == doctest::Approx(1.0f));
-    CHECK(slw::scene::HalfToFloat(atlas.rgba16fData[whiteIdx + 3u]) == doctest::Approx(1.0f));
+    const size_t white_idx = (1u * atlas.width + 1u) * 4u;
+    CHECK(slw::scene::half_to_float(atlas.rgba16f_data[white_idx + 0u]) == doctest::Approx(1.0f));
+    CHECK(slw::scene::half_to_float(atlas.rgba16f_data[white_idx + 3u]) == doctest::Approx(1.0f));
 
     // Check 1-px clamped border around first packed rect (top-left border corner at x-1, y-1)
     const uint32_t bx = rect0.x - 1u;
     const uint32_t by = rect0.y - 1u;
-    const size_t borderIdx = (static_cast<size_t>(by) * atlas.width + bx) * 4u;
-    CHECK(slw::scene::HalfToFloat(atlas.rgba16fData[borderIdx + 0u]) == doctest::Approx(4.0f).epsilon(0.02));
-    CHECK(slw::scene::HalfToFloat(atlas.rgba16fData[borderIdx + 1u]) == doctest::Approx(2.0f).epsilon(0.02));
+    const size_t border_idx = (static_cast<size_t>(by) * atlas.width + bx) * 4u;
+    CHECK(slw::scene::half_to_float(atlas.rgba16f_data[border_idx + 0u]) == doctest::Approx(4.0f).epsilon(0.02));
+    CHECK(slw::scene::half_to_float(atlas.rgba16f_data[border_idx + 1u]) == doctest::Approx(2.0f).epsilon(0.02));
 }
 
 TEST_CASE("Synthetic displacement tessellation (power=2) and CCW outward winding") {
     TempDirGuard tmp("disp");
-    WriteTextFile(tmp.path / "materials" / "nature" / "blendgrass.vmt", R"(
+    write_text_file(tmp.path / "materials" / "nature" / "blendgrass.vmt", R"(
         "WorldVertexTransition"
         {
             "$basetexture" "nature/grass01"
@@ -90,82 +89,82 @@ TEST_CASE("Synthetic displacement tessellation (power=2) and CCW outward winding
     )");
 
     slw::vfs::FileSystem vfs;
-    vfs.AddGameLooseDir(tmp.path);
+    vfs.add_game_loose_dir(tmp.path);
 
     slw::formats::BspFile bsp{};
     bsp.version = 20;
-    bsp.usingHdr = true;
+    bsp.using_hdr = true;
 
     // Single flat quad on Z = 0, normal = +Z
     bsp.planes.push_back(slw::formats::BspPlane{ glm::vec3(0.0f, 0.0f, 1.0f), 0.0f, 2 });
     bsp.vertices = {
-        glm::vec3(0.0f,   0.0f,   0.0f),
-        glm::vec3(0.0f,   128.0f, 0.0f),
+        glm::vec3(0.0f, 0.0f, 0.0f),
+        glm::vec3(0.0f, 128.0f, 0.0f),
         glm::vec3(128.0f, 128.0f, 0.0f),
-        glm::vec3(128.0f, 0.0f,   0.0f),
+        glm::vec3(128.0f, 0.0f, 0.0f),
     };
-    bsp.edges = { {0, 1}, {1, 2}, {2, 3}, {3, 0} };
-    bsp.surfEdges = { 0, 1, 2, 3 };
+    bsp.edges = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 } };
+    bsp.surf_edges = { 0, 1, 2, 3 };
 
-    bsp.texDataStrings = { "nature/blendgrass" };
-    bsp.texData.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 128, 128, 128, 128 });
+    bsp.tex_data_strings = { "nature/blendgrass" };
+    bsp.tex_data.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 128, 128, 128, 128 });
 
     slw::formats::BspTexInfo ti{};
-    ti.textureVecs[0] = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
-    ti.textureVecs[1] = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
-    ti.texData = 0;
-    bsp.texInfo.push_back(ti);
+    ti.texture_vecs[0] = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    ti.texture_vecs[1] = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    ti.tex_data = 0;
+    bsp.tex_info.push_back(ti);
 
     slw::formats::BspFace face{};
-    face.planeNum = 0;
+    face.plane_num = 0;
     face.side = 0;
-    face.firstEdge = 0;
-    face.numEdges = 4;
-    face.texInfo = 0;
-    face.dispInfo = 0;
+    face.first_edge = 0;
+    face.num_edges = 4;
+    face.tex_info = 0;
+    face.disp_info = 0;
     bsp.faces.push_back(face);
 
     slw::formats::BspModel world{};
-    world.firstFace = 0;
-    world.numFaces = 1;
+    world.first_face = 0;
+    world.num_faces = 1;
     bsp.models.push_back(world);
 
     slw::formats::BspDispInfo disp{};
-    disp.startPosition = glm::vec3(0.0f, 0.0f, 0.0f);
-    disp.dispVertStart = 0;
+    disp.start_position = glm::vec3(0.0f, 0.0f, 0.0f);
+    disp.disp_vert_start = 0;
     disp.power = 2; // 5x5 grid = 25 vertices, 16 quads = 32 triangles
-    bsp.dispInfos.push_back(disp);
+    bsp.disp_infos.push_back(disp);
 
-    bsp.dispVerts.resize(25);
+    bsp.disp_verts.resize(25);
     for (size_t i = 0; i < 25; ++i) {
-        bsp.dispVerts[i].vec = glm::vec3(0.0f, 0.0f, 1.0f);
-        bsp.dispVerts[i].dist = (i == 12) ? 24.0f : 0.0f; // Center vertex raised by +24
-        bsp.dispVerts[i].alpha = (i == 12) ? 255.0f : 0.0f;
+        bsp.disp_verts[i].vec = glm::vec3(0.0f, 0.0f, 1.0f);
+        bsp.disp_verts[i].dist = (i == 12) ? 24.0f : 0.0f; // Center vertex raised by +24
+        bsp.disp_verts[i].alpha = (i == 12) ? 255.0f : 0.0f;
     }
 
     slw::scene::SceneBuildOptions opt{};
-    opt.decodeTextures = false; // Textures aren't on disk in this unit test
-    auto sceneRes = slw::scene::BuildWorldScene(bsp, vfs, "synthetic_disp", opt);
-    REQUIRE(sceneRes.has_value());
+    opt.decode_textures = false; // Textures aren't on disk in this unit test
+    auto scene_res = slw::scene::build_world_scene(bsp, vfs, "synthetic_disp", opt);
+    REQUIRE(scene_res.has_value());
 
-    CHECK(sceneRes->displacementCount == 1);
-    CHECK(sceneRes->vertices.size() == 25);
-    CHECK(sceneRes->indices.size() == 32 * 3);
-    CHECK(sceneRes->vertices[12].position.z == doctest::Approx(24.0f));
-    CHECK(sceneRes->vertices[12].blendAlpha == doctest::Approx(1.0f));
+    CHECK(scene_res->displacement_count == 1);
+    CHECK(scene_res->vertices.size() == 25);
+    CHECK(scene_res->indices.size() == 32 * 3);
+    CHECK(scene_res->vertices[12].position.z == doctest::Approx(24.0f));
+    CHECK(scene_res->vertices[12].blend_alpha == doctest::Approx(1.0f));
 
     // Verify every triangle has positive Z cross product (outward CCW winding)
-    for (size_t t = 0; t < sceneRes->indices.size(); t += 3) {
-        const glm::vec3& p0 = sceneRes->vertices[sceneRes->indices[t + 0]].position;
-        const glm::vec3& p1 = sceneRes->vertices[sceneRes->indices[t + 1]].position;
-        const glm::vec3& p2 = sceneRes->vertices[sceneRes->indices[t + 2]].position;
+    for (size_t t = 0; t < scene_res->indices.size(); t += 3) {
+        const glm::vec3& p0 = scene_res->vertices[scene_res->indices[t + 0]].position;
+        const glm::vec3& p1 = scene_res->vertices[scene_res->indices[t + 1]].position;
+        const glm::vec3& p2 = scene_res->vertices[scene_res->indices[t + 2]].position;
         CHECK(glm::cross(p1 - p0, p2 - p0).z > 0.0f);
     }
 }
 
 TEST_CASE("VBSP face.side=1 keeps plane normal and produces outward CCW winding") {
     TempDirGuard tmp("side1");
-    WriteTextFile(tmp.path / "materials" / "brick" / "wall.vmt", R"(
+    write_text_file(tmp.path / "materials" / "brick" / "wall.vmt", R"(
         "LightmappedGeneric"
         {
             "$basetexture" "brick/wall01"
@@ -173,57 +172,57 @@ TEST_CASE("VBSP face.side=1 keeps plane normal and produces outward CCW winding"
     )");
 
     slw::vfs::FileSystem vfs;
-    vfs.AddGameLooseDir(tmp.path);
+    vfs.add_game_loose_dir(tmp.path);
 
     slw::formats::BspFile bsp{};
     bsp.version = 20;
-    bsp.usingHdr = true;
+    bsp.using_hdr = true;
 
-    // Outward plane normal is +Z; surfEdges are wound CW relative to +Z (Source VBSP convention).
+    // Outward plane normal is +Z; surf_edges are wound CW relative to +Z (Source VBSP convention).
     bsp.planes.push_back(slw::formats::BspPlane{ glm::vec3(0.0f, 0.0f, 1.0f), 0.0f, 2 });
     bsp.vertices = {
-        glm::vec3(0.0f,   0.0f,   0.0f),
-        glm::vec3(0.0f,   128.0f, 0.0f),
+        glm::vec3(0.0f, 0.0f, 0.0f),
+        glm::vec3(0.0f, 128.0f, 0.0f),
         glm::vec3(128.0f, 128.0f, 0.0f),
-        glm::vec3(128.0f, 0.0f,   0.0f),
+        glm::vec3(128.0f, 0.0f, 0.0f),
     };
-    bsp.edges = { {0, 1}, {1, 2}, {2, 3}, {3, 0} };
-    bsp.surfEdges = { 0, 1, 2, 3 };
-    bsp.texDataStrings = { "brick/wall" };
-    bsp.texData.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 128, 128, 128, 128 });
+    bsp.edges = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 } };
+    bsp.surf_edges = { 0, 1, 2, 3 };
+    bsp.tex_data_strings = { "brick/wall" };
+    bsp.tex_data.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 128, 128, 128, 128 });
 
     slw::formats::BspTexInfo ti{};
-    ti.textureVecs[0] = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
-    ti.textureVecs[1] = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
-    ti.texData = 0;
-    bsp.texInfo.push_back(ti);
+    ti.texture_vecs[0] = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    ti.texture_vecs[1] = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    ti.tex_data = 0;
+    bsp.tex_info.push_back(ti);
 
     slw::formats::BspFace face{};
-    face.planeNum = 0;
+    face.plane_num = 0;
     face.side = 1; // Must NOT invert plane.normal!
-    face.firstEdge = 0;
-    face.numEdges = 4;
-    face.texInfo = 0;
+    face.first_edge = 0;
+    face.num_edges = 4;
+    face.tex_info = 0;
     bsp.faces.push_back(face);
 
     slw::formats::BspModel world{};
-    world.firstFace = 0;
-    world.numFaces = 1;
+    world.first_face = 0;
+    world.num_faces = 1;
     bsp.models.push_back(world);
 
     slw::scene::SceneBuildOptions opt{};
-    opt.decodeTextures = false;
-    auto sceneRes = slw::scene::BuildWorldScene(bsp, vfs, "synthetic_side1", opt);
-    REQUIRE(sceneRes.has_value());
-    REQUIRE(sceneRes->indices.size() == 6);
+    opt.decode_textures = false;
+    auto scene_res = slw::scene::build_world_scene(bsp, vfs, "synthetic_side1", opt);
+    REQUIRE(scene_res.has_value());
+    REQUIRE(scene_res->indices.size() == 6);
 
-    for (const auto& v : sceneRes->vertices) {
+    for (const auto& v : scene_res->vertices) {
         CHECK(v.normal.z == doctest::Approx(1.0f));
     }
-    for (size_t t = 0; t < sceneRes->indices.size(); t += 3) {
-        const glm::vec3& p0 = sceneRes->vertices[sceneRes->indices[t + 0]].position;
-        const glm::vec3& p1 = sceneRes->vertices[sceneRes->indices[t + 1]].position;
-        const glm::vec3& p2 = sceneRes->vertices[sceneRes->indices[t + 2]].position;
+    for (size_t t = 0; t < scene_res->indices.size(); t += 3) {
+        const glm::vec3& p0 = scene_res->vertices[scene_res->indices[t + 0]].position;
+        const glm::vec3& p1 = scene_res->vertices[scene_res->indices[t + 1]].position;
+        const glm::vec3& p2 = scene_res->vertices[scene_res->indices[t + 2]].position;
         CHECK(glm::cross(p1 - p0, p2 - p0).z > 0.0f);
     }
 }
@@ -233,28 +232,28 @@ TEST_CASE("CollectVisibleBatches guards zero skybox3D.scale") {
     slw::formats::SkyCameraInfo sky{};
     sky.origin = glm::vec3(0.0f);
     sky.scale = 0.0f; // Must fall back to 16.0 instead of dividing by zero
-    scene.skybox3D = sky;
+    scene.skybox_3d = sky;
 
     slw::scene::DrawBatch b0{};
-    b0.indexCount = 3;
-    b0.is3DSkybox = true;
-    b0.passKind = slw::scene::RenderPassKind::Translucent;
-    b0.boundsMin = glm::vec3(-10.0f);
-    b0.boundsMax = glm::vec3(10.0f);
-    b0.sortCenter = glm::vec3(50.0f, 0.0f, 0.0f);
+    b0.index_count = 3;
+    b0.is_3d_skybox = true;
+    b0.pass_kind = slw::scene::RenderPassKind::Translucent;
+    b0.bounds_min = glm::vec3(-10.0f);
+    b0.bounds_max = glm::vec3(10.0f);
+    b0.sort_center = glm::vec3(50.0f, 0.0f, 0.0f);
 
     slw::scene::DrawBatch b1 = b0;
-    b1.sortCenter = glm::vec3(200.0f, 0.0f, 0.0f);
+    b1.sort_center = glm::vec3(200.0f, 0.0f, 0.0f);
     scene.batches = { b0, b1 };
 
     const glm::mat4 view = glm::lookAtRH(glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-    const glm::mat4 proj = slw::math::MakePerspectiveVulkanZO(75.0f, 16.0f / 9.0f, 4.0f, 4000.0f);
-    const auto frustum = slw::scene::FrustumPlanes::FromViewProjVulkanZO(proj * view);
+    const glm::mat4 proj = slw::math::make_perspective_vulkan_zo(75.0f, 16.0f / 9.0f, 4.0f, 4000.0f);
+    const auto frustum = slw::scene::FrustumPlanes::from_view_proj_vulkan_zo(proj * view);
 
-    const auto vis = scene.CollectVisibleBatches(glm::vec3(0.0f), frustum, nullptr);
-    REQUIRE(vis.sky3DTranslucent.size() == 2);
-    CHECK(vis.sky3DTranslucent[0] == 1);
-    CHECK(vis.sky3DTranslucent[1] == 0);
+    const auto vis = scene.collect_visible_batches(glm::vec3(0.0f), frustum, nullptr);
+    REQUIRE(vis.sky3d_translucent.size() == 2);
+    CHECK(vis.sky3d_translucent[0] == 1);
+    CHECK(vis.sky3d_translucent[1] == 0);
 }
 
 TEST_CASE("FrustumPlanes Vulkan ZO culling and translucent back-to-front sorting") {
@@ -262,132 +261,130 @@ TEST_CASE("FrustumPlanes Vulkan ZO culling and translucent back-to-front sorting
 
     // Camera at origin looking +X, up +Z
     const glm::mat4 view = glm::lookAtRH(glm::vec3(0.0f), glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-    const glm::mat4 proj = slw::math::MakePerspectiveVulkanZO(75.0f, 16.0f / 9.0f, 4.0f, 4000.0f);
-    const auto frustum = slw::scene::FrustumPlanes::FromViewProjVulkanZO(proj * view);
+    const glm::mat4 proj = slw::math::make_perspective_vulkan_zo(75.0f, 16.0f / 9.0f, 4.0f, 4000.0f);
+    const auto frustum = slw::scene::FrustumPlanes::from_view_proj_vulkan_zo(proj * view);
 
     // Batch 0: opaque in front (+X = 100) -> visible
     slw::scene::DrawBatch b0{};
-    b0.indexCount = 3;
-    b0.passKind = slw::scene::RenderPassKind::Opaque;
-    b0.boundsMin = glm::vec3(90.0f, -10.0f, -10.0f);
-    b0.boundsMax = glm::vec3(110.0f, 10.0f, 10.0f);
+    b0.index_count = 3;
+    b0.pass_kind = slw::scene::RenderPassKind::Opaque;
+    b0.bounds_min = glm::vec3(90.0f, -10.0f, -10.0f);
+    b0.bounds_max = glm::vec3(110.0f, 10.0f, 10.0f);
 
     // Batch 1: opaque behind camera (-X = -100) -> culled
     slw::scene::DrawBatch b1{};
-    b1.indexCount = 3;
-    b1.passKind = slw::scene::RenderPassKind::Opaque;
-    b1.boundsMin = glm::vec3(-110.0f, -10.0f, -10.0f);
-    b1.boundsMax = glm::vec3(-90.0f, 10.0f, 10.0f);
+    b1.index_count = 3;
+    b1.pass_kind = slw::scene::RenderPassKind::Opaque;
+    b1.bounds_min = glm::vec3(-110.0f, -10.0f, -10.0f);
+    b1.bounds_max = glm::vec3(-90.0f, 10.0f, 10.0f);
 
     // Batch 2 (near translucent, x=50) & Batch 3 (far translucent, x=300)
     slw::scene::DrawBatch b2{};
-    b2.indexCount = 3;
-    b2.passKind = slw::scene::RenderPassKind::Translucent;
-    b2.boundsMin = glm::vec3(45.0f, -5.0f, -5.0f);
-    b2.boundsMax = glm::vec3(55.0f, 5.0f, 5.0f);
-    b2.sortCenter = glm::vec3(50.0f, 0.0f, 0.0f);
+    b2.index_count = 3;
+    b2.pass_kind = slw::scene::RenderPassKind::Translucent;
+    b2.bounds_min = glm::vec3(45.0f, -5.0f, -5.0f);
+    b2.bounds_max = glm::vec3(55.0f, 5.0f, 5.0f);
+    b2.sort_center = glm::vec3(50.0f, 0.0f, 0.0f);
 
     slw::scene::DrawBatch b3{};
-    b3.indexCount = 3;
-    b3.passKind = slw::scene::RenderPassKind::Translucent;
-    b3.boundsMin = glm::vec3(295.0f, -5.0f, -5.0f);
-    b3.boundsMax = glm::vec3(305.0f, 5.0f, 5.0f);
-    b3.sortCenter = glm::vec3(300.0f, 0.0f, 0.0f);
+    b3.index_count = 3;
+    b3.pass_kind = slw::scene::RenderPassKind::Translucent;
+    b3.bounds_min = glm::vec3(295.0f, -5.0f, -5.0f);
+    b3.bounds_max = glm::vec3(305.0f, 5.0f, 5.0f);
+    b3.sort_center = glm::vec3(300.0f, 0.0f, 0.0f);
 
     scene.batches = { b0, b1, b2, b3 };
 
-    const auto vis = scene.CollectVisibleBatches(glm::vec3(0.0f), frustum);
-    REQUIRE(vis.worldOpaque.size() == 1);
-    CHECK(vis.worldOpaque[0] == 0);
-    REQUIRE(vis.worldTranslucent.size() == 2);
-    CHECK(vis.worldTranslucent[0] == 3); // Farther batch first!
-    CHECK(vis.worldTranslucent[1] == 2);
+    const auto vis = scene.collect_visible_batches(glm::vec3(0.0f), frustum);
+    REQUIRE(vis.world_opaque.size() == 1);
+    CHECK(vis.world_opaque[0] == 0);
+    REQUIRE(vis.world_translucent.size() == 2);
+    CHECK(vis.world_translucent[0] == 3); // Farther batch first!
+    CHECK(vis.world_translucent[1] == 2);
 }
 
 TEST_CASE("Optional real HL2 WorldScene build: background05, background01, background02") {
-    auto hl2Dir = slw::vfs::FindHl2GameDir();
-    if (!hl2Dir) {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
         return; // Clean skip if HL2 is not installed
     }
 
     slw::vfs::FileSystem vfs;
-    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
 
     // 1. background05 (smoke test: 0 displacements, no 3D skybox, 1 StartDisabled brush skipped)
     {
-        auto res = slw::scene::LoadWorldSceneFromVfs(vfs, "background05");
+        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background05");
         REQUIRE(res.has_value());
-        CHECK(res->usingHdr == true);
+        CHECK(res->using_hdr == true);
         CHECK(res->vertices.size() > 1000);
         CHECK(res->indices.size() > 1000);
         CHECK(!res->batches.empty());
-        CHECK(res->lightmapAtlas.packedFaceCount > 100);
-        CHECK(res->skippedDisabledBrushCount >= 1);
-        CHECK(!res->skybox3D.has_value());
-        CHECK(res->skybox2D.IsComplete());
-        REQUIRE(res->initialCamera.has_value());
+        CHECK(res->lightmap_atlas.packed_face_count > 100);
+        CHECK(res->skipped_disabled_brush_count >= 1);
+        CHECK(!res->skybox_3d.has_value());
+        CHECK(res->skybox_2d.is_complete());
+        REQUIRE(res->initial_camera.has_value());
 
-        const auto basis = slw::math::QAngleToBasis(res->initialCamera->angles);
-        const glm::mat4 view = glm::lookAtRH(
-            res->initialCamera->origin,
-            res->initialCamera->origin + basis.forward,
-            basis.up);
-        const glm::mat4 proj = slw::math::MakePerspectiveVulkanZO(res->initialCamera->fov43, 16.0f / 9.0f, 4.0f, 16384.0f);
-        const auto vis = res->CollectVisibleBatches(
-            res->initialCamera->origin,
-            slw::scene::FrustumPlanes::FromViewProjVulkanZO(proj * view));
-        CHECK(!vis.worldOpaque.empty());
+        const auto basis = slw::math::qangle_to_basis(res->initial_camera->angles);
+        const glm::mat4 view =
+            glm::lookAtRH(res->initial_camera->origin, res->initial_camera->origin + basis.forward, basis.up);
+        const glm::mat4 proj =
+            slw::math::make_perspective_vulkan_zo(res->initial_camera->fov43, 16.0f / 9.0f, 4.0f, 16384.0f);
+        const auto vis = res->collect_visible_batches(res->initial_camera->origin,
+                                                      slw::scene::FrustumPlanes::from_view_proj_vulkan_zo(proj * view));
+        CHECK(!vis.world_opaque.empty());
     }
 
     // 2. background01 (v0.1 primary acceptance map: 3D skybox Citadel + 2D skybox + brushes)
     {
-        auto res = slw::scene::LoadWorldSceneFromVfs(vfs, "background01");
+        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background01");
         REQUIRE(res.has_value());
-        CHECK(res->skybox3D.has_value());
-        CHECK(res->skybox2D.IsComplete());
-        CHECK(res->lightmapAtlas.packedFaceCount > 500);
-        CHECK(res->staticPropCount > 50);
-        CHECK(!res->propVertices.empty());
-        CHECK(!res->propIndices.empty());
-        CHECK(!res->propBatches.empty());
+        CHECK(res->skybox_3d.has_value());
+        CHECK(res->skybox_2d.is_complete());
+        CHECK(res->lightmap_atlas.packed_face_count > 500);
+        CHECK(res->static_prop_count > 50);
+        CHECK(!res->prop_vertices.empty());
+        CHECK(!res->prop_indices.empty());
+        CHECK(!res->prop_batches.empty());
 
-        size_t sky3DBatchCount = 0;
+        size_t sky3d_batch_count = 0;
         for (const auto& b : res->batches) {
-            if (b.is3DSkybox) ++sky3DBatchCount;
+            if (b.is_3d_skybox) ++sky3d_batch_count;
         }
-        CHECK(sky3DBatchCount > 0);
+        CHECK(sky3d_batch_count > 0);
 
-        size_t sky3DPropCount = 0;
-        for (const auto& pb : res->propBatches) {
-            if (pb.is3DSkybox) ++sky3DPropCount;
+        size_t sky3d_prop_count = 0;
+        for (const auto& pb : res->prop_batches) {
+            if (pb.is_3d_skybox) ++sky3d_prop_count;
         }
-        CHECK(sky3DPropCount > 0);
+        CHECK(sky3d_prop_count > 0);
     }
 
     // 3. background02 (91 displacements + WorldVertexTransition + 3D skybox)
     {
-        auto res = slw::scene::LoadWorldSceneFromVfs(vfs, "background02");
+        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background02");
         REQUIRE(res.has_value());
-        CHECK(res->displacementCount == 91);
-        CHECK(res->staticPropCount > 50);
-        CHECK(res->skybox3D.has_value());
-        CHECK(res->skybox2D.IsComplete());
+        CHECK(res->displacement_count == 91);
+        CHECK(res->static_prop_count > 50);
+        CHECK(res->skybox_3d.has_value());
+        CHECK(res->skybox_2d.is_complete());
     }
 
     // 4. background06 & background07 (.vhv per-vertex-lit static props)
     {
-        auto res6 = slw::scene::LoadWorldSceneFromVfs(vfs, "background06");
+        auto res6 = slw::scene::load_world_scene_from_vfs(vfs, "background06");
         REQUIRE(res6.has_value());
-        CHECK(res6->staticPropCount > 100);
-        CHECK(res6->staticPropVhvCount > 0);
+        CHECK(res6->static_prop_count > 100);
+        CHECK(res6->static_prop_vhv_count > 0);
 
-        auto res7 = slw::scene::LoadWorldSceneFromVfs(vfs, "background07");
+        auto res7 = slw::scene::load_world_scene_from_vfs(vfs, "background07");
         REQUIRE(res7.has_value());
-        CHECK(res7->staticPropCount > 100);
-        CHECK(res7->staticPropVhvCount > 0);
+        CHECK(res7->static_prop_count > 100);
+        CHECK(res7->static_prop_vhv_count > 0);
     }
 
-    vfs.UnmountPakfile();
+    vfs.unmount_pakfile();
 }
 
 TEST_CASE("AddBumpedLightmap packs 4 side-by-side blocks with clamped borders") {
@@ -397,49 +394,49 @@ TEST_CASE("AddBumpedLightmap packs 4 side-by-side blocks with clamped borders") 
     const std::vector<slw::formats::ColorRGBExp32> b2(4 * 4, { 0, 255, 0, 1 }); // linear G ~ 2
     const std::vector<slw::formats::ColorRGBExp32> b3(4 * 4, { 0, 0, 255, 1 }); // linear B ~ 2
 
-    auto id = packer.AddBumpedLightmap(4, 4, flat, b1, b2, b3);
+    auto id = packer.add_bumped_lightmap(4, 4, flat, b1, b2, b3);
     REQUIRE(id.has_value());
 
-    const auto atlas = packer.Finalize();
-    const auto r = packer.FinalRect(*id);
+    const auto atlas = packer.finalize();
+    const auto r = packer.final_rect(*id);
     CHECK(r.w == 4);
     CHECK(r.h == 4);
 
     // Offset +1*(w+2) should sample b1 (red), +2*(w+2) b2 (green), +3*(w+2) b3 (blue)
     const uint32_t stride = 4u + 2u;
-    auto sampleR = [&](uint32_t x, uint32_t y) {
-        return slw::scene::HalfToFloat(atlas.rgba16fData[(static_cast<size_t>(y) * atlas.width + x) * 4u + 0u]);
+    auto sample_r = [&](uint32_t x, uint32_t y) {
+        return slw::scene::half_to_float(atlas.rgba16f_data[(static_cast<size_t>(y) * atlas.width + x) * 4u + 0u]);
     };
-    auto sampleG = [&](uint32_t x, uint32_t y) {
-        return slw::scene::HalfToFloat(atlas.rgba16fData[(static_cast<size_t>(y) * atlas.width + x) * 4u + 1u]);
+    auto sample_g = [&](uint32_t x, uint32_t y) {
+        return slw::scene::half_to_float(atlas.rgba16f_data[(static_cast<size_t>(y) * atlas.width + x) * 4u + 1u]);
     };
-    auto sampleB = [&](uint32_t x, uint32_t y) {
-        return slw::scene::HalfToFloat(atlas.rgba16fData[(static_cast<size_t>(y) * atlas.width + x) * 4u + 2u]);
+    auto sample_b = [&](uint32_t x, uint32_t y) {
+        return slw::scene::half_to_float(atlas.rgba16f_data[(static_cast<size_t>(y) * atlas.width + x) * 4u + 2u]);
     };
-    CHECK(sampleR(r.x + stride * 1u, r.y) > 1.5f);
-    CHECK(sampleG(r.x + stride * 2u, r.y) > 1.5f);
-    CHECK(sampleB(r.x + stride * 3u, r.y) > 1.5f);
+    CHECK(sample_r(r.x + stride * 1u, r.y) > 1.5f);
+    CHECK(sample_g(r.x + stride * 2u, r.y) > 1.5f);
+    CHECK(sample_b(r.x + stride * 3u, r.y) > 1.5f);
     // Border clamp on b1 left border (x - 1)
-    CHECK(sampleR(r.x + stride * 1u - 1u, r.y) > 1.5f);
+    CHECK(sample_r(r.x + stride * 1u - 1u, r.y) > 1.5f);
 }
 
 TEST_CASE("ParseVhv decodes valid v2 BGRA8888 colors and rejects truncated input") {
-    auto writeU32 = [](std::vector<std::byte>& buf, size_t off, uint32_t v) {
+    auto write_u32 = [](std::vector<std::byte>& buf, size_t off, uint32_t v) {
         std::memcpy(buf.data() + off, &v, sizeof(v));
     };
 
     // Valid synthetic VHV v2: 40-byte header + 28-byte mesh header + 2 BGRA8888 vertices
     std::vector<std::byte> buf(40 + 28 + 8, std::byte{ 0 });
-    writeU32(buf, 0, 2u);          // version
-    writeU32(buf, 4, 0x12345678u); // checksum
-    writeU32(buf, 8, 0x04u);       // vertexFlags (compressed/BGRA8888)
-    writeU32(buf, 12, 4u);         // vertexSize
-    writeU32(buf, 16, 2u);         // totalVerts
-    writeU32(buf, 20, 1u);         // numMeshes
-    // MeshHeader_t at offset 40: lod=0, numVerts=2, offset=68
-    writeU32(buf, 40 + 0, 0u);
-    writeU32(buf, 40 + 4, 2u);
-    writeU32(buf, 40 + 8, 68u);
+    write_u32(buf, 0, 2u);          // version
+    write_u32(buf, 4, 0x12345678u); // checksum
+    write_u32(buf, 8, 0x04u);       // vertex_flags (compressed/BGRA8888)
+    write_u32(buf, 12, 4u);         // vertex_size
+    write_u32(buf, 16, 2u);         // total_verts
+    write_u32(buf, 20, 1u);         // num_meshes
+    // MeshHeader_t at offset 40: lod=0, num_verts=2, offset=68
+    write_u32(buf, 40 + 0, 0u);
+    write_u32(buf, 40 + 4, 2u);
+    write_u32(buf, 40 + 8, 68u);
     // Vertex 0: B=0, G=128, R=255, A=255
     buf[68 + 0] = std::byte{ 0 };
     buf[68 + 1] = std::byte{ 128 };
@@ -451,232 +448,233 @@ TEST_CASE("ParseVhv decodes valid v2 BGRA8888 colors and rejects truncated input
     buf[72 + 2] = std::byte{ 0 };
     buf[72 + 3] = std::byte{ 255 };
 
-    auto res = slw::formats::ParseVhv(buf);
+    auto res = slw::formats::parse_vhv(buf);
     REQUIRE(res.has_value());
     CHECK(res->version == 2);
     CHECK(res->checksum == 0x12345678);
-    REQUIRE(res->meshColors.size() == 1);
-    REQUIRE(res->meshColors[0].size() == 2);
-    constexpr float kOverbright = 4.5947934f;
-    CHECK(res->meshColors[0][0].r == doctest::Approx(1.0f * kOverbright).epsilon(0.005));
-    CHECK(res->meshColors[0][0].g == doctest::Approx(std::pow(128.0f / 255.0f, 2.2f) * kOverbright).epsilon(0.005));
-    CHECK(res->meshColors[0][0].b == doctest::Approx(0.0f));
-    CHECK(res->meshColors[0][1].b == doctest::Approx(1.0f * kOverbright).epsilon(0.005));
+    REQUIRE(res->mesh_colors.size() == 1);
+    REQUIRE(res->mesh_colors[0].size() == 2);
+    constexpr float k_overbright = 4.5947934f;
+    CHECK(res->mesh_colors[0][0].r == doctest::Approx(1.0f * k_overbright).epsilon(0.005));
+    CHECK(res->mesh_colors[0][0].g == doctest::Approx(std::pow(128.0f / 255.0f, 2.2f) * k_overbright).epsilon(0.005));
+    CHECK(res->mesh_colors[0][0].b == doctest::Approx(0.0f));
+    CHECK(res->mesh_colors[0][1].b == doctest::Approx(1.0f * k_overbright).epsilon(0.005));
 
     // Truncated input must fail cleanly
-    auto bad = slw::formats::ParseVhv(std::span<const std::byte>(buf.data(), 20));
+    auto bad = slw::formats::parse_vhv(std::span<const std::byte>(buf.data(), 20));
     CHECK(!bad.has_value());
 
     // Invalid vertex flags
-    auto badFlags = buf;
-    writeU32(badFlags, 8, 0x00u);
-    CHECK(!slw::formats::ParseVhv(badFlags).has_value());
+    auto bad_flags = buf;
+    write_u32(bad_flags, 8, 0x00u);
+    CHECK(!slw::formats::parse_vhv(bad_flags).has_value());
 
     // Invalid vertex size
-    auto badSize = buf;
-    writeU32(badSize, 12, 8u);
-    CHECK(!slw::formats::ParseVhv(badSize).has_value());
+    auto bad_size = buf;
+    write_u32(bad_size, 12, 8u);
+    CHECK(!slw::formats::parse_vhv(bad_size).has_value());
 
     // OOB mesh color offset
-    auto badOff = buf;
-    writeU32(badOff, 40 + 8, 9999u);
-    CHECK(!slw::formats::ParseVhv(badOff).has_value());
+    auto bad_off = buf;
+    write_u32(bad_off, 40 + 8, 9999u);
+    CHECK(!slw::formats::parse_vhv(bad_off).has_value());
 
     // Non-zero LOD mesh should be skipped
-    auto nonZeroLod = buf;
-    writeU32(nonZeroLod, 40 + 0, 1u);
-    auto nzRes = slw::formats::ParseVhv(nonZeroLod);
-    REQUIRE(nzRes.has_value());
-    CHECK(nzRes->meshColors.empty());
+    auto non_zero_lod = buf;
+    write_u32(non_zero_lod, 40 + 0, 1u);
+    auto nz_res = slw::formats::parse_vhv(non_zero_lod);
+    REQUIRE(nz_res.has_value());
+    CHECK(nz_res->mesh_colors.empty());
 }
 
 TEST_CASE("ParseStaticModel checks offsets, tristrip/trilist, VVD fixups, and OOB verts") {
-    auto putI32 = [](std::vector<std::byte>& b, size_t off, int32_t v) {
+    auto put_i32 = [](std::vector<std::byte>& b, size_t off, int32_t v) {
         std::memcpy(b.data() + off, &v, 4);
     };
-    auto putI16 = [](std::vector<std::byte>& b, size_t off, int16_t v) {
+    auto put_i16 = [](std::vector<std::byte>& b, size_t off, int16_t v) {
         std::memcpy(b.data() + off, &v, 2);
     };
-    auto putF32 = [](std::vector<std::byte>& b, size_t off, float v) {
+    auto put_f32 = [](std::vector<std::byte>& b, size_t off, float v) {
         std::memcpy(b.data() + off, &v, 4);
     };
 
-    const int32_t kChk = 0x55AA1234;
+    const int32_t k_chk = 0x55AA1234;
 
-    auto makeTriad = [&](int16_t numBones, uint8_t stripFlags, bool isStrip, uint16_t badVertId, int32_t vvdChecksum, bool withFixup, bool overflowFixup) {
+    auto make_triad = [&](int16_t num_bones, uint8_t strip_flags, bool is_strip, uint16_t bad_vert_id,
+                          int32_t vvd_checksum, bool with_fixup, bool overflow_fixup) {
         // Minimal MDL v44
-        const size_t mdlTexOff = 256;
-        const size_t mdlTexNameOff = 320;
-        const size_t mdlBpOff = 352;
-        const size_t mdlModelOff = 368;
-        const size_t mdlMeshOff = 520;
-        const size_t mdlSkinOff = 640;
+        const size_t mdl_tex_off = 256;
+        const size_t mdl_tex_name_off = 320;
+        const size_t mdl_bp_off = 352;
+        const size_t mdl_model_off = 368;
+        const size_t mdl_mesh_off = 520;
+        const size_t mdl_skin_off = 640;
         std::vector<std::byte> mdl(660, std::byte{ 0 });
         std::memcpy(mdl.data(), "IDST", 4);
-        putI32(mdl, 4, 44);
-        putI32(mdl, 8, kChk);
-        putI32(mdl, 152, 0x00000042); // studiohdr_t::flags at offset 152
-        putI32(mdl, 156, 7);          // numbones at offset 156 (must NOT be read as flags)
-        putI32(mdl, 204, 2);          // numtextures
-        putI32(mdl, 208, static_cast<int32_t>(mdlTexOff));
-        putI32(mdl, 220, 1);          // numskinref
-        putI32(mdl, 224, 2);          // numskinfamilies
-        putI32(mdl, 228, static_cast<int32_t>(mdlSkinOff));
-        putI32(mdl, 232, 1);          // numbodyparts
-        putI32(mdl, 236, static_cast<int32_t>(mdlBpOff));
+        put_i32(mdl, 4, 44);
+        put_i32(mdl, 8, k_chk);
+        put_i32(mdl, 152, 0x00000042); // studiohdr_t::flags at offset 152
+        put_i32(mdl, 156, 7);          // numbones at offset 156 (must NOT be read as flags)
+        put_i32(mdl, 204, 2);          // numtextures
+        put_i32(mdl, 208, static_cast<int32_t>(mdl_tex_off));
+        put_i32(mdl, 220, 1);          // numskinref
+        put_i32(mdl, 224, 2);          // numskinfamilies
+        put_i32(mdl, 228, static_cast<int32_t>(mdl_skin_off));
+        put_i32(mdl, 232, 1);          // numbodyparts
+        put_i32(mdl, 236, static_cast<int32_t>(mdl_bp_off));
         // texture 0 -> "tex0", texture 1 -> "tex1"
-        putI32(mdl, mdlTexOff + 0, static_cast<int32_t>(mdlTexNameOff - mdlTexOff));
-        putI32(mdl, mdlTexOff + 64, static_cast<int32_t>(mdlTexNameOff + 8 - (mdlTexOff + 64)));
-        std::memcpy(mdl.data() + mdlTexNameOff, "tex0", 4);
-        std::memcpy(mdl.data() + mdlTexNameOff + 8, "tex1", 4);
+        put_i32(mdl, mdl_tex_off + 0, static_cast<int32_t>(mdl_tex_name_off - mdl_tex_off));
+        put_i32(mdl, mdl_tex_off + 64, static_cast<int32_t>(mdl_tex_name_off + 8 - (mdl_tex_off + 64)));
+        std::memcpy(mdl.data() + mdl_tex_name_off, "tex0", 4);
+        std::memcpy(mdl.data() + mdl_tex_name_off + 8, "tex1", 4);
         // skin table: family 0 -> tex 0, family 1 -> tex 1
-        putI16(mdl, mdlSkinOff + 0, 0);
-        putI16(mdl, mdlSkinOff + 2, 1);
+        put_i16(mdl, mdl_skin_off + 0, 0);
+        put_i16(mdl, mdl_skin_off + 2, 1);
         // bodypart 0
-        putI32(mdl, mdlBpOff + 4, 1);
-        putI32(mdl, mdlBpOff + 12, static_cast<int32_t>(mdlModelOff - mdlBpOff));
+        put_i32(mdl, mdl_bp_off + 4, 1);
+        put_i32(mdl, mdl_bp_off + 12, static_cast<int32_t>(mdl_model_off - mdl_bp_off));
         // model 0
-        putI32(mdl, mdlModelOff + 72, 1);
-        putI32(mdl, mdlModelOff + 76, static_cast<int32_t>(mdlMeshOff - mdlModelOff));
-        putI32(mdl, mdlModelOff + 84, 0);
+        put_i32(mdl, mdl_model_off + 72, 1);
+        put_i32(mdl, mdl_model_off + 76, static_cast<int32_t>(mdl_mesh_off - mdl_model_off));
+        put_i32(mdl, mdl_model_off + 84, 0);
         // mesh 0
-        putI32(mdl, mdlMeshOff + 0, 0); // skinRefIndex = 0
-        putI32(mdl, mdlMeshOff + 12, 0);
+        put_i32(mdl, mdl_mesh_off + 0, 0); // skin_ref_index = 0
+        put_i32(mdl, mdl_mesh_off + 12, 0);
 
         // Minimal VVD v4 with 4 vertices (quad corners)
-        const int32_t numVerts = 4;
-        const size_t fixupStart = 64;
-        const int32_t numFixups = overflowFixup ? 2 : (withFixup ? 1 : 0);
-        const size_t vertStart = 64 + static_cast<size_t>(numFixups) * 12;
-        std::vector<std::byte> vvd(vertStart + static_cast<size_t>(numVerts) * 48, std::byte{ 0 });
+        const int32_t num_verts = 4;
+        const size_t fixup_start = 64;
+        const int32_t num_fixups = overflow_fixup ? 2 : (with_fixup ? 1 : 0);
+        const size_t vert_start = 64 + static_cast<size_t>(num_fixups) * 12;
+        std::vector<std::byte> vvd(vert_start + static_cast<size_t>(num_verts) * 48, std::byte{ 0 });
         std::memcpy(vvd.data(), "IDSV", 4);
-        putI32(vvd, 4, 4);
-        putI32(vvd, 8, vvdChecksum);
-        putI32(vvd, 16, numVerts);
-        putI32(vvd, 48, numFixups);
-        putI32(vvd, 52, static_cast<int32_t>(fixupStart));
-        putI32(vvd, 56, static_cast<int32_t>(vertStart));
-        if (withFixup || overflowFixup) {
-            putI32(vvd, fixupStart + 0, 0);
-            putI32(vvd, fixupStart + 4, 0);
-            putI32(vvd, fixupStart + 8, numVerts);
-            if (overflowFixup) {
-                // Second fixup pushes cumulative count beyond numVerts!
-                putI32(vvd, fixupStart + 12 + 0, 0);
-                putI32(vvd, fixupStart + 12 + 4, 0);
-                putI32(vvd, fixupStart + 12 + 8, 1);
+        put_i32(vvd, 4, 4);
+        put_i32(vvd, 8, vvd_checksum);
+        put_i32(vvd, 16, num_verts);
+        put_i32(vvd, 48, num_fixups);
+        put_i32(vvd, 52, static_cast<int32_t>(fixup_start));
+        put_i32(vvd, 56, static_cast<int32_t>(vert_start));
+        if (with_fixup || overflow_fixup) {
+            put_i32(vvd, fixup_start + 0, 0);
+            put_i32(vvd, fixup_start + 4, 0);
+            put_i32(vvd, fixup_start + 8, num_verts);
+            if (overflow_fixup) {
+                // Second fixup pushes cumulative count beyond num_verts!
+                put_i32(vvd, fixup_start + 12 + 0, 0);
+                put_i32(vvd, fixup_start + 12 + 4, 0);
+                put_i32(vvd, fixup_start + 12 + 8, 1);
             }
         }
-        const float pos[4][3] = { {0,0,0}, {1,0,0}, {0,1,0}, {1,1,0} };
+        const float pos[4][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 1, 1, 0 } };
         for (int i = 0; i < 4; ++i) {
-            const size_t vo = vertStart + static_cast<size_t>(i) * 48;
-            putF32(vvd, vo + 16, pos[i][0]);
-            putF32(vvd, vo + 20, pos[i][1]);
-            putF32(vvd, vo + 24, pos[i][2]);
-            putF32(vvd, vo + 28, 0.0f);
-            putF32(vvd, vo + 32, 0.0f);
-            putF32(vvd, vo + 36, 1.0f);
+            const size_t vo = vert_start + static_cast<size_t>(i) * 48;
+            put_f32(vvd, vo + 16, pos[i][0]);
+            put_f32(vvd, vo + 20, pos[i][1]);
+            put_f32(vvd, vo + 24, pos[i][2]);
+            put_f32(vvd, vo + 28, 0.0f);
+            put_f32(vvd, vo + 32, 0.0f);
+            put_f32(vvd, vo + 36, 1.0f);
         }
 
         // Minimal VTX v7 hierarchy
-        const int32_t numIdx = isStrip ? 4 : 3;
-        const size_t bpOff = 36;
-        const size_t modelOff = bpOff + 8;
-        const size_t lodOff = modelOff + 8;
-        const size_t meshOff = lodOff + 12;
-        const size_t sgOff = meshOff + 9;
-        const size_t vertsOff = sgOff + 25;
-        const size_t idxOff = vertsOff + 4 * 9;
-        const size_t stripOff = idxOff + static_cast<size_t>(numIdx) * 2;
-        std::vector<std::byte> vtx(stripOff + 27, std::byte{ 0 });
-        putI32(vtx, 0, 7);
-        putI32(vtx, 16, kChk);
-        putI32(vtx, 28, 1);
-        putI32(vtx, 32, static_cast<int32_t>(bpOff));
-        putI32(vtx, bpOff + 0, 1);
-        putI32(vtx, bpOff + 4, static_cast<int32_t>(modelOff - bpOff));
-        putI32(vtx, modelOff + 0, 1);
-        putI32(vtx, modelOff + 4, static_cast<int32_t>(lodOff - modelOff));
-        putI32(vtx, lodOff + 0, 1);
-        putI32(vtx, lodOff + 4, static_cast<int32_t>(meshOff - lodOff));
-        putI32(vtx, meshOff + 0, 1);
-        putI32(vtx, meshOff + 4, static_cast<int32_t>(sgOff - meshOff));
-        putI32(vtx, sgOff + 0, 4);
-        putI32(vtx, sgOff + 4, static_cast<int32_t>(vertsOff - sgOff));
-        putI32(vtx, sgOff + 8, numIdx);
-        putI32(vtx, sgOff + 12, static_cast<int32_t>(idxOff - sgOff));
-        putI32(vtx, sgOff + 16, 1);
-        putI32(vtx, sgOff + 20, static_cast<int32_t>(stripOff - sgOff));
+        const int32_t num_idx = is_strip ? 4 : 3;
+        const size_t bp_off = 36;
+        const size_t model_off = bp_off + 8;
+        const size_t lod_off = model_off + 8;
+        const size_t mesh_off = lod_off + 12;
+        const size_t sg_off = mesh_off + 9;
+        const size_t verts_off = sg_off + 25;
+        const size_t idx_off = verts_off + 4 * 9;
+        const size_t strip_off = idx_off + static_cast<size_t>(num_idx) * 2;
+        std::vector<std::byte> vtx(strip_off + 27, std::byte{ 0 });
+        put_i32(vtx, 0, 7);
+        put_i32(vtx, 16, k_chk);
+        put_i32(vtx, 28, 1);
+        put_i32(vtx, 32, static_cast<int32_t>(bp_off));
+        put_i32(vtx, bp_off + 0, 1);
+        put_i32(vtx, bp_off + 4, static_cast<int32_t>(model_off - bp_off));
+        put_i32(vtx, model_off + 0, 1);
+        put_i32(vtx, model_off + 4, static_cast<int32_t>(lod_off - model_off));
+        put_i32(vtx, lod_off + 0, 1);
+        put_i32(vtx, lod_off + 4, static_cast<int32_t>(mesh_off - lod_off));
+        put_i32(vtx, mesh_off + 0, 1);
+        put_i32(vtx, mesh_off + 4, static_cast<int32_t>(sg_off - mesh_off));
+        put_i32(vtx, sg_off + 0, 4);
+        put_i32(vtx, sg_off + 4, static_cast<int32_t>(verts_off - sg_off));
+        put_i32(vtx, sg_off + 8, num_idx);
+        put_i32(vtx, sg_off + 12, static_cast<int32_t>(idx_off - sg_off));
+        put_i32(vtx, sg_off + 16, 1);
+        put_i32(vtx, sg_off + 20, static_cast<int32_t>(strip_off - sg_off));
         for (uint16_t vi = 0; vi < 4; ++vi) {
-            const uint16_t origId = (vi == 3 && badVertId != 0) ? badVertId : vi;
-            putI16(vtx, vertsOff + vi * 9 + 4, static_cast<int16_t>(origId));
+            const uint16_t orig_id = (vi == 3 && bad_vert_id != 0) ? bad_vert_id : vi;
+            put_i16(vtx, verts_off + vi * 9 + 4, static_cast<int16_t>(orig_id));
         }
-        if (isStrip) {
-            putI16(vtx, idxOff + 0, 0);
-            putI16(vtx, idxOff + 2, 1);
-            putI16(vtx, idxOff + 4, 2);
-            putI16(vtx, idxOff + 6, 3);
+        if (is_strip) {
+            put_i16(vtx, idx_off + 0, 0);
+            put_i16(vtx, idx_off + 2, 1);
+            put_i16(vtx, idx_off + 4, 2);
+            put_i16(vtx, idx_off + 6, 3);
         } else {
-            putI16(vtx, idxOff + 0, 0);
-            putI16(vtx, idxOff + 2, 1);
-            putI16(vtx, idxOff + 4, 2);
+            put_i16(vtx, idx_off + 0, 0);
+            put_i16(vtx, idx_off + 2, 1);
+            put_i16(vtx, idx_off + 4, 2);
         }
-        putI32(vtx, stripOff + 0, numIdx);
-        putI32(vtx, stripOff + 4, 0);
-        putI16(vtx, stripOff + 16, numBones); // numBones at 16..17
-        vtx[stripOff + 18] = static_cast<std::byte>(stripFlags); // flags at 18
+        put_i32(vtx, strip_off + 0, num_idx);
+        put_i32(vtx, strip_off + 4, 0);
+        put_i16(vtx, strip_off + 16, num_bones); // num_bones at 16..17
+        vtx[strip_off + 18] = static_cast<std::byte>(strip_flags); // flags at 18
 
-        return slw::formats::ParseStaticModel("synthetic.mdl", mdl, vvd, vtx);
+        return slw::formats::parse_static_model("synthetic.mdl", mdl, vvd, vtx);
     };
 
-    // 1. TRISTRIP with numBones=1 (would have broken at old offset 16)
-    auto sRes = makeTriad(1, 0x02u, true, 0, kChk, true, false);
-    REQUIRE(sRes.has_value());
-    CHECK(sRes->flags == 0x00000042u); // studiohdr_t::flags at offset 152
-    CHECK(sRes->ResolveTextureIndex(0, 0) == 0);
-    CHECK(sRes->ResolveTextureIndex(1, 0) == 1);
-    REQUIRE(sRes->meshes.size() == 1);
-    CHECK(sRes->meshes[0].indices.size() == 6); // 2 triangles from 4-vert strip
+    // 1. TRISTRIP with num_bones=1 (would have broken at old offset 16)
+    auto s_res = make_triad(1, 0x02u, true, 0, k_chk, true, false);
+    REQUIRE(s_res.has_value());
+    CHECK(s_res->flags == 0x00000042u); // studiohdr_t::flags at offset 152
+    CHECK(s_res->resolve_texture_index(0, 0) == 0);
+    CHECK(s_res->resolve_texture_index(1, 0) == 1);
+    REQUIRE(s_res->meshes.size() == 1);
+    CHECK(s_res->meshes[0].indices.size() == 6); // 2 triangles from 4-vert strip
 
-    // 2. TRILIST with numBones=2 (bit 1 set in numBones must NOT trigger tristrip!)
-    auto lRes = makeTriad(2, 0x01u, false, 0, kChk, false, false);
-    REQUIRE(lRes.has_value());
-    REQUIRE(lRes->meshes.size() == 1);
-    CHECK(lRes->meshes[0].indices.size() == 3);
+    // 2. TRILIST with num_bones=2 (bit 1 set in num_bones must NOT trigger tristrip!)
+    auto l_res = make_triad(2, 0x01u, false, 0, k_chk, false, false);
+    REQUIRE(l_res.has_value());
+    REQUIRE(l_res->meshes.size() == 1);
+    CHECK(l_res->meshes[0].indices.size() == 3);
 
     // 3. Checksum mismatch rejected
-    CHECK(!makeTriad(1, 0x01u, false, 0, 0x11111111, false, false).has_value());
+    CHECK(!make_triad(1, 0x01u, false, 0, 0x11111111, false, false).has_value());
 
     // 4. Cumulative VVD fixup overflow rejected
-    CHECK(!makeTriad(1, 0x02u, true, 0, kChk, true, true).has_value());
+    CHECK(!make_triad(1, 0x02u, true, 0, k_chk, true, true).has_value());
 
     // 5. Out-of-range VVD vertex skips triangle instead of emitting origin vertex
-    auto badVertRes = makeTriad(1, 0x02u, true, 999, kChk, false, false);
-    REQUIRE(badVertRes.has_value());
-    REQUIRE(badVertRes->meshes.size() == 1);
-    CHECK(badVertRes->meshes[0].indices.size() == 3); // Only tri (0,1,2) kept; tri with vert 3 dropped
+    auto bad_vert_res = make_triad(1, 0x02u, true, 999, k_chk, false, false);
+    REQUIRE(bad_vert_res.has_value());
+    REQUIRE(bad_vert_res->meshes.size() == 1);
+    CHECK(bad_vert_res->meshes[0].indices.size() == 3); // Only tri (0,1,2) kept; tri with vert 3 dropped
 }
 
 TEST_CASE("LightmapAtlasPacker grows height at max width and fails atomically") {
     slw::scene::LightmapAtlasPacker packer(64, 128);
     const std::vector<slw::formats::ColorRGBExp32> block(40 * 40, { 255, 255, 255, 0 });
-    auto r0 = packer.AddLightmap(40, 40, block);
+    auto r0 = packer.add_lightmap(40, 40, block);
     REQUIRE(r0.has_value());
-    auto r1 = packer.AddLightmap(40, 40, block);
+    auto r1 = packer.add_lightmap(40, 40, block);
     REQUIRE(r1.has_value());
     // Atlas should have grown width to 128 and height to 64, then grow height to 128 for more entries.
-    auto r2 = packer.AddLightmap(40, 40, block);
+    auto r2 = packer.add_lightmap(40, 40, block);
     REQUIRE(r2.has_value());
-    CHECK(packer.Width() == 128);
-    CHECK(packer.Height() == 128);
+    CHECK(packer.width() == 128);
+    CHECK(packer.height() == 128);
 
     // Oversized bumped lightmap (4 * (40 + 2) = 168 > 128) must fail without corrupting prior state
-    auto bad = packer.AddBumpedLightmap(40, 40, block, block, block, block);
+    auto bad = packer.add_bumped_lightmap(40, 40, block, block, block, block);
     CHECK(!bad.has_value());
-    const auto atlas = packer.Finalize();
+    const auto atlas = packer.finalize();
     CHECK(atlas.width == 128);
     CHECK(atlas.height == 128);
-    CHECK(atlas.packedFaceCount == 3);
+    CHECK(atlas.packed_face_count == 3);
 }
 
 TEST_CASE("SampleAmbientCube decodes CompressedLightCube without /255 scale") {
@@ -685,122 +683,120 @@ TEST_CASE("SampleAmbientCube decodes CompressedLightCube without /255 scale") {
     leaf.cluster = 0;
     leaf.mins = glm::vec3(-64.0f);
     leaf.maxs = glm::vec3(64.0f);
-    leaf.hasEmbeddedAmbient = true;
+    leaf.has_embedded_ambient = true;
     for (size_t f = 0; f < 6; ++f) {
-        leaf.embeddedAmbientCube[f] = { 128, 64, 0, -10 }; // 128 * 2^-10 = 0.125, 64 * 2^-10 = 0.0625
+        leaf.embedded_ambient_cube[f] = { 128, 64, 0, -10 }; // 128 * 2^-10 = 0.125, 64 * 2^-10 = 0.0625
     }
     bsp.leafs.push_back(leaf);
-    const auto cube = bsp.SampleAmbientCube(glm::vec3(0.0f));
+    const auto cube = bsp.sample_ambient_cube(glm::vec3(0.0f));
     CHECK(cube[0].r == doctest::Approx(0.125f));
     CHECK(cube[0].g == doctest::Approx(0.0625f));
     CHECK(cube[0].b == doctest::Approx(0.0f));
 }
 
 TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
-    auto hl2Dir = slw::vfs::FindHl2GameDir();
-    if (!hl2Dir) return;
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
 
     slw::vfs::FileSystem vfs;
-    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
 
     // background02: has water, cubemaps, and env_fog_controller
     {
-        auto sRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background02");
-        REQUIRE(sRes.has_value());
-        CHECK(sRes->hasWater);
-        CHECK(sRes->waterBatchCount > 0);
-        CHECK(sRes->cubemapCount > 0);
-        CHECK(sRes->fogController.has_value());
-        CHECK(sRes->fogController->enabled);
-        for (const auto& tex : sRes->textures) {
-            if (!tex.isCubemap) continue;
+        auto s_res = slw::scene::load_world_scene_from_vfs(vfs, "background02");
+        REQUIRE(s_res.has_value());
+        CHECK(s_res->has_water);
+        CHECK(s_res->water_batch_count > 0);
+        CHECK(s_res->cubemap_count > 0);
+        CHECK(s_res->fog_controller.has_value());
+        CHECK(s_res->fog_controller->enabled);
+        for (const auto& tex : s_res->textures) {
+            if (!tex.is_cubemap) continue;
             CHECK(tex.texture.header.width > 0);
             CHECK(tex.texture.header.width == tex.texture.header.height);
             CHECK(tex.texture.header.depth == 1);
             CHECK(tex.texture.header.faces >= 6);
         }
-        bool sawWaterWithCube = false;
-        bool sawHorizWater = false;
-        for (const auto& b : sRes->batches) {
-            if (b.isWater && b.envMapCubemapIdx != slw::scene::kInvalidIndex) {
-                sawWaterWithCube = true;
-                CHECK(b.envMapCubemapIdx < sRes->textures.size());
-                CHECK(sRes->textures[b.envMapCubemapIdx].isCubemap);
+        bool saw_water_with_cube = false;
+        bool saw_horiz_water = false;
+        for (const auto& b : s_res->batches) {
+            if (b.is_water && b.env_map_cubemap_idx != slw::scene::k_invalid_index) {
+                saw_water_with_cube = true;
+                CHECK(b.env_map_cubemap_idx < s_res->textures.size());
+                CHECK(s_res->textures[b.env_map_cubemap_idx].is_cubemap);
             }
-            if (b.isWater && b.isHorizontalWater && b.waterApproxArea > 1.0f) {
-                sawHorizWater = true;
-                CHECK(b.waterPlaneZ == doctest::Approx(-480.0f).epsilon(2.0));
+            if (b.is_water && b.is_horizontal_water && b.water_approx_area > 1.0f) {
+                saw_horiz_water = true;
+                CHECK(b.water_plane_z == doctest::Approx(-480.0f).epsilon(2.0));
             }
         }
-        CHECK(sawWaterWithCube);
-        CHECK(sawHorizWater);
-        bool sawWaterMatFields = false;
-        for (const auto& mat : sRes->materials) {
-            if (mat.shader == slw::formats::ShaderKind::Water && mat.isWaterAbove) {
-                if (mat.normalTextureIdx != slw::scene::kInvalidIndex) {
-                    sawWaterMatFields = true;
-                    CHECK(mat.waterFogEnable);
-                    CHECK(mat.waterFogEnd > mat.waterFogStart);
+        CHECK(saw_water_with_cube);
+        CHECK(saw_horiz_water);
+        bool saw_water_mat_fields = false;
+        for (const auto& mat : s_res->materials) {
+            if (mat.shader == slw::formats::ShaderKind::Water && mat.is_water_above) {
+                if (mat.normal_texture_idx != slw::scene::k_invalid_index) {
+                    saw_water_mat_fields = true;
+                    CHECK(mat.water_fog_enable);
+                    CHECK(mat.water_fog_end > mat.water_fog_start);
                 }
             }
         }
-        CHECK(sawWaterMatFields);
-        if (sRes->sunLight.has_value()) {
-            CHECK(glm::length(sRes->sunLight->dirToSun) == doctest::Approx(1.0f).epsilon(0.01));
-            CHECK(sRes->sunLight->intensity > 0.0f);
+        CHECK(saw_water_mat_fields);
+        if (s_res->sun_light.has_value()) {
+            CHECK(glm::length(s_res->sun_light->dir_to_sun) == doctest::Approx(1.0f).epsilon(0.01));
+            CHECK(s_res->sun_light->intensity > 0.0f);
         }
     }
     // background04: has water, cubemaps, fog, and sprites
     {
-        auto sRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background04");
-        REQUIRE(sRes.has_value());
-        CHECK(sRes->hasWater);
-        CHECK(sRes->waterBatchCount > 0);
-        CHECK(sRes->cubemapCount > 0);
-        CHECK(sRes->spriteCount > 0);
-        CHECK(sRes->fogController.has_value());
-        bool sawHorizWater = false;
-        for (const auto& b : sRes->batches) {
-            if (b.isWater && b.isHorizontalWater && b.waterApproxArea > 1.0f) {
-                sawHorizWater = true;
+        auto s_res = slw::scene::load_world_scene_from_vfs(vfs, "background04");
+        REQUIRE(s_res.has_value());
+        CHECK(s_res->has_water);
+        CHECK(s_res->water_batch_count > 0);
+        CHECK(s_res->cubemap_count > 0);
+        CHECK(s_res->sprite_count > 0);
+        CHECK(s_res->fog_controller.has_value());
+        bool saw_horiz_water = false;
+        for (const auto& b : s_res->batches) {
+            if (b.is_water && b.is_horizontal_water && b.water_approx_area > 1.0f) {
+                saw_horiz_water = true;
             }
         }
-        CHECK(sawHorizWater);
+        CHECK(saw_horiz_water);
     }
     // background05: has env_sprite lights
     {
-        auto sRes = slw::scene::LoadWorldSceneFromVfs(vfs, "background05");
-        REQUIRE(sRes.has_value());
-        CHECK(sRes->spriteCount >= 5);
-        // Verify WorldLights populated staticLights (all flagged kLightFlagBakedInLightmap)
-        // and no baked unnamed static light entity is duplicated into dynamicLights.
-        CHECK(!sRes->staticLights.empty());
-        for (const auto& sl : sRes->staticLights) {
-            CHECK((sl.flags & slw::ecs::kLightFlagBakedInLightmap) != 0u);
+        auto s_res = slw::scene::load_world_scene_from_vfs(vfs, "background05");
+        REQUIRE(s_res.has_value());
+        CHECK(s_res->sprite_count >= 5);
+        // Verify WorldLights populated static_lights (all flagged k_light_flag_baked_in_lightmap)
+        // and no baked unnamed static light entity is duplicated into dynamic_lights.
+        CHECK(!s_res->static_lights.empty());
+        for (const auto& sl : s_res->static_lights) {
+            CHECK((sl.flags & slw::ecs::k_light_flag_baked_in_lightmap) != 0u);
         }
-        for (const auto& dl : sRes->dynamicLights) {
-            CHECK((dl.flags & slw::ecs::kLightFlagBakedInLightmap) == 0u);
+        for (const auto& dl : s_res->dynamic_lights) {
+            CHECK((dl.flags & slw::ecs::k_light_flag_baked_in_lightmap) == 0u);
         }
     }
 }
 
 TEST_CASE("Planar reflection matrix preserves exact screen projection on z == planeZ") {
-    constexpr float kPlaneZ = -480.0f;
-    glm::mat4 reflectZ(1.0f);
-    reflectZ[2][2] = -1.0f;
-    reflectZ[3][2] = 2.0f * kPlaneZ;
+    constexpr float k_plane_z = -480.0f;
+    glm::mat4 reflect_z(1.0f);
+    reflect_z[2][2] = -1.0f;
+    reflect_z[3][2] = 2.0f * k_plane_z;
 
-    const glm::mat4 view = glm::lookAtRH(
-        glm::vec3(100.0f, -250.0f, -320.0f),
-        glm::vec3(400.0f, 120.0f, -430.0f),
-        glm::vec3(0.0f, 0.0f, 1.0f));
-    const glm::mat4 proj = slw::math::MakePerspectiveVulkanZO(75.0f, 16.0f / 9.0f, 4.0f, 16384.0f);
-    const glm::mat4 worldVP = proj * view;
-    const glm::mat4 reflVP = proj * (view * reflectZ);
+    const glm::mat4 view = glm::lookAtRH(glm::vec3(100.0f, -250.0f, -320.0f), glm::vec3(400.0f, 120.0f, -430.0f),
+                                         glm::vec3(0.0f, 0.0f, 1.0f));
+    const glm::mat4 proj = slw::math::make_perspective_vulkan_zo(75.0f, 16.0f / 9.0f, 4.0f, 16384.0f);
+    const glm::mat4 world_vp = proj * view;
+    const glm::mat4 refl_vp = proj * (view * reflect_z);
 
-    const glm::vec4 onPlane(320.0f, 64.0f, kPlaneZ, 1.0f);
-    const glm::vec4 wc = worldVP * onPlane;
-    const glm::vec4 rc = reflVP * onPlane;
+    const glm::vec4 on_plane(320.0f, 64.0f, k_plane_z, 1.0f);
+    const glm::vec4 wc = world_vp * on_plane;
+    const glm::vec4 rc = refl_vp * on_plane;
     CHECK(rc.x == doctest::Approx(wc.x).epsilon(1e-3));
     CHECK(rc.y == doctest::Approx(wc.y).epsilon(1e-3));
     CHECK(rc.z == doctest::Approx(wc.z).epsilon(1e-3));
@@ -809,7 +805,7 @@ TEST_CASE("Planar reflection matrix preserves exact screen projection on z == pl
 
 TEST_CASE("Multi-height or sloped water batch is rejected from isHorizontalWater") {
     TempDirGuard tmp("multi_z_water");
-    WriteTextFile(tmp.path / "materials" / "test" / "pool.vmt", R"(
+    write_text_file(tmp.path / "materials" / "test" / "pool.vmt", R"(
         "Water"
         {
             "$abovewater" "1"
@@ -817,162 +813,165 @@ TEST_CASE("Multi-height or sloped water batch is rejected from isHorizontalWater
         }
     )");
     slw::vfs::FileSystem vfs;
-    vfs.AddGameLooseDir(tmp.path);
+    vfs.add_game_loose_dir(tmp.path);
 
     slw::formats::BspFile bsp{};
     bsp.version = 20;
-    bsp.usingHdr = true;
+    bsp.using_hdr = true;
     bsp.planes.push_back(slw::formats::BspPlane{ glm::vec3(0.0f, 0.0f, 1.0f), 0.0f, 2 });
     bsp.planes.push_back(slw::formats::BspPlane{ glm::normalize(glm::vec3(-8.0f, 0.0f, 64.0f)), 0.0f, 5 });
     bsp.vertices = {
         glm::vec3(0, 0, 0), glm::vec3(0, 64, 0), glm::vec3(64, 64, 0), glm::vec3(64, 0, 0),
         glm::vec3(0, 0, 0), glm::vec3(0, 64, 0), glm::vec3(64, 64, 8), glm::vec3(64, 0, 8),
     };
-    bsp.edges = { {0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4} };
-    bsp.surfEdges = { 0,1,2,3, 4,5,6,7 };
-    bsp.texDataStrings = { "test/pool" };
-    bsp.texData.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 64, 64, 64, 64 });
+    bsp.edges = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 }, { 4, 5 }, { 5, 6 }, { 6, 7 }, { 7, 4 } };
+    bsp.surf_edges = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    bsp.tex_data_strings = { "test/pool" };
+    bsp.tex_data.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 64, 64, 64, 64 });
     slw::formats::BspTexInfo ti{};
-    ti.textureVecs[0] = glm::vec4(1, 0, 0, 0);
-    ti.textureVecs[1] = glm::vec4(0, 1, 0, 0);
-    ti.texData = 0;
-    bsp.texInfo.push_back(ti);
+    ti.texture_vecs[0] = glm::vec4(1, 0, 0, 0);
+    ti.texture_vecs[1] = glm::vec4(0, 1, 0, 0);
+    ti.tex_data = 0;
+    bsp.tex_info.push_back(ti);
 
-    slw::formats::BspFace fFlat{};
-    fFlat.planeNum = 0; fFlat.firstEdge = 0; fFlat.numEdges = 4; fFlat.texInfo = 0;
-    slw::formats::BspFace fSloped{};
-    fSloped.planeNum = 1; fSloped.firstEdge = 4; fSloped.numEdges = 4; fSloped.texInfo = 0;
-    bsp.faces = { fFlat, fSloped };
+    slw::formats::BspFace f_flat{};
+    f_flat.plane_num = 0;
+    f_flat.first_edge = 0;
+    f_flat.num_edges = 4;
+    f_flat.tex_info = 0;
+    slw::formats::BspFace f_sloped{};
+    f_sloped.plane_num = 1;
+    f_sloped.first_edge = 4;
+    f_sloped.num_edges = 4;
+    f_sloped.tex_info = 0;
+    bsp.faces = { f_flat, f_sloped };
     slw::formats::BspModel world{};
-    world.firstFace = 0; world.numFaces = 2;
+    world.first_face = 0;
+    world.num_faces = 2;
     bsp.models.push_back(world);
 
     slw::scene::SceneBuildOptions opt{};
-    opt.decodeTextures = false;
-    auto sRes = slw::scene::BuildWorldScene(bsp, vfs, "multi_z_water", opt);
-    REQUIRE(sRes.has_value());
-    REQUIRE(sRes->batches.size() == 2);
-    size_t horizCount = 0;
-    size_t rejectedCount = 0;
-    for (const auto& b : sRes->batches) {
-        CHECK(b.isWater);
-        if (b.isHorizontalWater) ++horizCount;
-        else ++rejectedCount;
+    opt.decode_textures = false;
+    auto s_res = slw::scene::build_world_scene(bsp, vfs, "multi_z_water", opt);
+    REQUIRE(s_res.has_value());
+    REQUIRE(s_res->batches.size() == 2);
+    size_t horiz_count = 0;
+    size_t rejected_count = 0;
+    for (const auto& b : s_res->batches) {
+        CHECK(b.is_water);
+        if (b.is_horizontal_water)
+            ++horiz_count;
+        else
+            ++rejected_count;
     }
-    CHECK(horizCount == 1);
-    CHECK(rejectedCount == 1);
+    CHECK(horiz_count == 1);
+    CHECK(rejected_count == 1);
 }
 
 TEST_CASE("Double-precision wrapped UV offset stays in [0, 1) for negative scroll and large time") {
-    auto wrap = [](double scroll, double timeSec) {
+    auto wrap = [](double scroll, double time_sec) {
         if (scroll == 0.0) return 0.0;
-        double v = std::fmod(scroll * timeSec, 1.0);
+        double v = std::fmod(scroll * time_sec, 1.0);
         if (v < 0.0) v += 1.0;
         return v;
     };
-    const double uPos = wrap(0.0125, 1000000.25);
-    const double uNeg = wrap(-0.025, 1000000.5);
-    CHECK(uPos >= 0.0);
-    CHECK(uPos < 1.0);
-    CHECK(uNeg >= 0.0);
-    CHECK(uNeg < 1.0);
+    const double u_pos = wrap(0.0125, 1000000.25);
+    const double u_neg = wrap(-0.025, 1000000.5);
+    CHECK(u_pos >= 0.0);
+    CHECK(u_pos < 1.0);
+    CHECK(u_neg >= 0.0);
+    CHECK(u_neg < 1.0);
     CHECK(wrap(0.0, 99999.0) == 0.0);
 }
 
 TEST_CASE("Clustered forward log-Z slicing and sphere-AABB culling edge cases") {
-    constexpr uint32_t kZ = 24u;
-    const float zNear = 4.0f;
-    const float zFar = 16384.0f;
-    const float logRatio = std::log(zFar / zNear);
-    const float scale = static_cast<float>(kZ) / logRatio;
-    const float bias = -static_cast<float>(kZ) * std::log(zNear) / logRatio;
+    constexpr uint32_t k_z = 24u;
+    const float z_near = 4.0f;
+    const float z_far = 16384.0f;
+    const float log_ratio = std::log(z_far / z_near);
+    const float scale = static_cast<float>(k_z) / log_ratio;
+    const float bias = -static_cast<float>(k_z) * std::log(z_near) / log_ratio;
 
-    auto zToSlice = [&](float viewDepth) -> uint32_t {
-        const float f = std::log(std::max(viewDepth, zNear)) * scale + bias;
-        return std::min(static_cast<uint32_t>(std::max(f, 0.0f)), kZ - 1u);
+    auto z_to_slice = [&](float view_depth) -> uint32_t {
+        const float f = std::log(std::max(view_depth, z_near)) * scale + bias;
+        return std::min(static_cast<uint32_t>(std::max(f, 0.0f)), k_z - 1u);
     };
 
     // Endpoints and monotonicity
-    CHECK(zToSlice(zNear) == 0u);
-    CHECK(zToSlice(zNear * 0.5f) == 0u);
-    CHECK(zToSlice(zFar) == kZ - 1u);
-    CHECK(zToSlice(zFar * 2.0f) == kZ - 1u);
+    CHECK(z_to_slice(z_near) == 0u);
+    CHECK(z_to_slice(z_near * 0.5f) == 0u);
+    CHECK(z_to_slice(z_far) == k_z - 1u);
+    CHECK(z_to_slice(z_far * 2.0f) == k_z - 1u);
     uint32_t prev = 0u;
-    for (uint32_t k = 0; k < kZ; ++k) {
-        const float mid = zNear * std::pow(zFar / zNear, (static_cast<float>(k) + 0.5f) / static_cast<float>(kZ));
-        const uint32_t s = zToSlice(mid);
+    for (uint32_t k = 0; k < k_z; ++k) {
+        const float mid = z_near * std::pow(z_far / z_near, (static_cast<float>(k) + 0.5f) / static_cast<float>(k_z));
+        const uint32_t s = z_to_slice(mid);
         CHECK(s == k);
         CHECK(s >= prev);
         prev = s;
     }
 
-    auto sphereAabb = [](const glm::vec3& c, float r, const glm::vec3& bMin, const glm::vec3& bMax) {
-        const glm::vec3 closest = glm::clamp(c, bMin, bMax);
+    auto sphere_aabb = [](const glm::vec3& c, float r, const glm::vec3& b_min, const glm::vec3& b_max) {
+        const glm::vec3 closest = glm::clamp(c, b_min, b_max);
         const glm::vec3 d = closest - c;
         return glm::dot(d, d) <= r * r;
     };
-    const glm::vec3 bMin(-10.0f, -10.0f, -100.0f);
-    const glm::vec3 bMax(10.0f, 10.0f, -10.0f);
-    CHECK(sphereAabb(glm::vec3(0.0f, 0.0f, -50.0f), 1.0f, bMin, bMax));     // inside
-    CHECK(sphereAabb(glm::vec3(15.0f, 0.0f, -50.0f), 5.0f, bMin, bMax));    // exact tangent
-    CHECK(!sphereAabb(glm::vec3(15.1f, 0.0f, -50.0f), 5.0f, bMin, bMax));   // just outside
-    CHECK(!sphereAabb(glm::vec3(0.0f, 0.0f, 50.0f), 20.0f, bMin, bMax));    // behind camera
-    CHECK(sphereAabb(glm::vec3(0.0f, 0.0f, -50.0f), 0.0f, bMin, bMax));     // zero radius inside
+    const glm::vec3 b_min(-10.0f, -10.0f, -100.0f);
+    const glm::vec3 b_max(10.0f, 10.0f, -10.0f);
+    CHECK(sphere_aabb(glm::vec3(0.0f, 0.0f, -50.0f), 1.0f, b_min, b_max));     // inside
+    CHECK(sphere_aabb(glm::vec3(15.0f, 0.0f, -50.0f), 5.0f, b_min, b_max));    // exact tangent
+    CHECK(!sphere_aabb(glm::vec3(15.1f, 0.0f, -50.0f), 5.0f, b_min, b_max));   // just outside
+    CHECK(!sphere_aabb(glm::vec3(0.0f, 0.0f, 50.0f), 20.0f, b_min, b_max));    // behind camera
+    CHECK(sphere_aabb(glm::vec3(0.0f, 0.0f, -50.0f), 0.0f, b_min, b_max));     // zero radius inside
 }
 
 TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejection (M8)") {
     slw::scene::WorldScene orig{};
-    orig.mapName = "test_cache_map";
-    orig.usingHdr = true;
-    orig.hasWater = true;
-    orig.vertices.push_back(slw::scene::WorldVertex{
-        glm::vec3(1.0f, 2.0f, 3.0f),
-        glm::vec3(0.0f, 0.0f, 1.0f),
-        glm::vec2(0.25f, 0.75f),
-        glm::vec2(0.5f, 0.5f),
-        0.4f,
-        glm::vec4(1.0f, 0.0f, 0.0f, 1.0f),
-        0.01f
-    });
+    orig.map_name = "test_cache_map";
+    orig.using_hdr = true;
+    orig.has_water = true;
+    orig.vertices.push_back(slw::scene::WorldVertex{ glm::vec3(1.0f, 2.0f, 3.0f), glm::vec3(0.0f, 0.0f, 1.0f),
+                                                     glm::vec2(0.25f, 0.75f), glm::vec2(0.5f, 0.5f), 0.4f,
+                                                     glm::vec4(1.0f, 0.0f, 0.0f, 1.0f), 0.01f });
     orig.indices = { 0u, 0u, 0u };
-    orig.lightmapAtlas.width = 2;
-    orig.lightmapAtlas.height = 2;
-    orig.lightmapAtlas.rgba16fData.assign(2 * 2 * 4, 0x3C00u);
-    orig.skybox2D.skyName = "sky_day01_01";
-    orig.skybox2D.isHdr = true;
-    orig.cubemapOrigins.push_back(glm::vec3(10.0f, 20.0f, 30.0f));
-    orig.worldFaceCount = 42;
+    orig.lightmap_atlas.width = 2;
+    orig.lightmap_atlas.height = 2;
+    orig.lightmap_atlas.rgba16f_data.assign(2 * 2 * 4, 0x3C00u);
+    orig.skybox_2d.sky_name = "sky_day01_01";
+    orig.skybox_2d.is_hdr = true;
+    orig.cubemap_origins.push_back(glm::vec3(10.0f, 20.0f, 30.0f));
+    orig.world_face_count = 42;
 
-    const auto tmpDir = std::filesystem::temp_directory_path() / "slw_scene_cache_test";
-    const auto cachePath = slw::scene::SceneCachePathForMap(tmpDir, "test_cache_map");
-    constexpr uint64_t kFp = 0x123456789ABCDEF0ull;
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "slw_scene_cache_test";
+    const auto cache_path = slw::scene::scene_cache_path_for_map(tmp_dir, "test_cache_map");
+    constexpr uint64_t k_fp = 0x123456789ABCDEF0ull;
     const slw::scene::SceneBuildOptions opts{};
 
-    REQUIRE(slw::scene::SaveSceneCache(cachePath, orig, kFp, opts).has_value());
+    REQUIRE(slw::scene::save_scene_cache(cache_path, orig, k_fp, opts).has_value());
 
     // Valid load
-    auto loaded = slw::scene::LoadSceneCache(cachePath, kFp, opts);
+    auto loaded = slw::scene::load_scene_cache(cache_path, k_fp, opts);
     REQUIRE(loaded.has_value());
-    CHECK(loaded->mapName == orig.mapName);
-    CHECK(loaded->usingHdr == orig.usingHdr);
-    CHECK(loaded->hasWater == orig.hasWater);
+    CHECK(loaded->map_name == orig.map_name);
+    CHECK(loaded->using_hdr == orig.using_hdr);
+    CHECK(loaded->has_water == orig.has_water);
     REQUIRE(loaded->vertices.size() == 1);
     CHECK(loaded->vertices[0].position.z == doctest::Approx(3.0f));
-    CHECK(loaded->lightmapAtlas.rgba16fData.size() == 16);
-    CHECK(loaded->skybox2D.skyName == "sky_day01_01");
-    CHECK(loaded->worldFaceCount == 42);
+    CHECK(loaded->lightmap_atlas.rgba16f_data.size() == 16);
+    CHECK(loaded->skybox_2d.sky_name == "sky_day01_01");
+    CHECK(loaded->world_face_count == 42);
 
     // Fingerprint mismatch rejected
-    CHECK(!slw::scene::LoadSceneCache(cachePath, kFp ^ 1ull, opts).has_value());
+    CHECK(!slw::scene::load_scene_cache(cache_path, k_fp ^ 1ull, opts).has_value());
 
     // Options mismatch rejected
-    slw::scene::SceneBuildOptions otherOpts = opts;
-    otherOpts.hideWindowImposter = !opts.hideWindowImposter;
-    CHECK(!slw::scene::LoadSceneCache(cachePath, kFp, otherOpts).has_value());
+    slw::scene::SceneBuildOptions other_opts = opts;
+    other_opts.hide_window_imposter = !opts.hide_window_imposter;
+    CHECK(!slw::scene::load_scene_cache(cache_path, k_fp, other_opts).has_value());
 
     // Corruption (flip 1 bit in payload) rejected by checksum
     {
-        std::fstream fs(cachePath, std::ios::in | std::ios::out | std::ios::binary);
+        std::fstream fs(cache_path, std::ios::in | std::ios::out | std::ios::binary);
         REQUIRE(fs.is_open());
         fs.seekg(48, std::ios::beg);
         char b = 0;
@@ -981,47 +980,46 @@ TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejectio
         fs.seekp(48, std::ios::beg);
         fs.write(&b, 1);
     }
-    CHECK(!slw::scene::LoadSceneCache(cachePath, kFp, opts).has_value());
+    CHECK(!slw::scene::load_scene_cache(cache_path, k_fp, opts).has_value());
 
-    auto cleared = slw::scene::ClearDiskCache(tmpDir);
+    auto cleared = slw::scene::clear_disk_cache(tmp_dir);
     REQUIRE(cleared.has_value());
     CHECK(*cleared >= 1u);
     std::error_code ec;
-    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::remove_all(tmp_dir, ec);
 }
 
 TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)") {
-    auto hl2Dir = slw::vfs::FindHl2GameDir();
-    if (!hl2Dir) return;
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
 
     slw::vfs::FileSystem vfs;
-    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
 
-    const auto tmpCache = std::filesystem::temp_directory_path() / "slw_hl2_cache_test";
-    (void)slw::scene::ClearDiskCache(tmpCache);
+    const auto tmp_cache = std::filesystem::temp_directory_path() / "slw_hl2_cache_test";
+    (void)slw::scene::clear_disk_cache(tmp_cache);
 
     // Cold load -> saves cache
-    slw::scene::SceneCacheStats coldStats{};
-    auto coldScene = slw::scene::LoadWorldSceneCached(vfs, "background01", tmpCache, {}, &coldStats);
-    REQUIRE(coldScene.has_value());
-    CHECK(!coldStats.cacheHit);
-    CHECK(coldStats.cacheBytes > 0);
-    vfs.UnmountPakfile();
+    slw::scene::SceneCacheStats cold_stats{};
+    auto cold_scene = slw::scene::load_world_scene_cached(vfs, "background01", tmp_cache, {}, &cold_stats);
+    REQUIRE(cold_scene.has_value());
+    CHECK(!cold_stats.cache_hit);
+    CHECK(cold_stats.cache_bytes > 0);
+    vfs.unmount_pakfile();
 
     // Warm load -> hits cache and must be < 1.5 s (v0.2 DoD SLO)
     const auto t0 = std::chrono::steady_clock::now();
-    slw::scene::SceneCacheStats warmStats{};
-    auto warmScene = slw::scene::LoadWorldSceneCached(vfs, "background01", tmpCache, {}, &warmStats);
-    const double warmMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - t0).count();
-    REQUIRE(warmScene.has_value());
-    CHECK(warmStats.cacheHit);
-    CHECK(warmScene->vertices.size() == coldScene->vertices.size());
-    CHECK(warmScene->propBatches.size() == coldScene->propBatches.size());
-    CHECK(warmScene->materials.size() == coldScene->materials.size());
-    CHECK(warmMs < 1500.0);
+    slw::scene::SceneCacheStats warm_stats{};
+    auto warm_scene = slw::scene::load_world_scene_cached(vfs, "background01", tmp_cache, {}, &warm_stats);
+    const double warm_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(warm_scene.has_value());
+    CHECK(warm_stats.cache_hit);
+    CHECK(warm_scene->vertices.size() == cold_scene->vertices.size());
+    CHECK(warm_scene->prop_batches.size() == cold_scene->prop_batches.size());
+    CHECK(warm_scene->materials.size() == cold_scene->materials.size());
+    CHECK(warm_ms < 1500.0);
 
-    (void)slw::scene::ClearDiskCache(tmpCache);
+    (void)slw::scene::clear_disk_cache(tmp_cache);
     std::error_code ec;
-    std::filesystem::remove_all(tmpCache, ec);
+    std::filesystem::remove_all(tmp_cache, ec);
 }

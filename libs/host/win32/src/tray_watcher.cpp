@@ -1,7 +1,8 @@
-#include "slw/host/desktop_host.hpp"
 #include "slw/core/log.hpp"
+#include "slw/host/desktop_host.hpp"
 
 #include <windows.h>
+
 #include <shellapi.h>
 #include <wtsapi32.h>
 
@@ -15,28 +16,27 @@ namespace slw::host {
 
 namespace {
 
-constexpr UINT kMsgTrayIcon    = WM_APP + 1;
-constexpr UINT kMsgTrayUpdate  = WM_APP + 2;
-constexpr UINT kMsgTrayBalloon = WM_APP + 3;
-constexpr UINT kMsgRequestQuit = WM_APP + 4;
-constexpr UINT kMsgWakeMain    = WM_APP + 5;
-constexpr UINT_PTR kTimerCheck = 42;
-constexpr UINT kTimerMs        = 1000;
-constexpr UINT kCmdPause       = 1001;
-constexpr UINT kCmdReload      = 1002;
-constexpr UINT kCmdExit        = 1003;
-constexpr UINT kCmdSettings    = 1004;
-constexpr wchar_t kClassName[] = L"SlwHiddenWatcherClass";
+constexpr UINT k_msg_tray_icon = WM_APP + 1;
+constexpr UINT k_msg_tray_update = WM_APP + 2;
+constexpr UINT k_msg_tray_balloon = WM_APP + 3;
+constexpr UINT k_msg_request_quit = WM_APP + 4;
+constexpr UINT k_msg_wake_main = WM_APP + 5;
+constexpr UINT_PTR k_timer_check = 42;
+constexpr UINT k_timer_ms = 1000;
+constexpr UINT k_cmd_pause = 1001;
+constexpr UINT k_cmd_reload = 1002;
+constexpr UINT k_cmd_exit = 1003;
+constexpr UINT k_cmd_settings = 1004;
+constexpr wchar_t k_class_name[] = L"SlwHiddenWatcherClass";
 
 // GUID_CONSOLE_DISPLAY_STATE ({6fe69556-704a-47a0-8f24-c28d936fda47})
-constexpr GUID kGuidConsoleDisplayState = {
-    0x6fe69556, 0x704a, 0x47a0,
-    { 0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47 }
+constexpr GUID k_guid_console_display_state = {
+    0x6fe69556, 0x704a, 0x47a0, { 0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47 }
 };
 
-void CopyWideTrunc(wchar_t* dst, size_t dstCount, std::wstring_view src) noexcept {
-    if (dstCount == 0) return;
-    const size_t n = std::min(src.size(), dstCount - 1);
+void copy_wide_trunc(wchar_t* dst, size_t dst_count, std::wstring_view src) noexcept {
+    if (dst_count == 0) return;
+    const size_t n = std::min(src.size(), dst_count - 1);
     if (n > 0) wmemcpy(dst, src.data(), n);
     dst[n] = L'\0';
 }
@@ -45,102 +45,102 @@ void CopyWideTrunc(wchar_t* dst, size_t dstCount, std::wstring_view src) noexcep
 
 struct TrayWatcherWindow::Impl {
     HWND hwnd = nullptr;
-    UINT msgTaskbarCreated = 0;
-    HPOWERNOTIFY powerNotify = nullptr;
-    bool wtsRegistered = false;
+    UINT msg_taskbar_created = 0;
+    HPOWERNOTIFY power_notify = nullptr;
+    bool wts_registered = false;
     NOTIFYICONDATAW nid{};
-    bool trayAdded = false;
+    bool tray_added = false;
 
     std::atomic<bool> paused{ false };
-    std::mutex stateMutex;
-    std::wstring reasonSuffix;
-    bool hasPendingBalloon = false;
-    std::wstring pendingBalloonTitle;
-    std::wstring pendingBalloonMessage;
-    bool pendingBalloonError = false;
+    std::mutex state_mutex;
+    std::wstring reason_suffix;
+    bool has_pending_balloon = false;
+    std::wstring pending_balloon_title;
+    std::wstring pending_balloon_message;
+    bool pending_balloon_error = false;
 
     TrayCallbacks callbacks;
 
-    void BuildTooltipLocked(wchar_t (&out)[128]) const {
+    void build_tooltip_locked(wchar_t (&out)[128]) const {
         if (!paused.load(std::memory_order_acquire)) {
             wcscpy_s(out, L"Source Live Wallpaper");
-        } else if (!reasonSuffix.empty()) {
-            _snwprintf_s(out, _countof(out), _TRUNCATE, L"SLW (Paused: %ls)", reasonSuffix.c_str());
+        } else if (!reason_suffix.empty()) {
+            _snwprintf_s(out, _countof(out), _TRUNCATE, L"SLW (Paused: %ls)", reason_suffix.c_str());
         } else {
             wcscpy_s(out, L"Source Live Wallpaper (Paused)");
         }
     }
 
     // Must ONLY be called on the Main (window-owning) thread!
-    void AddOrRestoreTrayIcon() {
+    void add_or_restore_tray_icon() {
         nid = {};
         nid.cbSize = sizeof(NOTIFYICONDATAW);
         nid.hWnd = hwnd;
         nid.uID = 1;
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-        nid.uCallbackMessage = kMsgTrayIcon;
+        nid.uCallbackMessage = k_msg_tray_icon;
         nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
         {
-            std::scoped_lock lock(stateMutex);
-            BuildTooltipLocked(nid.szTip);
+            std::scoped_lock lock(state_mutex);
+            build_tooltip_locked(nid.szTip);
         }
-        trayAdded = Shell_NotifyIconW(NIM_ADD, &nid) == TRUE;
-        if (!trayAdded) {
-            log::Warn("Shell_NotifyIconW(NIM_ADD) failed (Win32 error {})", GetLastError());
+        tray_added = Shell_NotifyIconW(NIM_ADD, &nid) == TRUE;
+        if (!tray_added) {
+            log::warn("Shell_NotifyIconW(NIM_ADD) failed (Win32 error {})", GetLastError());
         }
     }
 
     // Must ONLY be called on the Main thread!
-    void ApplyTooltipOnMainThread() {
-        if (!trayAdded) return;
+    void apply_tooltip_on_main_thread() {
+        if (!tray_added) return;
         nid.uFlags = NIF_TIP;
         {
-            std::scoped_lock lock(stateMutex);
-            BuildTooltipLocked(nid.szTip);
+            std::scoped_lock lock(state_mutex);
+            build_tooltip_locked(nid.szTip);
         }
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 
     // Must ONLY be called on the Main thread!
-    void ApplyBalloonOnMainThread() {
-        if (!trayAdded) return;
+    void apply_balloon_on_main_thread() {
+        if (!tray_added) return;
         std::wstring title;
         std::wstring message;
-        bool isError = false;
+        bool is_error = false;
         {
-            std::scoped_lock lock(stateMutex);
-            if (!hasPendingBalloon) return;
-            title = std::move(pendingBalloonTitle);
-            message = std::move(pendingBalloonMessage);
-            isError = pendingBalloonError;
-            hasPendingBalloon = false;
+            std::scoped_lock lock(state_mutex);
+            if (!has_pending_balloon) return;
+            title = std::move(pending_balloon_title);
+            message = std::move(pending_balloon_message);
+            is_error = pending_balloon_error;
+            has_pending_balloon = false;
         }
         nid.uFlags = NIF_INFO;
-        nid.dwInfoFlags = isError ? NIIF_ERROR : NIIF_INFO;
-        CopyWideTrunc(nid.szInfoTitle, _countof(nid.szInfoTitle), title);
-        CopyWideTrunc(nid.szInfo, _countof(nid.szInfo), message);
+        nid.dwInfoFlags = is_error ? NIIF_ERROR : NIIF_INFO;
+        copy_wide_trunc(nid.szInfoTitle, _countof(nid.szInfoTitle), title);
+        copy_wide_trunc(nid.szInfo, _countof(nid.szInfo), message);
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 
     // Must ONLY be called on the Main thread!
-    void RemoveTrayIcon() {
-        if (trayAdded) {
+    void remove_tray_icon() {
+        if (tray_added) {
             Shell_NotifyIconW(NIM_DELETE, &nid);
-            trayAdded = false;
+            tray_added = false;
         }
     }
 
-    void ShowContextMenu() {
+    void show_context_menu() {
         HMENU menu = CreatePopupMenu();
         if (!menu) return;
 
-        const bool isPaused = paused.load(std::memory_order_acquire);
-        AppendMenuW(menu, MF_STRING, kCmdSettings, L"Settings...");
+        const bool is_paused = paused.load(std::memory_order_acquire);
+        AppendMenuW(menu, MF_STRING, k_cmd_settings, L"Settings...");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING | (isPaused ? MF_CHECKED : 0), kCmdPause, L"Pause");
-        AppendMenuW(menu, MF_STRING, kCmdReload, L"Reload Config");
+        AppendMenuW(menu, MF_STRING | (is_paused ? MF_CHECKED : 0), k_cmd_pause, L"Pause");
+        AppendMenuW(menu, MF_STRING, k_cmd_reload, L"Reload Config");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(menu, MF_STRING, kCmdExit, L"Exit");
+        AppendMenuW(menu, MF_STRING, k_cmd_exit, L"Exit");
 
         POINT pt{};
         GetCursorPos(&pt);
@@ -150,109 +150,108 @@ struct TrayWatcherWindow::Impl {
         DestroyMenu(menu);
     }
 
-    LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
-        if (msg == msgTaskbarCreated && msgTaskbarCreated != 0) {
-            log::Info("TaskbarCreated received; restoring tray icon");
-            AddOrRestoreTrayIcon();
-            if (callbacks.onTaskbarCreated) {
-                callbacks.onTaskbarCreated();
+    LRESULT handle_message(UINT msg, WPARAM w_param, LPARAM l_param) {
+        if (msg == msg_taskbar_created && msg_taskbar_created != 0) {
+            log::info("TaskbarCreated received; restoring tray icon");
+            add_or_restore_tray_icon();
+            if (callbacks.on_taskbar_created) {
+                callbacks.on_taskbar_created();
             }
             return 0;
         }
 
         switch (msg) {
-        case kMsgTrayIcon:
-            if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
-                ShowContextMenu();
-            } else if (lParam == WM_LBUTTONDBLCLK) {
-                if (callbacks.onPauseToggled) {
-                    callbacks.onPauseToggled(!paused.load(std::memory_order_acquire));
+        case k_msg_tray_icon:
+            if (l_param == WM_RBUTTONUP || l_param == WM_CONTEXTMENU) {
+                show_context_menu();
+            } else if (l_param == WM_LBUTTONDBLCLK) {
+                if (callbacks.on_pause_toggled) {
+                    callbacks.on_pause_toggled(!paused.load(std::memory_order_acquire));
                 }
             }
             return 0;
 
-        case kMsgTrayUpdate:
-            ApplyTooltipOnMainThread();
+        case k_msg_tray_update:
+            apply_tooltip_on_main_thread();
             return 0;
 
-        case kMsgTrayBalloon:
-            ApplyBalloonOnMainThread();
+        case k_msg_tray_balloon:
+            apply_balloon_on_main_thread();
             return 0;
 
-        case kMsgRequestQuit:
-            PostQuitMessage(static_cast<int>(wParam));
+        case k_msg_request_quit:
+            PostQuitMessage(static_cast<int>(w_param));
             return 0;
 
-        case kMsgWakeMain:
-            if (callbacks.onWake) callbacks.onWake();
+        case k_msg_wake_main:
+            if (callbacks.on_wake) callbacks.on_wake();
             return 0;
 
         case WM_COMMAND:
-            switch (LOWORD(wParam)) {
-            case kCmdSettings:
-                if (callbacks.onSettingsRequested) callbacks.onSettingsRequested();
+            switch (LOWORD(w_param)) {
+            case k_cmd_settings:
+                if (callbacks.on_settings_requested) callbacks.on_settings_requested();
                 return 0;
-            case kCmdPause:
-                if (callbacks.onPauseToggled) {
-                    callbacks.onPauseToggled(!paused.load(std::memory_order_acquire));
+            case k_cmd_pause:
+                if (callbacks.on_pause_toggled) {
+                    callbacks.on_pause_toggled(!paused.load(std::memory_order_acquire));
                 }
                 return 0;
-            case kCmdReload:
-                if (callbacks.onReloadRequested) callbacks.onReloadRequested();
+            case k_cmd_reload:
+                if (callbacks.on_reload_requested) callbacks.on_reload_requested();
                 return 0;
-            case kCmdExit:
-                if (callbacks.onExitRequested) callbacks.onExitRequested();
+            case k_cmd_exit:
+                if (callbacks.on_exit_requested) callbacks.on_exit_requested();
                 PostQuitMessage(0);
                 return 0;
             }
             break;
 
         case WM_DISPLAYCHANGE:
-            if (callbacks.onDisplayChanged) {
-                callbacks.onDisplayChanged(LOWORD(lParam), HIWORD(lParam));
+            if (callbacks.on_display_changed) {
+                callbacks.on_display_changed(LOWORD(l_param), HIWORD(l_param));
             }
             return 0;
 
         case WM_WTSSESSION_CHANGE:
-            switch (wParam) {
+            switch (w_param) {
             case WTS_SESSION_LOCK:
-                if (callbacks.onSessionLockChanged) callbacks.onSessionLockChanged(true);
+                if (callbacks.on_session_lock_changed) callbacks.on_session_lock_changed(true);
                 break;
             case WTS_SESSION_UNLOCK:
-                if (callbacks.onSessionLockChanged) callbacks.onSessionLockChanged(false);
+                if (callbacks.on_session_lock_changed) callbacks.on_session_lock_changed(false);
                 break;
             case WTS_CONSOLE_DISCONNECT:
             case WTS_REMOTE_DISCONNECT:
-                if (callbacks.onSessionActiveChanged) callbacks.onSessionActiveChanged(false);
+                if (callbacks.on_session_active_changed) callbacks.on_session_active_changed(false);
                 break;
             case WTS_CONSOLE_CONNECT:
             case WTS_REMOTE_CONNECT:
-                if (callbacks.onSessionActiveChanged) callbacks.onSessionActiveChanged(true);
+                if (callbacks.on_session_active_changed) callbacks.on_session_active_changed(true);
                 break;
             }
             return 0;
 
         case WM_POWERBROADCAST:
-            switch (wParam) {
+            switch (w_param) {
             case PBT_APMSUSPEND:
-                if (callbacks.onSuspendChanged) callbacks.onSuspendChanged(true);
+                if (callbacks.on_suspend_changed) callbacks.on_suspend_changed(true);
                 return TRUE;
             case PBT_APMRESUMEAUTOMATIC:
             case PBT_APMRESUMESUSPEND:
-                if (callbacks.onSuspendChanged) callbacks.onSuspendChanged(false);
+                if (callbacks.on_suspend_changed) callbacks.on_suspend_changed(false);
                 return TRUE;
             case PBT_APMPOWERSTATUSCHANGE:
-                if (callbacks.onPowerStatusChanged) callbacks.onPowerStatusChanged();
+                if (callbacks.on_power_status_changed) callbacks.on_power_status_changed();
                 return TRUE;
             case PBT_POWERSETTINGCHANGE:
-                if (lParam != 0) {
-                    auto* pbs = reinterpret_cast<const POWERBROADCAST_SETTING*>(lParam);
-                    if (pbs->PowerSetting == kGuidConsoleDisplayState &&
-                        pbs->DataLength >= sizeof(DWORD)) {
+                if (l_param != 0) {
+                    auto* pbs = reinterpret_cast<const POWERBROADCAST_SETTING*>(l_param);
+                    if (pbs->PowerSetting == k_guid_console_display_state && pbs->DataLength >= sizeof(DWORD)) {
                         const DWORD state = *reinterpret_cast<const DWORD*>(pbs->Data);
                         // 0 = off, 1 = on, 2 = dimmed
-                        if (callbacks.onDisplayPowerChanged) {
-                            callbacks.onDisplayPowerChanged(state != 0);
+                        if (callbacks.on_display_power_changed) {
+                            callbacks.on_display_power_changed(state != 0);
                         }
                     }
                 }
@@ -261,103 +260,103 @@ struct TrayWatcherWindow::Impl {
             break;
 
         case WM_TIMER:
-            if (wParam == kTimerCheck && callbacks.onPeriodicCheck) {
-                callbacks.onPeriodicCheck();
+            if (w_param == k_timer_check && callbacks.on_periodic_check) {
+                callbacks.on_periodic_check();
             }
             return 0;
 
         case WM_ENDSESSION:
-            if (wParam) {
-                if (callbacks.onEndSession) callbacks.onEndSession();
-                else if (callbacks.onExitRequested) callbacks.onExitRequested();
+            if (w_param) {
+                if (callbacks.on_end_session)
+                    callbacks.on_end_session();
+                else if (callbacks.on_exit_requested)
+                    callbacks.on_exit_requested();
             }
             return 0;
 
         case WM_DESTROY:
-            KillTimer(hwnd, kTimerCheck);
-            if (powerNotify) {
-                UnregisterPowerSettingNotification(powerNotify);
-                powerNotify = nullptr;
+            KillTimer(hwnd, k_timer_check);
+            if (power_notify) {
+                UnregisterPowerSettingNotification(power_notify);
+                power_notify = nullptr;
             }
-            if (wtsRegistered) {
+            if (wts_registered) {
                 WTSUnRegisterSessionNotification(hwnd);
-                wtsRegistered = false;
+                wts_registered = false;
             }
-            RemoveTrayIcon();
+            remove_tray_icon();
             return 0;
         }
 
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
+        return DefWindowProcW(hwnd, msg, w_param, l_param);
     }
 
-    static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    static LRESULT CALLBACK static_wnd_proc(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_param) {
         Impl* self = nullptr;
         if (msg == WM_NCCREATE) {
-            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(l_param);
             self = static_cast<Impl*>(cs->lpCreateParams);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
             self->hwnd = hwnd;
         } else {
             self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
-        return self ? self->HandleMessage(msg, wParam, lParam)
-                    : DefWindowProcW(hwnd, msg, wParam, lParam);
+        return self ? self->handle_message(msg, w_param, l_param) : DefWindowProcW(hwnd, msg, w_param, l_param);
     }
 };
 
 TrayWatcherWindow::~TrayWatcherWindow() {
-    Destroy();
+    destroy();
 }
 
-VoidResult TrayWatcherWindow::Create(TrayCallbacks callbacks) {
-    Destroy();
+VoidResult TrayWatcherWindow::create(TrayCallbacks callbacks) {
+    destroy();
     m_impl = new Impl();
     m_impl->callbacks = std::move(callbacks);
-    m_impl->msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    m_impl->msg_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    HINSTANCE h_inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{ sizeof(WNDCLASSEXW) };
-    wc.lpfnWndProc = &Impl::StaticWndProc;
-    wc.hInstance = hInst;
-    wc.lpszClassName = kClassName;
+    wc.lpfnWndProc = &Impl::static_wnd_proc;
+    wc.hInstance = h_inst;
+    wc.lpszClassName = k_class_name;
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
-        log::Warn("RegisterClassExW for watcher window failed (Win32 error {})", GetLastError());
+        log::warn("RegisterClassExW for watcher window failed (Win32 error {})", GetLastError());
     }
 
     // Top-level hidden window (NOT HWND_MESSAGE) so it receives TaskbarCreated, WM_DISPLAYCHANGE,
     // WM_WTSSESSION_CHANGE, and WM_POWERBROADCAST.
-    HWND hwnd = CreateWindowExW(
-        0, kClassName, L"SlwWatcher", WS_OVERLAPPED,
-        0, 0, 0, 0, nullptr, nullptr, hInst, m_impl);
+    HWND hwnd =
+        CreateWindowExW(0, k_class_name, L"SlwWatcher", WS_OVERLAPPED, 0, 0, 0, 0, nullptr, nullptr, h_inst, m_impl);
 
     if (!hwnd) {
         const DWORD err = GetLastError();
         delete m_impl;
         m_impl = nullptr;
-        return MakeError(ErrorCode::HostError, "CreateWindowExW failed (Win32 error {})", err);
+        return make_error(ErrorCode::HostError, "CreateWindowExW failed (Win32 error {})", err);
     }
 
-    m_impl->wtsRegistered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == TRUE;
-    if (!m_impl->wtsRegistered) {
-        log::Warn("WTSRegisterSessionNotification failed (Win32 error {})", GetLastError());
+    m_impl->wts_registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == TRUE;
+    if (!m_impl->wts_registered) {
+        log::warn("WTSRegisterSessionNotification failed (Win32 error {})", GetLastError());
     }
 
-    m_impl->powerNotify = RegisterPowerSettingNotification(
-        hwnd, &kGuidConsoleDisplayState, DEVICE_NOTIFY_WINDOW_HANDLE);
-    if (!m_impl->powerNotify) {
-        log::Warn("RegisterPowerSettingNotification failed (Win32 error {})", GetLastError());
+    m_impl->power_notify =
+        RegisterPowerSettingNotification(hwnd, &k_guid_console_display_state, DEVICE_NOTIFY_WINDOW_HANDLE);
+    if (!m_impl->power_notify) {
+        log::warn("RegisterPowerSettingNotification failed (Win32 error {})", GetLastError());
     }
 
     // Lightweight 1s timer as fallback for SHQueryUserNotificationState transitions.
-    if (!SetTimer(hwnd, kTimerCheck, kTimerMs, nullptr)) {
-        log::Warn("SetTimer(kTimerCheck) failed (Win32 error {})", GetLastError());
+    if (!SetTimer(hwnd, k_timer_check, k_timer_ms, nullptr)) {
+        log::warn("SetTimer(k_timer_check) failed (Win32 error {})", GetLastError());
     }
 
-    m_impl->AddOrRestoreTrayIcon();
+    m_impl->add_or_restore_tray_icon();
     return {};
 }
 
-void TrayWatcherWindow::Destroy() {
+void TrayWatcherWindow::destroy() {
     if (!m_impl) return;
     if (IsWindow(m_impl->hwnd)) {
         DestroyWindow(m_impl->hwnd);
@@ -366,48 +365,48 @@ void TrayWatcherWindow::Destroy() {
     m_impl = nullptr;
 }
 
-void TrayWatcherWindow::SetPausedState(bool paused, std::wstring_view reasonText) {
+void TrayWatcherWindow::set_paused_state(bool paused, std::wstring_view reason_text) {
     if (!m_impl) return;
     m_impl->paused.store(paused, std::memory_order_release);
     {
-        std::scoped_lock lock(m_impl->stateMutex);
-        m_impl->reasonSuffix.assign(reasonText);
+        std::scoped_lock lock(m_impl->state_mutex);
+        m_impl->reason_suffix.assign(reason_text);
     }
     // Marshal Shell_NotifyIconW onto the Main thread to avoid cross-thread IPC deadlocks.
     if (IsWindow(m_impl->hwnd)) {
-        PostMessageW(m_impl->hwnd, kMsgTrayUpdate, 0, 0);
+        PostMessageW(m_impl->hwnd, k_msg_tray_update, 0, 0);
     }
 }
 
-void TrayWatcherWindow::ShowBalloon(std::wstring_view title, std::wstring_view message, bool isError) {
+void TrayWatcherWindow::show_balloon(std::wstring_view title, std::wstring_view message, bool is_error) {
     if (!m_impl) return;
     {
-        std::scoped_lock lock(m_impl->stateMutex);
-        m_impl->pendingBalloonTitle.assign(title);
-        m_impl->pendingBalloonMessage.assign(message);
-        m_impl->pendingBalloonError = isError;
-        m_impl->hasPendingBalloon = true;
+        std::scoped_lock lock(m_impl->state_mutex);
+        m_impl->pending_balloon_title.assign(title);
+        m_impl->pending_balloon_message.assign(message);
+        m_impl->pending_balloon_error = is_error;
+        m_impl->has_pending_balloon = true;
     }
     if (IsWindow(m_impl->hwnd)) {
-        PostMessageW(m_impl->hwnd, kMsgTrayBalloon, 0, 0);
+        PostMessageW(m_impl->hwnd, k_msg_tray_balloon, 0, 0);
     }
 }
 
-void TrayWatcherWindow::WakeMainThread() {
+void TrayWatcherWindow::wake_main_thread() {
     if (!m_impl || !IsWindow(m_impl->hwnd)) return;
-    PostMessageW(m_impl->hwnd, kMsgWakeMain, 0, 0);
+    PostMessageW(m_impl->hwnd, k_msg_wake_main, 0, 0);
 }
 
-void TrayWatcherWindow::RequestQuit(int exitCode) {
+void TrayWatcherWindow::request_quit(int exit_code) {
     if (!m_impl || !IsWindow(m_impl->hwnd)) return;
-    PostMessageW(m_impl->hwnd, kMsgRequestQuit, static_cast<WPARAM>(exitCode), 0);
+    PostMessageW(m_impl->hwnd, k_msg_request_quit, static_cast<WPARAM>(exit_code), 0);
 }
 
-HWND TrayWatcherWindow::Hwnd() const noexcept {
+HWND TrayWatcherWindow::hwnd() const noexcept {
     return m_impl ? m_impl->hwnd : nullptr;
 }
 
-int TrayWatcherWindow::RunMessageLoop() {
+int TrayWatcherWindow::run_message_loop() {
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -416,12 +415,8 @@ int TrayWatcherWindow::RunMessageLoop() {
     return static_cast<int>(msg.wParam);
 }
 
-void RestoreDesktopWallpaper() {
-    SystemParametersInfoW(
-        SPI_SETDESKWALLPAPER,
-        0,
-        nullptr,
-        SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+void restore_desktop_wallpaper() {
+    SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, nullptr, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
 }
 
 } // namespace slw::host

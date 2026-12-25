@@ -20,20 +20,16 @@ struct JobCounter {
     std::mutex mutex;
     std::condition_variable cv;
 
-    void Increment(uint32_t delta = 1) noexcept {
-        remaining.fetch_add(delta, std::memory_order_relaxed);
-    }
+    void increment(uint32_t delta = 1) noexcept { remaining.fetch_add(delta, std::memory_order_relaxed); }
 
-    void Decrement() noexcept {
+    void decrement() noexcept {
         if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
             std::scoped_lock lock(mutex);
             cv.notify_all();
         }
     }
 
-    [[nodiscard]] bool IsComplete() const noexcept {
-        return remaining.load(std::memory_order_acquire) == 0;
-    }
+    [[nodiscard]] bool is_complete() const noexcept { return remaining.load(std::memory_order_acquire) == 0; }
 };
 
 struct Job {
@@ -46,33 +42,33 @@ struct Job {
 // Simple priority thread pool per Spec v3.1 Section 8.1:
 // - Two queues: High and Background.
 // - Worker count defaults to clamp(max(hardware_concurrency, 4) - 2, 2, 8).
-// - Jobs MUST NEVER call Wait() or ParallelFor() (enforced by assert).
+// - Jobs MUST NEVER call wait() or parallel_for() (enforced by assert).
 // - Non-worker callers waiting on High counters may help execute pending High jobs.
 class ThreadPool {
 public:
-    explicit ThreadPool(uint32_t workerCount = 0);
+    explicit ThreadPool(uint32_t worker_count = 0);
     ~ThreadPool();
 
     ThreadPool(const ThreadPool&) = delete;
     ThreadPool& operator=(const ThreadPool&) = delete;
 
-    void Submit(Job job, JobPriority priority = JobPriority::Background);
+    void submit(Job job, JobPriority priority = JobPriority::Background);
 
     // Blocks a non-worker thread until counter reaches 0.
-    // When counterPriority == JobPriority::High, the caller helps drain High jobs while waiting.
-    void Wait(JobCounter& counter, JobPriority counterPriority = JobPriority::Background);
+    // When counter_priority == JobPriority::High, the caller helps drain High jobs while waiting.
+    void wait(JobCounter& counter, JobPriority counter_priority = JobPriority::Background);
 
-    // Splits [0, count) into chunks of size grainSize and waits for completion.
+    // Splits [0, count) into chunks of size grain_size and waits for completion.
     // Must only be called from non-worker threads (e.g. Loader, Render, Sim).
     template <typename Fn>
-    void ParallelFor(uint32_t count, uint32_t grainSize, JobPriority priority, Fn&& fn) {
+    void parallel_for(uint32_t count, uint32_t grain_size, JobPriority priority, Fn&& fn) {
         if (count == 0) {
             return;
         }
-        const uint32_t effectiveGrain = grainSize == 0 ? 1u : grainSize;
-        const uint32_t chunkCount = (count + effectiveGrain - 1u) / effectiveGrain;
+        const uint32_t effective_grain = grain_size == 0 ? 1u : grain_size;
+        const uint32_t chunk_count = (count + effective_grain - 1u) / effective_grain;
 
-        if (chunkCount == 1u) {
+        if (chunk_count == 1u) {
             fn(0u, count);
             return;
         }
@@ -84,14 +80,14 @@ public:
         };
 
         std::vector<ChunkCtx> contexts;
-        contexts.reserve(chunkCount);
+        contexts.reserve(chunk_count);
 
         JobCounter counter;
-        counter.Increment(chunkCount);
+        counter.increment(chunk_count);
 
-        for (uint32_t i = 0; i < chunkCount; ++i) {
-            const uint32_t begin = i * effectiveGrain;
-            const uint32_t end = (begin + effectiveGrain < count) ? (begin + effectiveGrain) : count;
+        for (uint32_t i = 0; i < chunk_count; ++i) {
+            const uint32_t begin = i * effective_grain;
+            const uint32_t end = (begin + effective_grain < count) ? (begin + effective_grain) : count;
             contexts.push_back(ChunkCtx{ &fn, begin, end });
         }
 
@@ -103,28 +99,26 @@ public:
             };
             job.data = &ctx;
             job.counter = &counter;
-            Submit(job, priority);
+            submit(job, priority);
         }
 
-        Wait(counter, priority);
+        wait(counter, priority);
     }
 
-    [[nodiscard]] uint32_t WorkerCount() const noexcept {
-        return static_cast<uint32_t>(m_workers.size());
-    }
+    [[nodiscard]] uint32_t worker_count() const noexcept { return static_cast<uint32_t>(m_workers.size()); }
 
-    [[nodiscard]] static bool IsCurrentThreadWorker() noexcept;
-    [[nodiscard]] static uint32_t ComputeDefaultWorkerCount() noexcept;
+    [[nodiscard]] static bool is_current_thread_worker() noexcept;
+    [[nodiscard]] static uint32_t compute_default_worker_count() noexcept;
 
 private:
-    void WorkerLoop(std::stop_token stopToken);
-    bool TryPopHighJob(Job& outJob);
-    static void ExecuteJob(const Job& job) noexcept;
+    void worker_loop(std::stop_token stop_token);
+    bool try_pop_high_job(Job& out_job);
+    static void execute_job(const Job& job) noexcept;
 
-    std::mutex m_queueMutex;
-    std::condition_variable_any m_queueCv;
-    std::deque<Job> m_highQueue;
-    std::deque<Job> m_bgQueue;
+    std::mutex m_queue_mutex;
+    std::condition_variable_any m_queue_cv;
+    std::deque<Job> m_high_queue;
+    std::deque<Job> m_bg_queue;
     std::vector<std::jthread> m_workers;
 };
 

@@ -9,14 +9,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     auto bytes = std::as_bytes(std::span<const uint8_t>(data, size));
 
     // Fuzz BSP LZMA lump decoder with tight 4 MiB output cap
-    (void)slw::vfs::DecompressSourceLzmaLump(bytes, 4ull * 1024ull * 1024ull);
+    (void)slw::vfs::decompress_source_lzma_lump(bytes, 4ull * 1024ull * 1024ull);
 
     // Fuzz ZIP pakfile parser (Stored, Deflate, Method 14 LZMA)
-    auto pak = slw::vfs::PakfileArchive::OpenNonOwning(bytes);
+    auto pak = slw::vfs::PakfileArchive::open_non_owning(bytes);
     if (pak) {
-        (*pak)->ForEachFile([&](std::string_view path) {
-            (void)(*pak)->ReadFile(path);
-        });
+        (*pak)->for_each_file([&](std::string_view path) { (void)(*pak)->read_file(path); });
     }
     return 0;
 }

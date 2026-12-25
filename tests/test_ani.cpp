@@ -19,9 +19,9 @@ using namespace slw;
 namespace {
 
 // Builds a synthetic 2-bone skeleton (root at origin, child at +10 X) for deterministic pose/sim tests.
-formats::ParsedSkeleton MakeSyntheticSkeleton() {
+formats::ParsedSkeleton make_synthetic_skeleton() {
     formats::ParsedSkeleton skel{};
-    skel.modelPath = "models/test/synthetic.mdl";
+    skel.model_path = "models/test/synthetic.mdl";
     skel.version = 48;
 
     formats::BoneDesc root{};
@@ -29,7 +29,7 @@ formats::ParsedSkeleton MakeSyntheticSkeleton() {
     root.parent = -1;
     root.pos = glm::vec3(0.0f);
     root.quat = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-    root.poseToBone = {
+    root.pose_to_bone = {
         glm::vec4(1.0f, 0.0f, 0.0f, 0.0f),
         glm::vec4(0.0f, 1.0f, 0.0f, 0.0f),
         glm::vec4(0.0f, 0.0f, 1.0f, 0.0f),
@@ -41,7 +41,7 @@ formats::ParsedSkeleton MakeSyntheticSkeleton() {
     child.pos = glm::vec3(10.0f, 0.0f, 0.0f);
     child.quat = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     // Inverse of translation(+10, 0, 0) is translation(-10, 0, 0)
-    child.poseToBone = {
+    child.pose_to_bone = {
         glm::vec4(1.0f, 0.0f, 0.0f, -10.0f),
         glm::vec4(0.0f, 1.0f, 0.0f, 0.0f),
         glm::vec4(0.0f, 0.0f, 1.0f, 0.0f),
@@ -53,173 +53,172 @@ formats::ParsedSkeleton MakeSyntheticSkeleton() {
     pp.name = "aim_yaw";
     pp.start = -90.0f;
     pp.end = 90.0f;
-    skel.poseParams = { pp };
+    skel.pose_params = { pp };
 
     // Clip 0: "idle" (looping, 1.0s, moves root Z from 0 -> 10)
-    formats::AnimClip idleClip{};
-    idleClip.name = "idle";
-    idleClip.fps = 10.0f;
-    idleClip.numFrames = 11u;
-    idleClip.flags = formats::kStudioLooping;
+    formats::AnimClip idle_clip{};
+    idle_clip.name = "idle";
+    idle_clip.fps = 10.0f;
+    idle_clip.num_frames = 11u;
+    idle_clip.flags = formats::k_studio_looping;
     {
         formats::BoneAnimTrack tr{};
-        tr.boneIndex = 0;
+        tr.bone_index = 0;
         for (uint32_t f = 0; f < 11u; ++f) {
             tr.positions.push_back(glm::vec3(0.0f, 0.0f, static_cast<float>(f)));
         }
-        idleClip.tracks.push_back(std::move(tr));
+        idle_clip.tracks.push_back(std::move(tr));
     }
 
     // Clip 1: "wave" (non-looping, 0.5s, rotates child +90 deg around Z)
-    formats::AnimClip waveClip{};
-    waveClip.name = "wave";
-    waveClip.fps = 10.0f;
-    waveClip.numFrames = 6u;
-    waveClip.flags = 0u;
+    formats::AnimClip wave_clip{};
+    wave_clip.name = "wave";
+    wave_clip.fps = 10.0f;
+    wave_clip.num_frames = 6u;
+    wave_clip.flags = 0u;
     {
         formats::BoneAnimTrack tr{};
-        tr.boneIndex = 1;
+        tr.bone_index = 1;
         for (uint32_t f = 0; f < 6u; ++f) {
             const float angle = glm::half_pi<float>() * (static_cast<float>(f) / 5.0f);
             tr.rotations.push_back(glm::angleAxis(angle, glm::vec3(0.0f, 0.0f, 1.0f)));
         }
-        waveClip.tracks.push_back(std::move(tr));
+        wave_clip.tracks.push_back(std::move(tr));
     }
 
     // Clip 2 & 3: left/right pose-parameter blend endpoints for "aim_blend"
-    formats::AnimClip aimLeft{};
-    aimLeft.name = "aim_left";
-    aimLeft.fps = 30.0f;
-    aimLeft.numFrames = 1u;
+    formats::AnimClip aim_left{};
+    aim_left.name = "aim_left";
+    aim_left.fps = 30.0f;
+    aim_left.num_frames = 1u;
     {
         formats::BoneAnimTrack tr{};
-        tr.boneIndex = 1;
+        tr.bone_index = 1;
         tr.positions.push_back(glm::vec3(10.0f, -5.0f, 0.0f));
-        aimLeft.tracks.push_back(std::move(tr));
+        aim_left.tracks.push_back(std::move(tr));
     }
 
-    formats::AnimClip aimRight{};
-    aimRight.name = "aim_right";
-    aimRight.fps = 30.0f;
-    aimRight.numFrames = 1u;
+    formats::AnimClip aim_right{};
+    aim_right.name = "aim_right";
+    aim_right.fps = 30.0f;
+    aim_right.num_frames = 1u;
     {
         formats::BoneAnimTrack tr{};
-        tr.boneIndex = 1;
+        tr.bone_index = 1;
         tr.positions.push_back(glm::vec3(10.0f, 5.0f, 0.0f));
-        aimRight.tracks.push_back(std::move(tr));
+        aim_right.tracks.push_back(std::move(tr));
     }
 
     // Clip 4: additive delta clip shifting child +4 Z
-    formats::AnimClip deltaClip{};
-    deltaClip.name = "delta_lift";
-    deltaClip.fps = 30.0f;
-    deltaClip.numFrames = 1u;
-    deltaClip.flags = formats::kStudioDelta;
+    formats::AnimClip delta_clip{};
+    delta_clip.name = "delta_lift";
+    delta_clip.fps = 30.0f;
+    delta_clip.num_frames = 1u;
+    delta_clip.flags = formats::k_studio_delta;
     {
         formats::BoneAnimTrack tr{};
-        tr.boneIndex = 1;
-        tr.isDelta = true;
+        tr.bone_index = 1;
+        tr.is_delta = true;
         tr.positions.push_back(glm::vec3(0.0f, 0.0f, 4.0f));
-        deltaClip.tracks.push_back(std::move(tr));
+        delta_clip.tracks.push_back(std::move(tr));
     }
 
-    skel.anims = { idleClip, waveClip, aimLeft, aimRight, deltaClip };
+    skel.anims = { idle_clip, wave_clip, aim_left, aim_right, delta_clip };
 
     // Seq 0: idle
-    formats::SequenceDesc sIdle{};
-    sIdle.name = "idle";
-    sIdle.flags = formats::kStudioLooping;
-    sIdle.fadeInTime = 0.2f;
-    sIdle.animIndices = { 0 };
+    formats::SequenceDesc s_idle{};
+    s_idle.name = "idle";
+    s_idle.flags = formats::k_studio_looping;
+    s_idle.fade_in_time = 0.2f;
+    s_idle.anim_indices = { 0 };
 
     // Seq 1: wave
-    formats::SequenceDesc sWave{};
-    sWave.name = "wave";
-    sWave.flags = 0u;
-    sWave.fadeInTime = 0.2f;
-    sWave.animIndices = { 1 };
+    formats::SequenceDesc s_wave{};
+    s_wave.name = "wave";
+    s_wave.flags = 0u;
+    s_wave.fade_in_time = 0.2f;
+    s_wave.anim_indices = { 1 };
 
-    // Seq 2: aim_blend (2x1 grid driven by poseParam 0 "aim_yaw")
-    formats::SequenceDesc sAim{};
-    sAim.name = "aim_blend";
-    sAim.groupSize = { 2, 1 };
-    sAim.paramIndex = { 0, -1 };
-    sAim.paramStart = { -90.0f, 0.0f };
-    sAim.paramEnd = { 90.0f, 1.0f };
-    sAim.animIndices = { 2, 3 };
+    // Seq 2: aim_blend (2x1 grid driven by pose_param 0 "aim_yaw")
+    formats::SequenceDesc s_aim{};
+    s_aim.name = "aim_blend";
+    s_aim.group_size = { 2, 1 };
+    s_aim.param_index = { 0, -1 };
+    s_aim.param_start = { -90.0f, 0.0f };
+    s_aim.param_end = { 90.0f, 1.0f };
+    s_aim.anim_indices = { 2, 3 };
 
     // Seq 3: delta_lift
-    formats::SequenceDesc sDelta{};
-    sDelta.name = "delta_lift";
-    sDelta.flags = formats::kStudioDelta;
-    sDelta.animIndices = { 4 };
-    sDelta.boneWeights = { 0.0f, 1.0f };
+    formats::SequenceDesc s_delta{};
+    s_delta.name = "delta_lift";
+    s_delta.flags = formats::k_studio_delta;
+    s_delta.anim_indices = { 4 };
+    s_delta.bone_weights = { 0.0f, 1.0f };
 
     // Seq 4: idle_with_delta (idle + autolayer seq 3)
-    formats::SequenceDesc sIdleDelta = sIdle;
-    sIdleDelta.name = "idle_with_delta";
+    formats::SequenceDesc s_idle_delta = s_idle;
+    s_idle_delta.name = "idle_with_delta";
     formats::AutoLayerDesc al{};
-    al.sequenceIndex = 3;
+    al.sequence_index = 3;
     al.start = 0.0f;
     al.peak = 0.0f;
     al.tail = 1.0f;
     al.end = 1.0f;
-    sIdleDelta.autoLayers = { al };
+    s_idle_delta.auto_layers = { al };
 
-    skel.sequences = { sIdle, sWave, sAim, sDelta, sIdleDelta };
+    skel.sequences = { s_idle, s_wave, s_aim, s_delta, s_idle_delta };
     return skel;
 }
 
 } // namespace
 
 TEST_CASE("M9: Compressed math decoders (Float16, Quat48, Quat64, RadianEuler)") {
-    CHECK(formats::DecodeFloat16(0x0000u) == doctest::Approx(0.0f));
-    CHECK(formats::DecodeFloat16(0x3C00u) == doctest::Approx(1.0f));
-    CHECK(formats::DecodeFloat16(0xBC00u) == doctest::Approx(-1.0f));
-    CHECK(formats::DecodeFloat16(0x4000u) == doctest::Approx(2.0f));
-    CHECK(formats::DecodeFloat16(0x3800u) == doctest::Approx(0.5f));
+    CHECK(formats::decode_float16(0x0000u) == doctest::Approx(0.0f));
+    CHECK(formats::decode_float16(0x3C00u) == doctest::Approx(1.0f));
+    CHECK(formats::decode_float16(0xBC00u) == doctest::Approx(-1.0f));
+    CHECK(formats::decode_float16(0x4000u) == doctest::Approx(2.0f));
+    CHECK(formats::decode_float16(0x3800u) == doctest::Approx(0.5f));
 
     // Identity Quat48: x=32768, y=32768, z=16384, wneg=0 -> (0,0,0,1)
-    const glm::quat q48Id = formats::DecodeQuaternion48(32768u, 32768u, 16384u);
-    CHECK(std::abs(q48Id.w) == doctest::Approx(1.0f).epsilon(1e-3f));
-    CHECK(std::abs(q48Id.x) < 1e-3f);
-    CHECK(std::abs(q48Id.y) < 1e-3f);
-    CHECK(std::abs(q48Id.z) < 1e-3f);
+    const glm::quat q48_id = formats::decode_quaternion48(32768u, 32768u, 16384u);
+    CHECK(std::abs(q48_id.w) == doctest::Approx(1.0f).epsilon(1e-3f));
+    CHECK(std::abs(q48_id.x) < 1e-3f);
+    CHECK(std::abs(q48_id.y) < 1e-3f);
+    CHECK(std::abs(q48_id.z) < 1e-3f);
 
     // Identity Quat64: x=y=z=1048576, wneg=0 -> (0,0,0,1)
-    const uint64_t q64Bits = (1048576ull) | (1048576ull << 21u) | (1048576ull << 42u);
-    const glm::quat q64Id = formats::DecodeQuaternion64(q64Bits);
-    CHECK(std::abs(q64Id.w) == doctest::Approx(1.0f).epsilon(1e-5f));
-    CHECK(glm::length(q64Id) == doctest::Approx(1.0f).epsilon(1e-5f));
+    const uint64_t q64_bits = (1048576ull) | (1048576ull << 21u) | (1048576ull << 42u);
+    const glm::quat q64_id = formats::decode_quaternion64(q64_bits);
+    CHECK(std::abs(q64_id.w) == doctest::Approx(1.0f).epsilon(1e-5f));
+    CHECK(glm::length(q64_id) == doctest::Approx(1.0f).epsilon(1e-5f));
 
-    // RadianEulerToQuat matches Rz(z) * Ry(y) * Rx(x)
+    // radian_euler_to_quat matches Rz(z) * Ry(y) * Rx(x)
     const glm::vec3 euler(0.3f, -0.5f, 1.1f);
-    const glm::quat q = formats::RadianEulerToQuat(euler);
-    const glm::quat expected =
-        glm::angleAxis(euler.z, glm::vec3(0.0f, 0.0f, 1.0f)) *
-        glm::angleAxis(euler.y, glm::vec3(0.0f, 1.0f, 0.0f)) *
-        glm::angleAxis(euler.x, glm::vec3(1.0f, 0.0f, 0.0f));
+    const glm::quat q = formats::radian_euler_to_quat(euler);
+    const glm::quat expected = glm::angleAxis(euler.z, glm::vec3(0.0f, 0.0f, 1.0f)) *
+                               glm::angleAxis(euler.y, glm::vec3(0.0f, 1.0f, 0.0f)) *
+                               glm::angleAxis(euler.x, glm::vec3(1.0f, 0.0f, 0.0f));
     CHECK(std::abs(glm::dot(q, expected)) == doctest::Approx(1.0f).epsilon(1e-5f));
 }
 
 TEST_CASE("M9: ParseModelSkeleton rejects truncated/malformed MDL") {
     std::vector<std::byte> tiny(32, std::byte{ 0 });
-    auto r1 = formats::ParseModelSkeleton("bad.mdl", tiny);
+    auto r1 = formats::parse_model_skeleton("bad.mdl", tiny);
     CHECK(!r1.has_value());
 
-    std::vector<std::byte> badMagic(512, std::byte{ 0 });
-    auto r2 = formats::ParseModelSkeleton("bad2.mdl", badMagic);
+    std::vector<std::byte> bad_magic(512, std::byte{ 0 });
+    auto r2 = formats::parse_model_skeleton("bad2.mdl", bad_magic);
     CHECK(!r2.has_value());
 }
 
 TEST_CASE("M9: TRS pose evaluation, blend grid, crossfade, and additive autolayers") {
-    const auto skel = MakeSyntheticSkeleton();
+    const auto skel = make_synthetic_skeleton();
     std::vector<scene::BonePose> pose;
     std::vector<scene::SkinMatrix3x4> mats;
 
     // 1. Bind pose (invalid seq -> rest pose) produces exact Identity skinning matrices
-    scene::EvaluateSkeletonPose(skel, scene::AnimEvalParams{ -1, 0.0f, -1, 0.0f, 1.0f }, pose);
-    scene::ComputeSkinMatrices(skel, pose, mats);
+    scene::evaluate_skeleton_pose(skel, scene::AnimEvalParams{ -1, 0.0f, -1, 0.0f, 1.0f }, pose);
+    scene::compute_skin_matrices(skel, pose, mats);
     REQUIRE(mats.size() == 2u);
     for (size_t b = 0; b < 2u; ++b) {
         CHECK(mats[b].rows[0].x == doctest::Approx(1.0f));
@@ -231,72 +230,72 @@ TEST_CASE("M9: TRS pose evaluation, blend grid, crossfade, and additive autolaye
     }
 
     // 2. Idle cycle=0.5 moves root Z to 5.0 (and child inherits +5.0 Z via hierarchy)
-    scene::EvaluateSkeletonSkinMatrices(skel, scene::AnimEvalParams{ 0, 0.5f, -1, 0.0f, 1.0f }, mats);
+    scene::evaluate_skeleton_skin_matrices(skel, scene::AnimEvalParams{ 0, 0.5f, -1, 0.0f, 1.0f }, mats);
     CHECK(mats[0].rows[2].w == doctest::Approx(5.0f).epsilon(1e-4f));
     CHECK(mats[1].rows[2].w == doctest::Approx(5.0f).epsilon(1e-4f));
 
     // 3. 1D Pose Parameter blend grid: aim_yaw = -90 -> y=-5, aim_yaw = 0 -> y=0, aim_yaw = +90 -> y=+5
-    scene::AnimEvalParams aimP{};
-    aimP.sequence = 2;
-    aimP.poseParamCount = 1;
-    aimP.poseParams[0] = -90.0f;
-    scene::EvaluateSkeletonPose(skel, aimP, pose);
+    scene::AnimEvalParams aim_p{};
+    aim_p.sequence = 2;
+    aim_p.pose_param_count = 1;
+    aim_p.pose_params[0] = -90.0f;
+    scene::evaluate_skeleton_pose(skel, aim_p, pose);
     CHECK(pose[1].pos.y == doctest::Approx(-5.0f).epsilon(1e-4f));
 
-    aimP.poseParams[0] = 0.0f;
-    scene::EvaluateSkeletonPose(skel, aimP, pose);
+    aim_p.pose_params[0] = 0.0f;
+    scene::evaluate_skeleton_pose(skel, aim_p, pose);
     CHECK(pose[1].pos.y == doctest::Approx(0.0f).epsilon(1e-4f));
 
-    aimP.poseParams[0] = 90.0f;
-    scene::EvaluateSkeletonPose(skel, aimP, pose);
+    aim_p.pose_params[0] = 90.0f;
+    scene::evaluate_skeleton_pose(skel, aim_p, pose);
     CHECK(pose[1].pos.y == doctest::Approx(5.0f).epsilon(1e-4f));
 
     // 4. Crossfade between idle (cycle=1.0 -> Z=10) and wave (cycle=1.0 -> Z=0, rot=+90 deg) at weight=0.5
     scene::AnimEvalParams xfade{};
     xfade.sequence = 1;
     xfade.cycle = 1.0f;
-    xfade.prevSequence = 0;
-    xfade.prevCycle = 0.5f; // root Z = 5.0
-    xfade.blendWeight = 0.5f;
-    scene::EvaluateSkeletonPose(skel, xfade, pose);
+    xfade.prev_sequence = 0;
+    xfade.prev_cycle = 0.5f; // root Z = 5.0
+    xfade.blend_weight = 0.5f;
+    scene::evaluate_skeleton_pose(skel, xfade, pose);
     CHECK(pose[0].pos.z == doctest::Approx(2.5f).epsilon(1e-3f));
-    const float halfAngle = glm::angle(pose[1].rot);
-    CHECK(halfAngle == doctest::Approx(glm::quarter_pi<float>()).epsilon(1e-3f));
+    const float half_angle = glm::angle(pose[1].rot);
+    CHECK(half_angle == doctest::Approx(glm::quarter_pi<float>()).epsilon(1e-3f));
 
     // 5. Additive delta autolayer (seq 4 = idle + delta_lift +4 Z on bone 1 only)
-    scene::EvaluateSkeletonPose(skel, scene::AnimEvalParams{ 4, 0.5f, -1, 0.0f, 1.0f }, pose);
+    scene::evaluate_skeleton_pose(skel, scene::AnimEvalParams{ 4, 0.5f, -1, 0.0f, 1.0f }, pose);
     CHECK(pose[0].pos.z == doctest::Approx(5.0f).epsilon(1e-4f));
     CHECK(pose[1].pos.z == doctest::Approx(4.0f).epsilon(1e-4f));
 
-    // 6. Descending poseKeys (e.g. HL2 gesture_height [1.0..-1.0]) + zero-span paramStart==paramEnd fallback
+    // 6. Descending pose_keys (e.g. HL2 gesture_height [1.0..-1.0]) + zero-span param_start==param_end fallback
     {
-        auto descSkel = MakeSyntheticSkeleton();
-        descSkel.sequences[2].poseKeys = { 1.0f, -1.0f, 0.0f };
+        auto desc_skel = make_synthetic_skeleton();
+        desc_skel.sequences[2].pose_keys = { 1.0f, -1.0f, 0.0f };
         scene::AnimEvalParams dp{};
         dp.sequence = 2;
-        dp.poseParamCount = 1;
-        dp.poseParams[0] = 1.0f;
-        scene::EvaluateSkeletonPose(descSkel, dp, pose);
+        dp.pose_param_count = 1;
+        dp.pose_params[0] = 1.0f;
+        scene::evaluate_skeleton_pose(desc_skel, dp, pose);
         CHECK(pose[1].pos.y == doctest::Approx(-5.0f).epsilon(1e-4f));
-        dp.poseParams[0] = 0.0f;
-        scene::EvaluateSkeletonPose(descSkel, dp, pose);
+        dp.pose_params[0] = 0.0f;
+        scene::evaluate_skeleton_pose(desc_skel, dp, pose);
         CHECK(pose[1].pos.y == doctest::Approx(0.0f).epsilon(1e-4f));
-        dp.poseParams[0] = -1.0f;
-        scene::EvaluateSkeletonPose(descSkel, dp, pose);
+        dp.pose_params[0] = -1.0f;
+        scene::evaluate_skeleton_pose(desc_skel, dp, pose);
         CHECK(pose[1].pos.y == doctest::Approx(5.0f).epsilon(1e-4f));
     }
 
-    // 7. Out-of-order parent bones (child index 0 -> parent index 1) in ComputeSkinMatrices
+    // 7. Out-of-order parent bones (child index 0 -> parent index 1) in compute_skin_matrices
     {
-        auto oooSkel = MakeSyntheticSkeleton();
-        std::swap(oooSkel.bones[0], oooSkel.bones[1]);
-        oooSkel.bones[0].parent = 1;  // child now at index 0, parent at index 1
-        oooSkel.bones[1].parent = -1; // root now at index 1
-        std::vector<scene::BonePose> oooPose = {
+        auto ooo_skel = make_synthetic_skeleton();
+        std::swap(ooo_skel.bones[0], ooo_skel.bones[1]);
+        ooo_skel.bones[0].parent = 1;  // child now at index 0, parent at index 1
+        ooo_skel.bones[1].parent = -1; // root now at index 1
+        std::vector<scene::BonePose> ooo_pose = {
             { glm::vec3(10.0f, 0.0f, 0.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f) }, // child
             { glm::vec3(0.0f, 0.0f, 7.0f), glm::quat(1.0f, 0.0f, 0.0f, 0.0f) },  // root shifted +7 Z
         };
-        scene::ComputeSkinMatrices(oooSkel, oooPose, mats);
+        scene::compute_skin_matrices(ooo_skel, ooo_pose, mats);
         REQUIRE(mats.size() == 2u);
         CHECK(mats[1].rows[2].w == doctest::Approx(7.0f).epsilon(1e-4f));
         CHECK(mats[0].rows[2].w == doctest::Approx(7.0f).epsilon(1e-4f)); // child inherits root's +7 Z
@@ -304,7 +303,7 @@ TEST_CASE("M9: TRS pose evaluation, blend grid, crossfade, and additive autolaye
 }
 
 TEST_CASE("M9: SimWorld prop_dynamic SetAnimation, crossfade, OnAnimationDone, and PoseParam") {
-    const auto skel = MakeSyntheticSkeleton();
+    const auto skel = make_synthetic_skeleton();
 
     formats::EntityList list{};
     formats::Entity prop{};
@@ -326,122 +325,123 @@ TEST_CASE("M9: SimWorld prop_dynamic SetAnimation, crossfade, OnAnimationDone, a
     list.entities = { prop, counter };
 
     sim::SimWorld world;
-    world.Load(list);
+    world.load(list);
     const std::array<formats::ParsedSkeleton, 1> skels = { skel };
-    const std::array<sim::EntitySkeletonBinding, 1> bindings = {
-        sim::EntitySkeletonBinding{ 0u, 0u, 0, false, false, 1.0f }
-    };
-    world.SetSkeletonData(skels, bindings);
+    const std::array<sim::EntitySkeletonBinding, 1> bindings = { sim::EntitySkeletonBinding{ 0u, 0u, 0, false, false,
+                                                                                             1.0f } };
+    world.set_skeleton_data(skels, bindings);
 
     // Step 5 ticks (0.25s) on 1.0s looping idle -> cycle = 0.25
-    for (int i = 0; i < 5; ++i) world.Step();
+    for (int i = 0; i < 5; ++i)
+        world.step();
     sim::SimSnapshot snap{};
-    world.WriteSnapshot(snap);
+    world.write_snapshot(snap);
     REQUIRE(snap.anims.size() == 1u);
     CHECK(snap.anims[0].seq == 0);
-    CHECK(snap.anims[0].currCycle == doctest::Approx(0.25f).epsilon(1e-3f));
+    CHECK(snap.anims[0].curr_cycle == doctest::Approx(0.25f).epsilon(1e-3f));
 
-    // Trigger SetAnimation "wave" (0.5s non-looping, fadeIn = 0.2s)
-    world.DispatchInput("anim_prop", "SetAnimation", "wave");
-    world.DispatchInput("anim_prop", "SetPoseParameter", "aim_yaw 45");
-    world.Step(); // t+0.05s: blendWeight = 0.25, prevSeq = 0, seq = 1
-    world.WriteSnapshot(snap);
+    // Trigger SetAnimation "wave" (0.5s non-looping, fade_in = 0.2s)
+    world.dispatch_input("anim_prop", "SetAnimation", "wave");
+    world.dispatch_input("anim_prop", "SetPoseParameter", "aim_yaw 45");
+    world.step(); // t+0.05s: blend_weight = 0.25, prev_seq = 0, seq = 1
+    world.write_snapshot(snap);
     CHECK(snap.anims[0].seq == 1);
-    CHECK(snap.anims[0].prevSeq == 0);
-    CHECK(snap.anims[0].currBlendWeight == doctest::Approx(0.25f).epsilon(1e-3f));
-    CHECK(snap.anims[0].currPoseParams[0] == doctest::Approx(45.0f).epsilon(1e-3f));
+    CHECK(snap.anims[0].prev_seq == 0);
+    CHECK(snap.anims[0].curr_blend_weight == doctest::Approx(0.25f).epsilon(1e-3f));
+    CHECK(snap.anims[0].curr_pose_params[0] == doctest::Approx(45.0f).epsilon(1e-3f));
 
-    // Step 10 more ticks (0.50s more) -> wave finishes, fires OnAnimationDone, returns to defaultSeq 0
-    for (int i = 0; i < 10; ++i) world.Step();
-    world.WriteSnapshot(snap);
+    // Step 10 more ticks (0.50s more) -> wave finishes, fires OnAnimationDone, returns to default_seq 0
+    for (int i = 0; i < 10; ++i)
+        world.step();
+    world.write_snapshot(snap);
     CHECK(snap.anims[0].seq == 0);
 
-    const entt::entity counterEnt = world.FindEntity(1u);
-    REQUIRE((counterEnt != entt::null));
-    const auto& mc = world.Registry().get<sim::MathCounterComponent>(counterEnt);
+    const entt::entity counter_ent = world.find_entity(1u);
+    REQUIRE((counter_ent != entt::null));
+    const auto& mc = world.registry().get<sim::MathCounterComponent>(counter_ent);
     CHECK(mc.value == doctest::Approx(1.0f));
 }
 
 TEST_CASE("M9: SceneCache v3 round-trip preserves skeletons and skinned geometry") {
     scene::WorldScene src{};
-    src.mapName = "test_skinned_cache";
-    src.skeletons.push_back(MakeSyntheticSkeleton());
+    src.map_name = "test_skinned_cache";
+    src.skeletons.push_back(make_synthetic_skeleton());
     scene::SkinnedVertex sv{};
     sv.position = glm::vec3(1.0f, 2.0f, 3.0f);
     sv.normal = glm::vec3(0.0f, 0.0f, 1.0f);
     sv.uv = glm::vec2(0.5f, 0.25f);
-    sv.boneWeights = glm::vec4(0.75f, 0.25f, 0.0f, 0.0f);
-    sv.boneIndices = { 0u, 1u, 0u, 0u };
-    src.skinnedVertices = { sv, sv, sv };
-    src.skinnedIndices = { 0u, 1u, 2u };
-    src.skinnedPropCount = 1u;
+    sv.bone_weights = glm::vec4(0.75f, 0.25f, 0.0f, 0.0f);
+    sv.bone_indices = { 0u, 1u, 0u, 0u };
+    src.skinned_vertices = { sv, sv, sv };
+    src.skinned_indices = { 0u, 1u, 2u };
+    src.skinned_prop_count = 1u;
 
-    const auto tmpFile = std::filesystem::temp_directory_path() / "slw_test_m9_cache.slwcache";
+    const auto tmp_file = std::filesystem::temp_directory_path() / "slw_test_m9_cache.slwcache";
     std::error_code ec;
-    std::filesystem::remove(tmpFile, ec);
+    std::filesystem::remove(tmp_file, ec);
 
-    auto saveRes = scene::SaveSceneCache(tmpFile, src, 0x123456789ABCDEF0ull);
-    REQUIRE(saveRes.has_value());
+    auto save_res = scene::save_scene_cache(tmp_file, src, 0x123456789ABCDEF0ull);
+    REQUIRE(save_res.has_value());
 
-    auto loadRes = scene::LoadSceneCache(tmpFile, 0x123456789ABCDEF0ull);
-    std::filesystem::remove(tmpFile, ec);
-    REQUIRE(loadRes.has_value());
-    REQUIRE(loadRes->skeletons.size() == 1u);
-    CHECK(loadRes->skeletons[0].bones.size() == 2u);
-    CHECK(loadRes->skeletons[0].sequences.size() == 5u);
-    CHECK(loadRes->skeletons[0].poseParams.size() == 1u);
-    REQUIRE(loadRes->skinnedVertices.size() == 3u);
-    CHECK(loadRes->skinnedVertices[0].boneWeights.x == doctest::Approx(0.75f));
-    CHECK(loadRes->skinnedVertices[0].boneIndices[1] == 1u);
-    CHECK(loadRes->skinnedIndices.size() == 3u);
-    CHECK(loadRes->skinnedPropCount == 1u);
+    auto load_res = scene::load_scene_cache(tmp_file, 0x123456789ABCDEF0ull);
+    std::filesystem::remove(tmp_file, ec);
+    REQUIRE(load_res.has_value());
+    REQUIRE(load_res->skeletons.size() == 1u);
+    CHECK(load_res->skeletons[0].bones.size() == 2u);
+    CHECK(load_res->skeletons[0].sequences.size() == 5u);
+    CHECK(load_res->skeletons[0].pose_params.size() == 1u);
+    REQUIRE(load_res->skinned_vertices.size() == 3u);
+    CHECK(load_res->skinned_vertices[0].bone_weights.x == doctest::Approx(0.75f));
+    CHECK(load_res->skinned_vertices[0].bone_indices[1] == 1u);
+    CHECK(load_res->skinned_indices.size() == 3u);
+    CHECK(load_res->skinned_prop_count == 1u);
 }
 
 TEST_CASE("M9: Real HL2 models (.ani, $includemodel, pose params, skinning matrices)") {
-    auto hl2Dir = vfs::FindHl2GameDir();
-    if (!hl2Dir) return;
+    auto hl2_dir = vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
 
     vfs::FileSystem vfs;
-    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
 
     // 1. models/crow.mdl (external .ani + sectioned anim)
     {
-        auto crow = formats::LoadModelSkeletonFromVfs(vfs, "models/crow.mdl", true);
+        auto crow = formats::load_model_skeleton_from_vfs(vfs, "models/crow.mdl", true);
         REQUIRE(crow.has_value());
         CHECK(crow->bones.size() == 22u);
-        CHECK(!crow->animBlockFileName.empty());
-        CHECK(crow->animBlockCount > 1u);
-        const int32_t flySeq = crow->FindSequence("Fly01");
-        REQUIRE(flySeq >= 0);
+        CHECK(!crow->anim_block_file_name.empty());
+        CHECK(crow->anim_block_count > 1u);
+        const int32_t fly_seq = crow->find_sequence("Fly01");
+        REQUIRE(fly_seq >= 0);
 
         std::vector<scene::SkinMatrix3x4> mats;
-        scene::EvaluateSkeletonSkinMatrices(*crow, scene::AnimEvalParams{ flySeq, 0.35f, -1, 0.0f, 1.0f }, mats);
+        scene::evaluate_skeleton_skin_matrices(*crow, scene::AnimEvalParams{ fly_seq, 0.35f, -1, 0.0f, 1.0f }, mats);
         REQUIRE(mats.size() == crow->bones.size());
-        float maxDisp = 0.0f;
+        float max_disp = 0.0f;
         for (const auto& m : mats) {
             for (int r = 0; r < 3; ++r) {
                 CHECK(std::isfinite(m.rows[r].x));
                 CHECK(std::isfinite(m.rows[r].y));
                 CHECK(std::isfinite(m.rows[r].z));
                 CHECK(std::isfinite(m.rows[r].w));
-                maxDisp = std::max(maxDisp, std::abs(m.rows[r].w));
+                max_disp = std::max(max_disp, std::abs(m.rows[r].w));
             }
         }
-        CHECK(maxDisp > 0.1f); // Animated wings/bones actually move away from bind pose
+        CHECK(max_disp > 0.1f); // Animated wings/bones actually move away from bind pose
     }
 
     // 2. models/humans/group01/male_07.mdl ($includemodel + 1400+ sequences + pose params)
     {
-        auto male = formats::LoadModelSkeletonFromVfs(vfs, "models/humans/group01/male_07.mdl", true);
+        auto male = formats::load_model_skeleton_from_vfs(vfs, "models/humans/group01/male_07.mdl", true);
         REQUIRE(male.has_value());
         CHECK(male->bones.size() == 56u);
-        CHECK(male->includedModelCount >= 3u);
+        CHECK(male->included_model_count >= 3u);
         CHECK(male->sequences.size() > 1000u);
-        const int32_t idleSeq = male->FindSequence("idle_subtle");
-        REQUIRE(idleSeq >= 0);
+        const int32_t idle_seq = male->find_sequence("idle_subtle");
+        REQUIRE(idle_seq >= 0);
 
         std::vector<scene::SkinMatrix3x4> mats;
-        scene::EvaluateSkeletonSkinMatrices(*male, scene::AnimEvalParams{ idleSeq, 0.5f, -1, 0.0f, 1.0f }, mats);
+        scene::evaluate_skeleton_skin_matrices(*male, scene::AnimEvalParams{ idle_seq, 0.5f, -1, 0.0f, 1.0f }, mats);
         REQUIRE(mats.size() == male->bones.size());
         for (const auto& m : mats) {
             CHECK(std::isfinite(m.rows[0].x));
@@ -452,30 +452,31 @@ TEST_CASE("M9: Real HL2 models (.ani, $includemodel, pose params, skinning matri
 
     // 3. models/gman.mdl (9x1 walk_all_Moderate blend grid driven by move_yaw)
     {
-        auto gman = formats::LoadModelSkeletonFromVfs(vfs, "models/gman.mdl", true);
+        auto gman = formats::load_model_skeleton_from_vfs(vfs, "models/gman.mdl", true);
         REQUIRE(gman.has_value());
-        const int32_t walkSeq = gman->FindSequence("walk_all_Moderate");
-        const int32_t moveYaw = gman->FindPoseParam("move_yaw");
-        REQUIRE(walkSeq >= 0);
-        REQUIRE(moveYaw >= 0);
+        const int32_t walk_seq = gman->find_sequence("walk_all_Moderate");
+        const int32_t move_yaw = gman->find_pose_param("move_yaw");
+        REQUIRE(walk_seq >= 0);
+        REQUIRE(move_yaw >= 0);
 
         scene::AnimEvalParams p0{};
-        p0.sequence = walkSeq;
+        p0.sequence = walk_seq;
         p0.cycle = 0.25f;
-        p0.poseParamCount = static_cast<uint32_t>(std::min<size_t>(gman->poseParams.size(), scene::kMaxPoseParams));
-        p0.poseParams[static_cast<size_t>(moveYaw)] = 0.0f;
+        p0.pose_param_count =
+            static_cast<uint32_t>(std::min<size_t>(gman->pose_params.size(), scene::k_max_pose_params));
+        p0.pose_params[static_cast<size_t>(move_yaw)] = 0.0f;
 
         scene::AnimEvalParams p1 = p0;
-        p1.poseParams[static_cast<size_t>(moveYaw)] = 90.0f;
+        p1.pose_params[static_cast<size_t>(move_yaw)] = 90.0f;
 
         std::vector<scene::BonePose> pose0, pose1;
-        scene::EvaluateSkeletonPose(*gman, p0, pose0);
-        scene::EvaluateSkeletonPose(*gman, p1, pose1);
-        float maxDiff = 0.0f;
+        scene::evaluate_skeleton_pose(*gman, p0, pose0);
+        scene::evaluate_skeleton_pose(*gman, p1, pose1);
+        float max_diff = 0.0f;
         for (size_t b = 0; b < pose0.size(); ++b) {
-            maxDiff = std::max(maxDiff, glm::length(pose0[b].pos - pose1[b].pos));
+            max_diff = std::max(max_diff, glm::length(pose0[b].pos - pose1[b].pos));
         }
-        CHECK(maxDiff > 0.05f); // move_yaw pose parameter visibly changes walk pose
+        CHECK(max_diff > 0.05f); // move_yaw pose parameter visibly changes walk pose
     }
 }
 
@@ -493,24 +494,24 @@ TEST_CASE("SIMD: LightmapAtlasPacker F16C parity on odd/even sizes and extreme e
     samples[18].b = 255u;
     samples[18].exponent = 30; // Overflow clamp check (must stay finite <= 65504, not Inf)
 
-    auto res = packer.AddLightmap(19u, 1u, samples);
+    auto res = packer.add_lightmap(19u, 1u, samples);
     REQUIRE(res.has_value());
-    const auto atlas = packer.Finalize();
-    const auto rect = packer.FinalRect(*res);
+    const auto atlas = packer.finalize();
+    const auto rect = packer.final_rect(*res);
     REQUIRE(atlas.width >= 21u);
 
     for (size_t i = 0; i < samples.size(); ++i) {
         const size_t idx = (static_cast<size_t>(rect.y) * atlas.width + static_cast<size_t>(rect.x + i)) * 4u;
-        const float r = formats::DecodeFloat16(atlas.rgba16fData[idx + 0u]);
-        const float g = formats::DecodeFloat16(atlas.rgba16fData[idx + 1u]);
-        const float b = formats::DecodeFloat16(atlas.rgba16fData[idx + 2u]);
-        const float a = formats::DecodeFloat16(atlas.rgba16fData[idx + 3u]);
+        const float r = formats::decode_float16(atlas.rgba16f_data[idx + 0u]);
+        const float g = formats::decode_float16(atlas.rgba16f_data[idx + 1u]);
+        const float b = formats::decode_float16(atlas.rgba16f_data[idx + 2u]);
+        const float a = formats::decode_float16(atlas.rgba16f_data[idx + 3u]);
         CHECK(std::isfinite(r));
         CHECK(std::isfinite(g));
         CHECK(std::isfinite(b));
         CHECK(a == doctest::Approx(1.0f));
         if (i < 18u) {
-            const glm::vec3 ref = formats::ColorRGBExp32ToLinear(samples[i]);
+            const glm::vec3 ref = formats::color_rgb_exp32_to_linear(samples[i]);
             CHECK(r == doctest::Approx(ref.r).epsilon(2e-3f));
             CHECK(g == doctest::Approx(ref.g).epsilon(2e-3f));
             CHECK(b == doctest::Approx(ref.b).epsilon(2e-3f));
@@ -522,21 +523,25 @@ TEST_CASE("SIMD: LightmapAtlasPacker F16C parity on odd/even sizes and extreme e
 }
 
 TEST_CASE("SIMD: VTF BGRA8888 and BGR888 swizzle parity on non-aligned sizes") {
-    auto makeMinimalVtf = [](uint16_t w, uint16_t h, formats::VtfImageFormat fmt, const std::vector<uint8_t>& raw) {
+    auto make_minimal_vtf = [](uint16_t w, uint16_t h, formats::VtfImageFormat fmt, const std::vector<uint8_t>& raw) {
         std::vector<std::byte> buf(64u + raw.size(), std::byte{ 0 });
         std::memcpy(buf.data(), "VTF\0", 4);
-        auto writeU32 = [&](size_t off, uint32_t v) { std::memcpy(buf.data() + off, &v, 4); };
-        auto writeU16 = [&](size_t off, uint16_t v) { std::memcpy(buf.data() + off, &v, 2); };
-        writeU32(4, 7u);  // major
-        writeU32(8, 1u);  // minor (v7.1 = 64-byte header)
-        writeU32(12, 64u); // headerSize
-        writeU16(16, w);
-        writeU16(18, h);
-        writeU32(20, 0u); // flags
-        writeU16(24, 1u); // frames
-        writeU32(52, static_cast<uint32_t>(fmt));
-        buf[56] = std::byte{ 1 }; // mipmapCount = 1
-        writeU32(57, static_cast<uint32_t>(formats::VtfImageFormat::None));
+        auto write_u32 = [&](size_t off, uint32_t v) {
+            std::memcpy(buf.data() + off, &v, 4);
+        };
+        auto write_u16 = [&](size_t off, uint16_t v) {
+            std::memcpy(buf.data() + off, &v, 2);
+        };
+        write_u32(4, 7u);  // major
+        write_u32(8, 1u);  // minor (v7.1 = 64-byte header)
+        write_u32(12, 64u); // header_size
+        write_u16(16, w);
+        write_u16(18, h);
+        write_u32(20, 0u); // flags
+        write_u16(24, 1u); // frames
+        write_u32(52, static_cast<uint32_t>(fmt));
+        buf[56] = std::byte{ 1 }; // mipmap_count = 1
+        write_u32(57, static_cast<uint32_t>(formats::VtfImageFormat::None));
         std::memcpy(buf.data() + 64u, raw.data(), raw.size());
         return buf;
     };
@@ -550,15 +555,15 @@ TEST_CASE("SIMD: VTF BGRA8888 and BGR888 swizzle parity on non-aligned sizes") {
             raw[i * 4u + 2u] = static_cast<uint8_t>(i * 7u + 3u); // R
             raw[i * 4u + 3u] = static_cast<uint8_t>(i * 9u + 4u); // A
         }
-        auto vtfBytes = makeMinimalVtf(19u, 1u, formats::VtfImageFormat::Bgra8888, raw);
-        auto res = formats::ParseVtf(vtfBytes);
+        auto vtf_bytes = make_minimal_vtf(19u, 1u, formats::VtfImageFormat::Bgra8888, raw);
+        auto res = formats::parse_vtf(vtf_bytes);
         REQUIRE(res.has_value());
-        REQUIRE(res->pixelData.size() == 19u * 4u);
+        REQUIRE(res->pixel_data.size() == 19u * 4u);
         for (uint32_t i = 0; i < 19u; ++i) {
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 0u]) == raw[i * 4u + 2u]);
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 1u]) == raw[i * 4u + 1u]);
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 2u]) == raw[i * 4u + 0u]);
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 3u]) == raw[i * 4u + 3u]);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 0u]) == raw[i * 4u + 2u]);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 1u]) == raw[i * 4u + 1u]);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 2u]) == raw[i * 4u + 0u]);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 3u]) == raw[i * 4u + 3u]);
         }
     }
 
@@ -570,15 +575,15 @@ TEST_CASE("SIMD: VTF BGRA8888 and BGR888 swizzle parity on non-aligned sizes") {
             raw[i * 3u + 1u] = static_cast<uint8_t>(i * 5u + 20u); // G
             raw[i * 3u + 2u] = static_cast<uint8_t>(i * 7u + 30u); // R
         }
-        auto vtfBytes = makeMinimalVtf(19u, 1u, formats::VtfImageFormat::Bgr888, raw);
-        auto res = formats::ParseVtf(vtfBytes);
+        auto vtf_bytes = make_minimal_vtf(19u, 1u, formats::VtfImageFormat::Bgr888, raw);
+        auto res = formats::parse_vtf(vtf_bytes);
         REQUIRE(res.has_value());
-        REQUIRE(res->pixelData.size() == 19u * 4u);
+        REQUIRE(res->pixel_data.size() == 19u * 4u);
         for (uint32_t i = 0; i < 19u; ++i) {
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 0u]) == raw[i * 3u + 2u]);
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 1u]) == raw[i * 3u + 1u]);
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 2u]) == raw[i * 3u + 0u]);
-            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 3u]) == 255u);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 0u]) == raw[i * 3u + 2u]);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 1u]) == raw[i * 3u + 1u]);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 2u]) == raw[i * 3u + 0u]);
+            CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 3u]) == 255u);
         }
     }
 }

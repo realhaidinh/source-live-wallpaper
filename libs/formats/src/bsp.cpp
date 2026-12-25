@@ -1,4 +1,6 @@
 #include "slw/formats/bsp.hpp"
+
+#include "slw/core/binary_reader.hpp"
 #include "slw/core/log.hpp"
 #include "slw/vfs/lzma.hpp"
 
@@ -6,204 +8,158 @@
 
 #include <algorithm>
 #include <cstring>
-#include <limits>
 
 namespace slw::formats {
 
 namespace {
 
-constexpr size_t kBspHeaderSize = 4 + 4 + kBspLumpCount * 16 + 4; // 1036 bytes
-constexpr int32_t kMinSupportedBspVersion = 19;
-constexpr int32_t kMaxSupportedBspVersion = 21;
+constexpr size_t k_bsp_header_size = 4 + 4 + k_bsp_lump_count * 16 + 4; // 1036 bytes
+constexpr int32_t k_min_supported_bsp_version = 19;
+constexpr int32_t k_max_supported_bsp_version = 21;
 
-constexpr size_t kDiskPlaneSize    = 20;
-constexpr size_t kDiskTexDataSize  = 32;
-constexpr size_t kDiskVertexSize   = 12;
-constexpr size_t kDiskNodeSize     = 32;
-constexpr size_t kDiskTexInfoSize  = 72;
-constexpr size_t kDiskFaceSize     = 56;
-constexpr size_t kDiskLightingSize = 4;
-constexpr size_t kDiskLeafV19Size  = 56;
-constexpr size_t kDiskLeafV20Size  = 32;
-constexpr size_t kDiskEdgeSize     = 4;
-constexpr size_t kDiskSurfEdgeSize = 4;
-constexpr size_t kDiskModelSize    = 48;
-constexpr size_t kDiskLeafFaceSize = 2;
-constexpr size_t kDiskDispInfoSize = 176;
-constexpr size_t kDiskDispVertSize = 20;
-
-template <typename T>
-T ReadLE(std::span<const std::byte> s, size_t offset) noexcept {
-    T val{};
-    std::memcpy(&val, s.data() + offset, sizeof(T));
-    return val;
-}
+constexpr size_t k_disk_plane_size = 20;
+constexpr size_t k_disk_tex_data_size = 32;
+constexpr size_t k_disk_vertex_size = 12;
+constexpr size_t k_disk_node_size = 32;
+constexpr size_t k_disk_tex_info_size = 72;
+constexpr size_t k_disk_face_size = 56;
+constexpr size_t k_disk_lighting_size = 4;
+constexpr size_t k_disk_leaf_v19_size = 56;
+constexpr size_t k_disk_leaf_v20_size = 32;
+constexpr size_t k_disk_edge_size = 4;
+constexpr size_t k_disk_surf_edge_size = 4;
+constexpr size_t k_disk_model_size = 48;
+constexpr size_t k_disk_leaf_face_size = 2;
+constexpr size_t k_disk_disp_info_size = 176;
+constexpr size_t k_disk_disp_vert_size = 20;
 
 struct LumpDataView {
     std::span<const std::byte> bytes;
-    std::vector<std::byte> ownedDecompressed;
+    std::vector<std::byte> owned_decompressed;
     int32_t version = 0;
 };
 
-Result<LumpDataView> ExtractLumpData(
-    std::span<const std::byte> bspBytes,
-    const BspHeaderInfo& header,
-    BspLump lumpId,
-    size_t maxLumpBytes) {
+Result<LumpDataView> extract_lump_data(std::span<const std::byte> bsp_bytes, const BspHeaderInfo& header,
+                                       BspLump lump_id, size_t max_lump_bytes) {
 
-    const auto idx = static_cast<size_t>(lumpId);
+    const auto idx = static_cast<size_t>(lump_id);
     const BspLumpEntry& entry = header.lumps[idx];
     LumpDataView out{};
     out.version = entry.version;
 
-    if (entry.fileLength == 0) {
+    if (entry.file_length == 0) {
         return out;
     }
-    if (entry.fileOffset < 0 || entry.fileLength < 0) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "BSP lump {} has negative offset ({}) or length ({})",
-            idx,
-            entry.fileOffset,
-            entry.fileLength);
+    if (entry.file_offset < 0 || entry.file_length < 0) {
+        return make_error(ErrorCode::OutOfBounds, "BSP lump {} has negative offset ({}) or length ({})", idx,
+                          entry.file_offset, entry.file_length);
     }
 
-    const size_t ofs = static_cast<size_t>(entry.fileOffset);
-    const size_t len = static_cast<size_t>(entry.fileLength);
-    if (ofs > bspBytes.size() || len > bspBytes.size() - ofs) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "BSP lump {} (offset {}, length {}) exceeds file size {}",
-            idx,
-            ofs,
-            len,
-            bspBytes.size());
+    const size_t ofs = static_cast<size_t>(entry.file_offset);
+    const size_t len = static_cast<size_t>(entry.file_length);
+    if (ofs > bsp_bytes.size() || len > bsp_bytes.size() - ofs) {
+        return make_error(ErrorCode::OutOfBounds, "BSP lump {} (offset {}, length {}) exceeds file size {}", idx, ofs,
+                          len, bsp_bytes.size());
     }
 
-    std::span<const std::byte> raw = bspBytes.subspan(ofs, len);
+    std::span<const std::byte> raw = bsp_bytes.subspan(ofs, len);
 
     // Check for Source Engine LZMA-compressed lump header ("LZMA" magic, 17-byte header).
     // Pakfile (lump 40) is a ZIP archive and never LZMA-lump-wrapped.
-    if (lumpId != BspLump::Pakfile && raw.size() >= 17 && std::memcmp(raw.data(), "LZMA", 4) == 0) {
-        auto decompressed = slw::vfs::DecompressSourceLzmaLump(raw, maxLumpBytes);
+    if (lump_id != BspLump::Pakfile && raw.size() >= 17 && std::memcmp(raw.data(), "LZMA", 4) == 0) {
+        auto decompressed = slw::vfs::decompress_source_lzma_lump(raw, max_lump_bytes);
         if (!decompressed) {
-            return MakeError(
-                ErrorCode::InvalidFormat,
-                "Failed to decompress LZMA BSP lump {}: {}",
-                idx,
-                decompressed.error().message);
+            return make_error(ErrorCode::InvalidFormat, "Failed to decompress LZMA BSP lump {}: {}", idx,
+                              decompressed.error().message);
         }
-        out.ownedDecompressed = std::move(*decompressed);
-        out.bytes = out.ownedDecompressed;
+        out.owned_decompressed = std::move(*decompressed);
+        out.bytes = out.owned_decompressed;
         return out;
     }
 
-    if (raw.size() > maxLumpBytes) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "BSP lump {} size ({} bytes) exceeds limit ({} bytes)",
-            idx,
-            raw.size(),
-            maxLumpBytes);
+    if (raw.size() > max_lump_bytes) {
+        return make_error(ErrorCode::OutOfBounds, "BSP lump {} size ({} bytes) exceeds limit ({} bytes)", idx,
+                          raw.size(), max_lump_bytes);
     }
 
     out.bytes = raw;
     return out;
 }
 
-VoidResult CheckDivisible(std::span<const std::byte> bytes, size_t stride, std::string_view name) {
+VoidResult check_divisible(std::span<const std::byte> bytes, size_t stride, std::string_view name) {
     if (bytes.size() % stride != 0) {
-        return MakeError(
-            ErrorCode::InvalidFormat,
-            "BSP lump '{}' byte length {} is not a multiple of record size {}",
-            name,
-            bytes.size(),
-            stride);
+        return make_error(ErrorCode::InvalidFormat, "BSP lump '{}' byte length {} is not a multiple of record size {}",
+                          name, bytes.size(), stride);
     }
     return {};
 }
 
-Result<BspVisibility> ParseVisibilityLump(std::span<const std::byte> bytes, size_t maxPvsTableBytes) {
+Result<BspVisibility> parse_visibility_lump(std::span<const std::byte> bytes, size_t max_pvs_table_bytes) {
     BspVisibility vis{};
     if (bytes.empty()) {
         return vis;
     }
     if (bytes.size() < 4) {
-        return MakeError(ErrorCode::OutOfBounds, "Visibility lump truncated before numclusters");
+        return make_error(ErrorCode::OutOfBounds, "Visibility lump truncated before numclusters");
     }
 
-    const int32_t rawClusters = ReadLE<int32_t>(bytes, 0);
-    if (rawClusters < 0) {
-        return MakeError(ErrorCode::InvalidFormat, "Negative cluster count ({}) in visibility lump", rawClusters);
+    const int32_t raw_clusters = util::read_le<int32_t>(bytes, 0);
+    if (raw_clusters < 0) {
+        return make_error(ErrorCode::InvalidFormat, "Negative cluster count ({}) in visibility lump", raw_clusters);
     }
-    if (rawClusters == 0) {
+    if (raw_clusters == 0) {
         return vis;
     }
 
-    const uint32_t numClusters = static_cast<uint32_t>(rawClusters);
-    const uint32_t rowBytes = (numClusters + 7u) / 8u;
+    const uint32_t num_clusters = static_cast<uint32_t>(raw_clusters);
+    const uint32_t row_bytes = (num_clusters + 7u) / 8u;
 
-    const uint64_t offsetTableBytes = 4ull + static_cast<uint64_t>(numClusters) * 8ull;
-    if (offsetTableBytes > bytes.size()) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "Visibility offset table ({} bytes for {} clusters) exceeds lump size {}",
-            offsetTableBytes,
-            numClusters,
-            bytes.size());
+    const uint64_t offset_table_bytes = 4ull + static_cast<uint64_t>(num_clusters) * 8ull;
+    if (offset_table_bytes > bytes.size()) {
+        return make_error(ErrorCode::OutOfBounds,
+                          "Visibility offset table ({} bytes for {} clusters) exceeds lump size {}", offset_table_bytes,
+                          num_clusters, bytes.size());
     }
 
-    const uint64_t totalPvsBytes = static_cast<uint64_t>(numClusters) * static_cast<uint64_t>(rowBytes);
-    if (totalPvsBytes > maxPvsTableBytes) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "Expanded PVS table ({} bytes for {} clusters) exceeds safety cap ({} bytes)",
-            totalPvsBytes,
-            numClusters,
-            maxPvsTableBytes);
+    const uint64_t total_pvs_bytes = static_cast<uint64_t>(num_clusters) * static_cast<uint64_t>(row_bytes);
+    if (total_pvs_bytes > max_pvs_table_bytes) {
+        return make_error(ErrorCode::OutOfBounds,
+                          "Expanded PVS table ({} bytes for {} clusters) exceeds safety cap ({} bytes)",
+                          total_pvs_bytes, num_clusters, max_pvs_table_bytes);
     }
 
-    vis.numClusters = numClusters;
-    vis.rowBytes = rowBytes;
-    vis.pvsBits.assign(static_cast<size_t>(totalPvsBytes), 0u);
+    vis.num_clusters = num_clusters;
+    vis.row_bytes = row_bytes;
+    vis.pvs_bits.assign(static_cast<size_t>(total_pvs_bytes), 0u);
 
-    for (uint32_t c = 0; c < numClusters; ++c) {
-        const int32_t pvsOfs = ReadLE<int32_t>(bytes, 4u + static_cast<size_t>(c) * 8u);
-        if (pvsOfs < 0 || static_cast<size_t>(pvsOfs) >= bytes.size()) {
-            return MakeError(
-                ErrorCode::OutOfBounds,
-                "Visibility PVS offset {} for cluster {} out of bounds (lump size {})",
-                pvsOfs,
-                c,
-                bytes.size());
+    for (uint32_t c = 0; c < num_clusters; ++c) {
+        const int32_t pvs_ofs = util::read_le<int32_t>(bytes, 4u + static_cast<size_t>(c) * 8u);
+        if (pvs_ofs < 0 || static_cast<size_t>(pvs_ofs) >= bytes.size()) {
+            return make_error(ErrorCode::OutOfBounds,
+                              "Visibility PVS offset {} for cluster {} out of bounds (lump size {})", pvs_ofs, c,
+                              bytes.size());
         }
 
-        size_t inPos = static_cast<size_t>(pvsOfs);
-        size_t outCol = 0;
-        uint8_t* dstRow = vis.pvsBits.data() + static_cast<size_t>(c) * rowBytes;
+        size_t in_pos = static_cast<size_t>(pvs_ofs);
+        size_t out_col = 0;
+        uint8_t* dst_row = vis.pvs_bits.data() + static_cast<size_t>(c) * row_bytes;
 
-        while (outCol < rowBytes) {
-            if (inPos >= bytes.size()) {
-                return MakeError(
-                    ErrorCode::OutOfBounds,
-                    "Truncated RLE PVS stream for cluster {}",
-                    c);
+        while (out_col < row_bytes) {
+            if (in_pos >= bytes.size()) {
+                return make_error(ErrorCode::OutOfBounds, "Truncated RLE PVS stream for cluster {}", c);
             }
 
-            const uint8_t v = std::to_integer<uint8_t>(bytes[inPos++]);
+            const uint8_t v = std::to_integer<uint8_t>(bytes[in_pos++]);
             if (v != 0u) {
-                dstRow[outCol++] = v;
+                dst_row[out_col++] = v;
             } else {
-                if (inPos >= bytes.size()) {
-                    return MakeError(
-                        ErrorCode::OutOfBounds,
-                        "Truncated RLE zero-run count in PVS for cluster {}",
-                        c);
+                if (in_pos >= bytes.size()) {
+                    return make_error(ErrorCode::OutOfBounds, "Truncated RLE zero-run count in PVS for cluster {}", c);
                 }
-                const uint8_t runLen = std::to_integer<uint8_t>(bytes[inPos++]);
+                const uint8_t run_len = std::to_integer<uint8_t>(bytes[in_pos++]);
                 // Output buffer is already zero-initialized; advance cursor safely.
-                const size_t step = std::min<size_t>(runLen, rowBytes - outCol);
-                outCol += step;
+                const size_t step = std::min<size_t>(run_len, row_bytes - out_col);
+                out_col += step;
             }
         }
     }
@@ -213,84 +169,82 @@ Result<BspVisibility> ParseVisibilityLump(std::span<const std::byte> bytes, size
 
 } // namespace
 
-bool BspVisibility::IsClusterVisible(int32_t viewerCluster, int32_t targetCluster) const noexcept {
-    if (IsEmpty()) return true;
-    if (viewerCluster < 0 || targetCluster < 0) return true;
-    const auto vc = static_cast<uint32_t>(viewerCluster);
-    const auto tc = static_cast<uint32_t>(targetCluster);
-    if (vc >= numClusters || tc >= numClusters) return true;
+bool BspVisibility::is_cluster_visible(int32_t viewer_cluster, int32_t target_cluster) const noexcept {
+    if (is_empty()) return true;
+    if (viewer_cluster < 0 || target_cluster < 0) return true;
+    const auto vc = static_cast<uint32_t>(viewer_cluster);
+    const auto tc = static_cast<uint32_t>(target_cluster);
+    if (vc >= num_clusters || tc >= num_clusters) return true;
 
-    const size_t byteIdx = static_cast<size_t>(vc) * rowBytes + (tc >> 3u);
+    const size_t byte_idx = static_cast<size_t>(vc) * row_bytes + (tc >> 3u);
     const uint8_t mask = static_cast<uint8_t>(1u << (tc & 7u));
-    return (pvsBits[byteIdx] & mask) != 0u;
+    return (pvs_bits[byte_idx] & mask) != 0u;
 }
 
-int32_t BspFile::FindLeafForPoint(const glm::vec3& point) const noexcept {
+int32_t BspFile::find_leaf_for_point(const glm::vec3& point) const noexcept {
     if (leafs.empty()) return -1;
     if (models.empty()) return 0;
 
-    int32_t nodeIdx = models[0].headNode;
-    const size_t maxSteps = nodes.size() + 1u;
+    int32_t node_idx = models[0].head_node;
+    const size_t max_steps = nodes.size() + 1u;
     size_t steps = 0;
 
-    while (nodeIdx >= 0) {
-        if (steps++ >= maxSteps) {
+    while (node_idx >= 0) {
+        if (steps++ >= max_steps) {
             return -1; // Guard against cyclic malformed BSP trees
         }
-        if (static_cast<size_t>(nodeIdx) >= nodes.size()) {
+        if (static_cast<size_t>(node_idx) >= nodes.size()) {
             return -1;
         }
-        const BspNode& node = nodes[static_cast<size_t>(nodeIdx)];
-        if (node.planeNum < 0 || static_cast<size_t>(node.planeNum) >= planes.size()) {
+        const BspNode& node = nodes[static_cast<size_t>(node_idx)];
+        if (node.plane_num < 0 || static_cast<size_t>(node.plane_num) >= planes.size()) {
             return -1;
         }
-        const BspPlane& plane = planes[static_cast<size_t>(node.planeNum)];
+        const BspPlane& plane = planes[static_cast<size_t>(node.plane_num)];
         const float dist = glm::dot(point, plane.normal) - plane.dist;
-        nodeIdx = (dist >= 0.0f) ? node.children[0] : node.children[1];
+        node_idx = (dist >= 0.0f) ? node.children[0] : node.children[1];
     }
 
-    const int32_t leafIdx = -(nodeIdx + 1);
-    if (leafIdx < 0 || static_cast<size_t>(leafIdx) >= leafs.size()) {
+    const int32_t leaf_idx = -(node_idx + 1);
+    if (leaf_idx < 0 || static_cast<size_t>(leaf_idx) >= leafs.size()) {
         return -1;
     }
-    return leafIdx;
+    return leaf_idx;
 }
 
-std::array<glm::vec3, 6> BspFile::SampleAmbientCube(const glm::vec3& point) const noexcept {
-    static constexpr float kFallback = 0.06f;
+std::array<glm::vec3, 6> BspFile::sample_ambient_cube(const glm::vec3& point) const noexcept {
+    static constexpr float k_fallback = 0.06f;
     std::array<glm::vec3, 6> out{};
-    out.fill(glm::vec3(kFallback));
+    out.fill(glm::vec3(k_fallback));
 
-    const int32_t leafIdx = FindLeafForPoint(point);
-    if (leafIdx < 0 || static_cast<size_t>(leafIdx) >= leafs.size()) {
+    const int32_t leaf_idx = find_leaf_for_point(point);
+    if (leaf_idx < 0 || static_cast<size_t>(leaf_idx) >= leafs.size()) {
         return out;
     }
 
-    const BspLeaf& leaf = leafs[static_cast<size_t>(leafIdx)];
-    if (static_cast<size_t>(leafIdx) < leafAmbientIndex.size() && !leafAmbientSamples.empty()) {
-        const BspLeafAmbientIndex idx = leafAmbientIndex[static_cast<size_t>(leafIdx)];
-        if (idx.sampleCount > 0 &&
-            static_cast<size_t>(idx.firstSample) + idx.sampleCount <= leafAmbientSamples.size()) {
+    const BspLeaf& leaf = leafs[static_cast<size_t>(leaf_idx)];
+    if (static_cast<size_t>(leaf_idx) < leaf_ambient_index.size() && !leaf_ambient_samples.empty()) {
+        const BspLeafAmbientIndex idx = leaf_ambient_index[static_cast<size_t>(leaf_idx)];
+        if (idx.sample_count > 0 &&
+            static_cast<size_t>(idx.first_sample) + idx.sample_count <= leaf_ambient_samples.size()) {
             const glm::vec3 span = glm::max(leaf.maxs - leaf.mins, glm::vec3(1.0f));
-            const glm::vec3 localNorm = glm::clamp((point - leaf.mins) / span, glm::vec3(0.0f), glm::vec3(1.0f));
+            const glm::vec3 local_norm = glm::clamp((point - leaf.mins) / span, glm::vec3(0.0f), glm::vec3(1.0f));
 
-            uint32_t bestIdx = idx.firstSample;
-            float bestDistSq = 1e30f;
-            for (uint32_t s = 0; s < idx.sampleCount; ++s) {
-                const BspAmbientSample& smp = leafAmbientSamples[static_cast<size_t>(idx.firstSample) + s];
-                const glm::vec3 sp(
-                    static_cast<float>(smp.x) / 255.0f,
-                    static_cast<float>(smp.y) / 255.0f,
-                    static_cast<float>(smp.z) / 255.0f);
-                const glm::vec3 d = sp - localNorm;
-                const float dSq = glm::dot(d, d);
-                if (dSq < bestDistSq) {
-                    bestDistSq = dSq;
-                    bestIdx = static_cast<uint32_t>(idx.firstSample) + s;
+            uint32_t best_idx = idx.first_sample;
+            float best_dist_sq = 1e30f;
+            for (uint32_t s = 0; s < idx.sample_count; ++s) {
+                const BspAmbientSample& smp = leaf_ambient_samples[static_cast<size_t>(idx.first_sample) + s];
+                const glm::vec3 sp(static_cast<float>(smp.x) / 255.0f, static_cast<float>(smp.y) / 255.0f,
+                                   static_cast<float>(smp.z) / 255.0f);
+                const glm::vec3 d = sp - local_norm;
+                const float d_sq = glm::dot(d, d);
+                if (d_sq < best_dist_sq) {
+                    best_dist_sq = d_sq;
+                    best_idx = static_cast<uint32_t>(idx.first_sample) + s;
                 }
             }
 
-            const BspAmbientSample& chosen = leafAmbientSamples[bestIdx];
+            const BspAmbientSample& chosen = leaf_ambient_samples[best_idx];
             for (size_t face = 0; face < 6; ++face) {
                 // Source CompressedLightCube stores ColorRGBExp32 without the /255 lightmap scale
                 // (raw mantissa * 2^exponent yields linear HDR irradiance).
@@ -302,9 +256,9 @@ std::array<glm::vec3, 6> BspFile::SampleAmbientCube(const glm::vec3& point) cons
         }
     }
 
-    if (leaf.hasEmbeddedAmbient) {
+    if (leaf.has_embedded_ambient) {
         for (size_t face = 0; face < 6; ++face) {
-            const ColorRGBExp32& c = leaf.embeddedAmbientCube[face];
+            const ColorRGBExp32& c = leaf.embedded_ambient_cube[face];
             const float scale = std::ldexp(1.0f, static_cast<int>(c.exponent));
             out[face] = glm::max(glm::vec3(c.r, c.g, c.b) * scale, glm::vec3(0.0f));
         }
@@ -312,105 +266,100 @@ std::array<glm::vec3, 6> BspFile::SampleAmbientCube(const glm::vec3& point) cons
     return out;
 }
 
-std::string_view BspFile::GetFaceMaterialName(const BspFace& face) const noexcept {
-    if (face.texInfo < 0 || static_cast<size_t>(face.texInfo) >= texInfo.size()) {
+std::string_view BspFile::get_face_material_name(const BspFace& face) const noexcept {
+    if (face.tex_info < 0 || static_cast<size_t>(face.tex_info) >= tex_info.size()) {
         return {};
     }
-    const int32_t tdIdx = texInfo[static_cast<size_t>(face.texInfo)].texData;
-    if (tdIdx < 0 || static_cast<size_t>(tdIdx) >= texData.size()) {
+    const int32_t td_idx = tex_info[static_cast<size_t>(face.tex_info)].tex_data;
+    if (td_idx < 0 || static_cast<size_t>(td_idx) >= tex_data.size()) {
         return {};
     }
-    const int32_t strIdx = texData[static_cast<size_t>(tdIdx)].nameStringTableId;
-    if (strIdx < 0 || static_cast<size_t>(strIdx) >= texDataStrings.size()) {
+    const int32_t str_idx = tex_data[static_cast<size_t>(td_idx)].name_string_table_id;
+    if (str_idx < 0 || static_cast<size_t>(str_idx) >= tex_data_strings.size()) {
         return {};
     }
-    return texDataStrings[static_cast<size_t>(strIdx)];
+    return tex_data_strings[static_cast<size_t>(str_idx)];
 }
 
-Result<BspHeaderInfo> InspectBspHeader(std::span<const std::byte> data) {
-    if (data.size() < kBspHeaderSize) {
-        return MakeError(ErrorCode::OutOfBounds, "BSP buffer smaller than header ({} bytes)", data.size());
+Result<BspHeaderInfo> inspect_bsp_header(std::span<const std::byte> data) {
+    if (data.size() < k_bsp_header_size) {
+        return make_error(ErrorCode::OutOfBounds, "BSP buffer smaller than header ({} bytes)", data.size());
     }
 
     if (std::memcmp(data.data(), "VBSP", 4) != 0) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid BSP magic (expected VBSP)");
+        return make_error(ErrorCode::InvalidFormat, "Invalid BSP magic (expected VBSP)");
     }
 
     BspHeaderInfo info{};
-    info.version = ReadLE<int32_t>(data, 4);
+    info.version = util::read_le<int32_t>(data, 4);
 
-    for (uint32_t i = 0; i < kBspLumpCount; ++i) {
+    for (uint32_t i = 0; i < k_bsp_lump_count; ++i) {
         const size_t base = 8u + static_cast<size_t>(i) * 16u;
-        info.lumps[i].fileOffset = ReadLE<int32_t>(data, base + 0);
-        info.lumps[i].fileLength = ReadLE<int32_t>(data, base + 4);
-        info.lumps[i].version    = ReadLE<int32_t>(data, base + 8);
-        info.lumps[i].fourCC     = ReadLE<uint32_t>(data, base + 12);
+        info.lumps[i].file_offset = util::read_le<int32_t>(data, base + 0);
+        info.lumps[i].file_length = util::read_le<int32_t>(data, base + 4);
+        info.lumps[i].version = util::read_le<int32_t>(data, base + 8);
+        info.lumps[i].four_cc = util::read_le<uint32_t>(data, base + 12);
     }
 
-    info.mapRevision = ReadLE<int32_t>(data, 8u + kBspLumpCount * 16u);
+    info.map_revision = util::read_le<int32_t>(data, 8u + k_bsp_lump_count * 16u);
     return info;
 }
 
-Result<std::vector<std::byte>> ExtractBspPakfile(std::span<const std::byte> bspBytes) {
-    auto hdrRes = InspectBspHeader(bspBytes);
-    if (!hdrRes) return std::unexpected(hdrRes.error());
+Result<std::vector<std::byte>> extract_bsp_pakfile(std::span<const std::byte> bsp_bytes) {
+    auto hdr_res = inspect_bsp_header(bsp_bytes);
+    if (!hdr_res) return std::unexpected(hdr_res.error());
 
-    const BspLumpEntry& pak = hdrRes->lumps[static_cast<size_t>(BspLump::Pakfile)];
-    if (pak.fileLength == 0) {
+    const BspLumpEntry& pak = hdr_res->lumps[static_cast<size_t>(BspLump::Pakfile)];
+    if (pak.file_length == 0) {
         return std::vector<std::byte>{};
     }
-    if (pak.fileOffset < 0 || pak.fileLength < 0) {
-        return MakeError(ErrorCode::OutOfBounds, "Invalid BSP pakfile lump offset/length");
+    if (pak.file_offset < 0 || pak.file_length < 0) {
+        return make_error(ErrorCode::OutOfBounds, "Invalid BSP pakfile lump offset/length");
     }
 
-    const size_t ofs = static_cast<size_t>(pak.fileOffset);
-    const size_t len = static_cast<size_t>(pak.fileLength);
-    if (ofs > bspBytes.size() || len > bspBytes.size() - ofs) {
-        return MakeError(ErrorCode::OutOfBounds, "BSP pakfile lump out of bounds");
+    const size_t ofs = static_cast<size_t>(pak.file_offset);
+    const size_t len = static_cast<size_t>(pak.file_length);
+    if (ofs > bsp_bytes.size() || len > bsp_bytes.size() - ofs) {
+        return make_error(ErrorCode::OutOfBounds, "BSP pakfile lump out of bounds");
     }
 
-    return std::vector<std::byte>(bspBytes.data() + ofs, bspBytes.data() + ofs + len);
+    return std::vector<std::byte>(bsp_bytes.data() + ofs, bsp_bytes.data() + ofs + len);
 }
 
-Result<BspFile> ParseBsp(std::span<const std::byte> bspBytes, const BspParseOptions& options) {
-    auto hdrRes = InspectBspHeader(bspBytes);
-    if (!hdrRes) return std::unexpected(hdrRes.error());
-    const BspHeaderInfo& hdr = *hdrRes;
+Result<BspFile> parse_bsp(std::span<const std::byte> bsp_bytes, const BspParseOptions& options) {
+    auto hdr_res = inspect_bsp_header(bsp_bytes);
+    if (!hdr_res) return std::unexpected(hdr_res.error());
+    const BspHeaderInfo& hdr = *hdr_res;
 
-    if (hdr.version < kMinSupportedBspVersion || hdr.version > kMaxSupportedBspVersion) {
-        return MakeError(
-            ErrorCode::UnsupportedFeature,
-            "Unsupported VBSP version {} (supported: {}-{})",
-            hdr.version,
-            kMinSupportedBspVersion,
-            kMaxSupportedBspVersion);
+    if (hdr.version < k_min_supported_bsp_version || hdr.version > k_max_supported_bsp_version) {
+        return make_error(ErrorCode::UnsupportedFeature, "Unsupported VBSP version {} (supported: {}-{})", hdr.version,
+                          k_min_supported_bsp_version, k_max_supported_bsp_version);
     }
 
     BspFile bsp{};
     bsp.version = hdr.version;
-    bsp.mapRevision = hdr.mapRevision;
+    bsp.map_revision = hdr.map_revision;
 
     // Record pakfile slice metadata (validated against file bounds)
     {
         const BspLumpEntry& pak = hdr.lumps[static_cast<size_t>(BspLump::Pakfile)];
-        if (pak.fileLength > 0) {
-            if (pak.fileOffset < 0 ||
-                static_cast<size_t>(pak.fileOffset) > bspBytes.size() ||
-                static_cast<size_t>(pak.fileLength) > bspBytes.size() - static_cast<size_t>(pak.fileOffset)) {
-                return MakeError(ErrorCode::OutOfBounds, "BSP pakfile lump exceeds file bounds");
+        if (pak.file_length > 0) {
+            if (pak.file_offset < 0 || static_cast<size_t>(pak.file_offset) > bsp_bytes.size() ||
+                static_cast<size_t>(pak.file_length) > bsp_bytes.size() - static_cast<size_t>(pak.file_offset)) {
+                return make_error(ErrorCode::OutOfBounds, "BSP pakfile lump exceeds file bounds");
             }
-            bsp.pakfileOffset = static_cast<uint32_t>(pak.fileOffset);
-            bsp.pakfileLength = static_cast<uint32_t>(pak.fileLength);
+            bsp.pakfile_offset = static_cast<uint32_t>(pak.file_offset);
+            bsp.pakfile_length = static_cast<uint32_t>(pak.file_length);
         }
     }
 
     // 1. Entities (Lump 0)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Entities, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Entities, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
         if (!lump->bytes.empty()) {
             std::string_view txt(reinterpret_cast<const char*>(lump->bytes.data()), lump->bytes.size());
-            auto ents = ParseEntityLump(txt);
+            auto ents = parse_entity_lump(txt);
             if (!ents) return std::unexpected(ents.error());
             bsp.entities = std::move(*ents);
         }
@@ -418,262 +367,255 @@ Result<BspFile> ParseBsp(std::span<const std::byte> bspBytes, const BspParseOpti
 
     // 2. Planes (Lump 1)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Planes, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Planes, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskPlaneSize, "PLANES"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskPlaneSize;
+        if (auto ok = check_divisible(lump->bytes, k_disk_plane_size, "PLANES"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_plane_size;
         bsp.planes.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskPlaneSize;
-            bsp.planes[i].normal = glm::vec3(
-                ReadLE<float>(lump->bytes, base + 0),
-                ReadLE<float>(lump->bytes, base + 4),
-                ReadLE<float>(lump->bytes, base + 8));
-            bsp.planes[i].dist = ReadLE<float>(lump->bytes, base + 12);
-            bsp.planes[i].type = ReadLE<int32_t>(lump->bytes, base + 16);
+            const size_t base = i * k_disk_plane_size;
+            bsp.planes[i].normal =
+                glm::vec3(util::read_le<float>(lump->bytes, base + 0), util::read_le<float>(lump->bytes, base + 4),
+                          util::read_le<float>(lump->bytes, base + 8));
+            bsp.planes[i].dist = util::read_le<float>(lump->bytes, base + 12);
+            bsp.planes[i].type = util::read_le<int32_t>(lump->bytes, base + 16);
         }
     }
 
     // 3. TexData (Lump 2) + String Table (44) + String Data (43)
     {
-        auto tdLump = ExtractLumpData(bspBytes, hdr, BspLump::TexData, options.maxLumpBytes);
-        if (!tdLump) return std::unexpected(tdLump.error());
-        if (auto ok = CheckDivisible(tdLump->bytes, kDiskTexDataSize, "TEXDATA"); !ok) return std::unexpected(ok.error());
-        const size_t count = tdLump->bytes.size() / kDiskTexDataSize;
-        bsp.texData.resize(count);
+        auto td_lump = extract_lump_data(bsp_bytes, hdr, BspLump::TexData, options.max_lump_bytes);
+        if (!td_lump) return std::unexpected(td_lump.error());
+        if (auto ok = check_divisible(td_lump->bytes, k_disk_tex_data_size, "TEXDATA"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = td_lump->bytes.size() / k_disk_tex_data_size;
+        bsp.tex_data.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskTexDataSize;
-            bsp.texData[i].reflectivity = glm::vec3(
-                ReadLE<float>(tdLump->bytes, base + 0),
-                ReadLE<float>(tdLump->bytes, base + 4),
-                ReadLE<float>(tdLump->bytes, base + 8));
-            bsp.texData[i].nameStringTableId = ReadLE<int32_t>(tdLump->bytes, base + 12);
-            bsp.texData[i].width             = ReadLE<int32_t>(tdLump->bytes, base + 16);
-            bsp.texData[i].height            = ReadLE<int32_t>(tdLump->bytes, base + 20);
-            bsp.texData[i].viewWidth         = ReadLE<int32_t>(tdLump->bytes, base + 24);
-            bsp.texData[i].viewHeight        = ReadLE<int32_t>(tdLump->bytes, base + 28);
+            const size_t base = i * k_disk_tex_data_size;
+            bsp.tex_data[i].reflectivity = glm::vec3(util::read_le<float>(td_lump->bytes, base + 0),
+                                                     util::read_le<float>(td_lump->bytes, base + 4),
+                                                     util::read_le<float>(td_lump->bytes, base + 8));
+            bsp.tex_data[i].name_string_table_id = util::read_le<int32_t>(td_lump->bytes, base + 12);
+            bsp.tex_data[i].width = util::read_le<int32_t>(td_lump->bytes, base + 16);
+            bsp.tex_data[i].height = util::read_le<int32_t>(td_lump->bytes, base + 20);
+            bsp.tex_data[i].view_width = util::read_le<int32_t>(td_lump->bytes, base + 24);
+            bsp.tex_data[i].view_height = util::read_le<int32_t>(td_lump->bytes, base + 28);
         }
 
-        auto strData = ExtractLumpData(bspBytes, hdr, BspLump::TexDataStringData, options.maxLumpBytes);
-        if (!strData) return std::unexpected(strData.error());
-        auto strTable = ExtractLumpData(bspBytes, hdr, BspLump::TexDataStringTable, options.maxLumpBytes);
-        if (!strTable) return std::unexpected(strTable.error());
-        if (auto ok = CheckDivisible(strTable->bytes, 4, "TEXDATA_STRING_TABLE"); !ok) return std::unexpected(ok.error());
+        auto str_data = extract_lump_data(bsp_bytes, hdr, BspLump::TexDataStringData, options.max_lump_bytes);
+        if (!str_data) return std::unexpected(str_data.error());
+        auto str_table = extract_lump_data(bsp_bytes, hdr, BspLump::TexDataStringTable, options.max_lump_bytes);
+        if (!str_table) return std::unexpected(str_table.error());
+        if (auto ok = check_divisible(str_table->bytes, 4, "TEXDATA_STRING_TABLE"); !ok)
+            return std::unexpected(ok.error());
 
-        const size_t numStrings = strTable->bytes.size() / 4;
-        bsp.texDataStrings.resize(numStrings);
-        const auto* rawChars = reinterpret_cast<const char*>(strData->bytes.data());
-        const size_t rawLen = strData->bytes.size();
+        const size_t num_strings = str_table->bytes.size() / 4;
+        bsp.tex_data_strings.resize(num_strings);
+        const auto* raw_chars = reinterpret_cast<const char*>(str_data->bytes.data());
+        const size_t raw_len = str_data->bytes.size();
 
-        for (size_t i = 0; i < numStrings; ++i) {
-            const int32_t strOfs = ReadLE<int32_t>(strTable->bytes, i * 4);
-            if (strOfs < 0 || static_cast<size_t>(strOfs) >= rawLen) {
-                return MakeError(
-                    ErrorCode::OutOfBounds,
-                    "TexData string offset {} out of bounds (string data size {})",
-                    strOfs,
-                    rawLen);
+        for (size_t i = 0; i < num_strings; ++i) {
+            const int32_t str_ofs = util::read_le<int32_t>(str_table->bytes, i * 4);
+            if (str_ofs < 0 || static_cast<size_t>(str_ofs) >= raw_len) {
+                return make_error(ErrorCode::OutOfBounds,
+                                  "TexData string offset {} out of bounds (string data size {})", str_ofs, raw_len);
             }
-            const size_t start = static_cast<size_t>(strOfs);
+            const size_t start = static_cast<size_t>(str_ofs);
             size_t end = start;
-            while (end < rawLen && rawChars[end] != '\0') {
+            while (end < raw_len && raw_chars[end] != '\0') {
                 ++end;
             }
-            bsp.texDataStrings[i].assign(rawChars + start, end - start);
+            bsp.tex_data_strings[i].assign(raw_chars + start, end - start);
         }
     }
 
     // 4. Vertexes (Lump 3)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Vertexes, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Vertexes, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskVertexSize, "VERTEXES"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskVertexSize;
+        if (auto ok = check_divisible(lump->bytes, k_disk_vertex_size, "VERTEXES"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_vertex_size;
         bsp.vertices.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskVertexSize;
-            bsp.vertices[i] = glm::vec3(
-                ReadLE<float>(lump->bytes, base + 0),
-                ReadLE<float>(lump->bytes, base + 4),
-                ReadLE<float>(lump->bytes, base + 8));
+            const size_t base = i * k_disk_vertex_size;
+            bsp.vertices[i] =
+                glm::vec3(util::read_le<float>(lump->bytes, base + 0), util::read_le<float>(lump->bytes, base + 4),
+                          util::read_le<float>(lump->bytes, base + 8));
         }
     }
 
     // 5. Visibility (Lump 4)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Visibility, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Visibility, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        auto visRes = ParseVisibilityLump(lump->bytes, options.maxPvsTableBytes);
-        if (!visRes) return std::unexpected(visRes.error());
-        bsp.visibility = std::move(*visRes);
+        auto vis_res = parse_visibility_lump(lump->bytes, options.max_pvs_table_bytes);
+        if (!vis_res) return std::unexpected(vis_res.error());
+        bsp.visibility = std::move(*vis_res);
     }
 
     // 6. Nodes (Lump 5)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Nodes, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Nodes, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskNodeSize, "NODES"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskNodeSize;
+        if (auto ok = check_divisible(lump->bytes, k_disk_node_size, "NODES"); !ok) return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_node_size;
         bsp.nodes.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskNodeSize;
-            bsp.nodes[i].planeNum    = ReadLE<int32_t>(lump->bytes, base + 0);
-            bsp.nodes[i].children[0] = ReadLE<int32_t>(lump->bytes, base + 4);
-            bsp.nodes[i].children[1] = ReadLE<int32_t>(lump->bytes, base + 8);
-            bsp.nodes[i].mins = glm::vec3(
-                static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 12)),
-                static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 14)),
-                static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 16)));
-            bsp.nodes[i].maxs = glm::vec3(
-                static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 18)),
-                static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 20)),
-                static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 22)));
-            bsp.nodes[i].firstFace = ReadLE<uint16_t>(lump->bytes, base + 24);
-            bsp.nodes[i].numFaces  = ReadLE<uint16_t>(lump->bytes, base + 26);
-            bsp.nodes[i].area      = ReadLE<int16_t>(lump->bytes, base + 28);
+            const size_t base = i * k_disk_node_size;
+            bsp.nodes[i].plane_num = util::read_le<int32_t>(lump->bytes, base + 0);
+            bsp.nodes[i].children[0] = util::read_le<int32_t>(lump->bytes, base + 4);
+            bsp.nodes[i].children[1] = util::read_le<int32_t>(lump->bytes, base + 8);
+            bsp.nodes[i].mins = glm::vec3(static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 12)),
+                                          static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 14)),
+                                          static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 16)));
+            bsp.nodes[i].maxs = glm::vec3(static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 18)),
+                                          static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 20)),
+                                          static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 22)));
+            bsp.nodes[i].first_face = util::read_le<uint16_t>(lump->bytes, base + 24);
+            bsp.nodes[i].num_faces = util::read_le<uint16_t>(lump->bytes, base + 26);
+            bsp.nodes[i].area = util::read_le<int16_t>(lump->bytes, base + 28);
         }
     }
 
     // 7. TexInfo (Lump 6)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::TexInfo, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::TexInfo, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskTexInfoSize, "TEXINFO"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskTexInfoSize;
-        bsp.texInfo.resize(count);
+        if (auto ok = check_divisible(lump->bytes, k_disk_tex_info_size, "TEXINFO"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_tex_info_size;
+        bsp.tex_info.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskTexInfoSize;
+            const size_t base = i * k_disk_tex_info_size;
             for (size_t row = 0; row < 2; ++row) {
-                bsp.texInfo[i].textureVecs[row] = glm::vec4(
-                    ReadLE<float>(lump->bytes, base + row * 16 + 0),
-                    ReadLE<float>(lump->bytes, base + row * 16 + 4),
-                    ReadLE<float>(lump->bytes, base + row * 16 + 8),
-                    ReadLE<float>(lump->bytes, base + row * 16 + 12));
-                bsp.texInfo[i].lightmapVecs[row] = glm::vec4(
-                    ReadLE<float>(lump->bytes, base + 32 + row * 16 + 0),
-                    ReadLE<float>(lump->bytes, base + 32 + row * 16 + 4),
-                    ReadLE<float>(lump->bytes, base + 32 + row * 16 + 8),
-                    ReadLE<float>(lump->bytes, base + 32 + row * 16 + 12));
+                bsp.tex_info[i].texture_vecs[row] = glm::vec4(util::read_le<float>(lump->bytes, base + row * 16 + 0),
+                                                              util::read_le<float>(lump->bytes, base + row * 16 + 4),
+                                                              util::read_le<float>(lump->bytes, base + row * 16 + 8),
+                                                              util::read_le<float>(lump->bytes, base + row * 16 + 12));
+                bsp.tex_info[i].lightmap_vecs[row] =
+                    glm::vec4(util::read_le<float>(lump->bytes, base + 32 + row * 16 + 0),
+                              util::read_le<float>(lump->bytes, base + 32 + row * 16 + 4),
+                              util::read_le<float>(lump->bytes, base + 32 + row * 16 + 8),
+                              util::read_le<float>(lump->bytes, base + 32 + row * 16 + 12));
             }
-            bsp.texInfo[i].flags   = ReadLE<uint32_t>(lump->bytes, base + 64);
-            bsp.texInfo[i].texData = ReadLE<int32_t>(lump->bytes, base + 68);
+            bsp.tex_info[i].flags = util::read_le<uint32_t>(lump->bytes, base + 64);
+            bsp.tex_info[i].tex_data = util::read_le<int32_t>(lump->bytes, base + 68);
         }
     }
 
     // 8. Synchronized HDR / LDR Face + Lighting Pair (Spec v3.1 Section 6.3)
     // NEVER mix LUMP_FACES_HDR with LUMP_LIGHTING or LUMP_FACES with LUMP_LIGHTING_HDR!
     {
-        const bool hasHdrPair =
-            hdr.lumps[static_cast<size_t>(BspLump::FacesHdr)].fileLength > 0 &&
-            hdr.lumps[static_cast<size_t>(BspLump::LightingHdr)].fileLength > 0;
-        const bool hasLdrFaces =
-            hdr.lumps[static_cast<size_t>(BspLump::Faces)].fileLength > 0;
+        const bool has_hdr_pair = hdr.lumps[static_cast<size_t>(BspLump::FacesHdr)].file_length > 0 &&
+                                  hdr.lumps[static_cast<size_t>(BspLump::LightingHdr)].file_length > 0;
+        const bool has_ldr_faces = hdr.lumps[static_cast<size_t>(BspLump::Faces)].file_length > 0;
 
-        bsp.usingHdr = (options.preferHdr && hasHdrPair) || (!hasLdrFaces && hasHdrPair);
-        const BspLump faceLumpId = bsp.usingHdr ? BspLump::FacesHdr : BspLump::Faces;
-        const BspLump lightLumpId = bsp.usingHdr ? BspLump::LightingHdr : BspLump::Lighting;
+        bsp.using_hdr = (options.prefer_hdr && has_hdr_pair) || (!has_ldr_faces && has_hdr_pair);
+        const BspLump face_lump_id = bsp.using_hdr ? BspLump::FacesHdr : BspLump::Faces;
+        const BspLump light_lump_id = bsp.using_hdr ? BspLump::LightingHdr : BspLump::Lighting;
 
-        auto faceLump = ExtractLumpData(bspBytes, hdr, faceLumpId, options.maxLumpBytes);
-        if (!faceLump) return std::unexpected(faceLump.error());
-        if (auto ok = CheckDivisible(faceLump->bytes, kDiskFaceSize, bsp.usingHdr ? "FACES_HDR" : "FACES"); !ok) {
+        auto face_lump = extract_lump_data(bsp_bytes, hdr, face_lump_id, options.max_lump_bytes);
+        if (!face_lump) return std::unexpected(face_lump.error());
+        if (auto ok = check_divisible(face_lump->bytes, k_disk_face_size, bsp.using_hdr ? "FACES_HDR" : "FACES"); !ok) {
             return std::unexpected(ok.error());
         }
 
-        const size_t faceCount = faceLump->bytes.size() / kDiskFaceSize;
-        bsp.faces.resize(faceCount);
-        for (size_t i = 0; i < faceCount; ++i) {
-            const size_t base = i * kDiskFaceSize;
+        const size_t face_count = face_lump->bytes.size() / k_disk_face_size;
+        bsp.faces.resize(face_count);
+        for (size_t i = 0; i < face_count; ++i) {
+            const size_t base = i * k_disk_face_size;
             BspFace& f = bsp.faces[i];
-            f.planeNum           = ReadLE<uint16_t>(faceLump->bytes, base + 0);
-            f.side               = std::to_integer<uint8_t>(faceLump->bytes[base + 2]);
-            f.onNode             = std::to_integer<uint8_t>(faceLump->bytes[base + 3]);
-            f.firstEdge          = ReadLE<int32_t>(faceLump->bytes, base + 4);
-            f.numEdges           = ReadLE<int16_t>(faceLump->bytes, base + 8);
-            f.texInfo            = ReadLE<int16_t>(faceLump->bytes, base + 10);
-            f.dispInfo           = ReadLE<int16_t>(faceLump->bytes, base + 12);
-            f.surfaceFogVolumeId = ReadLE<int16_t>(faceLump->bytes, base + 14);
+            f.plane_num = util::read_le<uint16_t>(face_lump->bytes, base + 0);
+            f.side = std::to_integer<uint8_t>(face_lump->bytes[base + 2]);
+            f.on_node = std::to_integer<uint8_t>(face_lump->bytes[base + 3]);
+            f.first_edge = util::read_le<int32_t>(face_lump->bytes, base + 4);
+            f.num_edges = util::read_le<int16_t>(face_lump->bytes, base + 8);
+            f.tex_info = util::read_le<int16_t>(face_lump->bytes, base + 10);
+            f.disp_info = util::read_le<int16_t>(face_lump->bytes, base + 12);
+            f.surface_fog_volume_id = util::read_le<int16_t>(face_lump->bytes, base + 14);
             for (size_t s = 0; s < 4; ++s) {
-                f.styles[s] = std::to_integer<uint8_t>(faceLump->bytes[base + 16 + s]);
+                f.styles[s] = std::to_integer<uint8_t>(face_lump->bytes[base + 16 + s]);
             }
-            f.lightOffset            = ReadLE<int32_t>(faceLump->bytes, base + 20);
-            f.area                   = ReadLE<float>(faceLump->bytes, base + 24);
-            f.lightmapMinsInLuxels.x = ReadLE<int32_t>(faceLump->bytes, base + 28);
-            f.lightmapMinsInLuxels.y = ReadLE<int32_t>(faceLump->bytes, base + 32);
-            f.lightmapSizeInLuxels.x = ReadLE<int32_t>(faceLump->bytes, base + 36);
-            f.lightmapSizeInLuxels.y = ReadLE<int32_t>(faceLump->bytes, base + 40);
-            f.origFace               = ReadLE<int32_t>(faceLump->bytes, base + 44);
-            f.numPrims               = ReadLE<uint16_t>(faceLump->bytes, base + 48);
-            f.firstPrimId            = ReadLE<uint16_t>(faceLump->bytes, base + 50);
-            f.smoothingGroups        = ReadLE<uint32_t>(faceLump->bytes, base + 52);
+            f.light_offset = util::read_le<int32_t>(face_lump->bytes, base + 20);
+            f.area = util::read_le<float>(face_lump->bytes, base + 24);
+            f.lightmap_mins_in_luxels.x = util::read_le<int32_t>(face_lump->bytes, base + 28);
+            f.lightmap_mins_in_luxels.y = util::read_le<int32_t>(face_lump->bytes, base + 32);
+            f.lightmap_size_in_luxels.x = util::read_le<int32_t>(face_lump->bytes, base + 36);
+            f.lightmap_size_in_luxels.y = util::read_le<int32_t>(face_lump->bytes, base + 40);
+            f.orig_face = util::read_le<int32_t>(face_lump->bytes, base + 44);
+            f.num_prims = util::read_le<uint16_t>(face_lump->bytes, base + 48);
+            f.first_prim_id = util::read_le<uint16_t>(face_lump->bytes, base + 50);
+            f.smoothing_groups = util::read_le<uint32_t>(face_lump->bytes, base + 52);
         }
 
-        auto lightLump = ExtractLumpData(bspBytes, hdr, lightLumpId, options.maxLumpBytes);
-        if (!lightLump) return std::unexpected(lightLump.error());
-        if (auto ok = CheckDivisible(lightLump->bytes, kDiskLightingSize, bsp.usingHdr ? "LIGHTING_HDR" : "LIGHTING"); !ok) {
+        auto light_lump = extract_lump_data(bsp_bytes, hdr, light_lump_id, options.max_lump_bytes);
+        if (!light_lump) return std::unexpected(light_lump.error());
+        if (auto ok =
+                check_divisible(light_lump->bytes, k_disk_lighting_size, bsp.using_hdr ? "LIGHTING_HDR" : "LIGHTING");
+            !ok) {
             return std::unexpected(ok.error());
         }
 
-        const size_t sampleCount = lightLump->bytes.size() / kDiskLightingSize;
-        bsp.lighting.resize(sampleCount);
-        for (size_t i = 0; i < sampleCount; ++i) {
-            const size_t base = i * kDiskLightingSize;
-            bsp.lighting[i].r        = std::to_integer<uint8_t>(lightLump->bytes[base + 0]);
-            bsp.lighting[i].g        = std::to_integer<uint8_t>(lightLump->bytes[base + 1]);
-            bsp.lighting[i].b        = std::to_integer<uint8_t>(lightLump->bytes[base + 2]);
-            bsp.lighting[i].exponent = static_cast<int8_t>(std::to_integer<uint8_t>(lightLump->bytes[base + 3]));
+        const size_t sample_count = light_lump->bytes.size() / k_disk_lighting_size;
+        bsp.lighting.resize(sample_count);
+        for (size_t i = 0; i < sample_count; ++i) {
+            const size_t base = i * k_disk_lighting_size;
+            bsp.lighting[i].r = std::to_integer<uint8_t>(light_lump->bytes[base + 0]);
+            bsp.lighting[i].g = std::to_integer<uint8_t>(light_lump->bytes[base + 1]);
+            bsp.lighting[i].b = std::to_integer<uint8_t>(light_lump->bytes[base + 2]);
+            bsp.lighting[i].exponent = static_cast<int8_t>(std::to_integer<uint8_t>(light_lump->bytes[base + 3]));
         }
     }
 
     // 9. Leafs (Lump 10) - handles both v19 (lump version 0, 56 bytes with embedded ambient cube)
     //    and v20+ (lump version >= 1, 32 bytes).
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Leafs, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Leafs, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
         if (!lump->bytes.empty()) {
-            const int32_t ambIdxLen = std::max(
-                hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientIndexHdr)].fileLength,
-                hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientIndex)].fileLength);
-            const bool matchesV20AmbientIndex =
-                (ambIdxLen > 0 && (static_cast<size_t>(ambIdxLen) / 4u) * kDiskLeafV20Size == lump->bytes.size());
-            const bool isV19Leaf =
-                (lump->version == 0) &&
-                !matchesV20AmbientIndex &&
-                (lump->bytes.size() % kDiskLeafV19Size == 0);
-            const size_t stride = isV19Leaf ? kDiskLeafV19Size : kDiskLeafV20Size;
-            if (auto ok = CheckDivisible(lump->bytes, stride, "LEAFS"); !ok) return std::unexpected(ok.error());
+            const int32_t amb_idx_len =
+                std::max(hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientIndexHdr)].file_length,
+                         hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientIndex)].file_length);
+            const bool matches_v20_ambient_index =
+                (amb_idx_len > 0 &&
+                 (static_cast<size_t>(amb_idx_len) / 4u) * k_disk_leaf_v20_size == lump->bytes.size());
+            const bool is_v19_leaf =
+                (lump->version == 0) && !matches_v20_ambient_index && (lump->bytes.size() % k_disk_leaf_v19_size == 0);
+            const size_t stride = is_v19_leaf ? k_disk_leaf_v19_size : k_disk_leaf_v20_size;
+            if (auto ok = check_divisible(lump->bytes, stride, "LEAFS"); !ok) return std::unexpected(ok.error());
 
             const size_t count = lump->bytes.size() / stride;
             bsp.leafs.resize(count);
             for (size_t i = 0; i < count; ++i) {
                 const size_t base = i * stride;
                 BspLeaf& lf = bsp.leafs[i];
-                lf.contents = ReadLE<int32_t>(lump->bytes, base + 0);
-                lf.cluster  = ReadLE<int16_t>(lump->bytes, base + 4);
-                const uint16_t areaFlags = ReadLE<uint16_t>(lump->bytes, base + 6);
-                lf.area  = static_cast<uint16_t>(areaFlags & 0x01FFu);
-                lf.flags = static_cast<uint16_t>((areaFlags >> 9u) & 0x007Fu);
-                lf.mins = glm::vec3(
-                    static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 8)),
-                    static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 10)),
-                    static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 12)));
-                lf.maxs = glm::vec3(
-                    static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 14)),
-                    static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 16)),
-                    static_cast<float>(ReadLE<int16_t>(lump->bytes, base + 18)));
-                lf.firstLeafFace   = ReadLE<uint16_t>(lump->bytes, base + 20);
-                lf.numLeafFaces    = ReadLE<uint16_t>(lump->bytes, base + 22);
-                lf.firstLeafBrush  = ReadLE<uint16_t>(lump->bytes, base + 24);
-                lf.numLeafBrushes  = ReadLE<uint16_t>(lump->bytes, base + 26);
-                lf.leafWaterDataId = ReadLE<int16_t>(lump->bytes, base + 28);
+                lf.contents = util::read_le<int32_t>(lump->bytes, base + 0);
+                lf.cluster = util::read_le<int16_t>(lump->bytes, base + 4);
+                const uint16_t area_flags = util::read_le<uint16_t>(lump->bytes, base + 6);
+                lf.area = static_cast<uint16_t>(area_flags & 0x01FFu);
+                lf.flags = static_cast<uint16_t>((area_flags >> 9u) & 0x007Fu);
+                lf.mins = glm::vec3(static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 8)),
+                                    static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 10)),
+                                    static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 12)));
+                lf.maxs = glm::vec3(static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 14)),
+                                    static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 16)),
+                                    static_cast<float>(util::read_le<int16_t>(lump->bytes, base + 18)));
+                lf.first_leaf_face = util::read_le<uint16_t>(lump->bytes, base + 20);
+                lf.num_leaf_faces = util::read_le<uint16_t>(lump->bytes, base + 22);
+                lf.first_leaf_brush = util::read_le<uint16_t>(lump->bytes, base + 24);
+                lf.num_leaf_brushes = util::read_le<uint16_t>(lump->bytes, base + 26);
+                lf.leaf_water_data_id = util::read_le<int16_t>(lump->bytes, base + 28);
 
-                if (isV19Leaf) {
-                    lf.hasEmbeddedAmbient = true;
+                if (is_v19_leaf) {
+                    lf.has_embedded_ambient = true;
                     for (size_t side = 0; side < 6; ++side) {
                         const size_t ofs = base + 30 + side * 4;
-                        lf.embeddedAmbientCube[side].r = std::to_integer<uint8_t>(lump->bytes[ofs + 0]);
-                        lf.embeddedAmbientCube[side].g = std::to_integer<uint8_t>(lump->bytes[ofs + 1]);
-                        lf.embeddedAmbientCube[side].b = std::to_integer<uint8_t>(lump->bytes[ofs + 2]);
-                        lf.embeddedAmbientCube[side].exponent =
+                        lf.embedded_ambient_cube[side].r = std::to_integer<uint8_t>(lump->bytes[ofs + 0]);
+                        lf.embedded_ambient_cube[side].g = std::to_integer<uint8_t>(lump->bytes[ofs + 1]);
+                        lf.embedded_ambient_cube[side].b = std::to_integer<uint8_t>(lump->bytes[ofs + 2]);
+                        lf.embedded_ambient_cube[side].exponent =
                             static_cast<int8_t>(std::to_integer<uint8_t>(lump->bytes[ofs + 3]));
                     }
                 }
@@ -683,156 +625,154 @@ Result<BspFile> ParseBsp(std::span<const std::byte> bspBytes, const BspParseOpti
 
     // 10. Edges (Lump 12)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Edges, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Edges, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskEdgeSize, "EDGES"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskEdgeSize;
+        if (auto ok = check_divisible(lump->bytes, k_disk_edge_size, "EDGES"); !ok) return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_edge_size;
         bsp.edges.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskEdgeSize;
-            bsp.edges[i].v0 = ReadLE<uint16_t>(lump->bytes, base + 0);
-            bsp.edges[i].v1 = ReadLE<uint16_t>(lump->bytes, base + 2);
+            const size_t base = i * k_disk_edge_size;
+            bsp.edges[i].v0 = util::read_le<uint16_t>(lump->bytes, base + 0);
+            bsp.edges[i].v1 = util::read_le<uint16_t>(lump->bytes, base + 2);
         }
     }
 
     // 11. SurfEdges (Lump 13)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::SurfEdges, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::SurfEdges, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskSurfEdgeSize, "SURFEDGES"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskSurfEdgeSize;
-        bsp.surfEdges.resize(count);
+        if (auto ok = check_divisible(lump->bytes, k_disk_surf_edge_size, "SURFEDGES"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_surf_edge_size;
+        bsp.surf_edges.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            bsp.surfEdges[i] = ReadLE<int32_t>(lump->bytes, i * kDiskSurfEdgeSize);
+            bsp.surf_edges[i] = util::read_le<int32_t>(lump->bytes, i * k_disk_surf_edge_size);
         }
     }
 
     // 12. Models (Lump 14)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::Models, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Models, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskModelSize, "MODELS"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskModelSize;
+        if (auto ok = check_divisible(lump->bytes, k_disk_model_size, "MODELS"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_model_size;
         bsp.models.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskModelSize;
-            bsp.models[i].mins = glm::vec3(
-                ReadLE<float>(lump->bytes, base + 0),
-                ReadLE<float>(lump->bytes, base + 4),
-                ReadLE<float>(lump->bytes, base + 8));
-            bsp.models[i].maxs = glm::vec3(
-                ReadLE<float>(lump->bytes, base + 12),
-                ReadLE<float>(lump->bytes, base + 16),
-                ReadLE<float>(lump->bytes, base + 20));
-            bsp.models[i].origin = glm::vec3(
-                ReadLE<float>(lump->bytes, base + 24),
-                ReadLE<float>(lump->bytes, base + 28),
-                ReadLE<float>(lump->bytes, base + 32));
-            bsp.models[i].headNode  = ReadLE<int32_t>(lump->bytes, base + 36);
-            bsp.models[i].firstFace = ReadLE<int32_t>(lump->bytes, base + 40);
-            bsp.models[i].numFaces  = ReadLE<int32_t>(lump->bytes, base + 44);
+            const size_t base = i * k_disk_model_size;
+            bsp.models[i].mins =
+                glm::vec3(util::read_le<float>(lump->bytes, base + 0), util::read_le<float>(lump->bytes, base + 4),
+                          util::read_le<float>(lump->bytes, base + 8));
+            bsp.models[i].maxs =
+                glm::vec3(util::read_le<float>(lump->bytes, base + 12), util::read_le<float>(lump->bytes, base + 16),
+                          util::read_le<float>(lump->bytes, base + 20));
+            bsp.models[i].origin =
+                glm::vec3(util::read_le<float>(lump->bytes, base + 24), util::read_le<float>(lump->bytes, base + 28),
+                          util::read_le<float>(lump->bytes, base + 32));
+            bsp.models[i].head_node = util::read_le<int32_t>(lump->bytes, base + 36);
+            bsp.models[i].first_face = util::read_le<int32_t>(lump->bytes, base + 40);
+            bsp.models[i].num_faces = util::read_le<int32_t>(lump->bytes, base + 44);
         }
     }
 
     // 13. LeafFaces (Lump 16)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::LeafFaces, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::LeafFaces, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskLeafFaceSize, "LEAFFACES"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskLeafFaceSize;
-        bsp.leafFaces.resize(count);
+        if (auto ok = check_divisible(lump->bytes, k_disk_leaf_face_size, "LEAFFACES"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_leaf_face_size;
+        bsp.leaf_faces.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            bsp.leafFaces[i] = ReadLE<uint16_t>(lump->bytes, i * kDiskLeafFaceSize);
+            bsp.leaf_faces[i] = util::read_le<uint16_t>(lump->bytes, i * k_disk_leaf_face_size);
         }
     }
 
     // 14. DispInfo (Lump 26)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::DispInfo, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::DispInfo, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskDispInfoSize, "DISPINFO"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskDispInfoSize;
-        bsp.dispInfos.resize(count);
+        if (auto ok = check_divisible(lump->bytes, k_disk_disp_info_size, "DISPINFO"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_disp_info_size;
+        bsp.disp_infos.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskDispInfoSize;
-            BspDispInfo& d = bsp.dispInfos[i];
-            d.startPosition = glm::vec3(
-                ReadLE<float>(lump->bytes, base + 0),
-                ReadLE<float>(lump->bytes, base + 4),
-                ReadLE<float>(lump->bytes, base + 8));
-            d.dispVertStart               = ReadLE<int32_t>(lump->bytes, base + 12);
-            d.dispTriStart                = ReadLE<int32_t>(lump->bytes, base + 16);
-            d.power                       = ReadLE<int32_t>(lump->bytes, base + 20);
-            d.minTess                     = ReadLE<int32_t>(lump->bytes, base + 24);
-            d.smoothingAngle              = ReadLE<float>(lump->bytes, base + 28);
-            d.contents                    = ReadLE<int32_t>(lump->bytes, base + 32);
-            d.mapFace                     = ReadLE<uint16_t>(lump->bytes, base + 36);
+            const size_t base = i * k_disk_disp_info_size;
+            BspDispInfo& d = bsp.disp_infos[i];
+            d.start_position =
+                glm::vec3(util::read_le<float>(lump->bytes, base + 0), util::read_le<float>(lump->bytes, base + 4),
+                          util::read_le<float>(lump->bytes, base + 8));
+            d.disp_vert_start = util::read_le<int32_t>(lump->bytes, base + 12);
+            d.disp_tri_start = util::read_le<int32_t>(lump->bytes, base + 16);
+            d.power = util::read_le<int32_t>(lump->bytes, base + 20);
+            d.min_tess = util::read_le<int32_t>(lump->bytes, base + 24);
+            d.smoothing_angle = util::read_le<float>(lump->bytes, base + 28);
+            d.contents = util::read_le<int32_t>(lump->bytes, base + 32);
+            d.map_face = util::read_le<uint16_t>(lump->bytes, base + 36);
             // 2 bytes alignment padding at base + 38
-            d.lightmapAlphaStart          = ReadLE<int32_t>(lump->bytes, base + 40);
-            d.lightmapSamplePositionStart = ReadLE<int32_t>(lump->bytes, base + 44);
+            d.lightmap_alpha_start = util::read_le<int32_t>(lump->bytes, base + 40);
+            d.lightmap_sample_position_start = util::read_le<int32_t>(lump->bytes, base + 44);
         }
     }
 
     // 15. DispVerts (Lump 33)
     {
-        auto lump = ExtractLumpData(bspBytes, hdr, BspLump::DispVerts, options.maxLumpBytes);
+        auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::DispVerts, options.max_lump_bytes);
         if (!lump) return std::unexpected(lump.error());
-        if (auto ok = CheckDivisible(lump->bytes, kDiskDispVertSize, "DISP_VERTS"); !ok) return std::unexpected(ok.error());
-        const size_t count = lump->bytes.size() / kDiskDispVertSize;
-        bsp.dispVerts.resize(count);
+        if (auto ok = check_divisible(lump->bytes, k_disk_disp_vert_size, "DISP_VERTS"); !ok)
+            return std::unexpected(ok.error());
+        const size_t count = lump->bytes.size() / k_disk_disp_vert_size;
+        bsp.disp_verts.resize(count);
         for (size_t i = 0; i < count; ++i) {
-            const size_t base = i * kDiskDispVertSize;
-            bsp.dispVerts[i].vec = glm::vec3(
-                ReadLE<float>(lump->bytes, base + 0),
-                ReadLE<float>(lump->bytes, base + 4),
-                ReadLE<float>(lump->bytes, base + 8));
-            bsp.dispVerts[i].dist  = ReadLE<float>(lump->bytes, base + 12);
-            bsp.dispVerts[i].alpha = ReadLE<float>(lump->bytes, base + 16);
+            const size_t base = i * k_disk_disp_vert_size;
+            bsp.disp_verts[i].vec =
+                glm::vec3(util::read_le<float>(lump->bytes, base + 0), util::read_le<float>(lump->bytes, base + 4),
+                          util::read_le<float>(lump->bytes, base + 8));
+            bsp.disp_verts[i].dist = util::read_le<float>(lump->bytes, base + 12);
+            bsp.disp_verts[i].alpha = util::read_le<float>(lump->bytes, base + 16);
         }
     }
 
     // 16. WorldLights (Lump 54 HDR / Lump 15 LDR, stride = 88 bytes)
     {
-        constexpr size_t kDiskWorldLightSize = 88;
-        const bool useHdrWl = bsp.usingHdr && hdr.lumps[static_cast<size_t>(BspLump::WorldLightsHdr)].fileLength > 0;
-        const BspLump wlLumpId = useHdrWl ? BspLump::WorldLightsHdr : BspLump::WorldLights;
-        if (hdr.lumps[static_cast<size_t>(wlLumpId)].fileLength > 0) {
-            auto lump = ExtractLumpData(bspBytes, hdr, wlLumpId, options.maxLumpBytes);
+        constexpr size_t k_disk_world_light_size = 88;
+        const bool use_hdr_wl =
+            bsp.using_hdr && hdr.lumps[static_cast<size_t>(BspLump::WorldLightsHdr)].file_length > 0;
+        const BspLump wl_lump_id = use_hdr_wl ? BspLump::WorldLightsHdr : BspLump::WorldLights;
+        if (hdr.lumps[static_cast<size_t>(wl_lump_id)].file_length > 0) {
+            auto lump = extract_lump_data(bsp_bytes, hdr, wl_lump_id, options.max_lump_bytes);
             if (!lump) {
-                log::Warn("Failed to extract WorldLights lump {}: {}",
-                          static_cast<uint32_t>(wlLumpId), lump.error().message);
-            } else if ((lump->bytes.size() % kDiskWorldLightSize) != 0) {
-                log::Warn("WorldLights lump {} byte length {} is not a multiple of {}",
-                          static_cast<uint32_t>(wlLumpId), lump->bytes.size(), kDiskWorldLightSize);
+                log::warn("Failed to extract WorldLights lump {}: {}", static_cast<uint32_t>(wl_lump_id),
+                          lump.error().message);
+            } else if ((lump->bytes.size() % k_disk_world_light_size) != 0) {
+                log::warn("WorldLights lump {} byte length {} is not a multiple of {}",
+                          static_cast<uint32_t>(wl_lump_id), lump->bytes.size(), k_disk_world_light_size);
             } else {
-                const size_t count = lump->bytes.size() / kDiskWorldLightSize;
-                bsp.worldLights.resize(count);
+                const size_t count = lump->bytes.size() / k_disk_world_light_size;
+                bsp.world_lights.resize(count);
                 for (size_t i = 0; i < count; ++i) {
-                    const size_t base = i * kDiskWorldLightSize;
-                    BspWorldLight& wl = bsp.worldLights[i];
-                    wl.origin = glm::vec3(
-                        ReadLE<float>(lump->bytes, base + 0),
-                        ReadLE<float>(lump->bytes, base + 4),
-                        ReadLE<float>(lump->bytes, base + 8));
-                    wl.intensity = glm::vec3(
-                        ReadLE<float>(lump->bytes, base + 12),
-                        ReadLE<float>(lump->bytes, base + 16),
-                        ReadLE<float>(lump->bytes, base + 20));
-                    wl.normal = glm::vec3(
-                        ReadLE<float>(lump->bytes, base + 24),
-                        ReadLE<float>(lump->bytes, base + 28),
-                        ReadLE<float>(lump->bytes, base + 32));
-                    wl.cluster       = ReadLE<int32_t>(lump->bytes, base + 36);
-                    wl.type          = static_cast<WorldLightType>(ReadLE<int32_t>(lump->bytes, base + 40));
-                    wl.style         = ReadLE<int32_t>(lump->bytes, base + 44);
-                    wl.stopDot       = ReadLE<float>(lump->bytes, base + 48);
-                    wl.stopDot2      = ReadLE<float>(lump->bytes, base + 52);
-                    wl.exponent      = ReadLE<float>(lump->bytes, base + 56);
-                    wl.radius        = ReadLE<float>(lump->bytes, base + 60);
-                    wl.constantAttn  = ReadLE<float>(lump->bytes, base + 64);
-                    wl.linearAttn    = ReadLE<float>(lump->bytes, base + 68);
-                    wl.quadraticAttn = ReadLE<float>(lump->bytes, base + 72);
-                    wl.flags         = ReadLE<int32_t>(lump->bytes, base + 76);
+                    const size_t base = i * k_disk_world_light_size;
+                    BspWorldLight& wl = bsp.world_lights[i];
+                    wl.origin = glm::vec3(util::read_le<float>(lump->bytes, base + 0),
+                                          util::read_le<float>(lump->bytes, base + 4),
+                                          util::read_le<float>(lump->bytes, base + 8));
+                    wl.intensity = glm::vec3(util::read_le<float>(lump->bytes, base + 12),
+                                             util::read_le<float>(lump->bytes, base + 16),
+                                             util::read_le<float>(lump->bytes, base + 20));
+                    wl.normal = glm::vec3(util::read_le<float>(lump->bytes, base + 24),
+                                          util::read_le<float>(lump->bytes, base + 28),
+                                          util::read_le<float>(lump->bytes, base + 32));
+                    wl.cluster = util::read_le<int32_t>(lump->bytes, base + 36);
+                    wl.type = static_cast<WorldLightType>(util::read_le<int32_t>(lump->bytes, base + 40));
+                    wl.style = util::read_le<int32_t>(lump->bytes, base + 44);
+                    wl.stop_dot = util::read_le<float>(lump->bytes, base + 48);
+                    wl.stop_dot2 = util::read_le<float>(lump->bytes, base + 52);
+                    wl.exponent = util::read_le<float>(lump->bytes, base + 56);
+                    wl.radius = util::read_le<float>(lump->bytes, base + 60);
+                    wl.constant_attn = util::read_le<float>(lump->bytes, base + 64);
+                    wl.linear_attn = util::read_le<float>(lump->bytes, base + 68);
+                    wl.quadratic_attn = util::read_le<float>(lump->bytes, base + 72);
+                    wl.flags = util::read_le<int32_t>(lump->bytes, base + 76);
                 }
             }
         }
@@ -840,48 +780,48 @@ Result<BspFile> ParseBsp(std::span<const std::byte> bspBytes, const BspParseOpti
 
     // 17. LeafAmbientIndex + LeafAmbientLighting (Lumps 51+55 HDR / 52+56 LDR)
     {
-        constexpr size_t kDiskAmbientIndexSize = 4;
-        constexpr size_t kDiskAmbientSampleSize = 28;
-        const bool useHdrAmb = bsp.usingHdr &&
-            hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientIndexHdr)].fileLength > 0 &&
-            hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientLightingHdr)].fileLength > 0;
-        const BspLump idxId = useHdrAmb ? BspLump::LeafAmbientIndexHdr : BspLump::LeafAmbientIndex;
-        const BspLump litId = useHdrAmb ? BspLump::LeafAmbientLightingHdr : BspLump::LeafAmbientLighting;
+        constexpr size_t k_disk_ambient_index_size = 4;
+        constexpr size_t k_disk_ambient_sample_size = 28;
+        const bool use_hdr_amb = bsp.using_hdr &&
+                                 hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientIndexHdr)].file_length > 0 &&
+                                 hdr.lumps[static_cast<size_t>(BspLump::LeafAmbientLightingHdr)].file_length > 0;
+        const BspLump idx_id = use_hdr_amb ? BspLump::LeafAmbientIndexHdr : BspLump::LeafAmbientIndex;
+        const BspLump lit_id = use_hdr_amb ? BspLump::LeafAmbientLightingHdr : BspLump::LeafAmbientLighting;
 
-        if (hdr.lumps[static_cast<size_t>(idxId)].fileLength > 0 &&
-            hdr.lumps[static_cast<size_t>(litId)].fileLength > 0) {
-            auto idxLump = ExtractLumpData(bspBytes, hdr, idxId, options.maxLumpBytes);
-            auto litLump = ExtractLumpData(bspBytes, hdr, litId, options.maxLumpBytes);
-            if (!idxLump || !litLump) {
-                log::Warn("Failed to extract LeafAmbient lumps ({}/{})",
-                          static_cast<uint32_t>(idxId), static_cast<uint32_t>(litId));
-            } else if ((idxLump->bytes.size() % kDiskAmbientIndexSize) != 0 ||
-                       (litLump->bytes.size() % kDiskAmbientSampleSize) != 0) {
-                log::Warn("LeafAmbient lump size mismatch (idx={}, lit={})",
-                          idxLump->bytes.size(), litLump->bytes.size());
+        if (hdr.lumps[static_cast<size_t>(idx_id)].file_length > 0 &&
+            hdr.lumps[static_cast<size_t>(lit_id)].file_length > 0) {
+            auto idx_lump = extract_lump_data(bsp_bytes, hdr, idx_id, options.max_lump_bytes);
+            auto lit_lump = extract_lump_data(bsp_bytes, hdr, lit_id, options.max_lump_bytes);
+            if (!idx_lump || !lit_lump) {
+                log::warn("Failed to extract LeafAmbient lumps ({}/{})", static_cast<uint32_t>(idx_id),
+                          static_cast<uint32_t>(lit_id));
+            } else if ((idx_lump->bytes.size() % k_disk_ambient_index_size) != 0 ||
+                       (lit_lump->bytes.size() % k_disk_ambient_sample_size) != 0) {
+                log::warn("LeafAmbient lump size mismatch (idx={}, lit={})", idx_lump->bytes.size(),
+                          lit_lump->bytes.size());
             } else {
-                const size_t idxCount = idxLump->bytes.size() / kDiskAmbientIndexSize;
-                bsp.leafAmbientIndex.resize(idxCount);
-                for (size_t i = 0; i < idxCount; ++i) {
-                    const size_t base = i * kDiskAmbientIndexSize;
-                    bsp.leafAmbientIndex[i].sampleCount = ReadLE<uint16_t>(idxLump->bytes, base + 0);
-                    bsp.leafAmbientIndex[i].firstSample = ReadLE<uint16_t>(idxLump->bytes, base + 2);
+                const size_t idx_count = idx_lump->bytes.size() / k_disk_ambient_index_size;
+                bsp.leaf_ambient_index.resize(idx_count);
+                for (size_t i = 0; i < idx_count; ++i) {
+                    const size_t base = i * k_disk_ambient_index_size;
+                    bsp.leaf_ambient_index[i].sample_count = util::read_le<uint16_t>(idx_lump->bytes, base + 0);
+                    bsp.leaf_ambient_index[i].first_sample = util::read_le<uint16_t>(idx_lump->bytes, base + 2);
                 }
-                const size_t smpCount = litLump->bytes.size() / kDiskAmbientSampleSize;
-                bsp.leafAmbientSamples.resize(smpCount);
-                for (size_t i = 0; i < smpCount; ++i) {
-                    const size_t base = i * kDiskAmbientSampleSize;
-                    BspAmbientSample& smp = bsp.leafAmbientSamples[i];
+                const size_t smp_count = lit_lump->bytes.size() / k_disk_ambient_sample_size;
+                bsp.leaf_ambient_samples.resize(smp_count);
+                for (size_t i = 0; i < smp_count; ++i) {
+                    const size_t base = i * k_disk_ambient_sample_size;
+                    BspAmbientSample& smp = bsp.leaf_ambient_samples[i];
                     for (size_t f = 0; f < 6; ++f) {
                         const size_t fb = base + f * 4u;
-                        smp.cube[f].r        = std::to_integer<uint8_t>(litLump->bytes[fb + 0]);
-                        smp.cube[f].g        = std::to_integer<uint8_t>(litLump->bytes[fb + 1]);
-                        smp.cube[f].b        = std::to_integer<uint8_t>(litLump->bytes[fb + 2]);
-                        smp.cube[f].exponent = static_cast<int8_t>(std::to_integer<uint8_t>(litLump->bytes[fb + 3]));
+                        smp.cube[f].r = std::to_integer<uint8_t>(lit_lump->bytes[fb + 0]);
+                        smp.cube[f].g = std::to_integer<uint8_t>(lit_lump->bytes[fb + 1]);
+                        smp.cube[f].b = std::to_integer<uint8_t>(lit_lump->bytes[fb + 2]);
+                        smp.cube[f].exponent = static_cast<int8_t>(std::to_integer<uint8_t>(lit_lump->bytes[fb + 3]));
                     }
-                    smp.x = std::to_integer<uint8_t>(litLump->bytes[base + 24]);
-                    smp.y = std::to_integer<uint8_t>(litLump->bytes[base + 25]);
-                    smp.z = std::to_integer<uint8_t>(litLump->bytes[base + 26]);
+                    smp.x = std::to_integer<uint8_t>(lit_lump->bytes[base + 24]);
+                    smp.y = std::to_integer<uint8_t>(lit_lump->bytes[base + 25]);
+                    smp.z = std::to_integer<uint8_t>(lit_lump->bytes[base + 26]);
                 }
             }
         }
@@ -889,128 +829,137 @@ Result<BspFile> ParseBsp(std::span<const std::byte> bspBytes, const BspParseOpti
 
     // 18. GameLump 'sprp' static props (Lump 35; supports v4/v5/v6/v7-v10)
     {
-        const BspLumpEntry& glEntry = hdr.lumps[static_cast<size_t>(BspLump::GameLump)];
-        if (glEntry.fileOffset >= 0 && glEntry.fileLength >= 4 &&
-            static_cast<size_t>(glEntry.fileOffset) <= bspBytes.size() &&
-            static_cast<size_t>(glEntry.fileLength) <= bspBytes.size() - static_cast<size_t>(glEntry.fileOffset)) {
-            const std::span<const std::byte> glSpan =
-                bspBytes.subspan(static_cast<size_t>(glEntry.fileOffset), static_cast<size_t>(glEntry.fileLength));
-            const int32_t glCount = ReadLE<int32_t>(glSpan, 0);
-            if (glCount >= 0 && 4ull + static_cast<uint64_t>(glCount) * 16ull <= glSpan.size()) {
-                for (int32_t g = 0; g < glCount; ++g) {
+        const BspLumpEntry& gl_entry = hdr.lumps[static_cast<size_t>(BspLump::GameLump)];
+        if (gl_entry.file_offset >= 0 && gl_entry.file_length >= 4 &&
+            static_cast<size_t>(gl_entry.file_offset) <= bsp_bytes.size() &&
+            static_cast<size_t>(gl_entry.file_length) <= bsp_bytes.size() - static_cast<size_t>(gl_entry.file_offset)) {
+            const std::span<const std::byte> gl_span =
+                bsp_bytes.subspan(static_cast<size_t>(gl_entry.file_offset), static_cast<size_t>(gl_entry.file_length));
+            const int32_t gl_count = util::read_le<int32_t>(gl_span, 0);
+            if (gl_count >= 0 && 4ull + static_cast<uint64_t>(gl_count) * 16ull <= gl_span.size()) {
+                for (int32_t g = 0; g < gl_count; ++g) {
                     const size_t go = 4u + static_cast<size_t>(g) * 16u;
-                    const uint32_t id = ReadLE<uint32_t>(glSpan, go + 0); // 'sprp' LE = 0x73707270
-                    const uint16_t flags = ReadLE<uint16_t>(glSpan, go + 4);
-                    const uint16_t ver = ReadLE<uint16_t>(glSpan, go + 6);
-                    const int32_t fileOff = ReadLE<int32_t>(glSpan, go + 8);
-                    const int32_t fileLen = ReadLE<int32_t>(glSpan, go + 12);
+                    const uint32_t id = util::read_le<uint32_t>(gl_span, go + 0); // 'sprp' LE = 0x73707270
+                    const uint16_t flags = util::read_le<uint16_t>(gl_span, go + 4);
+                    const uint16_t ver = util::read_le<uint16_t>(gl_span, go + 6);
+                    const int32_t file_off = util::read_le<int32_t>(gl_span, go + 8);
+                    const int32_t file_len = util::read_le<int32_t>(gl_span, go + 12);
                     if (id != 0x73707270u) continue;
-                    if (fileOff < 0 || fileLen <= 0 ||
-                        static_cast<size_t>(fileOff) > bspBytes.size() ||
-                        static_cast<size_t>(fileLen) > bspBytes.size() - static_cast<size_t>(fileOff)) {
+                    if (file_off < 0 || file_len <= 0 || static_cast<size_t>(file_off) > bsp_bytes.size() ||
+                        static_cast<size_t>(file_len) > bsp_bytes.size() - static_cast<size_t>(file_off)) {
                         break;
                     }
 
                     std::vector<std::byte> decomp;
                     std::span<const std::byte> sprp{};
                     if ((flags & 0x01u) != 0u) {
-                        // Some VBSP compilers store uncompressed length in fileLen for LZMA GameLumps.
-                        size_t maxSpan = bspBytes.size() - static_cast<size_t>(fileOff);
-                        for (int32_t g2 = 0; g2 < glCount; ++g2) {
-                            const int32_t otherOff = ReadLE<int32_t>(glSpan, 4u + static_cast<size_t>(g2) * 16u + 8u);
-                            if (otherOff > fileOff && static_cast<size_t>(otherOff - fileOff) < maxSpan) {
-                                maxSpan = static_cast<size_t>(otherOff - fileOff);
+                        // Some VBSP compilers store uncompressed length in file_len for LZMA GameLumps.
+                        size_t max_span = bsp_bytes.size() - static_cast<size_t>(file_off);
+                        for (int32_t g2 = 0; g2 < gl_count; ++g2) {
+                            const int32_t other_off =
+                                util::read_le<int32_t>(gl_span, 4u + static_cast<size_t>(g2) * 16u + 8u);
+                            if (other_off > file_off && static_cast<size_t>(other_off - file_off) < max_span) {
+                                max_span = static_cast<size_t>(other_off - file_off);
                             }
                         }
-                        auto rawLz = bspBytes.subspan(static_cast<size_t>(fileOff), maxSpan);
-                        auto lz = vfs::DecompressSourceLzmaLump(rawLz, options.maxLumpBytes);
+                        auto raw_lz = bsp_bytes.subspan(static_cast<size_t>(file_off), max_span);
+                        auto lz = vfs::decompress_source_lzma_lump(raw_lz, options.max_lump_bytes);
                         if (!lz) {
-                            log::Warn("Failed to decompress LZMA 'sprp' GameLump: {}", lz.error().message);
+                            log::warn("Failed to decompress LZMA 'sprp' GameLump: {}", lz.error().message);
                             break;
                         }
                         decomp = std::move(*lz);
                         sprp = decomp;
                     } else {
-                        sprp = bspBytes.subspan(static_cast<size_t>(fileOff), static_cast<size_t>(fileLen));
+                        sprp = bsp_bytes.subspan(static_cast<size_t>(file_off), static_cast<size_t>(file_len));
                     }
 
                     if (sprp.size() < 4) break;
                     size_t cur = 0;
-                    const int32_t dictCount = ReadLE<int32_t>(sprp, cur); cur += 4;
-                    if (dictCount < 0 || cur + 4ull > sprp.size() ||
-                        static_cast<size_t>(dictCount) > (sprp.size() - cur - 4u) / 128u) {
+                    const int32_t dict_count = util::read_le<int32_t>(sprp, cur);
+                    cur += 4;
+                    if (dict_count < 0 || cur + 4ull > sprp.size() ||
+                        static_cast<size_t>(dict_count) > (sprp.size() - cur - 4u) / 128u) {
                         break;
                     }
-                    bsp.staticPropDict.reserve(static_cast<size_t>(dictCount));
-                    for (int32_t d = 0; d < dictCount; ++d) {
-                        const char* p = reinterpret_cast<const char*>(sprp.data() + cur);
-                        const size_t n = strnlen(p, 128);
-                        bsp.staticPropDict.emplace_back(p, n);
+                    bsp.static_prop_dict.reserve(static_cast<size_t>(dict_count));
+                    for (int32_t d = 0; d < dict_count; ++d) {
+                        bsp.static_prop_dict.push_back(util::read_cstr_bounded(sprp, cur, 128));
                         cur += 128;
                     }
 
-                    const int32_t leafCount = ReadLE<int32_t>(sprp, cur); cur += 4;
-                    if (leafCount < 0 || cur + 4ull > sprp.size() ||
-                        static_cast<size_t>(leafCount) > (sprp.size() - cur - 4u) / 2u) {
+                    const int32_t leaf_count = util::read_le<int32_t>(sprp, cur);
+                    cur += 4;
+                    if (leaf_count < 0 || cur + 4ull > sprp.size() ||
+                        static_cast<size_t>(leaf_count) > (sprp.size() - cur - 4u) / 2u) {
                         break;
                     }
-                    cur += static_cast<size_t>(leafCount) * 2u;
+                    cur += static_cast<size_t>(leaf_count) * 2u;
 
-                    const int32_t propCount = ReadLE<int32_t>(sprp, cur); cur += 4;
-                    if (propCount <= 0) break;
+                    const int32_t prop_count = util::read_le<int32_t>(sprp, cur);
+                    cur += 4;
+                    if (prop_count <= 0) break;
 
                     const size_t rem = sprp.size() - cur;
                     size_t stride = 0;
                     switch (ver) {
-                    case 4: stride = 56u; break;
-                    case 5: stride = 60u; break;
-                    case 6: stride = 64u; break;
+                    case 4:
+                        stride = 56u;
+                        break;
+                    case 5:
+                        stride = 60u;
+                        break;
+                    case 6:
+                        stride = 64u;
+                        break;
                     case 7:
-                    case 8: stride = 68u; break;
-                    case 9: stride = 72u; break;
-                    case 10: stride = 76u; break;
+                    case 8:
+                        stride = 68u;
+                        break;
+                    case 9:
+                        stride = 72u;
+                        break;
+                    case 10:
+                        stride = 76u;
+                        break;
                     default:
-                        if ((rem % static_cast<size_t>(propCount)) == 0) {
-                            stride = rem / static_cast<size_t>(propCount);
+                        if ((rem % static_cast<size_t>(prop_count)) == 0) {
+                            stride = rem / static_cast<size_t>(prop_count);
                         }
                         break;
                     }
-                    if (stride < 56u || static_cast<size_t>(propCount) > rem / stride) {
-                        log::Warn("Unsupported/truncated 'sprp' v{} prop array (count={}, rem={})", ver, propCount, rem);
+                    if (stride < 56u || static_cast<size_t>(prop_count) > rem / stride) {
+                        log::warn("Unsupported/truncated 'sprp' v{} prop array (count={}, rem={})", ver, prop_count,
+                                  rem);
                         break;
                     }
 
-                    bsp.staticProps.reserve(static_cast<size_t>(propCount));
-                    for (int32_t p = 0; p < propCount; ++p) {
+                    bsp.static_props.reserve(static_cast<size_t>(prop_count));
+                    for (int32_t p = 0; p < prop_count; ++p) {
                         const size_t po = cur + static_cast<size_t>(p) * stride;
                         BspStaticProp sp{};
-                        sp.sprpIndex = static_cast<uint32_t>(p);
-                        sp.origin = glm::vec3(
-                            ReadLE<float>(sprp, po + 0),
-                            ReadLE<float>(sprp, po + 4),
-                            ReadLE<float>(sprp, po + 8));
-                        sp.angles = glm::vec3(
-                            ReadLE<float>(sprp, po + 12),
-                            ReadLE<float>(sprp, po + 16),
-                            ReadLE<float>(sprp, po + 20));
-                        sp.propType    = ReadLE<uint16_t>(sprp, po + 24);
-                        sp.firstLeaf   = ReadLE<uint16_t>(sprp, po + 26);
-                        sp.leafCount   = ReadLE<uint16_t>(sprp, po + 28);
-                        sp.solid       = std::to_integer<uint8_t>(sprp[po + 30]);
-                        sp.flags       = std::to_integer<uint8_t>(sprp[po + 31]);
-                        sp.skin        = ReadLE<int32_t>(sprp, po + 32);
-                        sp.fadeMinDist = ReadLE<float>(sprp, po + 36);
-                        sp.fadeMaxDist = ReadLE<float>(sprp, po + 40);
-                        sp.lightingOrigin = glm::vec3(
-                            ReadLE<float>(sprp, po + 44),
-                            ReadLE<float>(sprp, po + 48),
-                            ReadLE<float>(sprp, po + 52));
-                        sp.hasLightingOrigin = (sp.flags & kStaticPropFlagUseLightingOrigin) != 0u;
+                        sp.sprp_index = static_cast<uint32_t>(p);
+                        sp.origin = glm::vec3(util::read_le<float>(sprp, po + 0), util::read_le<float>(sprp, po + 4),
+                                              util::read_le<float>(sprp, po + 8));
+                        sp.angles = glm::vec3(util::read_le<float>(sprp, po + 12), util::read_le<float>(sprp, po + 16),
+                                              util::read_le<float>(sprp, po + 20));
+                        sp.prop_type = util::read_le<uint16_t>(sprp, po + 24);
+                        sp.first_leaf = util::read_le<uint16_t>(sprp, po + 26);
+                        sp.leaf_count = util::read_le<uint16_t>(sprp, po + 28);
+                        sp.solid = std::to_integer<uint8_t>(sprp[po + 30]);
+                        sp.flags = std::to_integer<uint8_t>(sprp[po + 31]);
+                        sp.skin = util::read_le<int32_t>(sprp, po + 32);
+                        sp.fade_min_dist = util::read_le<float>(sprp, po + 36);
+                        sp.fade_max_dist = util::read_le<float>(sprp, po + 40);
+                        sp.lighting_origin =
+                            glm::vec3(util::read_le<float>(sprp, po + 44), util::read_le<float>(sprp, po + 48),
+                                      util::read_le<float>(sprp, po + 52));
+                        sp.has_lighting_origin = (sp.flags & k_static_prop_flag_use_lighting_origin) != 0u;
                         if (ver >= 5 && stride >= 60u) {
-                            sp.forcedFadeScale = ReadLE<float>(sprp, po + 56);
+                            sp.forced_fade_scale = util::read_le<float>(sprp, po + 56);
                         }
-                        if (sp.propType < bsp.staticPropDict.size()) {
-                            bsp.staticProps.push_back(sp);
+                        if (sp.prop_type < bsp.static_prop_dict.size()) {
+                            bsp.static_props.push_back(sp);
                         }
                     }
                     break;
@@ -1022,33 +971,22 @@ Result<BspFile> ParseBsp(std::span<const std::byte> bspBytes, const BspParseOpti
     // Structural cross-index sanity validation so downstream renderers never hit OOB indices.
     for (size_t i = 0; i < bsp.models.size(); ++i) {
         const BspModel& m = bsp.models[i];
-        if (m.firstFace < 0 || m.numFaces < 0 ||
-            static_cast<uint64_t>(m.firstFace) + static_cast<uint64_t>(m.numFaces) > bsp.faces.size()) {
-            return MakeError(
-                ErrorCode::OutOfBounds,
-                "BSP model {} face range [{}, +{}) exceeds face count {}",
-                i,
-                m.firstFace,
-                m.numFaces,
-                bsp.faces.size());
+        if (m.first_face < 0 || m.num_faces < 0 ||
+            static_cast<uint64_t>(m.first_face) + static_cast<uint64_t>(m.num_faces) > bsp.faces.size()) {
+            return make_error(ErrorCode::OutOfBounds, "BSP model {} face range [{}, +{}) exceeds face count {}", i,
+                              m.first_face, m.num_faces, bsp.faces.size());
         }
     }
 
-    for (size_t i = 0; i < bsp.dispInfos.size(); ++i) {
-        const BspDispInfo& d = bsp.dispInfos[i];
+    for (size_t i = 0; i < bsp.disp_infos.size(); ++i) {
+        const BspDispInfo& d = bsp.disp_infos[i];
         if (d.power < 2 || d.power > 4) {
-            return MakeError(ErrorCode::InvalidFormat, "BSP dispInfo {} has invalid power {}", i, d.power);
+            return make_error(ErrorCode::InvalidFormat, "BSP dispInfo {} has invalid power {}", i, d.power);
         }
-        const uint32_t vCount = d.VertexCount();
-        if (d.dispVertStart < 0 ||
-            static_cast<uint64_t>(d.dispVertStart) + vCount > bsp.dispVerts.size()) {
-            return MakeError(
-                ErrorCode::OutOfBounds,
-                "BSP dispInfo {} vert range [{}, +{}) exceeds dispVerts count {}",
-                i,
-                d.dispVertStart,
-                vCount,
-                bsp.dispVerts.size());
+        const uint32_t v_count = d.vertex_count();
+        if (d.disp_vert_start < 0 || static_cast<uint64_t>(d.disp_vert_start) + v_count > bsp.disp_verts.size()) {
+            return make_error(ErrorCode::OutOfBounds, "BSP dispInfo {} vert range [{}, +{}) exceeds dispVerts count {}",
+                              i, d.disp_vert_start, v_count, bsp.disp_verts.size());
         }
     }
 

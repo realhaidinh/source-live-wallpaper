@@ -1,0 +1,63 @@
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++23
+
+# Indentation & line width
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 120
+AccessModifierOffset: -4
+NamespaceIndentation: None
+IndentCaseLabels: false
+
+# Braces & short constructs
+BreakBeforeBraces: Attach
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: false
+AllowShortBlocksOnASingleLine: Empty
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortLambdasOnASingleLine: Inline
+
+# Alignment & spacing
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+AlignOperands: Align
+AlignTrailingComments:
+  Kind: Leave
+PointerAlignment: Left
+ReferenceAlignment: Left
+SpacesInParens: Never
+SpacesInSquareBrackets: false
+SpaceBeforeCpp11BracedList: false
+Cpp11BracedListStyle: false
+SpaceAfterCStyleCast: false
+SpaceBeforeParens: ControlStatements
+
+# Includes
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+
+# Comments & namespaces
+FixNamespaceComments: true
+ReflowComments: false
+
+# Line breaks
+BinPackParameters: true
+BinPackArguments: true
+AllowAllParametersOfDeclarationOnNextLine: true
+AllowAllArgumentsOnNextLine: true
+AlwaysBreakTemplateDeclarations: Yes
+BreakConstructorInitializers: BeforeColon
+ConstructorInitializerIndentWidth: 4
+ContinuationIndentWidth: 4
+PenaltyBreakBeforeFirstCallParameter: 19
+PenaltyExcessCharacter: 100
+
+# Naming convention note (enforced manually / via review):
+# - Types (struct, class, enum, enum class, aliases, template params): PascalCase
+# - Scoped enum values (enum class): PascalCase
+# - Functions, methods, variables, parameters, fields, constants: snake_case
+# - Private class members: m_snake_case
+# - Constants: k_snake_case
+# - Macros: UPPER_SNAKE_CASE

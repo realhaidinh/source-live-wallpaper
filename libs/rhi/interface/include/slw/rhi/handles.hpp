@@ -4,14 +4,14 @@
 
 namespace slw::rhi {
 
-inline constexpr uint32_t kInvalidBindlessIndex = UINT32_MAX;
+inline constexpr uint32_t k_invalid_bindless_index = UINT32_MAX;
 
 template <typename Tag>
 struct Handle {
     uint32_t index = 0;
     uint32_t generation = 0;
 
-    [[nodiscard]] constexpr bool IsValid() const noexcept { return generation != 0; }
+    [[nodiscard]] constexpr bool is_valid() const noexcept { return generation != 0; }
     constexpr bool operator==(const Handle&) const noexcept = default;
 };
 

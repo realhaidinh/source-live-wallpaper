@@ -1,4 +1,5 @@
 #include "slw/vfs/lzma.hpp"
+#include "slw/core/binary_reader.hpp"
 
 #ifndef LZMA_API_STATIC
 #define LZMA_API_STATIC
@@ -14,21 +15,7 @@ namespace slw::vfs {
 
 namespace {
 
-constexpr uint64_t kLzmaDecoderMemLimit = 64ull * 1024ull * 1024ull; // 64 MiB
-
-uint16_t ReadU16LE(std::span<const std::byte> s, size_t offset) noexcept {
-    const auto b0 = std::to_integer<uint16_t>(s[offset]);
-    const auto b1 = std::to_integer<uint16_t>(s[offset + 1]);
-    return static_cast<uint16_t>(b0 | static_cast<uint16_t>(b1 << 8u));
-}
-
-uint32_t ReadU32LE(std::span<const std::byte> s, size_t offset) noexcept {
-    const auto b0 = std::to_integer<uint32_t>(s[offset]);
-    const auto b1 = std::to_integer<uint32_t>(s[offset + 1]);
-    const auto b2 = std::to_integer<uint32_t>(s[offset + 2]);
-    const auto b3 = std::to_integer<uint32_t>(s[offset + 3]);
-    return b0 | (b1 << 8u) | (b2 << 16u) | (b3 << 24u);
-}
+constexpr uint64_t k_lzma_decoder_mem_limit = 64ull * 1024ull * 1024ull; // 64 MiB
 
 struct LzmaStreamGuard {
     lzma_stream strm = LZMA_STREAM_INIT;
@@ -37,186 +24,174 @@ struct LzmaStreamGuard {
 
 } // namespace
 
-Result<std::vector<std::byte>> DecompressLzmaAlone(
-    std::span<const std::byte, 5> props,
-    uint64_t expectedUncompressedSize,
-    std::span<const std::byte> compressedStream,
-    size_t maxOutputBytes) {
+Result<std::vector<std::byte>> decompress_lzma_alone(std::span<const std::byte, 5> props,
+                                                     uint64_t expected_uncompressed_size,
+                                                     std::span<const std::byte> compressed_stream,
+                                                     size_t max_output_bytes) {
 
-    const bool knownSize = (expectedUncompressedSize != std::numeric_limits<uint64_t>::max());
-    if (knownSize) {
-        if (expectedUncompressedSize > maxOutputBytes) {
-            return MakeError(
-                ErrorCode::OutOfBounds,
-                "LZMA uncompressed size ({} bytes) exceeds safety limit ({} bytes)",
-                expectedUncompressedSize,
-                maxOutputBytes);
+    const bool known_size = (expected_uncompressed_size != std::numeric_limits<uint64_t>::max());
+    if (known_size) {
+        if (expected_uncompressed_size > max_output_bytes) {
+            return make_error(ErrorCode::OutOfBounds,
+                              "LZMA uncompressed size ({} bytes) exceeds safety limit ({} bytes)",
+                              expected_uncompressed_size, max_output_bytes);
         }
-        if (expectedUncompressedSize == 0) {
+        if (expected_uncompressed_size == 0) {
             return std::vector<std::byte>{};
         }
     }
 
-    if (compressedStream.empty()) {
-        return MakeError(ErrorCode::InvalidFormat, "Empty LZMA compressed stream");
+    if (compressed_stream.empty()) {
+        return make_error(ErrorCode::InvalidFormat, "Empty LZMA compressed stream");
     }
 
     // Reconstruct standard 13-byte .lzma header: [5 bytes props][8 bytes LE uncompressed size]
     std::array<uint8_t, 13> header{};
     std::memcpy(header.data(), props.data(), 5);
     for (size_t i = 0; i < 8; ++i) {
-        header[5 + i] = static_cast<uint8_t>((expectedUncompressedSize >> (i * 8u)) & 0xFFu);
+        header[5 + i] = static_cast<uint8_t>((expected_uncompressed_size >> (i * 8u)) & 0xFFu);
     }
 
     LzmaStreamGuard guard{};
-    lzma_ret ret = lzma_alone_decoder(&guard.strm, kLzmaDecoderMemLimit);
+    lzma_ret ret = lzma_alone_decoder(&guard.strm, k_lzma_decoder_mem_limit);
     if (ret != LZMA_OK) {
-        return MakeError(ErrorCode::Internal, "lzma_alone_decoder init failed (code {})", static_cast<int>(ret));
+        return make_error(ErrorCode::Internal, "lzma_alone_decoder init failed (code {})", static_cast<int>(ret));
     }
 
     std::vector<std::byte> output;
-    if (knownSize) {
-        output.resize(static_cast<size_t>(expectedUncompressedSize));
+    if (known_size) {
+        output.resize(static_cast<size_t>(expected_uncompressed_size));
     } else {
-        output.resize(std::min<size_t>(maxOutputBytes, std::max<size_t>(4096u, compressedStream.size() * 4u)));
+        output.resize(std::min<size_t>(max_output_bytes, std::max<size_t>(4096u, compressed_stream.size() * 4u)));
     }
 
     // Feed 13-byte header first, then the compressed payload.
-    const uint8_t* chunks[2] = {
-        header.data(),
-        reinterpret_cast<const uint8_t*>(compressedStream.data())
-    };
-    const size_t chunkSizes[2] = { header.size(), compressedStream.size() };
+    const uint8_t* chunks[2] = { header.data(), reinterpret_cast<const uint8_t*>(compressed_stream.data()) };
+    const size_t chunk_sizes[2] = { header.size(), compressed_stream.size() };
 
-    size_t outPos = 0;
-    size_t chunkIdx = 0;
+    size_t out_pos = 0;
+    size_t chunk_idx = 0;
     guard.strm.next_in = chunks[0];
-    guard.strm.avail_in = chunkSizes[0];
+    guard.strm.avail_in = chunk_sizes[0];
 
     while (true) {
-        if (guard.strm.avail_in == 0 && chunkIdx == 0) {
-            chunkIdx = 1;
+        if (guard.strm.avail_in == 0 && chunk_idx == 0) {
+            chunk_idx = 1;
             guard.strm.next_in = chunks[1];
-            guard.strm.avail_in = chunkSizes[1];
+            guard.strm.avail_in = chunk_sizes[1];
         }
 
-        if (outPos == output.size()) {
-            if (knownSize) {
+        if (out_pos == output.size()) {
+            if (known_size) {
                 // Header specified exact size; pass a tiny scratch slot to let liblzma consume any trailing EOPM.
                 uint8_t scratch = 0;
                 guard.strm.next_out = &scratch;
                 guard.strm.avail_out = 1;
-                const lzma_action action = (chunkIdx == 1) ? LZMA_FINISH : LZMA_RUN;
+                const lzma_action action = (chunk_idx == 1) ? LZMA_FINISH : LZMA_RUN;
                 ret = lzma_code(&guard.strm, action);
                 if (ret == LZMA_STREAM_END && guard.strm.avail_out == 1) {
                     break;
                 }
                 if (guard.strm.avail_out == 0) {
-                    return MakeError(ErrorCode::InvalidFormat, "LZMA stream produced more bytes than declared");
+                    return make_error(ErrorCode::InvalidFormat, "LZMA stream produced more bytes than declared");
                 }
                 if (ret != LZMA_OK) {
-                    return MakeError(ErrorCode::InvalidFormat, "LZMA decode error (code {})", static_cast<int>(ret));
+                    return make_error(ErrorCode::InvalidFormat, "LZMA decode error (code {})", static_cast<int>(ret));
                 }
-                if (chunkIdx == 1 && guard.strm.avail_in == 0) {
-                    return MakeError(ErrorCode::InvalidFormat, "Truncated LZMA stream before end marker");
+                if (chunk_idx == 1 && guard.strm.avail_in == 0) {
+                    return make_error(ErrorCode::InvalidFormat, "Truncated LZMA stream before end marker");
                 }
                 continue;
             }
 
-            if (output.size() >= maxOutputBytes) {
-                return MakeError(ErrorCode::OutOfBounds, "LZMA stream exceeded max output limit ({} bytes)", maxOutputBytes);
+            if (output.size() >= max_output_bytes) {
+                return make_error(ErrorCode::OutOfBounds, "LZMA stream exceeded max output limit ({} bytes)",
+                                  max_output_bytes);
             }
-            const size_t nextSize = std::min(maxOutputBytes, output.size() * 2u);
-            output.resize(nextSize);
+            const size_t next_size = std::min(max_output_bytes, output.size() * 2u);
+            output.resize(next_size);
         }
 
-        guard.strm.next_out = reinterpret_cast<uint8_t*>(output.data() + outPos);
-        guard.strm.avail_out = output.size() - outPos;
+        guard.strm.next_out = reinterpret_cast<uint8_t*>(output.data() + out_pos);
+        guard.strm.avail_out = output.size() - out_pos;
 
-        const lzma_action action = (chunkIdx == 1) ? LZMA_FINISH : LZMA_RUN;
+        const lzma_action action = (chunk_idx == 1) ? LZMA_FINISH : LZMA_RUN;
         ret = lzma_code(&guard.strm, action);
-        outPos = output.size() - guard.strm.avail_out;
+        out_pos = output.size() - guard.strm.avail_out;
 
         if (ret == LZMA_STREAM_END) {
             break;
         }
         if (ret != LZMA_OK) {
-            return MakeError(ErrorCode::InvalidFormat, "LZMA decode failed (code {})", static_cast<int>(ret));
+            return make_error(ErrorCode::InvalidFormat, "LZMA decode failed (code {})", static_cast<int>(ret));
         }
-        if (chunkIdx == 1 && guard.strm.avail_in == 0 && guard.strm.avail_out > 0) {
+        if (chunk_idx == 1 && guard.strm.avail_in == 0 && guard.strm.avail_out > 0) {
             // No more input and decoder didn't reach STREAM_END -> truncated stream.
-            return MakeError(ErrorCode::InvalidFormat, "Truncated LZMA compressed stream");
+            return make_error(ErrorCode::InvalidFormat, "Truncated LZMA compressed stream");
         }
     }
 
-    output.resize(outPos);
-    if (knownSize && output.size() != static_cast<size_t>(expectedUncompressedSize)) {
-        return MakeError(
-            ErrorCode::InvalidFormat,
-            "LZMA output size mismatch: got {}, expected {}",
-            output.size(),
-            expectedUncompressedSize);
+    output.resize(out_pos);
+    if (known_size && output.size() != static_cast<size_t>(expected_uncompressed_size)) {
+        return make_error(ErrorCode::InvalidFormat, "LZMA output size mismatch: got {}, expected {}", output.size(),
+                          expected_uncompressed_size);
     }
 
     return output;
 }
 
-Result<std::vector<std::byte>> DecompressZipMethod14(
-    std::span<const std::byte> rawMethod14Payload,
-    uint64_t expectedUncompressedSize,
-    size_t maxOutputBytes) {
+Result<std::vector<std::byte>> decompress_zip_method14(std::span<const std::byte> raw_method14_payload,
+                                                       uint64_t expected_uncompressed_size, size_t max_output_bytes) {
 
     // ZIP Method 14 header: [u16 sdkVersion][u16 propsSize][propsSize bytes props][stream...]
-    constexpr size_t kPrefixSize = 4;
-    if (rawMethod14Payload.size() < kPrefixSize) {
-        return MakeError(ErrorCode::OutOfBounds, "ZIP Method 14 payload too small ({} bytes)", rawMethod14Payload.size());
+    constexpr size_t k_prefix_size = 4;
+    if (raw_method14_payload.size() < k_prefix_size) {
+        return make_error(ErrorCode::OutOfBounds, "ZIP Method 14 payload too small ({} bytes)",
+                          raw_method14_payload.size());
     }
 
-    const uint16_t propsSize = ReadU16LE(rawMethod14Payload, 2);
-    if (propsSize != 5) {
-        return MakeError(ErrorCode::InvalidFormat, "ZIP Method 14 unsupported LZMA props size {} (expected 5)", propsSize);
+    const uint16_t props_size = util::read_u16_le(raw_method14_payload, 2);
+    if (props_size != 5) {
+        return make_error(ErrorCode::InvalidFormat, "ZIP Method 14 unsupported LZMA props size {} (expected 5)",
+                          props_size);
     }
-    if (rawMethod14Payload.size() < kPrefixSize + 5) {
-        return MakeError(ErrorCode::OutOfBounds, "ZIP Method 14 truncated before LZMA properties");
+    if (raw_method14_payload.size() < k_prefix_size + 5) {
+        return make_error(ErrorCode::OutOfBounds, "ZIP Method 14 truncated before LZMA properties");
     }
 
-    std::span<const std::byte, 5> props(rawMethod14Payload.data() + kPrefixSize, 5);
-    std::span<const std::byte> stream = rawMethod14Payload.subspan(kPrefixSize + 5);
+    const std::span<const std::byte, 5> props(raw_method14_payload.data() + k_prefix_size, 5);
+    const std::span<const std::byte> stream = raw_method14_payload.subspan(k_prefix_size + 5);
 
-    return DecompressLzmaAlone(props, expectedUncompressedSize, stream, maxOutputBytes);
+    return decompress_lzma_alone(props, expected_uncompressed_size, stream, max_output_bytes);
 }
 
-Result<std::vector<std::byte>> DecompressSourceLzmaLump(
-    std::span<const std::byte> lumpData,
-    size_t maxOutputBytes) {
+Result<std::vector<std::byte>> decompress_source_lzma_lump(std::span<const std::byte> lump_data,
+                                                           size_t max_output_bytes) {
 
     // Source Engine lzma_header_t (17 bytes):
     //   char id[4] == "LZMA"
     //   uint32_t actualSize
     //   uint32_t lzmaSize
     //   uint8_t properties[5]
-    constexpr size_t kHeaderSize = 17;
-    if (lumpData.size() < kHeaderSize) {
-        return MakeError(ErrorCode::OutOfBounds, "Source LZMA lump smaller than 17-byte header");
+    constexpr size_t k_header_size = 17;
+    if (lump_data.size() < k_header_size) {
+        return make_error(ErrorCode::OutOfBounds, "Source LZMA lump smaller than 17-byte header");
     }
-    if (std::memcmp(lumpData.data(), "LZMA", 4) != 0) {
-        return MakeError(ErrorCode::InvalidFormat, "Invalid Source LZMA magic (expected 'LZMA')");
-    }
-
-    const uint32_t actualSize = ReadU32LE(lumpData, 4);
-    const uint32_t lzmaSize = ReadU32LE(lumpData, 8);
-    if (lzmaSize > lumpData.size() - kHeaderSize) {
-        return MakeError(
-            ErrorCode::OutOfBounds,
-            "Source LZMA lump declared stream size {} exceeds remaining {} bytes",
-            lzmaSize,
-            lumpData.size() - kHeaderSize);
+    if (std::memcmp(lump_data.data(), "LZMA", 4) != 0) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid Source LZMA magic (expected 'LZMA')");
     }
 
-    std::span<const std::byte, 5> props(lumpData.data() + 12, 5);
-    std::span<const std::byte> stream = lumpData.subspan(kHeaderSize, lzmaSize);
+    const uint32_t actual_size = util::read_u32_le(lump_data, 4);
+    const uint32_t lzma_size = util::read_u32_le(lump_data, 8);
+    if (lzma_size > lump_data.size() - k_header_size) {
+        return make_error(ErrorCode::OutOfBounds, "Source LZMA lump declared stream size {} exceeds remaining {} bytes",
+                          lzma_size, lump_data.size() - k_header_size);
+    }
 
-    return DecompressLzmaAlone(props, static_cast<uint64_t>(actualSize), stream, maxOutputBytes);
+    const std::span<const std::byte, 5> props(lump_data.data() + 12, 5);
+    const std::span<const std::byte> stream = lump_data.subspan(k_header_size, lzma_size);
+
+    return decompress_lzma_alone(props, static_cast<uint64_t>(actual_size), stream, max_output_bytes);
 }
 
 } // namespace slw::vfs

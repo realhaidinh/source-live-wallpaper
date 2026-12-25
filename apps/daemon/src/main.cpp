@@ -1,6 +1,7 @@
 #include "slw/core/config.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/pause_state.hpp"
+#include "slw/core/string_util.hpp"
 #include "slw/host/desktop_host.hpp"
 #include "slw/ipc/pipe_win32.hpp"
 #include "slw/ipc/protocol.hpp"
@@ -15,19 +16,18 @@
 #include "slw/vfs/vfs.hpp"
 
 #include <windows.h>
+
 #include <psapi.h>
 #include <shellapi.h>
 
 #include <algorithm>
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
-#include <cwchar>
 #include <filesystem>
-#include <limits>
+#include <format>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -37,76 +37,71 @@
 
 namespace {
 
-constexpr uint32_t kMaxDeviceLostRetries = 3;
-constexpr uint32_t kFramesToResetRetries = 60;
-constexpr uint32_t kMaxSmokeTestSeconds  = 86400;
-constexpr UINT_PTR kSmokeTestTimerId     = 9001;
-constexpr wchar_t kSingleInstanceMutex[] = L"Local\\SlwDaemonSingleInstance";
+constexpr uint32_t k_max_device_lost_retries = 3;
+constexpr uint32_t k_frames_to_reset_retries = 60;
+constexpr uint32_t k_max_smoke_test_seconds = 86400;
+constexpr UINT_PTR k_smoke_test_timer_id = 9001;
+constexpr wchar_t k_single_instance_mutex[] = L"Local\\SlwDaemonSingleInstance";
 
 struct DaemonCliOptions {
-    std::filesystem::path configPath;
-    std::string mapOverride;
-    std::optional<uint32_t> fpsOverride;
-    std::wstring ipcPipeOverride;
-    uint32_t smokeTestSeconds = 0;
-    bool ignoreOcclusion = false;
-    bool reinitTest = false; // Verifies VkDeviceContext Init -> Shutdown -> Init cycle cleanly
-    bool disableCache = false;
+    std::filesystem::path config_path;
+    std::string map_override;
+    std::optional<uint32_t> fps_override;
+    std::wstring ipc_pipe_override;
+    uint32_t smoke_test_seconds = 0;
+    bool ignore_occlusion = false;
+    bool reinit_test = false; // Verifies VkDeviceContext initialize -> shutdown -> initialize cycle cleanly
+    bool disable_cache = false;
 };
 
-std::filesystem::path ExeDirectory() {
-    wchar_t exePath[MAX_PATH]{};
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    return std::filesystem::path(exePath).parent_path();
+std::filesystem::path exe_directory() {
+    wchar_t exe_path[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    return std::filesystem::path(exe_path).parent_path();
 }
 
-bool FileExistsNoThrow(const std::filesystem::path& path) noexcept {
-    std::error_code ec;
-    return std::filesystem::exists(path, ec) && !ec;
+std::filesystem::path resolve_config_path() {
+    return exe_directory() / "slw.toml";
 }
 
-std::filesystem::path ResolveConfigPath() {
-    return ExeDirectory() / "slw.toml";
-}
-
-std::filesystem::path ResolveCacheDir(const slw::Config& cfg) {
-    if (!cfg.cacheDir.empty()) {
-        return cfg.cacheDir;
+std::filesystem::path resolve_cache_dir(const slw::Config& cfg) {
+    if (!cfg.cache_dir.empty()) {
+        return cfg.cache_dir;
     }
-    return ExeDirectory() / "cache";
+    return exe_directory() / "cache";
 }
 
-void LaunchSettingsUi(slw::host::TrayWatcherWindow& tray) {
-    const std::filesystem::path uiExe = ExeDirectory() / "slw-ui.exe";
-    if (!FileExistsNoThrow(uiExe)) {
-        slw::log::Warn("Unable to launch slw-ui: '{}' not found", uiExe.string());
-        tray.ShowBalloon(L"Source Live Wallpaper", L"slw-ui.exe was not found next to slw-daemon.exe.", true);
+void launch_settings_ui(slw::host::TrayWatcherWindow& tray) {
+    const std::filesystem::path ui_exe = exe_directory() / "slw-ui.exe";
+    if (!slw::util::file_exists_nothrow(ui_exe)) {
+        slw::log::warn("Unable to launch slw-ui: '{}' not found", ui_exe.string());
+        tray.show_balloon(L"Source Live Wallpaper", L"slw-ui.exe was not found next to slw-daemon.exe.", true);
         return;
     }
-    std::wstring cmdLine = L"\"" + uiExe.wstring() + L"\"";
+    std::wstring cmd_line = L"\"" + ui_exe.wstring() + L"\"";
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(uiExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
-                        0, nullptr, ExeDirectory().c_str(), &si, &pi)) {
-        slw::log::Warn("CreateProcessW for slw-ui.exe failed (Win32 error {})", GetLastError());
-        tray.ShowBalloon(L"Source Live Wallpaper", L"Failed to launch slw-ui.exe.", true);
+    if (!CreateProcessW(ui_exe.c_str(), cmd_line.data(), nullptr, nullptr, FALSE, 0, nullptr, exe_directory().c_str(),
+                        &si, &pi)) {
+        slw::log::warn("CreateProcessW for slw-ui.exe failed (Win32 error {})", GetLastError());
+        tray.show_balloon(L"Source Live Wallpaper", L"Failed to launch slw-ui.exe.", true);
         return;
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    slw::log::Info("Launched slw-ui.exe (pid={})", pi.dwProcessId);
+    slw::log::info("Launched slw-ui.exe (pid={})", pi.dwProcessId);
 }
 
-std::filesystem::path ResolveShaderDir() {
-    const std::filesystem::path portable = ExeDirectory() / "shaders";
-    if (FileExistsNoThrow(portable / "world_vs.spv")) {
+std::filesystem::path resolve_shader_dir() {
+    const std::filesystem::path portable = exe_directory() / "shaders";
+    if (slw::util::file_exists_nothrow(portable / "world_vs.spv")) {
         return portable;
     }
     return std::filesystem::path(SLW_SHADER_DIR);
 }
 
-std::wstring Utf8ToWide(std::string_view utf8) {
+std::wstring utf8_to_wide(std::string_view utf8) {
     if (utf8.empty()) return {};
     const int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
     if (needed <= 0) return {};
@@ -115,7 +110,7 @@ std::wstring Utf8ToWide(std::string_view utf8) {
     return out;
 }
 
-double QueryWorkingSetMB() noexcept {
+double query_working_set_mb() noexcept {
     PROCESS_MEMORY_COUNTERS pmc{};
     pmc.cb = sizeof(pmc);
     if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
@@ -124,43 +119,31 @@ double QueryWorkingSetMB() noexcept {
     return static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
 }
 
-bool ParseUint32Wide(LPCWSTR text, uint32_t& outVal) noexcept {
-    if (!text || text[0] == L'\0' || text[0] == L'-') return false;
-    errno = 0;
-    wchar_t* end = nullptr;
-    const unsigned long long v = wcstoull(text, &end, 10);
-    if (errno != 0 || end == text || *end != L'\0' || v > std::numeric_limits<uint32_t>::max()) {
-        return false;
-    }
-    outVal = static_cast<uint32_t>(v);
-    return true;
-}
-
-bool IsRecoverableGpuError(slw::ErrorCode code) noexcept {
+bool is_recoverable_gpu_error(slw::ErrorCode code) noexcept {
     return code == slw::ErrorCode::DeviceLost || code == slw::ErrorCode::SurfaceLost;
 }
 
-slw::Config LoadOrDefaultConfig(const std::filesystem::path& path) {
-    if (!FileExistsNoThrow(path)) {
-        slw::log::Info("Config '{}' not found; using built-in defaults", path.string());
+slw::Config load_or_default_config(const std::filesystem::path& path) {
+    if (!slw::util::file_exists_nothrow(path)) {
+        slw::log::info("Config '{}' not found; using built-in defaults", path.string());
         return slw::Config{};
     }
-    auto res = slw::LoadConfigFile(path);
+    auto res = slw::load_config_file(path);
     if (!res) {
-        slw::log::Warn("Failed to load config ({}): {}; falling back to defaults",
-                       slw::ErrorCodeName(res.error().code), res.error().message);
+        slw::log::warn("Failed to load config ({}): {}; falling back to defaults",
+                       slw::error_code_name(res.error().code), res.error().message);
         return slw::Config{};
     }
     return *res;
 }
 
-DaemonCliOptions ParseCommandLine() {
+DaemonCliOptions parse_command_line() {
     DaemonCliOptions opt{};
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return opt;
 
-    auto toUtf8 = [](LPCWSTR ws) -> std::string {
+    auto to_utf8 = [](LPCWSTR ws) -> std::string {
         if (!ws) return {};
         const int needed = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
         if (needed <= 1) return {};
@@ -170,55 +153,53 @@ DaemonCliOptions ParseCommandLine() {
     };
 
     for (int i = 1; i < argc; ++i) {
-        const std::string arg = toUtf8(argv[i]);
+        const std::string arg = to_utf8(argv[i]);
         if (arg == "--config") {
             if (i + 1 >= argc) {
-                slw::log::Warn("Missing value for --config");
+                slw::log::warn("Missing value for --config");
                 continue;
             }
-            opt.configPath = argv[++i];
+            opt.config_path = argv[++i];
         } else if (arg == "--map") {
             if (i + 1 >= argc) {
-                slw::log::Warn("Missing value for --map");
+                slw::log::warn("Missing value for --map");
                 continue;
             }
-            opt.mapOverride = toUtf8(argv[++i]);
+            opt.map_override = to_utf8(argv[++i]);
         } else if (arg == "--fps-cap") {
             if (i + 1 >= argc) {
-                slw::log::Warn("Missing value for --fps-cap");
+                slw::log::warn("Missing value for --fps-cap");
                 continue;
             }
-            uint32_t f = 0;
-            if (ParseUint32Wide(argv[++i], f) && (f == 30 || f == 60)) {
-                opt.fpsOverride = f;
+            if (const auto f = slw::util::parse_uint32(to_utf8(argv[++i])); f && (*f == 30 || *f == 60)) {
+                opt.fps_override = *f;
             } else {
-                slw::log::Warn("Ignoring invalid --fps-cap value (expected 30 or 60)");
+                slw::log::warn("Ignoring invalid --fps-cap value (expected 30 or 60)");
             }
         } else if (arg == "--smoke-test") {
             if (i + 1 >= argc) {
-                slw::log::Warn("Missing value for --smoke-test");
+                slw::log::warn("Missing value for --smoke-test");
                 continue;
             }
-            uint32_t sec = 0;
-            if (ParseUint32Wide(argv[++i], sec)) {
-                opt.smokeTestSeconds = std::min(sec, kMaxSmokeTestSeconds);
+            if (const auto sec = slw::util::parse_uint32(to_utf8(argv[++i]))) {
+                opt.smoke_test_seconds = std::min(*sec, k_max_smoke_test_seconds);
             } else {
-                slw::log::Warn("Ignoring invalid --smoke-test duration");
+                slw::log::warn("Ignoring invalid --smoke-test duration");
             }
         } else if (arg == "--ignore-occlusion") {
-            opt.ignoreOcclusion = true;
+            opt.ignore_occlusion = true;
         } else if (arg == "--reinit-test") {
-            opt.reinitTest = true;
+            opt.reinit_test = true;
         } else if (arg == "--no-cache") {
-            opt.disableCache = true;
+            opt.disable_cache = true;
         } else if (arg == "--ipc-pipe") {
             if (i + 1 >= argc) {
-                slw::log::Warn("Missing value for --ipc-pipe");
+                slw::log::warn("Missing value for --ipc-pipe");
                 continue;
             }
-            opt.ipcPipeOverride = argv[++i];
+            opt.ipc_pipe_override = argv[++i];
         } else {
-            slw::log::Warn("Ignoring unknown argument '{}'", arg);
+            slw::log::warn("Ignoring unknown argument '{}'", arg);
         }
     }
 
@@ -230,8 +211,7 @@ class HighResFrameTimer {
 public:
     HighResFrameTimer() {
 #ifdef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-        m_timer = CreateWaitableTimerExW(
-            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        m_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
 #endif
         if (!m_timer) {
             m_timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
@@ -245,22 +225,22 @@ public:
     HighResFrameTimer(const HighResFrameTimer&) = delete;
     HighResFrameTimer& operator=(const HighResFrameTimer&) = delete;
 
-    void WaitUntil(std::chrono::steady_clock::time_point targetTime) const {
+    void wait_until(std::chrono::steady_clock::time_point target_time) const {
         const auto now = std::chrono::steady_clock::now();
-        if (targetTime <= now) return;
+        if (target_time <= now) return;
 
-        const auto remainingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(targetTime - now).count();
+        const auto remaining_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(target_time - now).count();
         if (m_timer) {
-            if (remainingNs <= 200'000) return; // Avoid Sleep(1) oversleeping on sub-0.2 ms tails.
+            if (remaining_ns <= 200'000) return; // Avoid Sleep(1) oversleeping on sub-0.2 ms tails.
             // Negative value in 100-ns intervals = relative wait.
             LARGE_INTEGER due{};
-            due.QuadPart = -(remainingNs / 100);
+            due.QuadPart = -(remaining_ns / 100);
             if (SetWaitableTimer(m_timer, &due, 0, nullptr, nullptr, FALSE)) {
                 WaitForSingleObject(m_timer, INFINITE);
                 return;
             }
         }
-        const DWORD ms = static_cast<DWORD>(std::max<int64_t>(1, remainingNs / 1'000'000));
+        const DWORD ms = static_cast<DWORD>(std::max<int64_t>(1, remaining_ns / 1'000'000));
         Sleep(ms);
     }
 
@@ -271,573 +251,544 @@ private:
 struct DaemonSharedState {
     std::mutex mutex;
     std::condition_variable cv;
-    std::condition_variable ackCv;
+    std::condition_variable ack_cv;
 
-    bool shutdownRequested = false;
-    bool gpuReleaseRequested = false;
-    bool gpuReleasedAck = false;
-    bool reattachPending = false;
-    bool monitorSwitchPending = false;
-    bool reloadFromDiskPending = false;
-    bool displayResizePending = false;
-    bool configReloadPending = false;
+    bool shutdown_requested = false;
+    bool gpu_release_requested = false;
+    bool gpu_released_ack = false;
+    bool reattach_pending = false;
+    bool monitor_switch_pending = false;
+    bool reload_from_disk_pending = false;
+    bool display_resize_pending = false;
+    bool config_reload_pending = false;
 
-    HWND wallpaperHwnd = nullptr;
+    HWND wallpaper_hwnd = nullptr;
     uint32_t width = 0;
     uint32_t height = 0;
 
     slw::Config config;
-    std::filesystem::path shaderDir;
+    std::filesystem::path shader_dir;
 
-    slw::PauseState pauseState;
+    slw::PauseState pause_state;
 
-    uint64_t totalFramesRendered = 0;
-    uint64_t totalDeviceLostRecoveries = 0;
-    uint32_t lastDrawCalls = 0;
-    double lastAvgFrameCpuMs = 0.0;
-    double lastMaxFrameCpuMs = 0.0;
-    double lastAvgRecCpuMs = 0.0;
-    double lastMaxRecCpuMs = 0.0;
-    double lastMeasuredFps = 0.0;
-    float lastLoadMs = 0.0f;
-    bool lastLoadCacheHit = false;
-    std::string loadedMapName;
-    std::string activeMonitorName;
-    std::string desktopModeName;
-    std::vector<std::string> availableMaps;
-    slw::sim::SimThread* activeSimThread = nullptr; // Guarded by mutex; null when stopped
+    uint64_t total_frames_rendered = 0;
+    uint64_t total_device_lost_recoveries = 0;
+    uint32_t last_draw_calls = 0;
+    double last_avg_frame_cpu_ms = 0.0;
+    double last_max_frame_cpu_ms = 0.0;
+    double last_avg_rec_cpu_ms = 0.0;
+    double last_max_rec_cpu_ms = 0.0;
+    double last_measured_fps = 0.0;
+    float last_load_ms = 0.0f;
+    bool last_load_cache_hit = false;
+    std::string loaded_map_name;
+    std::string active_monitor_name;
+    std::string desktop_mode_name;
+    std::vector<std::string> available_maps;
+    slw::sim::SimThread* active_sim_thread = nullptr; // Guarded by mutex; null when stopped
 };
 
 struct RenderRuntime {
     slw::vfs::FileSystem vfs;
-    std::filesystem::path mountedGameDir;
-    bool mountedViaAutoDetect = false;
-    std::string loadedMap;
-    slw::renderer::CameraParams defaultCamera{};
+    std::filesystem::path mounted_game_dir;
+    bool mounted_via_auto_detect = false;
+    std::string loaded_map;
+    slw::renderer::CameraParams default_camera{};
     slw::renderer::CameraParams camera{};
     slw::rhi::vk::VkDeviceContext rhi;
     slw::renderer::WorldRenderer renderer;
-    slw::sim::SimWorld simWorld;
-    slw::sim::TripleBuffer<slw::sim::SimSnapshot> simTriple;
-    slw::sim::SimThread simThread;
-    std::vector<slw::renderer::DynamicDrawTransform> dynamicTransforms;
-    std::vector<slw::renderer::DynamicSpriteState> dynamicSprites;
-    std::vector<slw::renderer::DynamicLightState> dynamicLights;
-    std::vector<slw::renderer::DynamicAnimState> dynamicAnims;
-    std::chrono::steady_clock::time_point lastSimAcquireTime{};
-    std::chrono::steady_clock::time_point animStartTime = std::chrono::steady_clock::now();
-    std::chrono::steady_clock::time_point lastFrameTime = std::chrono::steady_clock::now();
-    DaemonSharedState* sharedState = nullptr;
-    bool gpuReady = false;
-    uint32_t retryCount = 0;
-    uint32_t successfulFramesSinceRecovery = 0;
+    slw::sim::SimWorld sim_world;
+    slw::sim::TripleBuffer<slw::sim::SimSnapshot> sim_triple;
+    slw::sim::SimThread sim_thread;
+    std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
+    std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
+    std::vector<slw::renderer::DynamicLightState> dynamic_lights;
+    std::vector<slw::renderer::DynamicAnimState> dynamic_anims;
+    std::chrono::steady_clock::time_point last_sim_acquire_time{};
+    std::chrono::steady_clock::time_point anim_start_time = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point last_frame_time = std::chrono::steady_clock::now();
+    DaemonSharedState* shared_state = nullptr;
+    bool gpu_ready = false;
+    uint32_t retry_count = 0;
+    uint32_t successful_frames_since_recovery = 0;
 
-    void StopSim() {
-        if (sharedState) {
-            std::scoped_lock lock(sharedState->mutex);
-            if (sharedState->activeSimThread == &simThread) {
-                sharedState->activeSimThread = nullptr;
+    void stop_sim() {
+        if (shared_state) {
+            std::scoped_lock lock(shared_state->mutex);
+            if (shared_state->active_sim_thread == &sim_thread) {
+                shared_state->active_sim_thread = nullptr;
             }
         }
-        simThread.Stop();
+        sim_thread.stop();
     }
 
-    void StartSim() {
-        if (!sharedState) return;
-        simThread.Start(simWorld, simTriple, sharedState->pauseState);
-        lastSimAcquireTime = std::chrono::steady_clock::now();
+    void start_sim() {
+        if (!shared_state) return;
+        sim_thread.start(sim_world, sim_triple, shared_state->pause_state);
+        last_sim_acquire_time = std::chrono::steady_clock::now();
         {
-            std::scoped_lock lock(sharedState->mutex);
-            sharedState->activeSimThread = &simThread;
+            std::scoped_lock lock(shared_state->mutex);
+            shared_state->active_sim_thread = &sim_thread;
         }
     }
 
-    void ReleaseGpu() {
-        StopSim();
-        renderer.Shutdown();
-        rhi.Shutdown();
-        gpuReady = false;
+    void release_gpu() {
+        stop_sim();
+        renderer.shutdown();
+        rhi.shutdown();
+        gpu_ready = false;
     }
 
-    slw::VoidResult EnsureVfsMounted(const slw::Config& cfg) {
-        const bool wantAuto = cfg.gameDir.empty();
-        if (wantAuto && mountedViaAutoDetect && vfs.GameMountCount() > 0) {
+    slw::VoidResult ensure_vfs_mounted(const slw::Config& cfg) {
+        const bool want_auto = cfg.game_dir.empty();
+        if (want_auto && mounted_via_auto_detect && vfs.game_mount_count() > 0) {
             return {};
         }
 
-        std::filesystem::path desiredDir = cfg.gameDir;
-        if (wantAuto) {
-            auto found = slw::vfs::FindHl2GameDir();
+        std::filesystem::path desired_dir = cfg.game_dir;
+        if (want_auto) {
+            auto found = slw::vfs::find_hl2_game_dir();
             if (!found) return std::unexpected(found.error());
-            desiredDir = *found;
+            desired_dir = *found;
         }
-        if (desiredDir == mountedGameDir && vfs.GameMountCount() > 0) {
-            mountedViaAutoDetect = wantAuto;
+        if (desired_dir == mounted_game_dir && vfs.game_mount_count() > 0) {
+            mounted_via_auto_detect = want_auto;
             return {};
         }
 
-        vfs.ClearGameMounts();
-        if (auto r = vfs.MountGameDirectory(desiredDir); !r) {
+        vfs.clear_game_mounts();
+        if (auto r = vfs.mount_game_directory(desired_dir); !r) {
             return r;
         }
-        mountedGameDir = desiredDir;
-        mountedViaAutoDetect = wantAuto;
+        mounted_game_dir = desired_dir;
+        mounted_via_auto_detect = want_auto;
 
         // Populate available map list for IPC map selector (slw-ui).
-        auto rawMaps = vfs.ListFiles("maps/", ".bsp", false);
-        std::vector<std::string> mapNames;
-        mapNames.reserve(rawMaps.size());
-        for (const auto& p : rawMaps) {
-            std::string_view sv = p;
-            if (sv.starts_with("maps/")) sv.remove_prefix(5);
-            if (sv.ends_with(".bsp")) sv.remove_suffix(4);
-            if (!sv.empty()) mapNames.emplace_back(sv);
+        auto raw_maps = vfs.list_files("maps/", ".bsp", false);
+        std::vector<std::string> map_names;
+        map_names.reserve(raw_maps.size());
+        for (const auto& p : raw_maps) {
+            const std::string_view stem = slw::util::strip_map_path_to_stem(p);
+            if (!stem.empty()) map_names.emplace_back(stem);
         }
-        if (sharedState) {
-            std::scoped_lock lock(sharedState->mutex);
-            sharedState->availableMaps = std::move(mapNames);
+        if (shared_state) {
+            std::scoped_lock lock(shared_state->mutex);
+            shared_state->available_maps = std::move(map_names);
         }
         return {};
     }
 
-    slw::VoidResult LoadSceneIntoGpu(const slw::Config& cfg) {
-        if (auto r = EnsureVfsMounted(cfg); !r) return r;
+    slw::VoidResult load_scene_into_gpu(const slw::Config& cfg) {
+        if (auto r = ensure_vfs_mounted(cfg); !r) return r;
 
-        const auto loadStart = std::chrono::steady_clock::now();
-        slw::scene::SceneCacheStats cacheStats{};
-        slw::Result<slw::scene::WorldScene> sceneRes = cfg.enableDiskCache
-            ? slw::scene::LoadWorldSceneCached(vfs, cfg.map, ResolveCacheDir(cfg), {}, &cacheStats)
-            : slw::scene::LoadWorldSceneFromVfs(vfs, cfg.map);
-        if (!sceneRes) return std::unexpected(sceneRes.error());
+        const auto load_start = std::chrono::steady_clock::now();
+        slw::scene::SceneCacheStats cache_stats{};
+        slw::Result<slw::scene::WorldScene> scene_res =
+            cfg.enable_disk_cache
+                ? slw::scene::load_world_scene_cached(vfs, cfg.map, resolve_cache_dir(cfg), {}, &cache_stats)
+                : slw::scene::load_world_scene_from_vfs(vfs, cfg.map);
+        if (!scene_res) return std::unexpected(scene_res.error());
 
-        if (sceneRes->initialCamera.has_value()) {
-            defaultCamera.origin = sceneRes->initialCamera->origin;
-            defaultCamera.angles = sceneRes->initialCamera->angles;
-            defaultCamera.fov43 = sceneRes->initialCamera->fov43;
+        if (scene_res->initial_camera.has_value()) {
+            default_camera.origin = scene_res->initial_camera->origin;
+            default_camera.angles = scene_res->initial_camera->angles;
+            default_camera.fov43 = scene_res->initial_camera->fov43;
         } else {
-            defaultCamera = slw::renderer::CameraParams{};
+            default_camera = slw::renderer::CameraParams{};
         }
 
-        if (cfg.cameraOverride.has_value()) {
-            camera.origin = cfg.cameraOverride->origin;
-            camera.angles = cfg.cameraOverride->angles;
-            camera.fov43 = cfg.cameraOverride->fov;
+        if (cfg.camera_override.has_value()) {
+            camera.origin = cfg.camera_override->origin;
+            camera.angles = cfg.camera_override->angles;
+            camera.fov43 = cfg.camera_override->fov;
         } else {
-            camera = defaultCamera;
+            camera = default_camera;
         }
 
-        if (auto upRes = renderer.UploadScene(*sceneRes); !upRes) {
-            return upRes;
+        if (auto up_res = renderer.upload_scene(*scene_res); !up_res) {
+            return up_res;
         }
-        vfs.UnmountPakfile();
-        loadedMap = cfg.map;
+        vfs.unmount_pakfile();
+        loaded_map = cfg.map;
 
         // Extract solid static world triangles for M10 NPC grounding BVH before freeing vertices/indices.
-        slw::sim::NavCollisionBvh navBvh;
+        slw::sim::NavCollisionBvh nav_bvh;
         {
-            std::vector<glm::vec3> colPos;
-            std::vector<uint32_t> colIdx;
-            slw::scene::ExtractSolidWorldTriangles(*sceneRes, colPos, colIdx);
-            navBvh.Build(colPos, colIdx);
+            std::vector<glm::vec3> col_pos;
+            std::vector<uint32_t> col_idx;
+            slw::scene::extract_solid_world_triangles(*scene_res, col_pos, col_idx);
+            nav_bvh.build(col_pos, col_idx);
         }
 
         // Release heavy GPU-uploaded CPU buffers immediately before loading SimWorld.
-        std::vector<slw::scene::SceneTexture>().swap(sceneRes->textures);
-        std::vector<uint16_t>().swap(sceneRes->lightmapAtlas.rgba16fData);
-        std::vector<slw::scene::WorldVertex>().swap(sceneRes->vertices);
-        std::vector<uint32_t>().swap(sceneRes->indices);
-        std::vector<slw::scene::PropVertex>().swap(sceneRes->propVertices);
-        std::vector<uint32_t>().swap(sceneRes->propIndices);
-        std::vector<slw::scene::SkinnedVertex>().swap(sceneRes->skinnedVertices);
-        std::vector<uint32_t>().swap(sceneRes->skinnedIndices);
+        std::vector<slw::scene::SceneTexture>().swap(scene_res->textures);
+        std::vector<uint16_t>().swap(scene_res->lightmap_atlas.rgba16f_data);
+        std::vector<slw::scene::WorldVertex>().swap(scene_res->vertices);
+        std::vector<uint32_t>().swap(scene_res->indices);
+        std::vector<slw::scene::PropVertex>().swap(scene_res->prop_vertices);
+        std::vector<uint32_t>().swap(scene_res->prop_indices);
+        std::vector<slw::scene::SkinnedVertex>().swap(scene_res->skinned_vertices);
+        std::vector<uint32_t>().swap(scene_res->skinned_indices);
 
         // Rebuild and restart 20 Hz simulation world for the newly loaded map.
-        StopSim();
-        std::vector<slw::sim::EntityBounds> entBounds;
-        std::vector<slw::sim::EntitySkeletonBinding> skelBindings;
-        entBounds.reserve(sceneRes->dynamicEntities.size());
-        for (const auto& de : sceneRes->dynamicEntities) {
-            entBounds.push_back(slw::sim::EntityBounds{ de.entityId, de.localMins, de.localMaxs });
-            if (de.skeletonIndex != slw::scene::kInvalidIndex) {
-                skelBindings.push_back(slw::sim::EntitySkeletonBinding{
-                    de.entityId,
-                    de.skeletonIndex,
-                    de.initialSequence,
-                    de.holdAnimation,
-                    de.randomAnimation,
-                    de.playbackRate
-                });
+        stop_sim();
+        std::vector<slw::sim::EntityBounds> ent_bounds;
+        std::vector<slw::sim::EntitySkeletonBinding> skel_bindings;
+        ent_bounds.reserve(scene_res->dynamic_entities.size());
+        for (const auto& de : scene_res->dynamic_entities) {
+            ent_bounds.push_back(slw::sim::EntityBounds{ de.entity_id, de.local_mins, de.local_maxs });
+            if (de.skeleton_index != slw::scene::k_invalid_index) {
+                skel_bindings.push_back(slw::sim::EntitySkeletonBinding{ de.entity_id, de.skeleton_index,
+                                                                         de.initial_sequence, de.hold_animation,
+                                                                         de.random_animation, de.playback_rate });
             }
         }
-        simWorld.Load(sceneRes->entities, entBounds);
-        if (!sceneRes->skeletons.empty() && !skelBindings.empty()) {
-            simWorld.SetSkeletonData(sceneRes->skeletons, skelBindings);
+        sim_world.load(scene_res->entities, ent_bounds);
+        if (!scene_res->skeletons.empty() && !skel_bindings.empty()) {
+            sim_world.set_skeleton_data(scene_res->skeletons, skel_bindings);
         }
-        simWorld.SetNavigationData(sceneRes->navGraph, std::move(navBvh));
-        dynamicTransforms.clear();
-        dynamicSprites.clear();
-        dynamicLights.clear();
-        dynamicAnims.clear();
-        animStartTime = std::chrono::steady_clock::now();
-        lastFrameTime = animStartTime;
-        StartSim();
+        sim_world.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
+        dynamic_transforms.clear();
+        dynamic_sprites.clear();
+        dynamic_lights.clear();
+        dynamic_anims.clear();
+        anim_start_time = std::chrono::steady_clock::now();
+        last_frame_time = anim_start_time;
+        start_sim();
 
-        const float ms = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - loadStart).count();
-        if (sharedState) {
-            std::scoped_lock lock(sharedState->mutex);
-            sharedState->lastLoadMs = ms;
-            sharedState->lastLoadCacheHit = cacheStats.cacheHit;
-            sharedState->loadedMapName = loadedMap;
+        const float ms =
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - load_start).count();
+        if (shared_state) {
+            std::scoped_lock lock(shared_state->mutex);
+            shared_state->last_load_ms = ms;
+            shared_state->last_load_cache_hit = cache_stats.cache_hit;
+            shared_state->loaded_map_name = loaded_map;
         }
-        slw::log::Info("Daemon loaded map '{}' in {:.1f} ms (cache={}, dynEntities={}, RAM={:.1f} MB)",
-                       loadedMap, ms, cacheStats.cacheHit ? "HIT" : "MISS",
-                       sceneRes->dynamicEntities.size(), QueryWorkingSetMB());
+        slw::log::info("Daemon loaded map '{}' in {:.1f} ms (cache={}, dynEntities={}, RAM={:.1f} MB)", loaded_map, ms,
+                       cache_stats.cache_hit ? "HIT" : "MISS", scene_res->dynamic_entities.size(),
+                       query_working_set_mb());
         return {};
     }
 
-    slw::VoidResult InitGpuAndScene(
-        HWND hwnd,
-        uint32_t width,
-        uint32_t height,
-        const std::filesystem::path& shaderDir,
-        const slw::Config& cfg) {
-
-        ReleaseGpu();
+    slw::VoidResult init_gpu_and_scene(HWND hwnd, uint32_t width, uint32_t height,
+                                       const std::filesystem::path& shader_dir, const slw::Config& cfg) {
+        release_gpu();
         if (!hwnd || !IsWindow(hwnd) || width == 0 || height == 0) {
-            return slw::MakeError(slw::ErrorCode::HostError, "Invalid wallpaper HWND/dimensions for GPU init");
+            return slw::make_error(slw::ErrorCode::HostError, "Invalid wallpaper HWND/dimensions for GPU init");
         }
 
-        slw::rhi::vk::DeviceCreateInfo devInfo{};
-        devInfo.hwnd = hwnd;
-        devInfo.width = width;
-        devInfo.height = height;
-        devInfo.lowPriorityQueue = true;
-        devInfo.preferMailboxPresent = true;
-        if (cfg.enableDiskCache) {
-            devInfo.pipelineCachePath = ResolveCacheDir(cfg) / "vk_pipeline_cache.bin";
+        slw::rhi::vk::DeviceCreateInfo dev_info{};
+        dev_info.hwnd = hwnd;
+        dev_info.width = width;
+        dev_info.height = height;
+        dev_info.low_priority_queue = true;
+        dev_info.prefer_mailbox_present = true;
+        if (cfg.enable_disk_cache) {
+            dev_info.pipeline_cache_path = resolve_cache_dir(cfg) / "vk_pipeline_cache.bin";
         }
 #ifndef NDEBUG
-        devInfo.enableValidation = true;
+        dev_info.enable_validation = true;
 #endif
-        if (auto r = rhi.Initialize(devInfo); !r) {
-            ReleaseGpu();
+        if (auto r = rhi.initialize(dev_info); !r) {
+            release_gpu();
             return r;
         }
-        if (auto r = renderer.Initialize(rhi, shaderDir); !r) {
-            ReleaseGpu();
+        if (auto r = renderer.initialize(rhi, shader_dir); !r) {
+            release_gpu();
             return r;
         }
-        rhi.SavePipelineCache();
-        if (auto r = renderer.ResizeTargets(rhi.SwapchainWidth(), rhi.SwapchainHeight()); !r) {
-            ReleaseGpu();
+        rhi.save_pipeline_cache();
+        if (auto r = renderer.resize_targets(rhi.swapchain_width(), rhi.swapchain_height()); !r) {
+            release_gpu();
             return r;
         }
-        gpuReady = true;
+        gpu_ready = true;
 
-        if (auto r = LoadSceneIntoGpu(cfg); !r) {
-            ReleaseGpu();
+        if (auto r = load_scene_into_gpu(cfg); !r) {
+            release_gpu();
             return r;
         }
         return {};
     }
 };
 
-void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tray) {
+void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tray) {
     RenderRuntime rt{};
-    rt.sharedState = &shared;
-    HighResFrameTimer frameTimer;
+    rt.shared_state = &shared;
+    HighResFrameTimer frame_timer;
 
-    auto windowStart = std::chrono::steady_clock::now();
-    uint32_t windowFrames = 0;
-    double windowCpuMsSum = 0.0;
-    double windowCpuMsMax = 0.0;
-    double windowRecMsSum = 0.0;
-    double windowRecMsMax = 0.0;
-    double windowAcqMsSum = 0.0;
-    double windowAcqMsMax = 0.0;
-    double windowPresMsSum = 0.0;
-    double windowPresMsMax = 0.0;
-    bool wasPaused = false;
-    auto resetSloWindow = [&]() {
-        windowStart = std::chrono::steady_clock::now();
-        windowFrames = 0;
-        windowCpuMsSum = 0.0;
-        windowCpuMsMax = 0.0;
-        windowRecMsSum = 0.0;
-        windowRecMsMax = 0.0;
-        windowAcqMsSum = 0.0;
-        windowAcqMsMax = 0.0;
-        windowPresMsSum = 0.0;
-        windowPresMsMax = 0.0;
+    auto window_start = std::chrono::steady_clock::now();
+    uint32_t window_frames = 0;
+    double window_cpu_ms_sum = 0.0;
+    double window_cpu_ms_max = 0.0;
+    double window_rec_ms_sum = 0.0;
+    double window_rec_ms_max = 0.0;
+    double window_acq_ms_sum = 0.0;
+    double window_acq_ms_max = 0.0;
+    double window_pres_ms_sum = 0.0;
+    double window_pres_ms_max = 0.0;
+    bool was_paused = false;
+    auto reset_slo_window = [&]() {
+        window_start = std::chrono::steady_clock::now();
+        window_frames = 0;
+        window_cpu_ms_sum = 0.0;
+        window_cpu_ms_max = 0.0;
+        window_rec_ms_sum = 0.0;
+        window_rec_ms_max = 0.0;
+        window_acq_ms_sum = 0.0;
+        window_acq_ms_max = 0.0;
+        window_pres_ms_sum = 0.0;
+        window_pres_ms_max = 0.0;
     };
 
-    auto pauseWithError = [&](slw::PauseReason reason, std::wstring_view tooltip, std::wstring_view balloon) {
-        shared.pauseState.SetReason(reason, true);
-        const uint32_t mask = shared.pauseState.Reasons();
-        tray.SetPausedState(true, Utf8ToWide(slw::FormatPauseReasons(mask)));
-        tray.ShowBalloon(tooltip, balloon, true);
+    auto pause_with_error = [&](slw::PauseReason reason, std::wstring_view tooltip, std::wstring_view balloon) {
+        shared.pause_state.set_reason(reason, true);
+        const uint32_t mask = shared.pause_state.reasons();
+        tray.set_paused_state(true, utf8_to_wide(slw::format_pause_reasons(mask)));
+        tray.show_balloon(tooltip, balloon, true);
     };
 
-    auto scheduleRecovery = [&](const slw::Error& err) {
-        rt.ReleaseGpu();
+    auto schedule_recovery = [&](const slw::Error& err) {
+        rt.release_gpu();
 
-        if (!IsRecoverableGpuError(err.code)) {
-            slw::log::Error("Fatal daemon initialization/load error ({}): {}",
-                            slw::ErrorCodeName(err.code), err.message);
-            pauseWithError(
-                slw::PauseReason::FatalError,
-                L"Source Live Wallpaper",
-                Utf8ToWide(err.message));
+        if (!is_recoverable_gpu_error(err.code)) {
+            slw::log::error("Fatal daemon initialization/load error ({}): {}", slw::error_code_name(err.code),
+                            err.message);
+            pause_with_error(slw::PauseReason::FatalError, L"Source Live Wallpaper", utf8_to_wide(err.message));
             return;
         }
 
-        if (rt.retryCount >= kMaxDeviceLostRetries) {
-            slw::log::Error("Device lost recovery exhausted ({} retries); pausing daemon ({})",
-                            kMaxDeviceLostRetries, err.message);
-            pauseWithError(
-                slw::PauseReason::DeviceLostLimit,
-                L"Source Live Wallpaper",
-                L"Graphics device was lost repeatedly and rendering has been paused.");
+        if (rt.retry_count >= k_max_device_lost_retries) {
+            slw::log::error("Device lost recovery exhausted ({} retries); pausing daemon ({})",
+                            k_max_device_lost_retries, err.message);
+            pause_with_error(slw::PauseReason::DeviceLostLimit, L"Source Live Wallpaper",
+                             L"Graphics device was lost repeatedly and rendering has been paused.");
             return;
         }
 
-        rt.retryCount += 1u;
-        const auto backoff = std::chrono::milliseconds(250u << (rt.retryCount - 1u));
-        slw::log::Warn("GPU/surface recovery {}/{} after '{}' (backoff {} ms)",
-                       rt.retryCount, kMaxDeviceLostRetries, err.message, backoff.count());
+        rt.retry_count += 1u;
+        const auto backoff = std::chrono::milliseconds(250u << (rt.retry_count - 1u));
+        slw::log::warn("GPU/surface recovery {}/{} after '{}' (backoff {} ms)", rt.retry_count,
+                       k_max_device_lost_retries, err.message, backoff.count());
 
         // Interruptible backoff wait: wakes immediately on shutdown or Explorer restart release.
         std::unique_lock lock(shared.mutex);
-        shared.cv.wait_for(lock, backoff, [&]() {
-            return shared.shutdownRequested || shared.gpuReleaseRequested;
-        });
+        shared.cv.wait_for(lock, backoff, [&]() { return shared.shutdown_requested || shared.gpu_release_requested; });
     };
 
     for (;;) {
         HWND hwnd = nullptr;
-        uint32_t width = 0, height = 0;
-        bool doRelease = false;
-        bool doResize = false;
-        bool doReload = false;
-        slw::Config cfgCopy;
-        std::filesystem::path shaderDirCopy;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        bool do_release = false;
+        bool do_resize = false;
+        bool do_reload = false;
+        slw::Config cfg_copy;
+        std::filesystem::path shader_dir_copy;
 
         {
             std::unique_lock lock(shared.mutex);
-            const bool pausedBeforeWait = shared.pauseState.IsPaused();
-            if (pausedBeforeWait) {
-                wasPaused = true;
+            const bool paused_before_wait = shared.pause_state.is_paused();
+            if (paused_before_wait) {
+                was_paused = true;
             }
             shared.cv.wait(lock, [&]() {
-                return shared.shutdownRequested ||
-                       shared.gpuReleaseRequested ||
-                       (!shared.pauseState.IsPaused() &&
-                        shared.wallpaperHwnd != nullptr &&
-                        shared.width > 0 && shared.height > 0);
+                return shared.shutdown_requested || shared.gpu_release_requested ||
+                       (!shared.pause_state.is_paused() && shared.wallpaper_hwnd != nullptr && shared.width > 0 &&
+                        shared.height > 0);
             });
 
-            if (shared.shutdownRequested) {
+            if (shared.shutdown_requested) {
                 break;
             }
-            if (shared.gpuReleaseRequested) {
-                doRelease = true;
+            if (shared.gpu_release_requested) {
+                do_release = true;
             } else {
                 // Only consume resize/reload once unpaused with a valid surface so events while
                 // paused are never dropped.
-                doResize = shared.displayResizePending;
-                shared.displayResizePending = false;
-                doReload = shared.configReloadPending;
-                shared.configReloadPending = false;
-                hwnd = shared.wallpaperHwnd;
+                do_resize = shared.display_resize_pending;
+                shared.display_resize_pending = false;
+                do_reload = shared.config_reload_pending;
+                shared.config_reload_pending = false;
+                hwnd = shared.wallpaper_hwnd;
                 width = shared.width;
                 height = shared.height;
-                cfgCopy = shared.config;
-                shaderDirCopy = shared.shaderDir;
+                cfg_copy = shared.config;
+                shader_dir_copy = shared.shader_dir;
             }
         }
 
-        if (doRelease) {
-            rt.ReleaseGpu();
+        if (do_release) {
+            rt.release_gpu();
             {
                 std::scoped_lock lock(shared.mutex);
-                shared.gpuReleaseRequested = false;
-                shared.gpuReleasedAck = true;
+                shared.gpu_release_requested = false;
+                shared.gpu_released_ack = true;
             }
-            shared.ackCv.notify_all();
+            shared.ack_cv.notify_all();
             continue;
         }
 
-        if (shared.pauseState.IsPaused() || !hwnd || width == 0 || height == 0) {
-            wasPaused = true;
+        if (shared.pause_state.is_paused() || !hwnd || width == 0 || height == 0) {
+            was_paused = true;
             continue;
         }
-        if (wasPaused) {
-            wasPaused = false;
-            resetSloWindow();
+        if (was_paused) {
+            was_paused = false;
+            reset_slo_window();
         }
 
-        if (!rt.gpuReady) {
-            if (auto r = rt.InitGpuAndScene(hwnd, width, height, shaderDirCopy, cfgCopy); !r) {
-                scheduleRecovery(r.error());
+        if (!rt.gpu_ready) {
+            if (auto r = rt.init_gpu_and_scene(hwnd, width, height, shader_dir_copy, cfg_copy); !r) {
+                schedule_recovery(r.error());
             } else {
-                if (rt.retryCount > 0) {
+                if (rt.retry_count > 0) {
                     std::scoped_lock lock(shared.mutex);
-                    shared.totalDeviceLostRecoveries += 1u;
-                    slw::log::Info("GPU recovery succeeded on attempt {}", rt.retryCount);
+                    shared.total_device_lost_recoveries += 1u;
+                    slw::log::info("GPU recovery succeeded on attempt {}", rt.retry_count);
                 }
-                rt.successfulFramesSinceRecovery = 0;
-                resetSloWindow();
+                rt.successful_frames_since_recovery = 0;
+                reset_slo_window();
             }
             continue;
         }
 
-        if (doResize) {
-            if (auto r = rt.rhi.ResizeSwapchain(width, height); !r) {
-                if (IsRecoverableGpuError(r.error().code)) {
-                    scheduleRecovery(r.error());
+        if (do_resize) {
+            if (auto r = rt.rhi.resize_swapchain(width, height); !r) {
+                if (is_recoverable_gpu_error(r.error().code)) {
+                    schedule_recovery(r.error());
                     continue;
                 }
-                slw::log::Error("ResizeSwapchain failed: {}", r.error().message);
-            } else if (rt.rhi.SwapchainWidth() > 0 && rt.rhi.SwapchainHeight() > 0) {
-                if (auto tr = rt.renderer.ResizeTargets(rt.rhi.SwapchainWidth(), rt.rhi.SwapchainHeight()); !tr) {
-                    slw::log::Error("ResizeTargets failed: {}", tr.error().message);
+                slw::log::error("ResizeSwapchain failed: {}", r.error().message);
+            } else if (rt.rhi.swapchain_width() > 0 && rt.rhi.swapchain_height() > 0) {
+                if (auto tr = rt.renderer.resize_targets(rt.rhi.swapchain_width(), rt.rhi.swapchain_height()); !tr) {
+                    slw::log::error("ResizeTargets failed: {}", tr.error().message);
                     Sleep(100);
                     continue;
                 }
             }
         }
 
-        if (doReload) {
-            const bool gameDirChanged =
-                (!cfgCopy.gameDir.empty() && cfgCopy.gameDir != rt.mountedGameDir) ||
-                (cfgCopy.gameDir.empty() && !rt.mountedViaAutoDetect);
-            if (cfgCopy.map != rt.loadedMap || gameDirChanged) {
-                if (auto r = rt.LoadSceneIntoGpu(cfgCopy); !r) {
-                    slw::log::Error("Map reload '{}' failed: {}", cfgCopy.map, r.error().message);
-                    tray.ShowBalloon(L"Source Live Wallpaper",
-                                     Utf8ToWide("Failed to load map '" + cfgCopy.map + "': " + r.error().message),
-                                     true);
+        if (do_reload) {
+            const bool game_dir_changed = (!cfg_copy.game_dir.empty() && cfg_copy.game_dir != rt.mounted_game_dir) ||
+                                          (cfg_copy.game_dir.empty() && !rt.mounted_via_auto_detect);
+            if (cfg_copy.map != rt.loaded_map || game_dir_changed) {
+                if (auto r = rt.load_scene_into_gpu(cfg_copy); !r) {
+                    slw::log::error("Map reload '{}' failed: {}", cfg_copy.map, r.error().message);
+                    tray.show_balloon(L"Source Live Wallpaper",
+                                      utf8_to_wide("Failed to load map '" + cfg_copy.map + "': " + r.error().message),
+                                      true);
                 }
-            } else if (cfgCopy.cameraOverride.has_value()) {
-                rt.camera.origin = cfgCopy.cameraOverride->origin;
-                rt.camera.angles = cfgCopy.cameraOverride->angles;
-                rt.camera.fov43 = cfgCopy.cameraOverride->fov;
+            } else if (cfg_copy.camera_override.has_value()) {
+                rt.camera.origin = cfg_copy.camera_override->origin;
+                rt.camera.angles = cfg_copy.camera_override->angles;
+                rt.camera.fov43 = cfg_copy.camera_override->fov;
             } else {
-                rt.camera = rt.defaultCamera;
+                rt.camera = rt.default_camera;
             }
-            resetSloWindow();
-            slw::log::Info("Render config updated: map='{}', fps_cap={}, exposure={:.2f}",
-                           cfgCopy.map, cfgCopy.fpsCap, cfgCopy.exposure);
+            reset_slo_window();
+            slw::log::info("Render config updated: map='{}', fps_cap={}, exposure={:.2f}", cfg_copy.map,
+                           cfg_copy.fps_cap, cfg_copy.exposure);
         }
 
-        const auto frameStart = std::chrono::steady_clock::now();
-        const uint32_t fpsCap = (cfgCopy.fpsCap == 60) ? 60u : 30u;
-        const auto frameBudget = std::chrono::nanoseconds(1'000'000'000LL / fpsCap);
+        const auto frame_start = std::chrono::steady_clock::now();
+        const uint32_t fps_cap = (cfg_copy.fps_cap == 60) ? 60u : 30u;
+        const auto frame_budget = std::chrono::nanoseconds(1'000'000'000LL / fps_cap);
 
-        if (rt.rhi.SwapchainWidth() == 0 || rt.rhi.SwapchainHeight() == 0) {
+        if (rt.rhi.swapchain_width() == 0 || rt.rhi.swapchain_height() == 0) {
             Sleep(50);
             continue;
         }
-        if (auto tr = rt.renderer.ResizeTargets(rt.rhi.SwapchainWidth(), rt.rhi.SwapchainHeight()); !tr) {
-            if (IsRecoverableGpuError(tr.error().code)) {
-                scheduleRecovery(tr.error());
+        if (auto tr = rt.renderer.resize_targets(rt.rhi.swapchain_width(), rt.rhi.swapchain_height()); !tr) {
+            if (is_recoverable_gpu_error(tr.error().code)) {
+                schedule_recovery(tr.error());
             } else {
-                slw::log::Error("ResizeTargets failed: {}", tr.error().message);
+                slw::log::error("ResizeTargets failed: {}", tr.error().message);
                 Sleep(100);
             }
             continue;
         }
 
         slw::rhi::vk::FrameContext frame{};
-        const auto acqStart = std::chrono::steady_clock::now();
-        auto acq = rt.rhi.BeginFrame(frame);
-        const double acqMs = std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - acqStart).count();
+        const auto acq_start = std::chrono::steady_clock::now();
+        auto acq = rt.rhi.begin_frame(frame);
+        const double acq_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acq_start).count();
         if (!acq) {
-            if (IsRecoverableGpuError(acq.error().code)) {
-                scheduleRecovery(acq.error());
+            if (is_recoverable_gpu_error(acq.error().code)) {
+                schedule_recovery(acq.error());
             } else {
-                slw::log::Error("BeginFrame failed: {}", acq.error().message);
+                slw::log::error("BeginFrame failed: {}", acq.error().message);
                 Sleep(100);
             }
             continue;
         }
         if (!*acq) {
-            frameTimer.WaitUntil(frameStart + frameBudget);
+            frame_timer.wait_until(frame_start + frame_budget);
             continue;
         }
 
         slw::renderer::RenderTargetView rtv{};
-        rtv.image = frame.swapchainImage;
-        rtv.view = frame.swapchainView;
+        rtv.image = frame.swapchain_image;
+        rtv.view = frame.swapchain_view;
         rtv.width = frame.width;
         rtv.height = frame.height;
-        rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        rtv.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        rtv.final_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
         // Acquire latest 20 Hz simulation snapshot from lock-free TripleBuffer.
-        // Anchor interpolation alpha to the snapshot's actual publish timestamp (not Acquire time).
-        const auto simNow = std::chrono::steady_clock::now();
-        const double simNowSec = std::chrono::duration<double>(simNow.time_since_epoch()).count();
-        if (rt.simTriple.Acquire()) {
-            rt.lastSimAcquireTime = simNow;
+        // Anchor interpolation alpha to the snapshot's actual publish timestamp (not acquire time).
+        const auto sim_now = std::chrono::steady_clock::now();
+        const double sim_now_sec = std::chrono::duration<double>(sim_now.time_since_epoch()).count();
+        if (rt.sim_triple.acquire()) {
+            rt.last_sim_acquire_time = sim_now;
         }
-        const slw::sim::SimSnapshot& snap = rt.simTriple.ReadBuffer();
-        const double refTime = (snap.publishTime > 0.0) ? snap.publishTime
-            : std::chrono::duration<double>(rt.lastSimAcquireTime.time_since_epoch()).count();
-        const float simAlpha = std::clamp(
-            static_cast<float>((simNowSec - refTime) / slw::sim::kSimDt),
-            0.0f, 1.0f);
+        const slw::sim::SimSnapshot& snap = rt.sim_triple.read_buffer();
+        const double ref_time =
+            (snap.publish_time > 0.0)
+                ? snap.publish_time
+                : std::chrono::duration<double>(rt.last_sim_acquire_time.time_since_epoch()).count();
+        const float sim_alpha =
+            std::clamp(static_cast<float>((sim_now_sec - ref_time) / slw::sim::k_sim_dt), 0.0f, 1.0f);
 
-        rt.dynamicTransforms.resize(snap.transforms.size());
+        rt.dynamic_transforms.resize(snap.transforms.size());
         for (size_t i = 0; i < snap.transforms.size(); ++i) {
             const auto& t = snap.transforms[i];
-            rt.dynamicTransforms[i] = slw::renderer::DynamicDrawTransform{
-                t.entityId,
-                slw::sim::InterpolateTransformMatrix(t, simAlpha),
-                t.visible,
-                t.bodyGroup,
-                t.templateEntityId
-            };
+            rt.dynamic_transforms[i] =
+                slw::renderer::DynamicDrawTransform{ t.entity_id, slw::sim::interpolate_transform_matrix(t, sim_alpha),
+                                                     t.visible, t.body_group, t.template_entity_id };
         }
 
-        rt.dynamicSprites.resize(snap.sprites.size());
+        rt.dynamic_sprites.resize(snap.sprites.size());
         for (size_t i = 0; i < snap.sprites.size(); ++i) {
             const auto& sp = snap.sprites[i];
-            rt.dynamicSprites[i] = slw::renderer::DynamicSpriteState{
-                sp.entityId,
-                glm::mix(sp.prevPos, sp.currPos, simAlpha),
-                sp.color,
-                sp.alpha,
-                sp.scale,
-                sp.visible,
-                sp.renderMode
+            rt.dynamic_sprites[i] = slw::renderer::DynamicSpriteState{
+                sp.entity_id,  glm::mix(sp.prev_pos, sp.curr_pos, sim_alpha), sp.color, sp.alpha, sp.scale, sp.visible,
+                sp.render_mode
             };
         }
 
-        rt.dynamicLights.resize(snap.lights.size());
+        rt.dynamic_lights.resize(snap.lights.size());
         for (size_t i = 0; i < snap.lights.size(); ++i) {
             const auto& lt = snap.lights[i];
-            const glm::vec3 dirLerp = glm::mix(lt.prevDir, lt.currDir, simAlpha);
-            const float dirLen = glm::length(dirLerp);
-            rt.dynamicLights[i] = slw::renderer::DynamicLightState{
-                glm::mix(lt.prevPos, lt.currPos, simAlpha),
-                (dirLen > 1e-4f) ? (dirLerp / dirLen) : lt.currDir,
-                lt.linearColor,
-                glm::mix(lt.prevIntensity, lt.currIntensity, simAlpha),
-                lt.radius,
-                lt.kind,
-                lt.flags,
-                lt.constantAttn,
-                lt.linearAttn,
-                lt.quadraticAttn,
-                lt.stopDot,
-                lt.stopDot2
-            };
+            const glm::vec3 dir_lerp = glm::mix(lt.prev_dir, lt.curr_dir, sim_alpha);
+            const float dir_len = glm::length(dir_lerp);
+            rt.dynamic_lights[i] =
+                slw::renderer::DynamicLightState{ glm::mix(lt.prev_pos, lt.curr_pos, sim_alpha),
+                                                  (dir_len > 1e-4f) ? (dir_lerp / dir_len) : lt.curr_dir,
+                                                  lt.linear_color,
+                                                  glm::mix(lt.prev_intensity, lt.curr_intensity, sim_alpha),
+                                                  lt.radius,
+                                                  lt.kind,
+                                                  lt.flags,
+                                                  lt.constant_attn,
+                                                  lt.linear_attn,
+                                                  lt.quadratic_attn,
+                                                  lt.stop_dot,
+                                                  lt.stop_dot2 };
         }
 
-        auto lerpCycle = [](float a, float b, float t, bool looping) noexcept -> float {
+        auto lerp_cycle = [](float a, float b, float t, bool looping) noexcept -> float {
             if (looping) {
                 if (b < a && (a - b) > 0.5f) {
                     float c = a + ((b + 1.0f) - a) * t;
@@ -850,34 +801,35 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             }
             return a + (b - a) * t;
         };
-        rt.dynamicAnims.resize(snap.anims.size());
+        rt.dynamic_anims.resize(snap.anims.size());
         for (size_t i = 0; i < snap.anims.size(); ++i) {
             const auto& an = snap.anims[i];
             slw::renderer::DynamicAnimState dst{};
-            dst.entityId = an.entityId;
-            dst.skeletonIndex = an.skeletonIndex;
+            dst.entity_id = an.entity_id;
+            dst.skeleton_index = an.skeleton_index;
             dst.eval.sequence = an.seq;
-            dst.eval.prevSequence = an.prevSeq;
-            dst.eval.cycle = lerpCycle(an.prevCycle, an.currCycle, simAlpha, an.looping);
-            dst.eval.prevCycle = lerpCycle(an.prevSeqPrevCycle, an.prevSeqCurrCycle, simAlpha, an.prevSeqLooping);
-            dst.eval.blendWeight = glm::mix(an.prevBlendWeight, an.currBlendWeight, simAlpha);
-            dst.eval.poseParamCount = an.poseParamCount;
-            for (uint32_t p = 0; p < dst.eval.poseParamCount && p < slw::scene::kMaxPoseParams; ++p) {
-                dst.eval.poseParams[p] = glm::mix(an.prevPoseParams[p], an.currPoseParams[p], simAlpha);
+            dst.eval.prev_sequence = an.prev_seq;
+            dst.eval.cycle = lerp_cycle(an.prev_cycle, an.curr_cycle, sim_alpha, an.looping);
+            dst.eval.prev_cycle =
+                lerp_cycle(an.prev_seq_prev_cycle, an.prev_seq_curr_cycle, sim_alpha, an.prev_seq_looping);
+            dst.eval.blend_weight = glm::mix(an.prev_blend_weight, an.curr_blend_weight, sim_alpha);
+            dst.eval.pose_param_count = an.pose_param_count;
+            for (uint32_t p = 0; p < dst.eval.pose_param_count && p < slw::scene::k_max_pose_params; ++p) {
+                dst.eval.pose_params[p] = glm::mix(an.prev_pose_params[p], an.curr_pose_params[p], sim_alpha);
             }
-            rt.dynamicAnims[i] = dst;
+            rt.dynamic_anims[i] = dst;
         }
 
-        const float frameDtSec = std::clamp(
-            std::chrono::duration<float>(simNow - rt.lastFrameTime).count(), 0.0f, 0.25f);
-        rt.lastFrameTime = simNow;
-        const float animTimeSec = std::chrono::duration<float>(simNow - rt.animStartTime).count();
+        const float frame_dt_sec =
+            std::clamp(std::chrono::duration<float>(sim_now - rt.last_frame_time).count(), 0.0f, 0.25f);
+        rt.last_frame_time = sim_now;
+        const float anim_time_sec = std::chrono::duration<float>(sim_now - rt.anim_start_time).count();
 
         slw::renderer::AtmosphereParams atmo{};
-        atmo.timeSeconds = animTimeSec;
-        atmo.deltaTimeSeconds = frameDtSec;
+        atmo.time_seconds = anim_time_sec;
+        atmo.delta_time_seconds = frame_dt_sec;
         if (snap.fog.active) {
-            atmo.hasFogOverride = true;
+            atmo.has_fog_override = true;
             atmo.fog.enabled = snap.fog.enabled;
             atmo.fog.blend = snap.fog.blend;
             atmo.fog.radial = snap.fog.radial;
@@ -886,139 +838,141 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             atmo.fog.dir = snap.fog.dir;
             atmo.fog.start = snap.fog.start;
             atmo.fog.end = snap.fog.end;
-            atmo.fog.maxDensity = snap.fog.maxDensity;
-            atmo.fog.farZ = snap.fog.farZ;
+            atmo.fog.max_density = snap.fog.max_density;
+            atmo.fog.far_z = snap.fog.far_z;
         }
         if (snap.tonemap.active) {
-            atmo.tonemap.autoExposure = true;
-            atmo.tonemap.autoExposureMin = snap.tonemap.autoExposureMin;
-            atmo.tonemap.autoExposureMax = snap.tonemap.autoExposureMax;
-            atmo.tonemap.tonemapRate = snap.tonemap.tonemapRate;
-            atmo.tonemap.bloomScale = snap.tonemap.bloomScale;
-            atmo.tonemap.keyValue = 0.22f;
+            atmo.tonemap.auto_exposure = true;
+            atmo.tonemap.auto_exposure_min = snap.tonemap.auto_exposure_min;
+            atmo.tonemap.auto_exposure_max = snap.tonemap.auto_exposure_max;
+            atmo.tonemap.tonemap_rate = snap.tonemap.tonemap_rate;
+            atmo.tonemap.bloom_scale = snap.tonemap.bloom_scale;
+            atmo.tonemap.key_value = 0.22f;
         }
-        atmo.sprites = rt.dynamicSprites;
-        atmo.hasLightsOverride = true;
-        atmo.lights = rt.dynamicLights;
-        atmo.anims = rt.dynamicAnims;
+        atmo.sprites = rt.dynamic_sprites;
+        atmo.has_lights_override = true;
+        atmo.lights = rt.dynamic_lights;
+        atmo.anims = rt.dynamic_anims;
 
-        slw::renderer::CameraParams frameCam = rt.camera;
-        if (!cfgCopy.cameraOverride.has_value() && snap.camera.active) {
-            frameCam.origin = glm::mix(snap.camera.prevOrigin, snap.camera.currOrigin, simAlpha);
-            frameCam.angles = slw::sim::LerpQAngle(snap.camera.prevAngles, snap.camera.currAngles, simAlpha);
-            frameCam.fov43 = glm::mix(snap.camera.prevFov43, snap.camera.currFov43, simAlpha);
+        slw::renderer::CameraParams frame_cam = rt.camera;
+        if (!cfg_copy.camera_override.has_value() && snap.camera.active) {
+            frame_cam.origin = glm::mix(snap.camera.prev_origin, snap.camera.curr_origin, sim_alpha);
+            frame_cam.angles = slw::sim::lerp_qangle(snap.camera.prev_angles, snap.camera.curr_angles, sim_alpha);
+            frame_cam.fov43 = glm::mix(snap.camera.prev_fov43, snap.camera.curr_fov43, sim_alpha);
         }
 
-        if (auto rec = rt.renderer.RecordFrame(frame.cmd, rtv, frameCam, cfgCopy.exposure, rt.dynamicTransforms, nullptr, &atmo); !rec) {
+        if (auto rec = rt.renderer.record_frame(frame.cmd, rtv, frame_cam, cfg_copy.exposure, rt.dynamic_transforms,
+                                                nullptr, &atmo);
+            !rec) {
             // Recreate GPU state so the unsignaled fence / acquired imageAvailable semaphore is cleaned safely.
-            slw::log::Error("RecordFrame failed: {}", rec.error().message);
-            scheduleRecovery(slw::Error{ slw::ErrorCode::DeviceLost, rec.error().message });
+            slw::log::error("RecordFrame failed: {}", rec.error().message);
+            schedule_recovery(slw::Error{ slw::ErrorCode::DeviceLost, rec.error().message });
             continue;
         }
 
-        const auto presStart = std::chrono::steady_clock::now();
-        if (auto pres = rt.rhi.EndFrameAndPresent(frame); !pres) {
-            slw::log::Error("EndFrameAndPresent failed: {}", pres.error().message);
-            scheduleRecovery(IsRecoverableGpuError(pres.error().code)
-                                 ? pres.error()
-                                 : slw::Error{ slw::ErrorCode::DeviceLost, pres.error().message });
+        const auto pres_start = std::chrono::steady_clock::now();
+        if (auto pres = rt.rhi.end_frame_and_present(frame); !pres) {
+            slw::log::error("EndFrameAndPresent failed: {}", pres.error().message);
+            schedule_recovery(is_recoverable_gpu_error(pres.error().code)
+                                  ? pres.error()
+                                  : slw::Error{ slw::ErrorCode::DeviceLost, pres.error().message });
             continue;
         }
-        const auto frameEnd = std::chrono::steady_clock::now();
-        const double presMs = std::chrono::duration<double, std::milli>(frameEnd - presStart).count();
-        const double cpuMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
+        const auto frame_end = std::chrono::steady_clock::now();
+        const double pres_ms = std::chrono::duration<double, std::milli>(frame_end - pres_start).count();
+        const double cpu_ms = std::chrono::duration<double, std::milli>(frame_end - frame_start).count();
 
-        if (rt.retryCount > 0) {
-            rt.successfulFramesSinceRecovery += 1u;
-            if (rt.successfulFramesSinceRecovery >= kFramesToResetRetries) {
-                rt.retryCount = 0;
-                rt.successfulFramesSinceRecovery = 0;
+        if (rt.retry_count > 0) {
+            rt.successful_frames_since_recovery += 1u;
+            if (rt.successful_frames_since_recovery >= k_frames_to_reset_retries) {
+                rt.retry_count = 0;
+                rt.successful_frames_since_recovery = 0;
             }
         }
 
-        windowFrames += 1u;
-        windowCpuMsSum += cpuMs;
-        windowCpuMsMax = std::max(windowCpuMsMax, cpuMs);
-        const double recMs = rt.renderer.LastStats().cpuTotalRecordMs;
-        windowRecMsSum += recMs;
-        windowRecMsMax = std::max(windowRecMsMax, recMs);
-        windowAcqMsSum += acqMs;
-        windowAcqMsMax = std::max(windowAcqMsMax, acqMs);
-        windowPresMsSum += presMs;
-        windowPresMsMax = std::max(windowPresMsMax, presMs);
+        window_frames += 1u;
+        window_cpu_ms_sum += cpu_ms;
+        window_cpu_ms_max = std::max(window_cpu_ms_max, cpu_ms);
+        const double rec_ms = rt.renderer.last_stats().cpu_total_record_ms;
+        window_rec_ms_sum += rec_ms;
+        window_rec_ms_max = std::max(window_rec_ms_max, rec_ms);
+        window_acq_ms_sum += acq_ms;
+        window_acq_ms_max = std::max(window_acq_ms_max, acq_ms);
+        window_pres_ms_sum += pres_ms;
+        window_pres_ms_max = std::max(window_pres_ms_max, pres_ms);
 
         {
             std::scoped_lock lock(shared.mutex);
-            shared.totalFramesRendered += 1u;
-            shared.lastDrawCalls = rt.renderer.LastStats().drawCalls;
+            shared.total_frames_rendered += 1u;
+            shared.last_draw_calls = rt.renderer.last_stats().draw_calls;
         }
 
-        const double elapsedSec = std::chrono::duration<double>(frameEnd - windowStart).count();
-        if (elapsedSec >= 5.0) {
-            const double avgMs = windowCpuMsSum / std::max<uint32_t>(1, windowFrames);
-            const double avgRecMs = windowRecMsSum / std::max<uint32_t>(1, windowFrames);
-            const double fps = static_cast<double>(windowFrames) / elapsedSec;
-            const double ramMb = QueryWorkingSetMB();
+        const double elapsed_sec = std::chrono::duration<double>(frame_end - window_start).count();
+        if (elapsed_sec >= 5.0) {
+            const double avg_ms = window_cpu_ms_sum / std::max<uint32_t>(1, window_frames);
+            const double avg_rec_ms = window_rec_ms_sum / std::max<uint32_t>(1, window_frames);
+            const double fps = static_cast<double>(window_frames) / elapsed_sec;
+            const double ram_mb = query_working_set_mb();
             {
                 std::scoped_lock lock(shared.mutex);
-                shared.lastAvgFrameCpuMs = avgMs;
-                shared.lastMaxFrameCpuMs = windowCpuMsMax;
-                shared.lastAvgRecCpuMs = avgRecMs;
-                shared.lastMaxRecCpuMs = windowRecMsMax;
-                shared.lastMeasuredFps = fps;
+                shared.last_avg_frame_cpu_ms = avg_ms;
+                shared.last_max_frame_cpu_ms = window_cpu_ms_max;
+                shared.last_avg_rec_cpu_ms = avg_rec_ms;
+                shared.last_max_rec_cpu_ms = window_rec_ms_max;
+                shared.last_measured_fps = fps;
             }
-            slw::log::Info(
-                "SLO | fps={:.1f}/{} | acq={:.2f}/{:.2f}ms rec={:.3f}/{:.3f}ms pres={:.2f}/{:.2f}ms | wall avg={:.2f}ms max={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
-                fps, fpsCap,
-                windowAcqMsSum / std::max<uint32_t>(1, windowFrames), windowAcqMsMax,
-                avgRecMs, windowRecMsMax,
-                windowPresMsSum / std::max<uint32_t>(1, windowFrames), windowPresMsMax,
-                avgMs, windowCpuMsMax,
-                rt.renderer.LastStats().drawCalls, ramMb, shared.totalDeviceLostRecoveries);
+            slw::log::info("SLO | fps={:.1f}/{} | acq={:.2f}/{:.2f}ms rec={:.3f}/{:.3f}ms pres={:.2f}/{:.2f}ms | wall "
+                           "avg={:.2f}ms max={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
+                           fps, fps_cap, window_acq_ms_sum / std::max<uint32_t>(1, window_frames), window_acq_ms_max,
+                           avg_rec_ms, window_rec_ms_max, window_pres_ms_sum / std::max<uint32_t>(1, window_frames),
+                           window_pres_ms_max, avg_ms, window_cpu_ms_max, rt.renderer.last_stats().draw_calls, ram_mb,
+                           shared.total_device_lost_recoveries);
 
-            resetSloWindow();
+            reset_slo_window();
         }
 
-        frameTimer.WaitUntil(frameStart + frameBudget);
+        frame_timer.wait_until(frame_start + frame_budget);
     }
 
-    rt.ReleaseGpu();
-    slw::log::Info("Render thread stopped cleanly");
+    rt.release_gpu();
+    slw::log::info("Render thread stopped cleanly");
 }
 
-int RunReinitVerificationTest(slw::host::IDesktopHost& desktopHost, const std::filesystem::path& shaderDir, const slw::Config& cfg) {
-    slw::log::Info("Running VkDeviceContext Init -> Shutdown -> Init re-initialization test");
+int run_reinit_verification_test(slw::host::IDesktopHost& desktop_host, const std::filesystem::path& shader_dir,
+                                 const slw::Config& cfg) {
+    slw::log::info("Running VkDeviceContext Init -> Shutdown -> Init re-initialization test");
     RenderRuntime rt{};
-    const auto rect = desktopHost.PrimaryMonitorScreenRect();
+    const auto rect = desktop_host.primary_monitor_screen_rect();
 
     for (int cycle = 1; cycle <= 2; ++cycle) {
-        if (auto r = rt.InitGpuAndScene(desktopHost.WallpaperHwnd(), rect.width, rect.height, shaderDir, cfg); !r) {
-            slw::log::Error("Re-init test cycle {} failed: {}", cycle, r.error().message);
+        if (auto r = rt.init_gpu_and_scene(desktop_host.wallpaper_hwnd(), rect.width, rect.height, shader_dir, cfg);
+            !r) {
+            slw::log::error("Re-init test cycle {} failed: {}", cycle, r.error().message);
             return 1;
         }
         slw::rhi::vk::FrameContext frame{};
-        auto acq = rt.rhi.BeginFrame(frame);
+        auto acq = rt.rhi.begin_frame(frame);
         if (!acq || !*acq) {
-            slw::log::Error("Re-init test cycle {} BeginFrame failed", cycle);
-            rt.ReleaseGpu();
+            slw::log::error("Re-init test cycle {} BeginFrame failed", cycle);
+            rt.release_gpu();
             return 1;
         }
         slw::renderer::RenderTargetView rtv{
-            frame.swapchainImage, frame.swapchainView, frame.width, frame.height,
-            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            frame.swapchain_image, frame.swapchain_view,      frame.width,
+            frame.height,          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
         };
-        if (auto rec = rt.renderer.RecordFrame(frame.cmd, rtv, rt.camera, cfg.exposure); !rec) {
-            slw::log::Error("Re-init test cycle {} RecordFrame failed: {}", cycle, rec.error().message);
-            rt.ReleaseGpu();
+        if (auto rec = rt.renderer.record_frame(frame.cmd, rtv, rt.camera, cfg.exposure); !rec) {
+            slw::log::error("Re-init test cycle {} RecordFrame failed: {}", cycle, rec.error().message);
+            rt.release_gpu();
             return 1;
         }
-        if (auto pres = rt.rhi.EndFrameAndPresent(frame); !pres) {
-            slw::log::Error("Re-init test cycle {} EndFrameAndPresent failed: {}", cycle, pres.error().message);
-            rt.ReleaseGpu();
+        if (auto pres = rt.rhi.end_frame_and_present(frame); !pres) {
+            slw::log::error("Re-init test cycle {} EndFrameAndPresent failed: {}", cycle, pres.error().message);
+            rt.release_gpu();
             return 1;
         }
-        rt.ReleaseGpu();
-        slw::log::Info("Re-init test cycle {} passed cleanly (RAM={:.1f} MB)", cycle, QueryWorkingSetMB());
+        rt.release_gpu();
+        slw::log::info("Re-init test cycle {} passed cleanly (RAM={:.1f} MB)", cycle, query_working_set_mb());
     }
     return 0;
 }
@@ -1028,127 +982,126 @@ int RunReinitVerificationTest(slw::host::IDesktopHost& desktopHost, const std::f
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
-    slw::log::SetLevel(slw::log::Level::Info);
-    slw::log::SetLogFile(ExeDirectory() / "slw.log");
+    slw::log::set_level(slw::log::Level::Info);
+    slw::log::set_log_file(exe_directory() / "slw.log");
 
-    HANDLE singleInstanceMutex = CreateMutexW(nullptr, TRUE, kSingleInstanceMutex);
-    if (singleInstanceMutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
-        slw::log::Warn("Another slw-daemon instance is already running; exiting");
-        CloseHandle(singleInstanceMutex);
+    HANDLE single_instance_mutex = CreateMutexW(nullptr, TRUE, k_single_instance_mutex);
+    if (single_instance_mutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+        slw::log::warn("Another slw-daemon instance is already running; exiting");
+        CloseHandle(single_instance_mutex);
         return 0;
     }
 
-    const DaemonCliOptions cli = ParseCommandLine();
-    const std::filesystem::path configPath = cli.configPath.empty() ? ResolveConfigPath() : cli.configPath;
+    const DaemonCliOptions cli = parse_command_line();
+    const std::filesystem::path config_path = cli.config_path.empty() ? resolve_config_path() : cli.config_path;
 
-    slw::log::Info("slw-daemon starting (v0.2 M8)");
+    slw::log::info("slw-daemon starting (v0.2 M8)");
 
-    slw::Config config = LoadOrDefaultConfig(configPath);
-    if (!cli.mapOverride.empty()) config.map = cli.mapOverride;
-    if (cli.fpsOverride.has_value()) config.fpsCap = *cli.fpsOverride;
-    if (cli.disableCache) config.enableDiskCache = false;
+    slw::Config config = load_or_default_config(config_path);
+    if (!cli.map_override.empty()) config.map = cli.map_override;
+    if (cli.fps_override.has_value()) config.fps_cap = *cli.fps_override;
+    if (cli.disable_cache) config.enable_disk_cache = false;
 
-    slw::log::Info("Config active: map='{}', fps_cap={}, exposure={:.2f}, monitor='{}', disk_cache={}, pause_on_battery={}",
-                   config.map, config.fpsCap, config.exposure,
-                   config.monitor.empty() ? "primary" : config.monitor,
-                   config.enableDiskCache, config.pauseOnBattery);
+    slw::log::info(
+        "Config active: map='{}', fps_cap={}, exposure={:.2f}, monitor='{}', disk_cache={}, pause_on_battery={}",
+        config.map, config.fps_cap, config.exposure, config.monitor.empty() ? "primary" : config.monitor,
+        config.enable_disk_cache, config.pause_on_battery);
 
-    if (auto vkRes = slw::rhi::vk::ProbeVulkanLoader(); !vkRes) {
-        slw::log::Error("Vulkan loader check failed: {}", vkRes.error().message);
-        if (singleInstanceMutex) CloseHandle(singleInstanceMutex);
+    if (auto vk_res = slw::rhi::vk::probe_vulkan_loader(); !vk_res) {
+        slw::log::error("Vulkan loader check failed: {}", vk_res.error().message);
+        if (single_instance_mutex) CloseHandle(single_instance_mutex);
         return 1;
     }
 
-    auto desktopHost = slw::host::CreateWin32DesktopHost();
-    if (auto attachRes = desktopHost->AttachMonitor(config.monitor); !attachRes) {
-        slw::log::Error("Failed to attach desktop host: {}", attachRes.error().message);
-        if (singleInstanceMutex) CloseHandle(singleInstanceMutex);
+    auto desktop_host = slw::host::create_win32_desktop_host();
+    if (auto attach_res = desktop_host->attach_monitor(config.monitor); !attach_res) {
+        slw::log::error("Failed to attach desktop host: {}", attach_res.error().message);
+        if (single_instance_mutex) CloseHandle(single_instance_mutex);
         return 1;
     }
 
-    const auto shaderDir = ResolveShaderDir();
-    if (cli.reinitTest) {
-        const int rc = RunReinitVerificationTest(*desktopHost, shaderDir, config);
-        desktopHost->Detach();
-        if (singleInstanceMutex) CloseHandle(singleInstanceMutex);
+    const auto shader_dir = resolve_shader_dir();
+    if (cli.reinit_test) {
+        const int rc = run_reinit_verification_test(*desktop_host, shader_dir, config);
+        desktop_host->detach();
+        if (single_instance_mutex) CloseHandle(single_instance_mutex);
         return rc;
     }
 
     DaemonSharedState shared{};
     shared.config = config;
-    shared.shaderDir = shaderDir;
-    shared.wallpaperHwnd = desktopHost->WallpaperHwnd();
-    shared.width = desktopHost->PrimaryMonitorScreenRect().width;
-    shared.height = desktopHost->PrimaryMonitorScreenRect().height;
-    shared.activeMonitorName = desktopHost->ActiveMonitorName();
-    shared.desktopModeName = std::string(slw::host::DesktopModeName(desktopHost->Mode()));
+    shared.shader_dir = shader_dir;
+    shared.wallpaper_hwnd = desktop_host->wallpaper_hwnd();
+    shared.width = desktop_host->primary_monitor_screen_rect().width;
+    shared.height = desktop_host->primary_monitor_screen_rect().height;
+    shared.active_monitor_name = desktop_host->active_monitor_name();
+    shared.desktop_mode_name = std::string(slw::host::desktop_mode_name(desktop_host->mode()));
 
     slw::host::TrayWatcherWindow tray;
-    slw::host::AutoPauseWatcher autoPause;
-    slw::ipc::PipeServer ipcServer;
-    std::jthread renderThread;
-    bool shutdownDone = false;
+    slw::host::AutoPauseWatcher auto_pause;
+    slw::ipc::PipeServer ipc_server;
+    std::jthread render_thread;
+    bool shutdown_done = false;
 
-    auto performShutdown = [&]() {
-        if (shutdownDone) return;
-        shutdownDone = true;
-        ipcServer.Stop();
+    auto perform_shutdown = [&]() {
+        if (shutdown_done) return;
+        shutdown_done = true;
+        ipc_server.stop();
         {
             std::scoped_lock lock(shared.mutex);
-            shared.shutdownRequested = true;
+            shared.shutdown_requested = true;
         }
         shared.cv.notify_all();
-        if (renderThread.joinable()) {
-            renderThread.join();
+        if (render_thread.joinable()) {
+            render_thread.join();
         }
-        autoPause.Stop();
-        desktopHost->Detach();
-        tray.Destroy();
+        auto_pause.stop();
+        desktop_host->detach();
+        tray.destroy();
     };
 
-    auto updatePause = [&](slw::PauseReason reason, bool active) {
-        const uint32_t prevMask = shared.pauseState.Reasons();
-        const bool toggled = shared.pauseState.SetReason(reason, active);
-        const uint32_t nextMask = shared.pauseState.Reasons();
-        if (prevMask != nextMask) {
-            const bool isPaused = nextMask != 0u;
-            const std::string reasonStr = slw::FormatPauseReasons(nextMask);
+    auto update_pause = [&](slw::PauseReason reason, bool active) {
+        const uint32_t prev_mask = shared.pause_state.reasons();
+        const bool toggled = shared.pause_state.set_reason(reason, active);
+        const uint32_t next_mask = shared.pause_state.reasons();
+        if (prev_mask != next_mask) {
+            const bool is_paused = next_mask != 0u;
+            const std::string reason_str = slw::format_pause_reasons(next_mask);
             if (toggled) {
-                slw::log::Info("Wallpaper state -> {} (reasons={})",
-                               isPaused ? "PAUSED" : "RUNNING", reasonStr);
+                slw::log::info("Wallpaper state -> {} (reasons={})", is_paused ? "PAUSED" : "RUNNING", reason_str);
             }
-            tray.SetPausedState(isPaused, Utf8ToWide(reasonStr));
+            tray.set_paused_state(is_paused, utf8_to_wide(reason_str));
             {
                 std::scoped_lock lock(shared.mutex);
-                if (shared.activeSimThread) shared.activeSimThread->NotifyStateChanged();
+                if (shared.active_sim_thread) shared.active_sim_thread->notify_state_changed();
             }
             shared.cv.notify_all();
         }
     };
 
-    auto applyAutoPauseSnapshot = [&](const slw::host::AutoPauseSnapshot& snap) {
-        if (!cli.ignoreOcclusion) {
-            updatePause(slw::PauseReason::OccludedOrFullscreen, snap.occludedOrFullscreen);
-            updatePause(slw::PauseReason::NotificationState, snap.notificationStateBusy);
+    auto apply_auto_pause_snapshot = [&](const slw::host::AutoPauseSnapshot& snap) {
+        if (!cli.ignore_occlusion) {
+            update_pause(slw::PauseReason::OccludedOrFullscreen, snap.occluded_or_fullscreen);
+            update_pause(slw::PauseReason::NotificationState, snap.notification_state_busy);
         }
-        bool pauseBattery = false;
+        bool pause_battery = false;
         {
             std::scoped_lock lock(shared.mutex);
-            pauseBattery = shared.config.pauseOnBattery;
+            pause_battery = shared.config.pause_on_battery;
         }
-        updatePause(slw::PauseReason::OnBattery, pauseBattery && snap.onBattery);
+        update_pause(slw::PauseReason::OnBattery, pause_battery && snap.on_battery);
     };
 
-    auto reattachDesktopHost = [&](std::string_view reason) {
-        slw::log::Info("{} -> releasing GPU surface and re-attaching desktop host", reason);
-        std::string monitorSelector;
+    auto reattach_desktop_host = [&](std::string_view reason) {
+        slw::log::info("{} -> releasing GPU surface and re-attaching desktop host", reason);
+        std::string monitor_selector;
         {
             std::unique_lock lock(shared.mutex);
-            monitorSelector = shared.config.monitor;
-            shared.reattachPending = true;
-            shared.gpuReleaseRequested = true;
-            shared.gpuReleasedAck = false;
-            shared.wallpaperHwnd = nullptr;
+            monitor_selector = shared.config.monitor;
+            shared.reattach_pending = true;
+            shared.gpu_release_requested = true;
+            shared.gpu_released_ack = false;
+            shared.wallpaper_hwnd = nullptr;
             shared.width = 0;
             shared.height = 0;
         }
@@ -1157,424 +1110,411 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         bool released = false;
         {
             std::unique_lock lock(shared.mutex);
-            released = shared.ackCv.wait_for(lock, std::chrono::seconds(3), [&]() {
-                return shared.gpuReleasedAck;
-            });
+            released = shared.ack_cv.wait_for(lock, std::chrono::seconds(3), [&]() { return shared.gpu_released_ack; });
         }
         if (!released) {
-            slw::log::Warn("Render thread did not release GPU within 3 s; deferring desktop re-attach");
+            slw::log::warn("Render thread did not release GPU within 3 s; deferring desktop re-attach");
             return;
         }
 
-        if (auto r = desktopHost->AttachMonitor(monitorSelector); !r) {
-            slw::log::Error("Desktop host attach failed: {}", r.error().message);
+        if (auto r = desktop_host->attach_monitor(monitor_selector); !r) {
+            slw::log::error("Desktop host attach failed: {}", r.error().message);
             return;
         }
-        const auto rect = desktopHost->PrimaryMonitorScreenRect();
-        autoPause.SetTargetMonitor(rect, desktopHost->IsSpanningAllMonitors());
+        const auto rect = desktop_host->primary_monitor_screen_rect();
+        auto_pause.set_target_monitor(rect, desktop_host->is_spanning_all_monitors());
         {
             std::scoped_lock lock(shared.mutex);
-            shared.reattachPending = false;
-            shared.monitorSwitchPending = false;
-            shared.wallpaperHwnd = desktopHost->WallpaperHwnd();
+            shared.reattach_pending = false;
+            shared.monitor_switch_pending = false;
+            shared.wallpaper_hwnd = desktop_host->wallpaper_hwnd();
             shared.width = rect.width;
             shared.height = rect.height;
-            shared.activeMonitorName = desktopHost->ActiveMonitorName();
-            shared.desktopModeName = std::string(slw::host::DesktopModeName(desktopHost->Mode()));
+            shared.active_monitor_name = desktop_host->active_monitor_name();
+            shared.desktop_mode_name = std::string(slw::host::desktop_mode_name(desktop_host->mode()));
         }
         shared.cv.notify_all();
     };
 
-    auto reloadConfigFromDisk = [&]() {
-        slw::Config reloaded = LoadOrDefaultConfig(configPath);
-        if (!cli.mapOverride.empty()) reloaded.map = cli.mapOverride;
-        if (cli.fpsOverride.has_value()) reloaded.fpsCap = *cli.fpsOverride;
-        if (cli.disableCache) reloaded.enableDiskCache = false;
-        bool monitorChanged = false;
+    auto reload_config_from_disk = [&]() {
+        slw::Config reloaded = load_or_default_config(config_path);
+        if (!cli.map_override.empty()) reloaded.map = cli.map_override;
+        if (cli.fps_override.has_value()) reloaded.fps_cap = *cli.fps_override;
+        if (cli.disable_cache) reloaded.enable_disk_cache = false;
+        bool monitor_changed = false;
         {
             std::scoped_lock lock(shared.mutex);
-            monitorChanged = (reloaded.monitor != shared.config.monitor);
+            monitor_changed = (reloaded.monitor != shared.config.monitor);
             shared.config = reloaded;
-            shared.configReloadPending = true;
+            shared.config_reload_pending = true;
         }
-        if (monitorChanged) {
-            reattachDesktopHost("Monitor setting changed via config reload");
+        if (monitor_changed) {
+            reattach_desktop_host("Monitor setting changed via config reload");
         }
-        autoPause.EvaluateNow();
+        auto_pause.evaluate_now();
         shared.cv.notify_all();
-        slw::log::Info("Config reloaded: map='{}', fps_cap={}, monitor='{}'",
-                       reloaded.map, reloaded.fpsCap,
+        slw::log::info("Config reloaded: map='{}', fps_cap={}, monitor='{}'", reloaded.map, reloaded.fps_cap,
                        reloaded.monitor.empty() ? "primary" : reloaded.monitor);
     };
 
     slw::host::TrayCallbacks callbacks{};
-    callbacks.onSettingsRequested = [&]() {
-        LaunchSettingsUi(tray);
+    callbacks.on_settings_requested = [&]() {
+        launch_settings_ui(tray);
     };
-    callbacks.onPauseToggled = [&](bool shouldPause) {
-        updatePause(slw::PauseReason::Manual, shouldPause);
+    callbacks.on_pause_toggled = [&](bool should_pause) {
+        update_pause(slw::PauseReason::Manual, should_pause);
     };
-    callbacks.onReloadRequested = [&]() {
-        reloadConfigFromDisk();
+    callbacks.on_reload_requested = [&]() {
+        reload_config_from_disk();
     };
-    callbacks.onTaskbarCreated = [&]() {
-        reattachDesktopHost("Explorer restarted");
+    callbacks.on_taskbar_created = [&]() {
+        reattach_desktop_host("Explorer restarted");
     };
-    callbacks.onDisplayChanged = [&](uint32_t w, uint32_t h) {
-        slw::log::Info("Display changed ({}x{}) -> updating desktop host bounds", w, h);
-        if (auto r = desktopHost->UpdateBounds(); !r) {
-            slw::log::Error("UpdateBounds failed: {}", r.error().message);
+    callbacks.on_display_changed = [&](uint32_t w, uint32_t h) {
+        slw::log::info("Display changed ({}x{}) -> updating desktop host bounds", w, h);
+        if (auto r = desktop_host->update_bounds(); !r) {
+            slw::log::error("UpdateBounds failed: {}", r.error().message);
             return;
         }
-        const auto rect = desktopHost->PrimaryMonitorScreenRect();
-        autoPause.SetTargetMonitor(rect, desktopHost->IsSpanningAllMonitors());
+        const auto rect = desktop_host->primary_monitor_screen_rect();
+        auto_pause.set_target_monitor(rect, desktop_host->is_spanning_all_monitors());
         {
             std::scoped_lock lock(shared.mutex);
             shared.width = rect.width;
             shared.height = rect.height;
-            shared.activeMonitorName = desktopHost->ActiveMonitorName();
-            shared.displayResizePending = true;
+            shared.active_monitor_name = desktop_host->active_monitor_name();
+            shared.display_resize_pending = true;
         }
         shared.cv.notify_all();
     };
-    callbacks.onSessionLockChanged = [&](bool locked) {
-        updatePause(slw::PauseReason::SessionLocked, locked);
+    callbacks.on_session_lock_changed = [&](bool locked) {
+        update_pause(slw::PauseReason::SessionLocked, locked);
     };
-    callbacks.onSessionActiveChanged = [&](bool connected) {
-        updatePause(slw::PauseReason::SessionInactive, !connected);
+    callbacks.on_session_active_changed = [&](bool connected) {
+        update_pause(slw::PauseReason::SessionInactive, !connected);
     };
-    callbacks.onDisplayPowerChanged = [&](bool displayOn) {
-        updatePause(slw::PauseReason::DisplayOff, !displayOn);
+    callbacks.on_display_power_changed = [&](bool display_on) {
+        update_pause(slw::PauseReason::DisplayOff, !display_on);
     };
-    callbacks.onSuspendChanged = [&](bool suspended) {
-        updatePause(slw::PauseReason::SystemSuspended, suspended);
+    callbacks.on_suspend_changed = [&](bool suspended) {
+        update_pause(slw::PauseReason::SystemSuspended, suspended);
     };
-    callbacks.onPowerStatusChanged = [&]() {
-        autoPause.EvaluateNow();
+    callbacks.on_power_status_changed = [&]() {
+        auto_pause.evaluate_now();
     };
-    auto processMainThreadPending = [&]() {
-        bool needReattach = false;
-        bool needMonitorSwitch = false;
-        bool needReload = false;
+    auto process_main_thread_pending = [&]() {
+        bool need_reattach = false;
+        bool need_monitor_switch = false;
+        bool need_reload = false;
         {
             std::scoped_lock lock(shared.mutex);
-            needReattach = shared.reattachPending || shared.gpuReleaseRequested;
-            needMonitorSwitch = shared.monitorSwitchPending;
-            needReload = shared.reloadFromDiskPending;
-            shared.reloadFromDiskPending = false;
+            need_reattach = shared.reattach_pending || shared.gpu_release_requested;
+            need_monitor_switch = shared.monitor_switch_pending;
+            need_reload = shared.reload_from_disk_pending;
+            shared.reload_from_disk_pending = false;
         }
-        if (needReload) {
-            reloadConfigFromDisk();
-        } else if (needMonitorSwitch) {
-            reattachDesktopHost("Monitor switched via IPC");
-        } else if (needReattach) {
-            reattachDesktopHost("Deferred Explorer restart re-attach");
+        if (need_reload) {
+            reload_config_from_disk();
+        } else if (need_monitor_switch) {
+            reattach_desktop_host("Monitor switched via IPC");
+        } else if (need_reattach) {
+            reattach_desktop_host("Deferred Explorer restart re-attach");
         }
     };
-    callbacks.onPeriodicCheck = [&]() {
-        autoPause.EvaluateNow();
-        processMainThreadPending();
+    callbacks.on_periodic_check = [&]() {
+        auto_pause.evaluate_now();
+        process_main_thread_pending();
     };
-    callbacks.onWake = [&]() {
-        autoPause.EvaluateNow();
-        processMainThreadPending();
+    callbacks.on_wake = [&]() {
+        auto_pause.evaluate_now();
+        process_main_thread_pending();
     };
-    callbacks.onExitRequested = []() {
-        slw::log::Info("Exit requested via tray");
+    callbacks.on_exit_requested = []() {
+        slw::log::info("Exit requested via tray");
     };
-    callbacks.onEndSession = [&]() {
-        slw::log::Info("WM_ENDSESSION received -> stopping render thread and restoring wallpaper");
-        performShutdown();
+    callbacks.on_end_session = [&]() {
+        slw::log::info("WM_ENDSESSION received -> stopping render thread and restoring wallpaper");
+        perform_shutdown();
     };
 
-    if (auto res = tray.Create(std::move(callbacks)); !res) {
-        slw::log::Error("Failed to create tray watcher window: {}", res.error().message);
-        desktopHost->Detach();
-        if (singleInstanceMutex) CloseHandle(singleInstanceMutex);
+    if (auto res = tray.create(std::move(callbacks)); !res) {
+        slw::log::error("Failed to create tray watcher window: {}", res.error().message);
+        desktop_host->detach();
+        if (single_instance_mutex) CloseHandle(single_instance_mutex);
         return 1;
     }
 
     // Start Named Pipe IPC server (\\.\pipe\slw_ipc, restricted to current user SID)
-    auto handleIpcRequest = [&](const slw::ipc::Frame& req) -> slw::ipc::Frame {
-        auto makeAck = [](std::string msg) {
+    auto handle_ipc_request = [&](const slw::ipc::Frame& req) -> slw::ipc::Frame {
+        auto make_ack = [](std::string msg) {
             slw::ipc::Frame f{};
-            f.msgType = slw::ipc::MsgType::Ack;
-            f.flags = slw::ipc::kFlagResponse;
-            f.payload = slw::ipc::SerializeAck(slw::ipc::AckPayload{ std::move(msg) });
+            f.msg_type = slw::ipc::MsgType::Ack;
+            f.flags = slw::ipc::k_flag_response;
+            f.payload = slw::ipc::serialize_ack(slw::ipc::AckPayload{ std::move(msg) });
             return f;
         };
-        auto makeErr = [](slw::ErrorCode code, std::string msg) {
+        auto make_err = [](slw::ErrorCode code, std::string msg) {
             slw::ipc::Frame f{};
-            f.msgType = slw::ipc::MsgType::Error;
-            f.flags = slw::ipc::kFlagResponse | slw::ipc::kFlagError;
-            f.payload = slw::ipc::SerializeError(slw::ipc::ErrorPayload{
-                static_cast<uint32_t>(code), std::move(msg)
-            });
+            f.msg_type = slw::ipc::MsgType::Error;
+            f.flags = slw::ipc::k_flag_response | slw::ipc::k_flag_error;
+            f.payload =
+                slw::ipc::serialize_error(slw::ipc::ErrorPayload{ static_cast<uint32_t>(code), std::move(msg) });
             return f;
         };
 
-        switch (req.msgType) {
+        switch (req.msg_type) {
         case slw::ipc::MsgType::LoadMap: {
-            auto p = slw::ipc::DeserializeLoadMap(req.payload);
-            if (!p || p->mapName.empty()) {
-                return makeErr(slw::ErrorCode::InvalidFormat, "Invalid or empty map name");
+            auto p = slw::ipc::deserialize_load_map(req.payload);
+            if (!p || p->map_name.empty()) {
+                return make_err(slw::ErrorCode::InvalidFormat, "Invalid or empty map name");
             }
-            slw::Config snapCfg;
+            slw::Config snap_cfg;
             {
                 std::scoped_lock lock(shared.mutex);
-                shared.config.map = p->mapName;
-                shared.configReloadPending = true;
-                snapCfg = shared.config;
+                shared.config.map = p->map_name;
+                shared.config_reload_pending = true;
+                snap_cfg = shared.config;
             }
             if (p->persist) {
-                if (auto sr = slw::SaveConfigFile(configPath, snapCfg); !sr) {
-                    slw::log::Warn("IPC LoadMap: failed to save config: {}", sr.error().message);
+                if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
+                    slw::log::warn("IPC LoadMap: failed to save config: {}", sr.error().message);
                 }
             }
             shared.cv.notify_all();
-            return makeAck("Loading map " + p->mapName);
+            return make_ack("Loading map " + p->map_name);
         }
         case slw::ipc::MsgType::SetFpsCap: {
-            auto p = slw::ipc::DeserializeSetFpsCap(req.payload);
-            if (!p || (p->fpsCap != 30u && p->fpsCap != 60u)) {
-                return makeErr(slw::ErrorCode::ConfigError, "fps_cap must be 30 or 60");
+            auto p = slw::ipc::deserialize_set_fps_cap(req.payload);
+            if (!p || (p->fps_cap != 30u && p->fps_cap != 60u)) {
+                return make_err(slw::ErrorCode::ConfigError, "fps_cap must be 30 or 60");
             }
-            slw::Config snapCfg;
+            slw::Config snap_cfg;
             {
                 std::scoped_lock lock(shared.mutex);
-                shared.config.fpsCap = p->fpsCap;
-                shared.configReloadPending = true;
-                snapCfg = shared.config;
+                shared.config.fps_cap = p->fps_cap;
+                shared.config_reload_pending = true;
+                snap_cfg = shared.config;
             }
             if (p->persist) {
-                if (auto sr = slw::SaveConfigFile(configPath, snapCfg); !sr) {
-                    slw::log::Warn("IPC SetFpsCap: failed to save config: {}", sr.error().message);
+                if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
+                    slw::log::warn("IPC SetFpsCap: failed to save config: {}", sr.error().message);
                 }
             }
             shared.cv.notify_all();
-            return makeAck("FPS cap updated");
+            return make_ack("FPS cap updated");
         }
         case slw::ipc::MsgType::SetCameraMode: {
-            auto p = slw::ipc::DeserializeSetCameraMode(req.payload);
-            if (!p) return makeErr(slw::ErrorCode::InvalidFormat, "Invalid SetCameraMode payload");
-            if (p->useOverride && (p->fov < 20.0f || p->fov > 130.0f)) {
-                return makeErr(slw::ErrorCode::ConfigError, "Camera FOV must be in [20, 130]");
+            auto p = slw::ipc::deserialize_set_camera_mode(req.payload);
+            if (!p) return make_err(slw::ErrorCode::InvalidFormat, "Invalid SetCameraMode payload");
+            if (p->use_override && (p->fov < 20.0f || p->fov > 130.0f)) {
+                return make_err(slw::ErrorCode::ConfigError, "Camera FOV must be in [20, 130]");
             }
-            slw::Config snapCfg;
+            slw::Config snap_cfg;
             {
                 std::scoped_lock lock(shared.mutex);
-                if (p->useOverride) {
-                    shared.config.cameraOverride = slw::CameraOverride{ p->origin, p->angles, p->fov };
+                if (p->use_override) {
+                    shared.config.camera_override = slw::CameraOverride{ p->origin, p->angles, p->fov };
                 } else {
-                    shared.config.cameraOverride.reset();
+                    shared.config.camera_override.reset();
                 }
-                shared.configReloadPending = true;
-                snapCfg = shared.config;
+                shared.config_reload_pending = true;
+                snap_cfg = shared.config;
             }
             if (p->persist) {
-                if (auto sr = slw::SaveConfigFile(configPath, snapCfg); !sr) {
-                    slw::log::Warn("IPC SetCameraMode: failed to save config: {}", sr.error().message);
+                if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
+                    slw::log::warn("IPC SetCameraMode: failed to save config: {}", sr.error().message);
                 }
             }
             shared.cv.notify_all();
-            return makeAck("Camera mode updated");
+            return make_ack("Camera mode updated");
         }
         case slw::ipc::MsgType::Pause:
-            updatePause(slw::PauseReason::Manual, true);
-            return makeAck("Paused");
+            update_pause(slw::PauseReason::Manual, true);
+            return make_ack("Paused");
         case slw::ipc::MsgType::Resume:
-            updatePause(slw::PauseReason::Manual, false);
-            return makeAck("Resumed");
+            update_pause(slw::PauseReason::Manual, false);
+            return make_ack("Resumed");
         case slw::ipc::MsgType::QueryTelemetry: {
             slw::ipc::TelemetryPayload tel{};
             {
                 std::scoped_lock lock(shared.mutex);
-                tel.fps = shared.lastMeasuredFps;
-                tel.fpsCap = shared.config.fpsCap;
-                tel.avgRecCpuMs = shared.lastAvgRecCpuMs;
-                tel.avgWallMs = shared.lastAvgFrameCpuMs;
-                tel.drawCalls = shared.lastDrawCalls;
-                tel.totalFrames = shared.totalFramesRendered;
-                tel.recoveries = shared.totalDeviceLostRecoveries;
-                tel.currentMap = shared.loadedMapName.empty() ? shared.config.map : shared.loadedMapName;
-                tel.activeMonitor = shared.activeMonitorName;
-                tel.desktopMode = shared.desktopModeName;
-                tel.lastLoadMs = shared.lastLoadMs;
-                tel.lastLoadCacheHit = shared.lastLoadCacheHit;
+                tel.fps = shared.last_measured_fps;
+                tel.fps_cap = shared.config.fps_cap;
+                tel.avg_rec_cpu_ms = shared.last_avg_rec_cpu_ms;
+                tel.avg_wall_ms = shared.last_avg_frame_cpu_ms;
+                tel.draw_calls = shared.last_draw_calls;
+                tel.total_frames = shared.total_frames_rendered;
+                tel.recoveries = shared.total_device_lost_recoveries;
+                tel.current_map = shared.loaded_map_name.empty() ? shared.config.map : shared.loaded_map_name;
+                tel.active_monitor = shared.active_monitor_name;
+                tel.desktop_mode = shared.desktop_mode_name;
+                tel.last_load_ms = shared.last_load_ms;
+                tel.last_load_cache_hit = shared.last_load_cache_hit;
             }
-            tel.ramMb = QueryWorkingSetMB();
-            const uint32_t mask = shared.pauseState.Reasons();
+            tel.ram_mb = query_working_set_mb();
+            const uint32_t mask = shared.pause_state.reasons();
             tel.paused = (mask != 0u);
-            tel.pauseReasons = slw::FormatPauseReasons(mask);
+            tel.pause_reasons = slw::format_pause_reasons(mask);
 
             slw::ipc::Frame f{};
-            f.msgType = slw::ipc::MsgType::Telemetry;
-            f.flags = slw::ipc::kFlagResponse;
-            f.payload = slw::ipc::SerializeTelemetry(tel);
+            f.msg_type = slw::ipc::MsgType::Telemetry;
+            f.flags = slw::ipc::k_flag_response;
+            f.payload = slw::ipc::serialize_telemetry(tel);
             return f;
         }
         case slw::ipc::MsgType::GetConfig: {
-            slw::Config snapCfg;
+            slw::Config snap_cfg;
             {
                 std::scoped_lock lock(shared.mutex);
-                snapCfg = shared.config;
+                snap_cfg = shared.config;
             }
             slw::ipc::Frame f{};
-            f.msgType = slw::ipc::MsgType::ConfigData;
-            f.flags = slw::ipc::kFlagResponse;
-            f.payload = slw::ipc::SerializeConfigData(snapCfg);
+            f.msg_type = slw::ipc::MsgType::ConfigData;
+            f.flags = slw::ipc::k_flag_response;
+            f.payload = slw::ipc::serialize_config_data(snap_cfg);
             return f;
         }
         case slw::ipc::MsgType::SetSettings: {
-            auto p = slw::ipc::DeserializeSetSettings(req.payload);
-            if (!p) return makeErr(slw::ErrorCode::InvalidFormat, "Invalid SetSettings payload");
+            auto p = slw::ipc::deserialize_set_settings(req.payload);
+            if (!p) return make_err(slw::ErrorCode::InvalidFormat, "Invalid SetSettings payload");
             if (p->exposure <= 0.0f || p->exposure > 32.0f) {
-                return makeErr(slw::ErrorCode::ConfigError, "Exposure must be in (0, 32]");
+                return make_err(slw::ErrorCode::ConfigError, "Exposure must be in (0, 32]");
             }
-            slw::Config snapCfg;
-            bool monitorChanged = false;
+            slw::Config snap_cfg;
+            bool monitor_changed = false;
             {
                 std::scoped_lock lock(shared.mutex);
-                monitorChanged = (p->monitor != shared.config.monitor);
+                monitor_changed = (p->monitor != shared.config.monitor);
                 shared.config.exposure = p->exposure;
-                shared.config.pauseOnBattery = p->pauseOnBattery;
+                shared.config.pause_on_battery = p->pause_on_battery;
                 shared.config.monitor = p->monitor;
-                shared.config.enableDiskCache = p->enableDiskCache;
-                shared.config.gameDir = std::filesystem::path(p->gameDir);
-                shared.configReloadPending = true;
-                if (monitorChanged) shared.monitorSwitchPending = true;
-                snapCfg = shared.config;
+                shared.config.enable_disk_cache = p->enable_disk_cache;
+                shared.config.game_dir = std::filesystem::path(p->game_dir);
+                shared.config_reload_pending = true;
+                if (monitor_changed) shared.monitor_switch_pending = true;
+                snap_cfg = shared.config;
             }
             if (p->persist) {
-                if (auto sr = slw::SaveConfigFile(configPath, snapCfg); !sr) {
-                    slw::log::Warn("IPC SetSettings: failed to save config: {}", sr.error().message);
+                if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
+                    slw::log::warn("IPC SetSettings: failed to save config: {}", sr.error().message);
                 }
             }
-            tray.WakeMainThread();
+            tray.wake_main_thread();
             shared.cv.notify_all();
-            return makeAck("Settings updated");
+            return make_ack("Settings updated");
         }
         case slw::ipc::MsgType::ListMaps: {
             std::vector<std::string> maps;
-            std::filesystem::path gameDirSnap;
+            std::filesystem::path game_dir_snap;
             {
                 std::scoped_lock lock(shared.mutex);
-                maps = shared.availableMaps;
-                gameDirSnap = shared.config.gameDir;
+                maps = shared.available_maps;
+                game_dir_snap = shared.config.game_dir;
             }
             // If daemon started paused before RenderThread mounted VFS, enumerate on demand.
             if (maps.empty()) {
-                std::filesystem::path desiredDir = gameDirSnap;
-                if (desiredDir.empty()) {
-                    if (auto found = slw::vfs::FindHl2GameDir()) desiredDir = *found;
+                std::filesystem::path desired_dir = game_dir_snap;
+                if (desired_dir.empty()) {
+                    if (auto found = slw::vfs::find_hl2_game_dir()) desired_dir = *found;
                 }
-                if (!desiredDir.empty()) {
-                    slw::vfs::FileSystem tmpVfs;
-                    if (tmpVfs.MountGameDirectory(desiredDir)) {
-                        for (const auto& p : tmpVfs.ListFiles("maps/", ".bsp", false)) {
-                            std::string_view sv = p;
-                            if (sv.starts_with("maps/")) sv.remove_prefix(5);
-                            if (sv.ends_with(".bsp")) sv.remove_suffix(4);
-                            if (!sv.empty()) maps.emplace_back(sv);
+                if (!desired_dir.empty()) {
+                    slw::vfs::FileSystem tmp_vfs;
+                    if (tmp_vfs.mount_game_directory(desired_dir)) {
+                        for (const auto& p : tmp_vfs.list_files("maps/", ".bsp", false)) {
+                            const std::string_view stem = slw::util::strip_map_path_to_stem(p);
+                            if (!stem.empty()) maps.emplace_back(stem);
                         }
                         if (!maps.empty()) {
                             std::scoped_lock lock(shared.mutex);
-                            if (shared.availableMaps.empty()) shared.availableMaps = maps;
+                            if (shared.available_maps.empty()) shared.available_maps = maps;
                         }
                     }
                 }
             }
             slw::ipc::Frame f{};
-            f.msgType = slw::ipc::MsgType::MapList;
-            f.flags = slw::ipc::kFlagResponse;
-            f.payload = slw::ipc::SerializeMapList(maps);
+            f.msg_type = slw::ipc::MsgType::MapList;
+            f.flags = slw::ipc::k_flag_response;
+            f.payload = slw::ipc::serialize_map_list(maps);
             return f;
         }
         case slw::ipc::MsgType::ListMonitors: {
-            const auto mons = slw::host::EnumerateMonitors();
+            const auto mons = slw::host::enumerate_monitors();
             std::vector<slw::ipc::MonitorEntry> entries;
             entries.reserve(mons.size());
             for (const auto& m : mons) {
-                entries.push_back(slw::ipc::MonitorEntry{
-                    m.index, m.deviceName, m.friendlyName,
-                    m.rect.x, m.rect.y, m.rect.width, m.rect.height, m.isPrimary
-                });
+                entries.push_back(slw::ipc::MonitorEntry{ m.index, m.device_name, m.friendly_name, m.rect.x, m.rect.y,
+                                                          m.rect.width, m.rect.height, m.is_primary });
             }
             slw::ipc::Frame f{};
-            f.msgType = slw::ipc::MsgType::MonitorList;
-            f.flags = slw::ipc::kFlagResponse;
-            f.payload = slw::ipc::SerializeMonitorList(entries);
+            f.msg_type = slw::ipc::MsgType::MonitorList;
+            f.flags = slw::ipc::k_flag_response;
+            f.payload = slw::ipc::serialize_monitor_list(entries);
             return f;
         }
         case slw::ipc::MsgType::ClearCache: {
-            std::filesystem::path cacheDir;
+            std::filesystem::path cache_dir;
             {
                 std::scoped_lock lock(shared.mutex);
-                cacheDir = ResolveCacheDir(shared.config);
+                cache_dir = resolve_cache_dir(shared.config);
             }
-            auto cleared = slw::scene::ClearDiskCache(cacheDir);
+            auto cleared = slw::scene::clear_disk_cache(cache_dir);
             if (!cleared) {
-                return makeErr(cleared.error().code, cleared.error().message);
+                return make_err(cleared.error().code, cleared.error().message);
             }
-            return makeAck(std::format("Cleared {} cache file(s)", *cleared));
+            return make_ack(std::format("Cleared {} cache file(s)", *cleared));
         }
         case slw::ipc::MsgType::ReloadConfig: {
             {
                 std::scoped_lock lock(shared.mutex);
-                shared.reloadFromDiskPending = true;
+                shared.reload_from_disk_pending = true;
             }
-            tray.WakeMainThread();
-            return makeAck("Reloading config");
+            tray.wake_main_thread();
+            return make_ack("Reloading config");
         }
         default:
-            return makeErr(slw::ErrorCode::UnsupportedFeature, "Unknown IPC message type");
+            return make_err(slw::ErrorCode::UnsupportedFeature, "Unknown IPC message type");
         }
     };
 
-    const std::wstring pipeName = cli.ipcPipeOverride.empty()
-        ? std::wstring(slw::ipc::kDefaultPipeName)
-        : cli.ipcPipeOverride;
-    if (auto ipcRes = ipcServer.Start(handleIpcRequest, pipeName, "0.2.0"); !ipcRes) {
-        slw::log::Warn("IPC server failed to start: {}", ipcRes.error().message);
+    const std::wstring pipe_name =
+        cli.ipc_pipe_override.empty() ? std::wstring(slw::ipc::k_default_pipe_name) : cli.ipc_pipe_override;
+    if (auto ipc_res = ipc_server.start(handle_ipc_request, pipe_name, "0.2.0"); !ipc_res) {
+        slw::log::warn("IPC server failed to start: {}", ipc_res.error().message);
     } else {
-        slw::log::Info("IPC server listening on named pipe");
+        slw::log::info("IPC server listening on named pipe");
     }
 
-    if (auto apRes = autoPause.Start(desktopHost->PrimaryMonitorScreenRect(),
-                                     applyAutoPauseSnapshot,
-                                     desktopHost->IsSpanningAllMonitors()); !apRes) {
-        slw::log::Warn("AutoPauseWatcher failed to start: {}", apRes.error().message);
+    if (auto ap_res = auto_pause.start(desktop_host->primary_monitor_screen_rect(), apply_auto_pause_snapshot,
+                                       desktop_host->is_spanning_all_monitors());
+        !ap_res) {
+        slw::log::warn("AutoPauseWatcher failed to start: {}", ap_res.error().message);
     }
 
-    if (cli.smokeTestSeconds > 0 && tray.Hwnd()) {
-        slw::log::Info("Smoke test mode enabled ({} s, ignoreOcclusion={})",
-                       cli.smokeTestSeconds, cli.ignoreOcclusion ? "true" : "false");
-        SetTimer(tray.Hwnd(), kSmokeTestTimerId, cli.smokeTestSeconds * 1000u,
+    if (cli.smoke_test_seconds > 0 && tray.hwnd()) {
+        slw::log::info("Smoke test mode enabled ({} s, ignoreOcclusion={})", cli.smoke_test_seconds,
+                       cli.ignore_occlusion ? "true" : "false");
+        SetTimer(tray.hwnd(), k_smoke_test_timer_id, cli.smoke_test_seconds * 1000u,
                  [](HWND hwnd, UINT, UINT_PTR id, DWORD) {
                      KillTimer(hwnd, id);
                      PostQuitMessage(0);
                  });
     }
 
-    renderThread = std::jthread([&](std::stop_token) {
-        RunRenderThread(shared, tray);
-    });
+    render_thread = std::jthread([&](std::stop_token) { run_render_thread(shared, tray); });
 
-    const int exitCode = tray.RunMessageLoop();
-    performShutdown();
+    const int exit_code = tray.run_message_loop();
+    perform_shutdown();
 
-    if (singleInstanceMutex) {
-        ReleaseMutex(singleInstanceMutex);
-        CloseHandle(singleInstanceMutex);
+    if (single_instance_mutex) {
+        ReleaseMutex(single_instance_mutex);
+        CloseHandle(single_instance_mutex);
     }
 
-    slw::log::Info(
-        "slw-daemon summary | frames={} | lastFps={:.1f} | avgRecCpu={:.3f}ms maxRecCpu={:.3f}ms | avgWall={:.2f}ms maxWall={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
-        shared.totalFramesRendered, shared.lastMeasuredFps,
-        shared.lastAvgRecCpuMs, shared.lastMaxRecCpuMs,
-        shared.lastAvgFrameCpuMs, shared.lastMaxFrameCpuMs,
-        shared.lastDrawCalls, QueryWorkingSetMB(),
-        shared.totalDeviceLostRecoveries);
-    slw::log::Info("slw-daemon exited cleanly (code={})", exitCode);
-    return exitCode;
+    slw::log::info("slw-daemon summary | frames={} | lastFps={:.1f} | avgRecCpu={:.3f}ms maxRecCpu={:.3f}ms | "
+                   "avgWall={:.2f}ms maxWall={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
+                   shared.total_frames_rendered, shared.last_measured_fps, shared.last_avg_rec_cpu_ms,
+                   shared.last_max_rec_cpu_ms, shared.last_avg_frame_cpu_ms, shared.last_max_frame_cpu_ms,
+                   shared.last_draw_calls, query_working_set_mb(), shared.total_device_lost_recoveries);
+    slw::log::info("slw-daemon exited cleanly (code={})", exit_code);
+    return exit_code;
 }

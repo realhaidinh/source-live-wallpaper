@@ -20,20 +20,20 @@ using MountSourceId = uint64_t;
 
 enum class MountLayerKind : uint8_t {
     UserOverride = 0,
-    BspPakfile   = 1,
-    GameVpk      = 2,
+    BspPakfile = 1,
+    GameVpk = 2,
     GameLooseDir = 3,
 };
 
 struct ReadFileResult {
     std::vector<std::byte> data;
-    MountSourceId sourceId = 0;
-    MountLayerKind layerKind = MountLayerKind::GameLooseDir;
+    MountSourceId source_id = 0;
+    MountLayerKind layer_kind = MountLayerKind::GameLooseDir;
 };
 
 // Normalizes virtual paths to lowercase '/'-separated relative paths.
 // Rejects absolute paths, drive letters, and '..' traversal segments (Spec v3.1 Section 6.2).
-[[nodiscard]] Result<std::string> NormalizeVirtualPath(std::string_view rawPath);
+[[nodiscard]] Result<std::string> normalize_virtual_path(std::string_view raw_path);
 
 // Thread-safe multi-layer Virtual File System (Spec v3.1 Section 6.2):
 // Search priority order:
@@ -49,65 +49,61 @@ public:
     FileSystem& operator=(const FileSystem&) = delete;
 
     // Layer 1: User Override Directories (highest priority)
-    MountSourceId AddUserOverrideDir(std::filesystem::path dir);
-    void ClearUserOverrideDirs();
+    MountSourceId add_user_override_dir(std::filesystem::path dir);
+    void clear_user_override_dirs();
 
     // Layer 2: Active BSP Pakfile (replaces and unmounts any previously mounted pakfile)
-    [[nodiscard]] Result<MountSourceId> MountPakfile(std::vector<std::byte> zipBytes);
-    void UnmountPakfile();
-    [[nodiscard]] MountSourceId ActivePakfileSourceId() const noexcept;
+    [[nodiscard]] Result<MountSourceId> mount_pakfile(std::vector<std::byte> zip_bytes);
+    void unmount_pakfile();
+    [[nodiscard]] MountSourceId active_pakfile_source_id() const noexcept;
 
     // Layer 3: Game mounts (from gameinfo.txt or manual)
-    [[nodiscard]] VoidResult MountGameDirectory(const std::filesystem::path& gameDir);
-    [[nodiscard]] Result<MountSourceId> AddGameVpk(const std::filesystem::path& dirVpkPath);
-    MountSourceId AddGameVpkArchive(std::shared_ptr<VpkArchive> archive);
-    MountSourceId AddGameLooseDir(std::filesystem::path dir);
-    void ClearGameMounts();
+    [[nodiscard]] VoidResult mount_game_directory(const std::filesystem::path& game_dir);
+    [[nodiscard]] Result<MountSourceId> add_game_vpk(const std::filesystem::path& dir_vpk_path);
+    MountSourceId add_game_vpk_archive(std::shared_ptr<VpkArchive> archive);
+    MountSourceId add_game_loose_dir(std::filesystem::path dir);
+    void clear_game_mounts();
 
-    // Concurrent-safe queries (virtualPath is normalized internally)
-    [[nodiscard]] bool Exists(std::string_view virtualPath) const;
-    [[nodiscard]] Result<ReadFileResult> ReadFile(std::string_view virtualPath) const;
+    // Concurrent-safe queries (virtual_path is normalized internally)
+    [[nodiscard]] bool exists(std::string_view virtual_path) const;
+    [[nodiscard]] Result<ReadFileResult> read_file(std::string_view virtual_path) const;
 
     // Enumerates sorted, deduplicated normalized virtual paths matching prefix and optional extension
-    // (e.g. ListFiles("maps/", ".bsp")). Scans override dirs and game mounts (VPK + loose dirs).
-    [[nodiscard]] std::vector<std::string> ListFiles(
-        std::string_view prefix,
-        std::string_view extension = {},
-        bool includePakfile = false) const;
+    // (e.g. list_files("maps/", ".bsp")). Scans override dirs and game mounts (VPK + loose dirs).
+    [[nodiscard]] std::vector<std::string> list_files(std::string_view prefix, std::string_view extension = {},
+                                                      bool include_pakfile = false) const;
 
     // Computes a deterministic 64-bit fingerprint covering mount sources (VPK sizes/mtimes,
-    // override dirs, and targetVirtualPath size/mtime) for disk cache invalidation (Spec Section 6.5).
-    [[nodiscard]] uint64_t ComputeMountFingerprint(std::string_view targetVirtualPath) const;
+    // override dirs, and target_virtual_path size/mtime) for disk cache invalidation (Spec Section 6.5).
+    [[nodiscard]] uint64_t compute_mount_fingerprint(std::string_view target_virtual_path) const;
 
-    [[nodiscard]] size_t GameMountCount() const noexcept;
+    [[nodiscard]] size_t game_mount_count() const noexcept;
 
 private:
     struct DirMount {
-        MountSourceId sourceId = 0;
+        MountSourceId source_id = 0;
         std::filesystem::path root;
     };
 
     struct PakMount {
-        MountSourceId sourceId = 0;
+        MountSourceId source_id = 0;
         std::shared_ptr<PakfileArchive> archive;
     };
 
     struct GameMount {
-        MountSourceId sourceId = 0;
+        MountSourceId source_id = 0;
         MountLayerKind kind = MountLayerKind::GameLooseDir;
-        std::filesystem::path dirRoot;
+        std::filesystem::path dir_root;
         std::shared_ptr<VpkArchive> vpk;
     };
 
-    MountSourceId NextSourceId() noexcept {
-        return m_nextSourceId.fetch_add(1, std::memory_order_relaxed);
-    }
+    MountSourceId next_source_id() noexcept { return m_next_source_id.fetch_add(1, std::memory_order_relaxed); }
 
     mutable std::shared_mutex m_mutex;
-    std::atomic<MountSourceId> m_nextSourceId{ 1 };
-    std::vector<DirMount> m_overrideDirs;
-    PakMount m_activePak{};
-    std::vector<GameMount> m_gameMounts;
+    std::atomic<MountSourceId> m_next_source_id{ 1 };
+    std::vector<DirMount> m_override_dirs;
+    PakMount m_active_pak{};
+    std::vector<GameMount> m_game_mounts;
 };
 
 } // namespace slw::vfs

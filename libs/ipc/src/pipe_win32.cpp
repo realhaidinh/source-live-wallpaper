@@ -1,7 +1,9 @@
 #include "slw/ipc/pipe_win32.hpp"
+
 #include "slw/core/log.hpp"
 
 #include <windows.h>
+
 #include <sddl.h>
 
 #include <atomic>
@@ -14,9 +16,9 @@ namespace slw::ipc {
 namespace {
 
 // Builds a SECURITY_DESCRIPTOR granting Generic All ONLY to the current process user SID.
-// Caller must LocalFree(*outSd) when done.
-bool BuildCurrentUserOnlySecurityDescriptor(PSECURITY_DESCRIPTOR* outSd) {
-    *outSd = nullptr;
+// Caller must LocalFree(*out_sd) when done.
+bool build_current_user_only_security_descriptor(PSECURITY_DESCRIPTOR* out_sd) {
+    *out_sd = nullptr;
     HANDLE token = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
         return false;
@@ -35,39 +37,39 @@ bool BuildCurrentUserOnlySecurityDescriptor(PSECURITY_DESCRIPTOR* outSd) {
     }
     CloseHandle(token);
 
-    const auto* tokenUser = reinterpret_cast<const TOKEN_USER*>(buf.data());
-    LPWSTR sidStr = nullptr;
-    if (!ConvertSidToStringSidW(tokenUser->User.Sid, &sidStr)) {
+    const auto* token_user = reinterpret_cast<const TOKEN_USER*>(buf.data());
+    LPWSTR sid_str = nullptr;
+    if (!ConvertSidToStringSidW(token_user->User.Sid, &sid_str)) {
         return false;
     }
 
     // DACL: Protected (P), Allow Generic All (GA) exclusively to current user SID.
     std::wstring sddl = L"D:P(A;;GA;;;";
-    sddl += sidStr;
+    sddl += sid_str;
     sddl += L")";
-    LocalFree(sidStr);
+    LocalFree(sid_str);
 
-    return ConvertStringSecurityDescriptorToSecurityDescriptorW(
-               sddl.c_str(), SDDL_REVISION_1, outSd, nullptr) == TRUE;
+    return ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, out_sd, nullptr) == TRUE;
 }
 
-bool ReadExactOverlapped(HANDLE pipe, HANDLE stopEvent, HANDLE ioEvent, void* dst, size_t totalBytes, DWORD timeoutMs) {
+bool read_exact_overlapped(HANDLE pipe, HANDLE stop_event, HANDLE io_event, void* dst, size_t total_bytes,
+                           DWORD timeout_ms) {
     auto* out = static_cast<uint8_t*>(dst);
-    size_t readSoFar = 0;
-    while (readSoFar < totalBytes) {
-        ResetEvent(ioEvent);
+    size_t read_so_far = 0;
+    while (read_so_far < total_bytes) {
+        ResetEvent(io_event);
         OVERLAPPED ov{};
-        ov.hEvent = ioEvent;
-        const DWORD toRead = static_cast<DWORD>(totalBytes - readSoFar);
+        ov.hEvent = io_event;
+        const DWORD to_read = static_cast<DWORD>(total_bytes - read_so_far);
         DWORD got = 0;
-        const BOOL ok = ReadFile(pipe, out + readSoFar, toRead, &got, &ov);
+        const BOOL ok = ReadFile(pipe, out + read_so_far, to_read, &got, &ov);
         if (!ok) {
             const DWORD err = GetLastError();
             if (err != ERROR_IO_PENDING) {
                 return false;
             }
-            HANDLE waits[2] = { ioEvent, stopEvent };
-            const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, timeoutMs);
+            HANDLE waits[2] = { io_event, stop_event };
+            const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, timeout_ms);
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(pipe, &ov);
                 return false;
@@ -77,27 +79,27 @@ bool ReadExactOverlapped(HANDLE pipe, HANDLE stopEvent, HANDLE ioEvent, void* ds
             }
         }
         if (got == 0) return false;
-        readSoFar += got;
+        read_so_far += got;
     }
     return true;
 }
 
-bool WriteExactOverlapped(HANDLE pipe, HANDLE stopEvent, HANDLE ioEvent, const void* src, size_t totalBytes) {
+bool write_exact_overlapped(HANDLE pipe, HANDLE stop_event, HANDLE io_event, const void* src, size_t total_bytes) {
     const auto* in = static_cast<const uint8_t*>(src);
-    size_t writtenSoFar = 0;
-    while (writtenSoFar < totalBytes) {
-        ResetEvent(ioEvent);
+    size_t written_so_far = 0;
+    while (written_so_far < total_bytes) {
+        ResetEvent(io_event);
         OVERLAPPED ov{};
-        ov.hEvent = ioEvent;
-        const DWORD toWrite = static_cast<DWORD>(totalBytes - writtenSoFar);
+        ov.hEvent = io_event;
+        const DWORD to_write = static_cast<DWORD>(total_bytes - written_so_far);
         DWORD put = 0;
-        const BOOL ok = WriteFile(pipe, in + writtenSoFar, toWrite, &put, &ov);
+        const BOOL ok = WriteFile(pipe, in + written_so_far, to_write, &put, &ov);
         if (!ok) {
             const DWORD err = GetLastError();
             if (err != ERROR_IO_PENDING) {
                 return false;
             }
-            HANDLE waits[2] = { ioEvent, stopEvent };
+            HANDLE waits[2] = { io_event, stop_event };
             const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 5000);
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(pipe, &ov);
@@ -108,33 +110,35 @@ bool WriteExactOverlapped(HANDLE pipe, HANDLE stopEvent, HANDLE ioEvent, const v
             }
         }
         if (put == 0) return false;
-        writtenSoFar += put;
+        written_so_far += put;
     }
     return true;
 }
 
-bool ReadExactSync(HANDLE pipe, void* dst, size_t totalBytes) {
+bool read_exact_sync(HANDLE pipe, void* dst, size_t total_bytes) {
     auto* out = static_cast<uint8_t*>(dst);
-    size_t readSoFar = 0;
-    while (readSoFar < totalBytes) {
+    size_t read_so_far = 0;
+    while (read_so_far < total_bytes) {
         DWORD got = 0;
-        if (!ReadFile(pipe, out + readSoFar, static_cast<DWORD>(totalBytes - readSoFar), &got, nullptr) || got == 0) {
+        if (!ReadFile(pipe, out + read_so_far, static_cast<DWORD>(total_bytes - read_so_far), &got, nullptr) ||
+            got == 0) {
             return false;
         }
-        readSoFar += got;
+        read_so_far += got;
     }
     return true;
 }
 
-bool WriteExactSync(HANDLE pipe, const void* src, size_t totalBytes) {
+bool write_exact_sync(HANDLE pipe, const void* src, size_t total_bytes) {
     const auto* in = static_cast<const uint8_t*>(src);
-    size_t writtenSoFar = 0;
-    while (writtenSoFar < totalBytes) {
+    size_t written_so_far = 0;
+    while (written_so_far < total_bytes) {
         DWORD put = 0;
-        if (!WriteFile(pipe, in + writtenSoFar, static_cast<DWORD>(totalBytes - writtenSoFar), &put, nullptr) || put == 0) {
+        if (!WriteFile(pipe, in + written_so_far, static_cast<DWORD>(total_bytes - written_so_far), &put, nullptr) ||
+            put == 0) {
             return false;
         }
-        writtenSoFar += put;
+        written_so_far += put;
     }
     return true;
 }
@@ -142,62 +146,56 @@ bool WriteExactSync(HANDLE pipe, const void* src, size_t totalBytes) {
 } // namespace
 
 struct PipeServer::Impl {
-    std::wstring pipeName;
-    std::string daemonVersion;
+    std::wstring pipe_name;
+    std::string daemon_version;
     RequestHandler handler;
-    HANDLE stopEvent = nullptr;
-    HANDLE readyEvent = nullptr;
+    HANDLE stop_event = nullptr;
+    HANDLE ready_event = nullptr;
     std::atomic<bool> running{ false };
     std::jthread thread;
 
-    void RunLoop() {
-        HANDLE ioEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!ioEvent) {
+    void run_loop() {
+        HANDLE io_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!io_event) {
             running.store(false, std::memory_order_release);
             return;
         }
 
         PSECURITY_DESCRIPTOR sd = nullptr;
         SECURITY_ATTRIBUTES sa{};
-        SECURITY_ATTRIBUTES* saPtr = nullptr;
-        if (BuildCurrentUserOnlySecurityDescriptor(&sd)) {
+        SECURITY_ATTRIBUTES* sa_ptr = nullptr;
+        if (build_current_user_only_security_descriptor(&sd)) {
             sa.nLength = sizeof(sa);
             sa.lpSecurityDescriptor = sd;
             sa.bInheritHandle = FALSE;
-            saPtr = &sa;
+            sa_ptr = &sa;
         } else {
-            log::Warn("IPC: Failed to build current-user-only DACL (Win32 error {})", GetLastError());
+            log::warn("IPC: Failed to build current-user-only DACL (Win32 error {})", GetLastError());
         }
 
-        while (WaitForSingleObject(stopEvent, 0) != WAIT_OBJECT_0) {
-            HANDLE pipe = CreateNamedPipeW(
-                pipeName.c_str(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                64 * 1024,
-                64 * 1024,
-                0,
-                saPtr);
+        while (WaitForSingleObject(stop_event, 0) != WAIT_OBJECT_0) {
+            HANDLE pipe = CreateNamedPipeW(pipe_name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+                                           PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                           PIPE_UNLIMITED_INSTANCES, 64 * 1024, 64 * 1024, 0, sa_ptr);
 
             if (pipe == INVALID_HANDLE_VALUE) {
-                log::Warn("IPC: CreateNamedPipeW failed (Win32 error {})", GetLastError());
-                if (readyEvent) SetEvent(readyEvent);
-                WaitForSingleObject(stopEvent, 250);
+                log::warn("IPC: CreateNamedPipeW failed (Win32 error {})", GetLastError());
+                if (ready_event) SetEvent(ready_event);
+                WaitForSingleObject(stop_event, 250);
                 continue;
             }
-            if (readyEvent) SetEvent(readyEvent);
+            if (ready_event) SetEvent(ready_event);
 
-            ResetEvent(ioEvent);
+            ResetEvent(io_event);
             OVERLAPPED ov{};
-            ov.hEvent = ioEvent;
+            ov.hEvent = io_event;
             BOOL connected = ConnectNamedPipe(pipe, &ov);
             if (!connected) {
                 const DWORD err = GetLastError();
                 if (err == ERROR_PIPE_CONNECTED) {
                     connected = TRUE;
                 } else if (err == ERROR_IO_PENDING) {
-                    HANDLE waits[2] = { ioEvent, stopEvent };
+                    HANDLE waits[2] = { io_event, stop_event };
                     const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
                     if (wr == WAIT_OBJECT_0) {
                         DWORD dummy = 0;
@@ -211,7 +209,7 @@ struct PipeServer::Impl {
             }
 
             if (connected) {
-                ServeClient(pipe, ioEvent);
+                serve_client(pipe, io_event);
                 FlushFileBuffers(pipe);
                 DisconnectNamedPipe(pipe);
             }
@@ -219,78 +217,72 @@ struct PipeServer::Impl {
         }
 
         if (sd) LocalFree(sd);
-        CloseHandle(ioEvent);
+        CloseHandle(io_event);
         running.store(false, std::memory_order_release);
     }
 
-    void ServeClient(HANDLE pipe, HANDLE ioEvent) {
+    void serve_client(HANDLE pipe, HANDLE io_event) {
         bool handshaked = false;
 
-        while (WaitForSingleObject(stopEvent, 0) != WAIT_OBJECT_0) {
-            std::byte hdrBuf[kFrameHeaderBytes]{};
-            // Wait indefinitely between requests (wakes on stopEvent or client disconnect)
+        while (WaitForSingleObject(stop_event, 0) != WAIT_OBJECT_0) {
+            std::byte hdr_buf[k_frame_header_bytes]{};
+            // Wait indefinitely between requests (wakes on stop_event or client disconnect)
             // so dragging/pausing slw-ui never drops the IPC connection.
-            if (!ReadExactOverlapped(pipe, stopEvent, ioEvent, hdrBuf, kFrameHeaderBytes, INFINITE)) {
+            if (!read_exact_overlapped(pipe, stop_event, io_event, hdr_buf, k_frame_header_bytes, INFINITE)) {
                 return;
             }
-            auto hdrRes = DecodeFrameHeader(hdrBuf);
-            if (!hdrRes) {
+            auto hdr_res = decode_frame_header(hdr_buf);
+            if (!hdr_res) {
                 return;
             }
 
             Frame req{};
-            req.msgType = hdrRes->msgType;
-            req.flags = hdrRes->flags;
-            req.payload.resize(hdrRes->length);
-            if (hdrRes->length > 0) {
-                if (!ReadExactOverlapped(pipe, stopEvent, ioEvent, req.payload.data(), hdrRes->length, 5000)) {
+            req.msg_type = hdr_res->msg_type;
+            req.flags = hdr_res->flags;
+            req.payload.resize(hdr_res->length);
+            if (hdr_res->length > 0) {
+                if (!read_exact_overlapped(pipe, stop_event, io_event, req.payload.data(), hdr_res->length, 5000)) {
                     return;
                 }
             }
 
             Frame resp{};
             if (!handshaked) {
-                if (req.msgType != MsgType::Hello) {
-                    resp.msgType = MsgType::Error;
-                    resp.flags = kFlagResponse | kFlagError;
-                    resp.payload = SerializeError(ErrorPayload{
-                        static_cast<uint32_t>(ErrorCode::InvalidFormat),
-                        "Protocol handshake (Hello) required first"
-                    });
+                if (req.msg_type != MsgType::Hello) {
+                    resp.msg_type = MsgType::Error;
+                    resp.flags = k_flag_response | k_flag_error;
+                    resp.payload = serialize_error(ErrorPayload{ static_cast<uint32_t>(ErrorCode::InvalidFormat),
+                                                                 "Protocol handshake (Hello) required first" });
                 } else {
-                    auto helloRes = DeserializeHello(req.payload);
-                    if (!helloRes || helloRes->protocolVersion != kProtocolVersion) {
-                        resp.msgType = MsgType::Error;
-                        resp.flags = kFlagResponse | kFlagError;
-                        resp.payload = SerializeError(ErrorPayload{
-                            static_cast<uint32_t>(ErrorCode::UnsupportedFeature),
-                            "Unsupported IPC protocol version"
-                        });
+                    auto hello_res = deserialize_hello(req.payload);
+                    if (!hello_res || hello_res->protocol_version != k_protocol_version) {
+                        resp.msg_type = MsgType::Error;
+                        resp.flags = k_flag_response | k_flag_error;
+                        resp.payload = serialize_error(ErrorPayload{
+                            static_cast<uint32_t>(ErrorCode::UnsupportedFeature), "Unsupported IPC protocol version" });
                     } else {
                         handshaked = true;
-                        resp.msgType = MsgType::HelloAck;
-                        resp.flags = kFlagResponse;
-                        resp.payload = SerializeHelloAck(HelloAckPayload{ kProtocolVersion, daemonVersion });
+                        resp.msg_type = MsgType::HelloAck;
+                        resp.flags = k_flag_response;
+                        resp.payload = serialize_hello_ack(HelloAckPayload{ k_protocol_version, daemon_version });
                     }
                 }
-            } else if (req.msgType == MsgType::Ping) {
-                resp.msgType = MsgType::Pong;
-                resp.flags = kFlagResponse;
+            } else if (req.msg_type == MsgType::Ping) {
+                resp.msg_type = MsgType::Pong;
+                resp.flags = k_flag_response;
             } else if (handler) {
                 resp = handler(req);
-                resp.flags |= kFlagResponse;
+                resp.flags |= k_flag_response;
             } else {
-                resp.msgType = MsgType::Error;
-                resp.flags = kFlagResponse | kFlagError;
-                resp.payload = SerializeError(ErrorPayload{
-                    static_cast<uint32_t>(ErrorCode::Internal),
-                    "No IPC request handler registered"
-                });
+                resp.msg_type = MsgType::Error;
+                resp.flags = k_flag_response | k_flag_error;
+                resp.payload = serialize_error(
+                    ErrorPayload{ static_cast<uint32_t>(ErrorCode::Internal), "No IPC request handler registered" });
             }
 
-            auto encoded = EncodeFrame(resp.msgType, resp.payload, resp.flags);
+            auto encoded = encode_frame(resp.msg_type, resp.payload, resp.flags);
             if (!encoded) return;
-            if (!WriteExactOverlapped(pipe, stopEvent, ioEvent, encoded->data(), encoded->size())) {
+            if (!write_exact_overlapped(pipe, stop_event, io_event, encoded->data(), encoded->size())) {
                 return;
             }
         }
@@ -298,84 +290,78 @@ struct PipeServer::Impl {
 };
 
 PipeServer::PipeServer() : m_impl(std::make_unique<Impl>()) {}
-PipeServer::~PipeServer() { Stop(); }
+PipeServer::~PipeServer() {
+    stop();
+}
 
-VoidResult PipeServer::Start(
-    RequestHandler handler,
-    std::wstring_view pipeName,
-    std::string daemonVersion) {
-    Stop();
-    m_impl->pipeName.assign(pipeName);
-    m_impl->daemonVersion = std::move(daemonVersion);
+VoidResult PipeServer::start(RequestHandler handler, std::wstring_view pipe_name, std::string daemon_version) {
+    stop();
+    m_impl->pipe_name.assign(pipe_name);
+    m_impl->daemon_version = std::move(daemon_version);
     m_impl->handler = std::move(handler);
-    m_impl->stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    m_impl->readyEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!m_impl->stopEvent || !m_impl->readyEvent) {
-        Stop();
-        return MakeError(ErrorCode::HostError, "CreateEventW failed for IPC server");
+    m_impl->stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    m_impl->ready_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!m_impl->stop_event || !m_impl->ready_event) {
+        stop();
+        return make_error(ErrorCode::HostError, "CreateEventW failed for IPC server");
     }
     m_impl->running.store(true, std::memory_order_release);
-    m_impl->thread = std::jthread([this](std::stop_token) { m_impl->RunLoop(); });
-    WaitForSingleObject(m_impl->readyEvent, 2000);
+    m_impl->thread = std::jthread([this](std::stop_token) { m_impl->run_loop(); });
+    WaitForSingleObject(m_impl->ready_event, 2000);
     return {};
 }
 
-void PipeServer::Stop() {
+void PipeServer::stop() {
     if (!m_impl) return;
-    if (m_impl->stopEvent) {
-        SetEvent(m_impl->stopEvent);
+    if (m_impl->stop_event) {
+        SetEvent(m_impl->stop_event);
     }
     if (m_impl->thread.joinable()) {
         m_impl->thread.join();
     }
-    if (m_impl->stopEvent) {
-        CloseHandle(m_impl->stopEvent);
-        m_impl->stopEvent = nullptr;
+    if (m_impl->stop_event) {
+        CloseHandle(m_impl->stop_event);
+        m_impl->stop_event = nullptr;
     }
-    if (m_impl->readyEvent) {
-        CloseHandle(m_impl->readyEvent);
-        m_impl->readyEvent = nullptr;
+    if (m_impl->ready_event) {
+        CloseHandle(m_impl->ready_event);
+        m_impl->ready_event = nullptr;
     }
     m_impl->running.store(false, std::memory_order_release);
 }
 
-bool PipeServer::IsRunning() const noexcept {
+bool PipeServer::is_running() const noexcept {
     return m_impl && m_impl->running.load(std::memory_order_acquire);
 }
 
 struct PipeClient::Impl {
     HANDLE pipe = INVALID_HANDLE_VALUE;
-    std::string daemonVersion;
+    std::string daemon_version;
 };
 
 PipeClient::PipeClient() : m_impl(std::make_unique<Impl>()) {}
-PipeClient::~PipeClient() { Disconnect(); }
+PipeClient::~PipeClient() {
+    disconnect();
+}
 
-VoidResult PipeClient::Connect(std::wstring_view pipeName, uint32_t timeoutMs) {
-    Disconnect();
-    std::wstring name(pipeName);
+VoidResult PipeClient::connect(std::wstring_view pipe_name, uint32_t timeout_ms) {
+    disconnect();
+    std::wstring name(pipe_name);
 
-    const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    const ULONGLONG deadline = GetTickCount64() + timeout_ms;
     HANDLE h = INVALID_HANDLE_VALUE;
     for (;;) {
-        h = CreateFileW(
-            name.c_str(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            nullptr,
-            OPEN_EXISTING,
-            0,
-            nullptr);
+        h = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
             break;
         }
         const DWORD err = GetLastError();
         if (err != ERROR_PIPE_BUSY) {
-            return MakeError(ErrorCode::IoError, "Unable to connect to IPC pipe (Win32 error {})", err);
+            return make_error(ErrorCode::IoError, "Unable to connect to IPC pipe (Win32 error {})", err);
         }
         const ULONGLONG now = GetTickCount64();
         if (now >= deadline) {
-            return MakeError(ErrorCode::IoError, "Timed out waiting for IPC pipe");
+            return make_error(ErrorCode::IoError, "Timed out waiting for IPC pipe");
         }
         WaitNamedPipeW(name.c_str(), static_cast<DWORD>(deadline - now));
     }
@@ -383,78 +369,78 @@ VoidResult PipeClient::Connect(std::wstring_view pipeName, uint32_t timeoutMs) {
     m_impl->pipe = h;
 
     // Protocol version handshake
-    const auto helloBytes = SerializeHello(HelloPayload{ kProtocolVersion });
-    auto resp = SendRequest(MsgType::Hello, helloBytes);
+    const auto hello_bytes = serialize_hello(HelloPayload{ k_protocol_version });
+    auto resp = send_request(MsgType::Hello, hello_bytes);
     if (!resp) {
-        Disconnect();
+        disconnect();
         return std::unexpected(resp.error());
     }
-    if (resp->msgType != MsgType::HelloAck) {
+    if (resp->msg_type != MsgType::HelloAck) {
         std::string reason = "Handshake rejected";
-        if (resp->msgType == MsgType::Error) {
-            if (auto err = DeserializeError(resp->payload)) reason = err->message;
+        if (resp->msg_type == MsgType::Error) {
+            if (auto err = deserialize_error(resp->payload)) reason = err->message;
         }
-        Disconnect();
-        return MakeError(ErrorCode::UnsupportedFeature, "IPC handshake failed: {}", reason);
+        disconnect();
+        return make_error(ErrorCode::UnsupportedFeature, "IPC handshake failed: {}", reason);
     }
-    auto ack = DeserializeHelloAck(resp->payload);
-    if (!ack || ack->protocolVersion != kProtocolVersion) {
-        Disconnect();
-        return MakeError(ErrorCode::UnsupportedFeature, "IPC protocol version mismatch");
+    auto ack = deserialize_hello_ack(resp->payload);
+    if (!ack || ack->protocol_version != k_protocol_version) {
+        disconnect();
+        return make_error(ErrorCode::UnsupportedFeature, "IPC protocol version mismatch");
     }
-    m_impl->daemonVersion = std::move(ack->daemonVersion);
+    m_impl->daemon_version = std::move(ack->daemon_version);
     return {};
 }
 
-void PipeClient::Disconnect() {
+void PipeClient::disconnect() {
     if (!m_impl) return;
     if (m_impl->pipe != INVALID_HANDLE_VALUE) {
         CloseHandle(m_impl->pipe);
         m_impl->pipe = INVALID_HANDLE_VALUE;
     }
-    m_impl->daemonVersion.clear();
+    m_impl->daemon_version.clear();
 }
 
-bool PipeClient::IsConnected() const noexcept {
+bool PipeClient::is_connected() const noexcept {
     return m_impl && m_impl->pipe != INVALID_HANDLE_VALUE;
 }
 
-const std::string& PipeClient::DaemonVersion() const noexcept {
-    static const std::string kEmpty;
-    return m_impl ? m_impl->daemonVersion : kEmpty;
+const std::string& PipeClient::daemon_version() const noexcept {
+    static const std::string k_empty;
+    return m_impl ? m_impl->daemon_version : k_empty;
 }
 
-Result<Frame> PipeClient::SendRequest(MsgType type, std::span<const std::byte> payload) {
-    if (!IsConnected()) {
-        return MakeError(ErrorCode::IoError, "IPC client is not connected");
+Result<Frame> PipeClient::send_request(MsgType type, std::span<const std::byte> payload) {
+    if (!is_connected()) {
+        return make_error(ErrorCode::IoError, "IPC client is not connected");
     }
-    auto encoded = EncodeFrame(type, payload, kFlagNone);
+    auto encoded = encode_frame(type, payload, k_flag_none);
     if (!encoded) return std::unexpected(encoded.error());
 
-    if (!WriteExactSync(m_impl->pipe, encoded->data(), encoded->size())) {
-        Disconnect();
-        return MakeError(ErrorCode::IoError, "Failed to write IPC request frame");
+    if (!write_exact_sync(m_impl->pipe, encoded->data(), encoded->size())) {
+        disconnect();
+        return make_error(ErrorCode::IoError, "Failed to write IPC request frame");
     }
 
-    std::byte hdrBuf[kFrameHeaderBytes]{};
-    if (!ReadExactSync(m_impl->pipe, hdrBuf, kFrameHeaderBytes)) {
-        Disconnect();
-        return MakeError(ErrorCode::IoError, "Failed to read IPC response header");
+    std::byte hdr_buf[k_frame_header_bytes]{};
+    if (!read_exact_sync(m_impl->pipe, hdr_buf, k_frame_header_bytes)) {
+        disconnect();
+        return make_error(ErrorCode::IoError, "Failed to read IPC response header");
     }
-    auto hdrRes = DecodeFrameHeader(hdrBuf);
-    if (!hdrRes) {
-        Disconnect();
-        return std::unexpected(hdrRes.error());
+    auto hdr_res = decode_frame_header(hdr_buf);
+    if (!hdr_res) {
+        disconnect();
+        return std::unexpected(hdr_res.error());
     }
 
     Frame resp{};
-    resp.msgType = hdrRes->msgType;
-    resp.flags = hdrRes->flags;
-    resp.payload.resize(hdrRes->length);
-    if (hdrRes->length > 0) {
-        if (!ReadExactSync(m_impl->pipe, resp.payload.data(), hdrRes->length)) {
-            Disconnect();
-            return MakeError(ErrorCode::IoError, "Failed to read IPC response payload");
+    resp.msg_type = hdr_res->msg_type;
+    resp.flags = hdr_res->flags;
+    resp.payload.resize(hdr_res->length);
+    if (hdr_res->length > 0) {
+        if (!read_exact_sync(m_impl->pipe, resp.payload.data(), hdr_res->length)) {
+            disconnect();
+            return make_error(ErrorCode::IoError, "Failed to read IPC response payload");
         }
     }
     return resp;

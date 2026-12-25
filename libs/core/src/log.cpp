@@ -14,36 +14,40 @@ namespace slw::log {
 
 namespace {
 
-std::atomic<Level> g_minLevel{ Level::Info };
-std::mutex g_logMutex;
-std::ofstream g_logFile;
+std::atomic<Level> g_min_level{ Level::Info };
+std::mutex g_log_mutex;
+std::ofstream g_log_file;
 
-constexpr const char* LevelTag(Level lvl) noexcept {
+constexpr const char* level_tag(Level lvl) noexcept {
     switch (lvl) {
-    case Level::Debug: return "DBG";
-    case Level::Info:  return "INF";
-    case Level::Warn:  return "WRN";
-    case Level::Error: return "ERR";
+    case Level::Debug:
+        return "DBG";
+    case Level::Info:
+        return "INF";
+    case Level::Warn:
+        return "WRN";
+    case Level::Error:
+        return "ERR";
     }
     return "???";
 }
 
 } // namespace
 
-void SetLevel(Level level) noexcept {
-    g_minLevel.store(level, std::memory_order_relaxed);
+void set_level(Level level) noexcept {
+    g_min_level.store(level, std::memory_order_relaxed);
 }
 
-void SetLogFile(const std::filesystem::path& path) {
-    std::scoped_lock lock(g_logMutex);
-    g_logFile.close();
+void set_log_file(const std::filesystem::path& path) {
+    std::scoped_lock lock(g_log_mutex);
+    g_log_file.close();
     if (!path.empty()) {
-        g_logFile.open(path, std::ios::out | std::ios::app);
+        g_log_file.open(path, std::ios::out | std::ios::app);
     }
 }
 
-void Write(Level level, std::string_view message) {
-    if (static_cast<int>(level) < static_cast<int>(g_minLevel.load(std::memory_order_relaxed))) {
+void write(Level level, std::string_view message) {
+    if (static_cast<int>(level) < static_cast<int>(g_min_level.load(std::memory_order_relaxed))) {
         return;
     }
 
@@ -51,15 +55,15 @@ void Write(Level level, std::string_view message) {
     const auto secs = std::chrono::floor<std::chrono::seconds>(now);
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - secs).count();
 
-    std::string line = std::format("[{:%H:%M:%S}.{:03d}] [{}] {}\n", secs, ms, LevelTag(level), message);
+    std::string line = std::format("[{:%H:%M:%S}.{:03d}] [{}] {}\n", secs, ms, level_tag(level), message);
 
-    std::scoped_lock lock(g_logMutex);
+    std::scoped_lock lock(g_log_mutex);
     std::fwrite(line.data(), 1, line.size(), stderr);
     std::fflush(stderr);
 
-    if (g_logFile.is_open()) {
-        g_logFile.write(line.data(), static_cast<std::streamsize>(line.size()));
-        g_logFile.flush();
+    if (g_log_file.is_open()) {
+        g_log_file.write(line.data(), static_cast<std::streamsize>(line.size()));
+        g_log_file.flush();
     }
 
 #ifdef _WIN32

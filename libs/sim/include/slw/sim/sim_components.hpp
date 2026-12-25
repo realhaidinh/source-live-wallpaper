@@ -55,76 +55,76 @@ struct EntityIoComponent {
     std::vector<formats::EntityOutput> outputs;
 };
 
-// Zero-size EnTT tag components for packed view iteration in WriteSnapshot().
+// Zero-size EnTT tag components for packed view iteration in write_snapshot().
 struct RenderTrackedTag {};
 
-// Per-entity memoization stamp for allocation-free ResolveHierarchy().
+// Per-entity memoization stamp for allocation-free resolve_hierarchy().
 struct HierarchyVisit {
     uint32_t stamp = 0;
 };
 
 struct DoorComponent {
-    glm::vec3 closedPos{ 0.0f };
-    glm::vec3 openPos{ 0.0f };
-    glm::quat closedRot{ 1.0f, 0.0f, 0.0f, 0.0f };
-    glm::vec3 rotAxisLocal{ 0.0f, 0.0f, 1.0f };
-    float rotDistanceDeg = 90.0f;
+    glm::vec3 closed_pos{ 0.0f };
+    glm::vec3 open_pos{ 0.0f };
+    glm::quat closed_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+    glm::vec3 rot_axis_local{ 0.0f, 0.0f, 1.0f };
+    float rot_distance_deg = 90.0f;
     float progress = 0.0f; // 0 = closed, 1 = open
     float target = 0.0f;   // 0 or 1
     float speed = 100.0f;  // units/sec or deg/sec
     float wait = -1.0f;    // seconds before auto-close (<0 = never)
-    double autoCloseAt = -1.0;
+    double auto_close_at = -1.0;
     bool locked = false;
-    bool isRotating = false;
+    bool is_rotating = false;
 };
 
 struct RotatingComponent {
     bool active = false;
     float speed = 0.0f; // signed deg/sec
-    float maxSpeed = 100.0f;
-    float initialSign = 1.0f;
-    glm::vec3 axisLocal{ 0.0f, 0.0f, 1.0f };
+    float max_speed = 100.0f;
+    float initial_sign = 1.0f;
+    glm::vec3 axis_local{ 0.0f, 0.0f, 1.0f };
 };
 
 struct PathTrackComponent {
-    entt::entity prevTrack = entt::null;
+    entt::entity prev_track = entt::null;
 };
 
 struct TrackTrainComponent {
-    std::string targetName;
+    std::string target_name;
     float speed = 0.0f;
-    float maxSpeed = 100.0f;
+    float max_speed = 100.0f;
     float height = 0.0f;
-    int32_t orientationType = 1; // 0=none, 1=near path, 2=linear blend
-    entt::entity currentTrack = entt::null;
-    entt::entity nextTrack = entt::null;
+    int32_t orientation_type = 1; // 0=none, 1=near path, 2=linear blend
+    entt::entity current_track = entt::null;
+    entt::entity next_track = entt::null;
 };
 
 struct LogicTimerComponent {
-    bool useRandom = false;
+    bool use_random = false;
     float refire = 1.0f;
     float lower = 1.0f;
     float upper = 2.0f;
-    double nextFireAt = 0.0;
+    double next_fire_at = 0.0;
 };
 
 struct LogicCaseComponent {
     std::array<std::string, 16> values{};
-    uint32_t shuffleMask = 0;
+    uint32_t shuffle_mask = 0;
 };
 
 struct MathCounterComponent {
     float value = 0.0f;
-    float minVal = 0.0f;
-    float maxVal = 0.0f;
+    float min_val = 0.0f;
+    float max_val = 0.0f;
 };
 
 struct PointTemplateComponent {
-    std::vector<std::string> templateNames;
+    std::vector<std::string> template_names;
 };
 
 struct CameraControlComponent {
-    std::string targetName;
+    std::string target_name;
     float fov43 = 75.0f;
     bool active = false;
 };
@@ -142,177 +142,177 @@ struct FogControllerComponent {
     glm::vec3 dir{ 1.0f, 0.0f, 0.0f };
     float start = 512.0f;
     float end = 20000.0f;
-    float maxDensity = 1.0f;
-    float farZ = -1.0f;
-    float lerpStartDist = 512.0f;
-    float lerpEndDist = 20000.0f;
-    float lerpMaxDensity = 1.0f;
-    glm::vec3 lerpColor{ 0.7f, 0.75f, 0.8f };
-    glm::vec3 lerpColor2{ 1.0f, 1.0f, 1.0f };
-    float fromStartDist = 512.0f;
-    float fromEndDist = 20000.0f;
-    float fromMaxDensity = 1.0f;
-    glm::vec3 fromColor{ 0.7f, 0.75f, 0.8f };
-    glm::vec3 fromColor2{ 1.0f, 1.0f, 1.0f };
-    float lerpDuration = 0.0f;
-    double lerpStartTime = -1.0;
+    float max_density = 1.0f;
+    float far_z = -1.0f;
+    float lerp_start_dist = 512.0f;
+    float lerp_end_dist = 20000.0f;
+    float lerp_max_density = 1.0f;
+    glm::vec3 lerp_color{ 0.7f, 0.75f, 0.8f };
+    glm::vec3 lerp_color2{ 1.0f, 1.0f, 1.0f };
+    float from_start_dist = 512.0f;
+    float from_end_dist = 20000.0f;
+    float from_max_density = 1.0f;
+    glm::vec3 from_color{ 0.7f, 0.75f, 0.8f };
+    glm::vec3 from_color2{ 1.0f, 1.0f, 1.0f };
+    float lerp_duration = 0.0f;
+    double lerp_start_time = -1.0;
 };
 
 struct TonemapControllerComponent {
-    float autoExposureMin = 0.5f;
-    float autoExposureMax = 2.0f;
-    float tonemapRate = 1.0f;
-    float bloomScale = 1.0f;
+    float auto_exposure_min = 0.5f;
+    float auto_exposure_max = 2.0f;
+    float tonemap_rate = 1.0f;
+    float bloom_scale = 1.0f;
 };
 
 struct SpriteComponent {
     glm::vec3 color{ 1.0f };
     float alpha = 1.0f;
     float scale = 1.0f;
-    int32_t renderMode = 5;
+    int32_t render_mode = 5;
 };
 
 struct AnimComponent {
-    uint32_t skeletonIndex = UINT32_MAX;
-    int32_t defaultSeq = 0;
+    uint32_t skeleton_index = UINT32_MAX;
+    int32_t default_seq = 0;
     int32_t seq = 0;
-    int32_t prevSeq = -1;
-    float prevCycle = 0.0f;
+    int32_t prev_seq = -1;
+    float prev_cycle = 0.0f;
     float cycle = 0.0f;
-    float prevSeqPrevCycle = 0.0f;
-    float prevSeqCycle = 0.0f;
-    float prevBlendWeight = 1.0f;
-    float blendWeight = 1.0f;
-    float blendRate = 5.0f; // 1.0 / fadeInTime
-    float playbackRate = 1.0f;
-    bool holdAnimation = false;
-    bool randomAnimation = false;
+    float prev_seq_prev_cycle = 0.0f;
+    float prev_seq_cycle = 0.0f;
+    float prev_blend_weight = 1.0f;
+    float blend_weight = 1.0f;
+    float blend_rate = 5.0f; // 1.0 / fade_in_time
+    float playback_rate = 1.0f;
+    bool hold_animation = false;
+    bool random_animation = false;
     bool finished = false;
-    float minAnimTime = 5.0f;
-    float maxAnimTime = 10.0f;
-    double nextRandomTime = 0.0;
-    std::array<float, 8> prevPoseParams{};
-    std::array<float, 8> poseParams{};
-    uint8_t poseParamCount = 0;
+    float min_anim_time = 5.0f;
+    float max_anim_time = 10.0f;
+    double next_random_time = 0.0;
+    std::array<float, 8> prev_pose_params{};
+    std::array<float, 8> pose_params{};
+    uint8_t pose_param_count = 0;
 };
 
 enum class NpcHullKind : uint8_t {
     Ground = 0,
-    Air    = 1,
+    Air = 1,
 };
 
 enum class NpcGoalKind : uint8_t {
-    None             = 0,
+    None = 0,
     ScriptedSequence = 1,
     ScriptedSchedule = 2,
-    ActBusy          = 3,
-    ActBusyLeave     = 4,
-    PathCorner       = 5,
+    ActBusy = 3,
+    ActBusyLeave = 4,
+    PathCorner = 5,
 };
 
 struct NpcComponent {
     NpcHullKind hull = NpcHullKind::Ground;
-    bool isTemplate = false;
-    uint32_t templateEntityId = UINT32_MAX;
-    entt::entity ownerMaker = entt::null;
-    std::string hintGroup;
-    std::string initialPathTarget;
+    bool is_template = false;
+    uint32_t template_entity_id = UINT32_MAX;
+    entt::entity owner_maker = entt::null;
+    std::string hint_group;
+    std::string initial_path_target;
 
-    float walkSpeed = 68.0f;
-    float runSpeed = 160.0f;
-    float walkRefSpeed = 68.0f;
-    float runRefSpeed = 160.0f;
-    float separationRadius = 30.0f;
+    float walk_speed = 68.0f;
+    float run_speed = 160.0f;
+    float walk_ref_speed = 68.0f;
+    float run_ref_speed = 160.0f;
+    float separation_radius = 30.0f;
     glm::vec3 velocity{ 0.0f };
 
-    int32_t idleSeq = -1;
-    int32_t walkSeq = -1;
-    int32_t runSeq = -1;
+    int32_t idle_seq = -1;
+    int32_t walk_seq = -1;
+    int32_t run_seq = -1;
 
-    NpcGoalKind goalKind = NpcGoalKind::None;
-    entt::entity goalEntity = entt::null;
-    entt::entity reservedHint = entt::null;
+    NpcGoalKind goal_kind = NpcGoalKind::None;
+    entt::entity goal_entity = entt::null;
+    entt::entity reserved_hint = entt::null;
     bool running = false;
 
     std::vector<glm::vec3> waypoints;
-    uint32_t waypointIdx = 0;
-    bool hasMoveGoal = false;
-    glm::vec3 moveGoal{ 0.0f };
-    bool alignGoalYaw = false;
-    float goalYaw = 0.0f;
+    uint32_t waypoint_idx = 0;
+    bool has_move_goal = false;
+    glm::vec3 move_goal{ 0.0f };
+    bool align_goal_yaw = false;
+    float goal_yaw = 0.0f;
 
-    float stuckTimer = 0.0f;
-    glm::vec3 lastProgressPos{ 0.0f };
-    double waitUntil = 0.0;
-    bool busyActive = false;
-    double busyFinishTime = 0.0;
-    uint8_t scriptPhase = 0; // 0=Idle, 1=MoveTo, 2=Entry, 3=Play, 4=PostIdle
-    bool groundedOnce = false;
+    float stuck_timer = 0.0f;
+    glm::vec3 last_progress_pos{ 0.0f };
+    double wait_until = 0.0;
+    bool busy_active = false;
+    double busy_finish_time = 0.0;
+    uint8_t script_phase = 0; // 0=Idle, 1=MoveTo, 2=Entry, 3=Play, 4=PostIdle
+    bool grounded_once = false;
 };
 
 struct NpcMakerComponent {
-    std::string templateName;
-    std::string destinationGroup;
-    float spawnFrequency = 5.0f;
+    std::string template_name;
+    std::string destination_group;
+    float spawn_frequency = 5.0f;
     float radius = 0.0f;
-    int32_t maxNpcCount = 1;
-    int32_t maxLiveChildren = 5;
-    int32_t totalSpawned = 0;
-    int32_t liveChildren = 0;
-    int32_t criterionVisibility = 2;
-    int32_t criterionDistance = 2;
-    double nextSpawnTime = 0.0;
-    bool infiniteChildren = false;
-    bool allSpawnedFired = false;
+    int32_t max_npc_count = 1;
+    int32_t max_live_children = 5;
+    int32_t total_spawned = 0;
+    int32_t live_children = 0;
+    int32_t criterion_visibility = 2;
+    int32_t criterion_distance = 2;
+    double next_spawn_time = 0.0;
+    bool infinite_children = false;
+    bool all_spawned_fired = false;
 };
 
 struct SpawnDestinationComponent {
-    float reuseDelay = 1.0f;
-    double nextAvailableTime = 0.0;
+    float reuse_delay = 1.0f;
+    double next_available_time = 0.0;
 };
 
 struct HintNodeComponent {
-    int32_t nodeId = -1;
-    int32_t hintType = 0; // 12 = ActBusy work position, 903 = NPC exit point
-    std::string hintActivity;
+    int32_t node_id = -1;
+    int32_t hint_type = 0; // 12 = ActBusy work position, 903 = NPC exit point
+    std::string hint_activity;
     std::string group;
-    bool isAir = false;
+    bool is_air = false;
     bool disabled = false;
-    entt::entity reservedBy = entt::null;
+    entt::entity reserved_by = entt::null;
 };
 
 struct PathCornerComponent {
-    std::string nextTarget;
+    std::string next_target;
     float wait = 0.0f;
     float speed = 0.0f;
 };
 
 struct ScriptedSequenceComponent {
-    std::string targetNpcName;
-    std::string entryAnim;
-    std::string playAnim;
-    std::string postIdleAnim;
-    std::string idleAnim;
-    int32_t moveTo = 0; // 0=No, 1=Walk, 2=Run, 4=Instantaneous, 5=No-turn
+    std::string target_npc_name;
+    std::string entry_anim;
+    std::string play_anim;
+    std::string post_idle_anim;
+    std::string idle_anim;
+    int32_t move_to = 0; // 0=No, 1=Walk, 2=Run, 4=Instantaneous, 5=No-turn
     float repeat = 0.0f;
     float radius = 0.0f;
     bool repeatable = false;
-    bool loopInPostIdle = false;
+    bool loop_in_post_idle = false;
     bool started = false;
-    bool moveOnly = false;
-    double phaseEndTime = 0.0;
-    entt::entity activeNpc = entt::null;
+    bool move_only = false;
+    double phase_end_time = 0.0;
+    entt::entity active_npc = entt::null;
 };
 
 struct AiScriptedScheduleComponent {
-    std::string targetNpcName;
-    std::string goalEntName;
+    std::string target_npc_name;
+    std::string goal_ent_name;
     int32_t schedule = 2; // 1=Idle, 2=Walk to goal, 3=Run to goal, 4=Set goal
 };
 
 struct AiGoalActBusyComponent {
-    std::string actorName;
-    float searchRange = 2048.0f;
+    std::string actor_name;
+    float search_range = 2048.0f;
     bool active = false;
 };
 

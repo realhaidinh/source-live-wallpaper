@@ -31,20 +31,20 @@ enum class TextureFormat : uint8_t {
 };
 
 enum BufferUsageFlags : uint32_t {
-    kBufferUsageVertex      = 1u << 0u,
-    kBufferUsageIndex       = 1u << 1u,
-    kBufferUsageUniform     = 1u << 2u,
-    kBufferUsageStorage     = 1u << 3u,
-    kBufferUsageTransferSrc = 1u << 4u,
-    kBufferUsageTransferDst = 1u << 5u,
+    k_buffer_usage_vertex = 1u << 0u,
+    k_buffer_usage_index = 1u << 1u,
+    k_buffer_usage_uniform = 1u << 2u,
+    k_buffer_usage_storage = 1u << 3u,
+    k_buffer_usage_transfer_src = 1u << 4u,
+    k_buffer_usage_transfer_dst = 1u << 5u,
 };
 
 enum TextureUsageFlags : uint32_t {
-    kTextureUsageSampled         = 1u << 0u,
-    kTextureUsageColorAttachment = 1u << 1u,
-    kTextureUsageDepthAttachment = 1u << 2u,
-    kTextureUsageTransferDst     = 1u << 3u,
-    kTextureUsageTransferSrc     = 1u << 4u,
+    k_texture_usage_sampled = 1u << 0u,
+    k_texture_usage_color_attachment = 1u << 1u,
+    k_texture_usage_depth_attachment = 1u << 2u,
+    k_texture_usage_transfer_dst = 1u << 3u,
+    k_texture_usage_transfer_src = 1u << 4u,
 };
 
 enum class SampleCount : uint8_t {
@@ -80,33 +80,33 @@ enum class VertexFormat : uint8_t {
 
 enum class SamplerSlot : uint32_t {
     LinearWrapAniso = 0,
-    LinearClamp     = 1,
-    PointClamp      = 2,
+    LinearClamp = 1,
+    PointClamp = 2,
 };
 
 struct BufferDesc {
-    uint64_t sizeBytes = 0;
-    uint32_t usage = kBufferUsageVertex;
-    bool hostVisible = false; // True for dynamic/staging buffers; false for GPU-local
-    std::string_view debugName;
+    uint64_t size_bytes = 0;
+    uint32_t usage = k_buffer_usage_vertex;
+    bool host_visible = false; // True for dynamic/staging buffers; false for GPU-local
+    std::string_view debug_name;
 };
 
 struct TextureDesc {
     uint32_t width = 1;
     uint32_t height = 1;
-    uint32_t mipLevels = 1;
-    uint32_t arrayLayers = 1;
+    uint32_t mip_levels = 1;
+    uint32_t array_layers = 1;
     TextureFormat format = TextureFormat::Rgba8Unorm;
     SampleCount samples = SampleCount::Count1;
-    uint32_t usage = kTextureUsageSampled | kTextureUsageTransferDst;
-    bool registerBindless = true;
-    bool isCubemap = false; // When true, arrayLayers must be 6
-    std::string_view debugName;
+    uint32_t usage = k_texture_usage_sampled | k_texture_usage_transfer_dst;
+    bool register_bindless = true;
+    bool is_cubemap = false; // When true, array_layers must be 6
+    std::string_view debug_name;
 };
 
 struct TextureSubresourceUpload {
-    uint32_t mipLevel = 0;
-    uint32_t arrayLayer = 0;
+    uint32_t mip_level = 0;
+    uint32_t array_layer = 0;
     uint32_t width = 1;
     uint32_t height = 1;
     std::span<const std::byte> data;
@@ -125,28 +125,28 @@ struct VertexBindingDesc {
 };
 
 struct GraphicsPipelineDesc {
-    std::span<const std::byte> vertexSpirv;
-    std::span<const std::byte> fragmentSpirv;
-    std::vector<VertexBindingDesc> vertexBindings;
-    std::vector<VertexAttributeDesc> vertexAttributes;
+    std::span<const std::byte> vertex_spirv;
+    std::span<const std::byte> fragment_spirv;
+    std::vector<VertexBindingDesc> vertex_bindings;
+    std::vector<VertexAttributeDesc> vertex_attributes;
 
-    TextureFormat colorFormat = TextureFormat::Bgra8Srgb;
-    TextureFormat depthFormat = TextureFormat::Unknown; // Unknown = no depth attachment
+    TextureFormat color_format = TextureFormat::Bgra8Srgb;
+    TextureFormat depth_format = TextureFormat::Unknown; // Unknown = no depth attachment
     SampleCount samples = SampleCount::Count1;
 
-    CullMode cullMode = CullMode::Back;
-    bool frontFaceCCW = true;
-    bool depthTestEnable = false;
-    bool depthWriteEnable = false;
-    DepthCompare depthCompare = DepthCompare::LessEqual;
-    BlendMode blendMode = BlendMode::Opaque;
-    bool alphaToCoverage = false;
-    std::string_view debugName;
+    CullMode cull_mode = CullMode::Back;
+    bool front_face_ccw = true;
+    bool depth_test_enable = false;
+    bool depth_write_enable = false;
+    DepthCompare depth_compare = DepthCompare::LessEqual;
+    BlendMode blend_mode = BlendMode::Opaque;
+    bool alpha_to_coverage = false;
+    std::string_view debug_name;
 };
 
 struct ComputePipelineDesc {
-    std::span<const std::byte> computeSpirv;
-    std::string_view debugName;
+    std::span<const std::byte> compute_spirv;
+    std::string_view debug_name;
 };
 
 } // namespace slw::rhi

@@ -23,14 +23,12 @@ public:
     PipeServer(const PipeServer&) = delete;
     PipeServer& operator=(const PipeServer&) = delete;
 
-    [[nodiscard]] VoidResult Start(
-        RequestHandler handler,
-        std::wstring_view pipeName = kDefaultPipeName,
-        std::string daemonVersion = "0.2.0");
+    [[nodiscard]] VoidResult start(RequestHandler handler, std::wstring_view pipe_name = k_default_pipe_name,
+                                   std::string daemon_version = "0.2.0");
 
-    void Stop();
+    void stop();
 
-    [[nodiscard]] bool IsRunning() const noexcept;
+    [[nodiscard]] bool is_running() const noexcept;
 
 private:
     struct Impl;
@@ -46,18 +44,14 @@ public:
     PipeClient(const PipeClient&) = delete;
     PipeClient& operator=(const PipeClient&) = delete;
 
-    [[nodiscard]] VoidResult Connect(
-        std::wstring_view pipeName = kDefaultPipeName,
-        uint32_t timeoutMs = 2000u);
+    [[nodiscard]] VoidResult connect(std::wstring_view pipe_name = k_default_pipe_name, uint32_t timeout_ms = 2000u);
 
-    void Disconnect();
+    void disconnect();
 
-    [[nodiscard]] bool IsConnected() const noexcept;
-    [[nodiscard]] const std::string& DaemonVersion() const noexcept;
+    [[nodiscard]] bool is_connected() const noexcept;
+    [[nodiscard]] const std::string& daemon_version() const noexcept;
 
-    [[nodiscard]] Result<Frame> SendRequest(
-        MsgType type,
-        std::span<const std::byte> payload = {});
+    [[nodiscard]] Result<Frame> send_request(MsgType type, std::span<const std::byte> payload = {});
 
 private:
     struct Impl;

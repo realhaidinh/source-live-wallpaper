@@ -26,38 +26,39 @@
 
 namespace {
 
-void AppendU16LE(std::vector<std::byte>& buf, uint16_t v) {
+void append_u16_le(std::vector<std::byte>& buf, uint16_t v) {
     buf.push_back(static_cast<std::byte>(v & 0xFFu));
     buf.push_back(static_cast<std::byte>((v >> 8u) & 0xFFu));
 }
 
-void AppendU32LE(std::vector<std::byte>& buf, uint32_t v) {
+void append_u32_le(std::vector<std::byte>& buf, uint32_t v) {
     buf.push_back(static_cast<std::byte>(v & 0xFFu));
     buf.push_back(static_cast<std::byte>((v >> 8u) & 0xFFu));
     buf.push_back(static_cast<std::byte>((v >> 16u) & 0xFFu));
     buf.push_back(static_cast<std::byte>((v >> 24u) & 0xFFu));
 }
 
-void AppendCString(std::vector<std::byte>& buf, std::string_view s) {
-    for (char c : s) buf.push_back(static_cast<std::byte>(c));
+void append_c_string(std::vector<std::byte>& buf, std::string_view s) {
+    for (char c : s)
+        buf.push_back(static_cast<std::byte>(c));
     buf.push_back(std::byte{ 0 });
 }
 
-void AppendBytes(std::vector<std::byte>& buf, std::span<const std::byte> data) {
+void append_bytes(std::vector<std::byte>& buf, std::span<const std::byte> data) {
     buf.insert(buf.end(), data.begin(), data.end());
 }
 
-std::vector<std::byte> StrToBytes(std::string_view s) {
+std::vector<std::byte> str_to_bytes(std::string_view s) {
     std::vector<std::byte> out(s.size());
     std::memcpy(out.data(), s.data(), s.size());
     return out;
 }
 
-std::string BytesToStr(std::span<const std::byte> b) {
+std::string bytes_to_str(std::span<const std::byte> b) {
     return std::string(reinterpret_cast<const char*>(b.data()), b.size());
 }
 
-uint32_t CalcCrc32(std::span<const std::byte> data) {
+uint32_t calc_crc32(std::span<const std::byte> data) {
     return static_cast<uint32_t>(
         mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(data.data()), data.size()));
 }
@@ -68,15 +69,12 @@ struct EncodedLzma {
     std::vector<std::byte> stream;
 };
 
-EncodedLzma EncodeLzma1(std::span<const std::byte> plain, bool writeEopm) {
+EncodedLzma encode_lzma1(std::span<const std::byte> plain, bool write_eopm) {
     lzma_options_lzma opt{};
     REQUIRE(!lzma_lzma_preset(&opt, LZMA_PRESET_DEFAULT));
-    opt.ext_flags = writeEopm ? LZMA_LZMA1EXT_ALLOW_EOPM : 0u;
+    opt.ext_flags = write_eopm ? LZMA_LZMA1EXT_ALLOW_EOPM : 0u;
 
-    lzma_filter filters[2] = {
-        { LZMA_FILTER_LZMA1EXT, &opt },
-        { LZMA_VLI_UNKNOWN, nullptr }
-    };
+    lzma_filter filters[2] = { { LZMA_FILTER_LZMA1EXT, &opt }, { LZMA_VLI_UNKNOWN, nullptr } };
 
     EncodedLzma res{};
     REQUIRE(lzma_properties_encode(&filters[0], reinterpret_cast<uint8_t*>(res.props)) == LZMA_OK);
@@ -91,71 +89,70 @@ EncodedLzma EncodeLzma1(std::span<const std::byte> plain, bool writeEopm) {
     enc.avail_out = res.stream.size();
 
     lzma_ret r = lzma_code(&enc, LZMA_FINISH);
-    const size_t totalOut = enc.total_out;
+    const size_t total_out = enc.total_out;
     lzma_end(&enc);
 
     REQUIRE(r == LZMA_STREAM_END);
-    res.stream.resize(totalOut);
+    res.stream.resize(total_out);
     return res;
 }
 
 // Builds a minimal valid single-file ZIP archive with arbitrary compression method & payload.
-std::vector<std::byte> BuildSingleEntryZip(
-    std::string_view filename,
-    uint16_t method,
-    std::span<const std::byte> compressedPayload,
-    uint32_t uncompressedSize,
-    uint32_t crc32) {
+std::vector<std::byte> build_single_entry_zip(std::string_view filename, uint16_t method,
+                                              std::span<const std::byte> compressed_payload, uint32_t uncompressed_size,
+                                              uint32_t crc32) {
 
     std::vector<std::byte> zip;
 
     // Local File Header
-    const uint32_t lfhOffset = 0;
-    AppendU32LE(zip, 0x04034B50u);
-    AppendU16LE(zip, 63u); // version needed (6.3 for LZMA)
-    AppendU16LE(zip, 0u);  // flags
-    AppendU16LE(zip, method);
-    AppendU16LE(zip, 0u);  // mod time
-    AppendU16LE(zip, 0u);  // mod date
-    AppendU32LE(zip, crc32);
-    AppendU32LE(zip, static_cast<uint32_t>(compressedPayload.size()));
-    AppendU32LE(zip, uncompressedSize);
-    AppendU16LE(zip, static_cast<uint16_t>(filename.size()));
-    AppendU16LE(zip, 0u);  // extra len
-    for (char c : filename) zip.push_back(static_cast<std::byte>(c));
-    AppendBytes(zip, compressedPayload);
+    const uint32_t lfh_offset = 0;
+    append_u32_le(zip, 0x04034B50u);
+    append_u16_le(zip, 63u); // version needed (6.3 for LZMA)
+    append_u16_le(zip, 0u);  // flags
+    append_u16_le(zip, method);
+    append_u16_le(zip, 0u);  // mod time
+    append_u16_le(zip, 0u);  // mod date
+    append_u32_le(zip, crc32);
+    append_u32_le(zip, static_cast<uint32_t>(compressed_payload.size()));
+    append_u32_le(zip, uncompressed_size);
+    append_u16_le(zip, static_cast<uint16_t>(filename.size()));
+    append_u16_le(zip, 0u); // extra len
+    for (char c : filename)
+        zip.push_back(static_cast<std::byte>(c));
+    append_bytes(zip, compressed_payload);
 
     // Central Directory Header
-    const uint32_t cdOffset = static_cast<uint32_t>(zip.size());
-    AppendU32LE(zip, 0x02014B50u);
-    AppendU16LE(zip, 63u); // version made by
-    AppendU16LE(zip, 63u); // version needed
-    AppendU16LE(zip, 0u);  // flags
-    AppendU16LE(zip, method);
-    AppendU16LE(zip, 0u);
-    AppendU16LE(zip, 0u);
-    AppendU32LE(zip, crc32);
-    AppendU32LE(zip, static_cast<uint32_t>(compressedPayload.size()));
-    AppendU32LE(zip, uncompressedSize);
-    AppendU16LE(zip, static_cast<uint16_t>(filename.size()));
-    AppendU16LE(zip, 0u);  // extra
-    AppendU16LE(zip, 0u);  // comment
-    AppendU16LE(zip, 0u);  // disk start
-    AppendU16LE(zip, 0u);  // internal attr
-    AppendU32LE(zip, 0u);  // external attr
-    AppendU32LE(zip, lfhOffset);
-    for (char c : filename) zip.push_back(static_cast<std::byte>(c));
-    const uint32_t cdSize = static_cast<uint32_t>(zip.size()) - cdOffset;
+    const uint32_t cd_offset = static_cast<uint32_t>(zip.size());
+    append_u32_le(zip, 0x02014B50u);
+    append_u16_le(zip, 63u); // version made by
+    append_u16_le(zip, 63u); // version needed
+    append_u16_le(zip, 0u);  // flags
+    append_u16_le(zip, method);
+    append_u16_le(zip, 0u);
+    append_u16_le(zip, 0u);
+    append_u32_le(zip, crc32);
+    append_u32_le(zip, static_cast<uint32_t>(compressed_payload.size()));
+    append_u32_le(zip, uncompressed_size);
+    append_u16_le(zip, static_cast<uint16_t>(filename.size()));
+    append_u16_le(zip, 0u); // extra
+    append_u16_le(zip, 0u); // comment
+    append_u16_le(zip, 0u); // disk start
+    append_u16_le(zip, 0u); // internal attr
+    append_u32_le(zip, 0u); // external attr
+    append_u32_le(zip, lfh_offset);
+    for (char c : filename)
+        zip.push_back(static_cast<std::byte>(c));
+    const uint32_t cd_size = static_cast<uint32_t>(zip.size()) - cd_offset;
 
     // End of Central Directory
-    AppendU32LE(zip, 0x06054B50u);
-    AppendU16LE(zip, 0u);
-    AppendU16LE(zip, 0u);
-    AppendU16LE(zip, 1u);
-    AppendU16LE(zip, 1u);
-    AppendU32LE(zip, cdSize);
-    AppendU32LE(zip, cdOffset);
-    AppendU16LE(zip, 0u);
+    append_u32_le(zip, 0x06054B50u);
+    append_u16_le(zip, 0u);
+    append_u16_le(zip, 0u);
+    append_u16_le(zip, 1u);
+    append_u16_le(zip, 1u);
+    append_u32_le(zip, cd_size);
+    append_u32_le(zip, cd_offset);
+    append_u16_le(zip, 0u);
 
     return zip;
 }
@@ -164,8 +161,7 @@ struct TempDirGuard {
     std::filesystem::path path;
     explicit TempDirGuard(std::string_view tag) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() /
-               ("slw_test_" + std::string(tag) + "_" + std::to_string(stamp));
+        path = std::filesystem::temp_directory_path() / ("slw_test_" + std::string(tag) + "_" + std::to_string(stamp));
         std::filesystem::create_directories(path);
     }
     ~TempDirGuard() {
@@ -174,21 +170,21 @@ struct TempDirGuard {
     }
 };
 
-void WriteBinaryFile(const std::filesystem::path& path, std::span<const std::byte> data) {
+void write_binary_file(const std::filesystem::path& path, std::span<const std::byte> data) {
     std::filesystem::create_directories(path.parent_path());
     std::ofstream ofs(path, std::ios::out | std::ios::binary);
     REQUIRE(ofs.is_open());
     ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
 }
 
-void WriteTextFile(const std::filesystem::path& path, std::string_view text) {
-    WriteBinaryFile(path, StrToBytes(text));
+void write_text_file(const std::filesystem::path& path, std::string_view text) {
+    write_binary_file(path, str_to_bytes(text));
 }
 
 } // namespace
 
 TEST_CASE("Steam libraryfolders.vdf and appmanifest_220.acf parsing") {
-    constexpr std::string_view kModernVdf = R"(
+    constexpr std::string_view k_modern_vdf = R"(
         "libraryfolders"
         {
             "0"
@@ -211,12 +207,12 @@ TEST_CASE("Steam libraryfolders.vdf and appmanifest_220.acf parsing") {
         }
     )";
 
-    auto libs = slw::vfs::ParseLibraryFoldersVdf(kModernVdf);
+    auto libs = slw::vfs::parse_library_folders_vdf(k_modern_vdf);
     REQUIRE(libs.size() == 2);
     CHECK(libs[0].string() == R"(C:\Program Files (x86)\Steam)");
     CHECK(libs[1].string() == R"(E:\SteamLibrary)");
 
-    constexpr std::string_view kAcf = R"(
+    constexpr std::string_view k_acf = R"(
         "AppState"
         {
             "appid"         "220"
@@ -225,13 +221,13 @@ TEST_CASE("Steam libraryfolders.vdf and appmanifest_220.acf parsing") {
         }
     )";
 
-    auto installDir = slw::vfs::ParseAppManifestInstallDir(kAcf);
-    REQUIRE(installDir.has_value());
-    CHECK(*installDir == "Half-Life 2");
+    auto install_dir = slw::vfs::parse_app_manifest_install_dir(k_acf);
+    REQUIRE(install_dir.has_value());
+    CHECK(*install_dir == "Half-Life 2");
 }
 
 TEST_CASE("gameinfo.txt SearchPaths parsing and token resolution") {
-    constexpr std::string_view kGameInfo = R"(
+    constexpr std::string_view k_game_info = R"(
         "GameInfo"
         {
             game "HALF-LIFE 2"
@@ -253,28 +249,28 @@ TEST_CASE("gameinfo.txt SearchPaths parsing and token resolution") {
         }
     )";
 
-    const std::filesystem::path gameDir = std::filesystem::path("root_game") / "Half-Life 2" / "hl2";
-    auto entries = slw::vfs::ParseGameInfoSearchPaths(kGameInfo, gameDir);
+    const std::filesystem::path game_dir = std::filesystem::path("root_game") / "Half-Life 2" / "hl2";
+    auto entries = slw::vfs::parse_game_info_search_paths(k_game_info, game_dir);
     REQUIRE(entries.has_value());
     // gamebin should be filtered out -> 6 entries remain
     REQUIRE(entries->size() == 6);
 
-    CHECK((*entries)[0].isWildcard == true);
-    CHECK((*entries)[0].resolved == (gameDir / "custom").lexically_normal());
-    CHECK((*entries)[1].resolved == (gameDir / "hl2_pak.vpk").lexically_normal());
-    CHECK((*entries)[2].resolved == (gameDir / "hl2_textures.vpk").lexically_normal());
-    CHECK((*entries)[3].resolved == (gameDir.parent_path() / "platform" / "platform_misc.vpk").lexically_normal());
-    CHECK((*entries)[4].resolved == gameDir.lexically_normal());
-    CHECK((*entries)[5].resolved == gameDir.lexically_normal());
+    CHECK((*entries)[0].is_wildcard == true);
+    CHECK((*entries)[0].resolved == (game_dir / "custom").lexically_normal());
+    CHECK((*entries)[1].resolved == (game_dir / "hl2_pak.vpk").lexically_normal());
+    CHECK((*entries)[2].resolved == (game_dir / "hl2_textures.vpk").lexically_normal());
+    CHECK((*entries)[3].resolved == (game_dir.parent_path() / "platform" / "platform_misc.vpk").lexically_normal());
+    CHECK((*entries)[4].resolved == game_dir.lexically_normal());
+    CHECK((*entries)[5].resolved == game_dir.lexically_normal());
 }
 
 TEST_CASE("LZMA decompression (Source lump & ZIP Method 14, with and without EOPM)") {
-    const auto plain = StrToBytes(
-        "LightmappedGeneric { $basetexture brick/brickwall001a } repeated repeated repeated 1234567890!");
+    const auto plain =
+        str_to_bytes("LightmappedGeneric { $basetexture brick/brickwall001a } repeated repeated repeated 1234567890!");
 
-    for (bool withEopm : { false, true }) {
-        CAPTURE(withEopm);
-        const EncodedLzma enc = EncodeLzma1(plain, withEopm);
+    for (bool with_eopm : { false, true }) {
+        CAPTURE(with_eopm);
+        const EncodedLzma enc = encode_lzma1(plain, with_eopm);
 
         // 1. Source BSP LZMA lump format
         std::vector<std::byte> lump;
@@ -282,254 +278,250 @@ TEST_CASE("LZMA decompression (Source lump & ZIP Method 14, with and without EOP
         lump.push_back(std::byte{ 'Z' });
         lump.push_back(std::byte{ 'M' });
         lump.push_back(std::byte{ 'A' });
-        AppendU32LE(lump, static_cast<uint32_t>(plain.size()));
-        AppendU32LE(lump, static_cast<uint32_t>(enc.stream.size()));
-        AppendBytes(lump, enc.props);
-        AppendBytes(lump, enc.stream);
+        append_u32_le(lump, static_cast<uint32_t>(plain.size()));
+        append_u32_le(lump, static_cast<uint32_t>(enc.stream.size()));
+        append_bytes(lump, enc.props);
+        append_bytes(lump, enc.stream);
 
-        auto decLump = slw::vfs::DecompressSourceLzmaLump(lump);
-        REQUIRE(decLump.has_value());
-        CHECK(*decLump == plain);
+        auto dec_lump = slw::vfs::decompress_source_lzma_lump(lump);
+        REQUIRE(dec_lump.has_value());
+        CHECK(*dec_lump == plain);
 
         // 2. ZIP Method 14 inside PakfileArchive
-        std::vector<std::byte> method14Payload;
-        AppendU16LE(method14Payload, 0x0914u); // SDK version
-        AppendU16LE(method14Payload, 5u);      // props size
-        AppendBytes(method14Payload, enc.props);
-        AppendBytes(method14Payload, enc.stream);
+        std::vector<std::byte> method14_payload;
+        append_u16_le(method14_payload, 0x0914u); // SDK version
+        append_u16_le(method14_payload, 5u);      // props size
+        append_bytes(method14_payload, enc.props);
+        append_bytes(method14_payload, enc.stream);
 
-        const auto zipBytes = BuildSingleEntryZip(
-            "materials/maps/test/cubemap01.vmt",
-            14u,
-            method14Payload,
-            static_cast<uint32_t>(plain.size()),
-            CalcCrc32(plain));
+        const auto zip_bytes = build_single_entry_zip("materials/maps/test/cubemap01.vmt", 14u, method14_payload,
+                                                      static_cast<uint32_t>(plain.size()), calc_crc32(plain));
 
-        auto pak = slw::vfs::PakfileArchive::OpenFromMemory(zipBytes);
+        auto pak = slw::vfs::PakfileArchive::open_from_memory(zip_bytes);
         REQUIRE(pak.has_value());
-        CHECK((*pak)->Contains("materials/maps/test/cubemap01.vmt"));
+        CHECK((*pak)->contains("materials/maps/test/cubemap01.vmt"));
 
-        auto extracted = (*pak)->ReadFile("materials/maps/test/cubemap01.vmt");
+        auto extracted = (*pak)->read_file("materials/maps/test/cubemap01.vmt");
         REQUIRE(extracted.has_value());
         CHECK(*extracted == plain);
     }
 }
 
 TEST_CASE("PakfileArchive Stored(0) and Deflate(8) via miniz") {
-    const auto storedContent = StrToBytes("stored_payload_data");
-    const auto deflateContent = StrToBytes("deflate_payload_data_repeated_repeated_repeated_repeated!");
+    const auto stored_content = str_to_bytes("stored_payload_data");
+    const auto deflate_content = str_to_bytes("deflate_payload_data_repeated_repeated_repeated_repeated!");
 
     mz_zip_archive writer{};
     mz_zip_zero_struct(&writer);
     REQUIRE(mz_zip_writer_init_heap(&writer, 0, 0) == MZ_TRUE);
-    REQUIRE(mz_zip_writer_add_mem(
-        &writer, "materials/A.VMT", storedContent.data(), storedContent.size(), MZ_NO_COMPRESSION) == MZ_TRUE);
-    REQUIRE(mz_zip_writer_add_mem(
-        &writer, "materials/B.VMT", deflateContent.data(), deflateContent.size(), MZ_BEST_COMPRESSION) == MZ_TRUE);
+    REQUIRE(mz_zip_writer_add_mem(&writer, "materials/A.VMT", stored_content.data(), stored_content.size(),
+                                  MZ_NO_COMPRESSION) == MZ_TRUE);
+    REQUIRE(mz_zip_writer_add_mem(&writer, "materials/B.VMT", deflate_content.data(), deflate_content.size(),
+                                  MZ_BEST_COMPRESSION) == MZ_TRUE);
 
-    void* heapBuf = nullptr;
-    size_t heapSize = 0;
-    REQUIRE(mz_zip_writer_finalize_heap_archive(&writer, &heapBuf, &heapSize) == MZ_TRUE);
+    void* heap_buf = nullptr;
+    size_t heap_size = 0;
+    REQUIRE(mz_zip_writer_finalize_heap_archive(&writer, &heap_buf, &heap_size) == MZ_TRUE);
     REQUIRE(mz_zip_writer_end(&writer) == MZ_TRUE);
 
-    std::vector<std::byte> zipBytes(heapSize);
-    std::memcpy(zipBytes.data(), heapBuf, heapSize);
-    mz_free(heapBuf);
+    std::vector<std::byte> zip_bytes(heap_size);
+    std::memcpy(zip_bytes.data(), heap_buf, heap_size);
+    mz_free(heap_buf);
 
-    auto pak = slw::vfs::PakfileArchive::OpenFromMemory(std::move(zipBytes));
+    auto pak = slw::vfs::PakfileArchive::open_from_memory(std::move(zip_bytes));
     REQUIRE(pak.has_value());
-    CHECK((*pak)->FileCount() == 2);
+    CHECK((*pak)->file_count() == 2);
 
-    auto a = (*pak)->ReadFile("materials/a.vmt");
+    auto a = (*pak)->read_file("materials/a.vmt");
     REQUIRE(a.has_value());
-    CHECK(*a == storedContent);
+    CHECK(*a == stored_content);
 
-    auto b = (*pak)->ReadFile("materials/b.vmt");
+    auto b = (*pak)->read_file("materials/b.vmt");
     REQUIRE(b.has_value());
-    CHECK(*b == deflateContent);
+    CHECK(*b == deflate_content);
 }
 
 TEST_CASE("VPK v2 archive parsing: preload + embedded + external chunk + bounds checks") {
-    const auto preloadPart = StrToBytes("PRELOAD_");
-    const auto embeddedTail = StrToBytes("EMBEDDED_BODY");
-    auto fullEmbedded = preloadPart;
-    AppendBytes(fullEmbedded, embeddedTail);
+    const auto preload_part = str_to_bytes("PRELOAD_");
+    const auto embedded_tail = str_to_bytes("EMBEDDED_BODY");
+    auto full_embedded = preload_part;
+    append_bytes(full_embedded, embedded_tail);
 
-    const auto externalContent = StrToBytes("EXTERNAL_CHUNK_000_DATA");
+    const auto external_content = str_to_bytes("EXTERNAL_CHUNK_000_DATA");
 
     // Build VPK directory tree:
     //   ext="vmt", dir="materials/brick", name="wall01" -> preload + embedded (0x7FFF)
     //   ext="txt", dir=" ", name="rootfile" -> external archive 0
     std::vector<std::byte> tree;
-    AppendCString(tree, "vmt");
-    AppendCString(tree, "materials/brick");
-    AppendCString(tree, "wall01");
-    AppendU32LE(tree, CalcCrc32(fullEmbedded));
-    AppendU16LE(tree, static_cast<uint16_t>(preloadPart.size()));
-    AppendU16LE(tree, slw::vfs::VpkArchive::kEmbeddedArchiveIndex);
-    AppendU32LE(tree, 0u); // entryOffset in embedded section
-    AppendU32LE(tree, static_cast<uint32_t>(embeddedTail.size()));
-    AppendU16LE(tree, 0xFFFFu);
-    AppendBytes(tree, preloadPart);
-    AppendCString(tree, ""); // end files
-    AppendCString(tree, ""); // end dirs for vmt
+    append_c_string(tree, "vmt");
+    append_c_string(tree, "materials/brick");
+    append_c_string(tree, "wall01");
+    append_u32_le(tree, calc_crc32(full_embedded));
+    append_u16_le(tree, static_cast<uint16_t>(preload_part.size()));
+    append_u16_le(tree, slw::vfs::VpkArchive::k_embedded_archive_index);
+    append_u32_le(tree, 0u); // entry_offset in embedded section
+    append_u32_le(tree, static_cast<uint32_t>(embedded_tail.size()));
+    append_u16_le(tree, 0xFFFFu);
+    append_bytes(tree, preload_part);
+    append_c_string(tree, ""); // end files
+    append_c_string(tree, ""); // end dirs for vmt
 
-    AppendCString(tree, "txt");
-    AppendCString(tree, " ");
-    AppendCString(tree, "rootfile");
-    AppendU32LE(tree, CalcCrc32(externalContent));
-    AppendU16LE(tree, 0u);
-    AppendU16LE(tree, 0u); // _000.vpk
-    AppendU32LE(tree, 4u); // non-zero offset in chunk
-    AppendU32LE(tree, static_cast<uint32_t>(externalContent.size()));
-    AppendU16LE(tree, 0xFFFFu);
-    AppendCString(tree, ""); // end files
-    AppendCString(tree, ""); // end dirs for txt
+    append_c_string(tree, "txt");
+    append_c_string(tree, " ");
+    append_c_string(tree, "rootfile");
+    append_u32_le(tree, calc_crc32(external_content));
+    append_u16_le(tree, 0u);
+    append_u16_le(tree, 0u); // _000.vpk
+    append_u32_le(tree, 4u); // non-zero offset in chunk
+    append_u32_le(tree, static_cast<uint32_t>(external_content.size()));
+    append_u16_le(tree, 0xFFFFu);
+    append_c_string(tree, ""); // end files
+    append_c_string(tree, ""); // end dirs for txt
 
-    AppendCString(tree, ""); // end extensions
+    append_c_string(tree, ""); // end extensions
 
     // Build VPK v2 header (28 bytes)
-    std::vector<std::byte> vpkDir;
-    AppendU32LE(vpkDir, slw::vfs::VpkArchive::kSignature);
-    AppendU32LE(vpkDir, 2u); // version 2
-    AppendU32LE(vpkDir, static_cast<uint32_t>(tree.size()));
-    AppendU32LE(vpkDir, static_cast<uint32_t>(embeddedTail.size()));
-    AppendU32LE(vpkDir, 0u); // archiveMd5SectionSize
-    AppendU32LE(vpkDir, 0u); // otherMd5SectionSize
-    AppendU32LE(vpkDir, 0u); // signatureSectionSize
-    AppendBytes(vpkDir, tree);
-    AppendBytes(vpkDir, embeddedTail);
+    std::vector<std::byte> vpk_dir;
+    append_u32_le(vpk_dir, slw::vfs::VpkArchive::k_signature);
+    append_u32_le(vpk_dir, 2u); // version 2
+    append_u32_le(vpk_dir, static_cast<uint32_t>(tree.size()));
+    append_u32_le(vpk_dir, static_cast<uint32_t>(embedded_tail.size()));
+    append_u32_le(vpk_dir, 0u); // archive_md5_section_size
+    append_u32_le(vpk_dir, 0u); // other_md5_section_size
+    append_u32_le(vpk_dir, 0u); // signature_section_size
+    append_bytes(vpk_dir, tree);
+    append_bytes(vpk_dir, embedded_tail);
 
     TempDirGuard tmp("vpk");
-    const auto dirPath = tmp.path / "test_misc_dir.vpk";
-    const auto chunkPath = tmp.path / "test_misc_000.vpk";
-    WriteBinaryFile(dirPath, vpkDir);
+    const auto dir_path = tmp.path / "test_misc_dir.vpk";
+    const auto chunk_path = tmp.path / "test_misc_000.vpk";
+    write_binary_file(dir_path, vpk_dir);
 
-    std::vector<std::byte> chunkBytes(4, std::byte{ 0xAA });
-    AppendBytes(chunkBytes, externalContent);
-    WriteBinaryFile(chunkPath, chunkBytes);
+    std::vector<std::byte> chunk_bytes(4, std::byte{ 0xAA });
+    append_bytes(chunk_bytes, external_content);
+    write_binary_file(chunk_path, chunk_bytes);
 
-    auto vpk = slw::vfs::VpkArchive::Open(dirPath);
+    auto vpk = slw::vfs::VpkArchive::open(dir_path);
     REQUIRE(vpk.has_value());
-    CHECK((*vpk)->Version() == 2);
-    CHECK((*vpk)->FileCount() == 2);
+    CHECK((*vpk)->version() == 2);
+    CHECK((*vpk)->file_count() == 2);
 
-    auto r1 = (*vpk)->ReadFile("materials/brick/wall01.vmt");
+    auto r1 = (*vpk)->read_file("materials/brick/wall01.vmt");
     REQUIRE(r1.has_value());
-    CHECK(BytesToStr(*r1) == "PRELOAD_EMBEDDED_BODY");
+    CHECK(bytes_to_str(*r1) == "PRELOAD_EMBEDDED_BODY");
 
-    auto r2 = (*vpk)->ReadFile("rootfile.txt");
+    auto r2 = (*vpk)->read_file("rootfile.txt");
     REQUIRE(r2.has_value());
-    CHECK(BytesToStr(*r2) == "EXTERNAL_CHUNK_000_DATA");
+    CHECK(bytes_to_str(*r2) == "EXTERNAL_CHUNK_000_DATA");
 
     // Truncated VPK rejected
-    std::vector<std::byte> truncated(vpkDir.begin(), vpkDir.begin() + 20);
-    CHECK(!slw::vfs::VpkArchive::ParseFromMemory(truncated).has_value());
+    std::vector<std::byte> truncated(vpk_dir.begin(), vpk_dir.begin() + 20);
+    CHECK(!slw::vfs::VpkArchive::parse_from_memory(truncated).has_value());
 }
 
 TEST_CASE("Multi-layer FileSystem priority, pakfile unmount isolation, and concurrent reads") {
     TempDirGuard tmp("vfs_layers");
-    const auto overrideDir = tmp.path / "override";
-    const auto gameLooseDir = tmp.path / "game_loose";
+    const auto override_dir = tmp.path / "override";
+    const auto game_loose_dir = tmp.path / "game_loose";
 
-    WriteTextFile(overrideDir / "materials" / "shared.vmt", "FROM_OVERRIDE");
-    WriteTextFile(gameLooseDir / "materials" / "shared.vmt", "FROM_GAME");
-    WriteTextFile(gameLooseDir / "materials" / "pak_override.vmt", "FROM_GAME");
-    WriteTextFile(gameLooseDir / "materials" / "game_only.vmt", "GAME_ONLY_VALUE");
+    write_text_file(override_dir / "materials" / "shared.vmt", "FROM_OVERRIDE");
+    write_text_file(game_loose_dir / "materials" / "shared.vmt", "FROM_GAME");
+    write_text_file(game_loose_dir / "materials" / "pak_override.vmt", "FROM_GAME");
+    write_text_file(game_loose_dir / "materials" / "game_only.vmt", "GAME_ONLY_VALUE");
 
-    const auto pakAVal = StrToBytes("FROM_PAK_A");
-    const auto pakAZip = BuildSingleEntryZip(
-        "materials/pak_override.vmt", 0u, pakAVal, static_cast<uint32_t>(pakAVal.size()), CalcCrc32(pakAVal));
+    const auto pak_a_val = str_to_bytes("FROM_PAK_A");
+    const auto pak_a_zip = build_single_entry_zip("materials/pak_override.vmt", 0u, pak_a_val,
+                                                  static_cast<uint32_t>(pak_a_val.size()), calc_crc32(pak_a_val));
 
-    const auto pakBVal = StrToBytes("FROM_PAK_B");
-    const auto pakBZip = BuildSingleEntryZip(
-        "materials/map_b_only.vmt", 0u, pakBVal, static_cast<uint32_t>(pakBVal.size()), CalcCrc32(pakBVal));
+    const auto pak_b_val = str_to_bytes("FROM_PAK_B");
+    const auto pak_b_zip = build_single_entry_zip("materials/map_b_only.vmt", 0u, pak_b_val,
+                                                  static_cast<uint32_t>(pak_b_val.size()), calc_crc32(pak_b_val));
 
     slw::vfs::FileSystem vfs;
-    const auto gameId = vfs.AddGameLooseDir(gameLooseDir);
-    const auto overrideId = vfs.AddUserOverrideDir(overrideDir);
-    auto pakAId = vfs.MountPakfile(pakAZip);
-    REQUIRE(pakAId.has_value());
+    const auto game_id = vfs.add_game_loose_dir(game_loose_dir);
+    const auto override_id = vfs.add_user_override_dir(override_dir);
+    auto pak_a_id = vfs.mount_pakfile(pak_a_zip);
+    REQUIRE(pak_a_id.has_value());
 
     // Priority: Override > Pakfile > Game
-    auto rOverride = vfs.ReadFile(R"(Materials\SHARED.VMT)");
-    REQUIRE(rOverride.has_value());
-    CHECK(BytesToStr(rOverride->data) == "FROM_OVERRIDE");
-    CHECK(rOverride->sourceId == overrideId);
-    CHECK(rOverride->layerKind == slw::vfs::MountLayerKind::UserOverride);
+    auto r_override = vfs.read_file(R"(Materials\SHARED.VMT)");
+    REQUIRE(r_override.has_value());
+    CHECK(bytes_to_str(r_override->data) == "FROM_OVERRIDE");
+    CHECK(r_override->source_id == override_id);
+    CHECK(r_override->layer_kind == slw::vfs::MountLayerKind::UserOverride);
 
-    auto rPakA = vfs.ReadFile("materials/pak_override.vmt");
-    REQUIRE(rPakA.has_value());
-    CHECK(BytesToStr(rPakA->data) == "FROM_PAK_A");
-    CHECK(rPakA->sourceId == *pakAId);
-    CHECK(rPakA->layerKind == slw::vfs::MountLayerKind::BspPakfile);
+    auto r_pak_a = vfs.read_file("materials/pak_override.vmt");
+    REQUIRE(r_pak_a.has_value());
+    CHECK(bytes_to_str(r_pak_a->data) == "FROM_PAK_A");
+    CHECK(r_pak_a->source_id == *pak_a_id);
+    CHECK(r_pak_a->layer_kind == slw::vfs::MountLayerKind::BspPakfile);
 
     // Concurrent multi-threaded read check (TSan target)
     slw::ThreadPool pool(4);
-    std::atomic<uint32_t> okCount{ 0 };
-    pool.ParallelFor(200, 10, slw::JobPriority::High, [&](uint32_t begin, uint32_t end) {
+    std::atomic<uint32_t> ok_count{ 0 };
+    pool.parallel_for(200, 10, slw::JobPriority::High, [&](uint32_t begin, uint32_t end) {
         for (uint32_t i = begin; i < end; ++i) {
-            auto r = vfs.ReadFile((i % 2 == 0) ? "materials/pak_override.vmt" : "materials/game_only.vmt");
+            auto r = vfs.read_file((i % 2 == 0) ? "materials/pak_override.vmt" : "materials/game_only.vmt");
             if (r.has_value()) {
-                okCount.fetch_add(1, std::memory_order_relaxed);
+                ok_count.fetch_add(1, std::memory_order_relaxed);
             }
         }
     });
-    CHECK(okCount.load() == 200);
+    CHECK(ok_count.load() == 200);
 
     // Mounting Map B pakfile automatically unmounts Map A pakfile and rotates MountSourceId
-    auto pakBId = vfs.MountPakfile(pakBZip);
-    REQUIRE(pakBId.has_value());
-    CHECK(*pakBId != *pakAId);
-    CHECK(vfs.Exists("materials/map_b_only.vmt"));
+    auto pak_b_id = vfs.mount_pakfile(pak_b_zip);
+    REQUIRE(pak_b_id.has_value());
+    CHECK(*pak_b_id != *pak_a_id);
+    CHECK(vfs.exists("materials/map_b_only.vmt"));
 
-    auto rAfterSwap = vfs.ReadFile("materials/pak_override.vmt");
-    REQUIRE(rAfterSwap.has_value());
-    CHECK(BytesToStr(rAfterSwap->data) == "FROM_GAME");
-    CHECK(rAfterSwap->sourceId == gameId);
+    auto r_after_swap = vfs.read_file("materials/pak_override.vmt");
+    REQUIRE(r_after_swap.has_value());
+    CHECK(bytes_to_str(r_after_swap->data) == "FROM_GAME");
+    CHECK(r_after_swap->source_id == game_id);
 
     // Unmounting pakfile completely removes map B entries
-    vfs.UnmountPakfile();
-    CHECK(vfs.ActivePakfileSourceId() == 0);
-    CHECK(!vfs.Exists("materials/map_b_only.vmt"));
+    vfs.unmount_pakfile();
+    CHECK(vfs.active_pakfile_source_id() == 0);
+    CHECK(!vfs.exists("materials/map_b_only.vmt"));
 }
 
 TEST_CASE("Optional real HL2 installation smoke test (skipped if HL2 not installed)") {
-    auto hl2Dir = slw::vfs::FindHl2GameDir();
-    if (!hl2Dir) {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
         return; // Clean skip on CI / machines without Half-Life 2
     }
 
     slw::vfs::FileSystem vfs;
-    auto mountRes = vfs.MountGameDirectory(*hl2Dir);
-    REQUIRE(mountRes.has_value());
-    CHECK(vfs.GameMountCount() > 0);
-    CHECK(vfs.Exists("maps/background05.bsp"));
+    auto mount_res = vfs.mount_game_directory(*hl2_dir);
+    REQUIRE(mount_res.has_value());
+    CHECK(vfs.game_mount_count() > 0);
+    CHECK(vfs.exists("maps/background05.bsp"));
 
-    auto bspData = vfs.ReadFile("maps/background05.bsp");
-    REQUIRE(bspData.has_value());
-    CHECK(bspData->data.size() > 1024);
+    auto bsp_data = vfs.read_file("maps/background05.bsp");
+    REQUIRE(bsp_data.has_value());
+    CHECK(bsp_data->data.size() > 1024);
 
     // Verify reading assets packed inside HL2 VPK archives (hl2_misc_dir.vpk & hl2_textures_dir.vpk)
-    auto vmt = vfs.ReadFile("materials/brick/brickwall001a.vmt");
+    auto vmt = vfs.read_file("materials/brick/brickwall001a.vmt");
     REQUIRE(vmt.has_value());
-    CHECK(vmt->layerKind == slw::vfs::MountLayerKind::GameVpk);
+    CHECK(vmt->layer_kind == slw::vfs::MountLayerKind::GameVpk);
     CHECK(!vmt->data.empty());
 
-    auto vtf = vfs.ReadFile("materials/brick/brickwall001a.vtf");
+    auto vtf = vfs.read_file("materials/brick/brickwall001a.vtf");
     REQUIRE(vtf.has_value());
-    CHECK(vtf->layerKind == slw::vfs::MountLayerKind::GameVpk);
+    CHECK(vtf->layer_kind == slw::vfs::MountLayerKind::GameVpk);
     CHECK(vtf->data.size() >= 64);
 
-    // M8: Verify ListFiles discovers HL2 background maps and ComputeMountFingerprint is deterministic
-    auto maps = vfs.ListFiles("maps/", ".bsp");
+    // M8: Verify list_files discovers HL2 background maps and compute_mount_fingerprint is deterministic
+    auto maps = vfs.list_files("maps/", ".bsp");
     CHECK(maps.size() >= 7);
     CHECK(std::find(maps.begin(), maps.end(), "maps/background01.bsp") != maps.end());
     CHECK(std::find(maps.begin(), maps.end(), "maps/background07.bsp") != maps.end());
 
-    const uint64_t fp1 = vfs.ComputeMountFingerprint("maps/background01.bsp");
-    const uint64_t fp2 = vfs.ComputeMountFingerprint("maps/background01.bsp");
-    const uint64_t fp3 = vfs.ComputeMountFingerprint("maps/background02.bsp");
+    const uint64_t fp1 = vfs.compute_mount_fingerprint("maps/background01.bsp");
+    const uint64_t fp2 = vfs.compute_mount_fingerprint("maps/background01.bsp");
+    const uint64_t fp3 = vfs.compute_mount_fingerprint("maps/background02.bsp");
     CHECK(fp1 == fp2);
     CHECK(fp1 != fp3);
 }

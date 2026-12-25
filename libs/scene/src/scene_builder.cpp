@@ -1,6 +1,7 @@
 #include "slw/scene/scene_builder.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
+#include "slw/core/string_util.hpp"
 #include "slw/formats/ain.hpp"
 #include "slw/formats/mdl.hpp"
 
@@ -18,40 +19,52 @@ namespace slw::scene {
 
 namespace {
 
-constexpr uint32_t kSkippedSurfaceMask =
-    formats::kSurfSky2D |
-    formats::kSurfSky |
-    formats::kSurfTrigger |
-    formats::kSurfNoDraw |
-    formats::kSurfHint |
-    formats::kSurfSkip;
+constexpr uint32_t k_skipped_surface_mask = formats::k_surf_sky2d | formats::k_surf_sky | formats::k_surf_trigger |
+                                            formats::k_surf_no_draw | formats::k_surf_hint | formats::k_surf_skip;
+
+struct ClusterVisibility {
+    int32_t cluster = -1;
+    bool is_3d_skybox = false;
+};
+
+ClusterVisibility resolve_cluster_and_sky3d(const formats::BspFile& bsp, int32_t sky_cluster,
+                                            const glm::vec3& point) noexcept {
+    ClusterVisibility res{};
+    const int32_t leaf = bsp.find_leaf_for_point(point);
+    if (leaf >= 0 && static_cast<size_t>(leaf) < bsp.leafs.size()) {
+        res.cluster = bsp.leafs[static_cast<size_t>(leaf)].cluster;
+    }
+    res.is_3d_skybox =
+        (sky_cluster >= 0 && res.cluster >= 0 && bsp.visibility.is_cluster_visible(sky_cluster, res.cluster));
+    return res;
+}
 
 struct BatchKey {
     int32_t cluster = -1;
-    uint32_t materialIndex = 0;
-    RenderPassKind passKind = RenderPassKind::Opaque;
-    bool is3DSkybox = false;
-    bool isDisplacement = false;
-    uint32_t entityId = kInvalidIndex;
-    uint32_t uniqueGroup = 0; // Non-zero for translucent faces so each sorts independently
+    uint32_t material_index = 0;
+    RenderPassKind pass_kind = RenderPassKind::Opaque;
+    bool is_3d_skybox = false;
+    bool is_displacement = false;
+    uint32_t entity_id = k_invalid_index;
+    uint32_t unique_group = 0; // Non-zero for translucent faces so each sorts independently
 
     bool operator<(const BatchKey& o) const noexcept {
-        if (entityId != o.entityId) return entityId < o.entityId;
-        if (is3DSkybox != o.is3DSkybox) return is3DSkybox < o.is3DSkybox;
-        if (passKind != o.passKind) return passKind < o.passKind;
+        if (entity_id != o.entity_id) return entity_id < o.entity_id;
+        if (is_3d_skybox != o.is_3d_skybox) return is_3d_skybox < o.is_3d_skybox;
+        if (pass_kind != o.pass_kind) return pass_kind < o.pass_kind;
         if (cluster != o.cluster) return cluster < o.cluster;
-        if (materialIndex != o.materialIndex) return materialIndex < o.materialIndex;
-        if (isDisplacement != o.isDisplacement) return isDisplacement < o.isDisplacement;
-        return uniqueGroup < o.uniqueGroup;
+        if (material_index != o.material_index) return material_index < o.material_index;
+        if (is_displacement != o.is_displacement) return is_displacement < o.is_displacement;
+        return unique_group < o.unique_group;
     }
 };
 
 struct BatchAccumulator {
     std::vector<uint32_t> indices;
-    glm::vec3 boundsMin{ std::numeric_limits<float>::max() };
-    glm::vec3 boundsMax{ std::numeric_limits<float>::lowest() };
-    glm::vec3 centroidAccum{ 0.0f };
-    uint32_t vertexRefCount = 0;
+    glm::vec3 bounds_min{ std::numeric_limits<float>::max() };
+    glm::vec3 bounds_max{ std::numeric_limits<float>::lowest() };
+    glm::vec3 centroid_accum{ 0.0f };
+    uint32_t vertex_ref_count = 0;
 };
 
 struct BuilderContext {
@@ -59,366 +72,346 @@ struct BuilderContext {
     const vfs::FileSystem& vfs;
     const SceneBuildOptions& options;
     WorldScene& scene;
-    LightmapAtlasPacker lmPacker;
+    LightmapAtlasPacker lm_packer;
 
-    std::unordered_map<std::string, uint32_t> textureCache;
-    std::unordered_map<std::string, uint32_t> materialCache;
-    std::map<BatchKey, BatchAccumulator> batchMap;
-    uint32_t nextTranslucentGroup = 1;
+    std::unordered_map<std::string, uint32_t> texture_cache;
+    std::unordered_map<std::string, uint32_t> material_cache;
+    std::map<BatchKey, BatchAccumulator> batch_map;
+    uint32_t next_translucent_group = 1;
 
-    BuilderContext(
-        const formats::BspFile& b,
-        const vfs::FileSystem& v,
-        const SceneBuildOptions& o,
-        WorldScene& s)
-        : bsp(b),
-          vfs(v),
-          options(o),
-          scene(s),
-          lmPacker(o.initialLightmapAtlasSize, o.maxLightmapAtlasSize) {}
+    BuilderContext(const formats::BspFile& b, const vfs::FileSystem& v, const SceneBuildOptions& o, WorldScene& s)
+        : bsp(b), vfs(v), options(o), scene(s), lm_packer(o.initial_lightmap_atlas_size, o.max_lightmap_atlas_size) {}
 
-    uint32_t GetOrLoadTexture(const std::string& vtfPath, bool wantSrgb) {
-        if (vtfPath.empty()) return kInvalidIndex;
+    uint32_t get_or_load_texture(const std::string& vtf_path, bool want_srgb) {
+        if (vtf_path.empty()) return k_invalid_index;
 
-        const std::string cacheKey = (wantSrgb ? "S:" : "L:") + vtfPath;
-        if (auto it = textureCache.find(cacheKey); it != textureCache.end()) {
+        const std::string cache_key = (want_srgb ? "S:" : "L:") + vtf_path;
+        if (auto it = texture_cache.find(cache_key); it != texture_cache.end()) {
             return it->second;
         }
 
-        auto rawRes = vfs.ReadFile(vtfPath);
-        if (!rawRes) {
-            log::Warn("Missing VTF texture '{}'", vtfPath);
-            textureCache.emplace(cacheKey, kInvalidIndex);
-            return kInvalidIndex;
+        auto raw_res = vfs.read_file(vtf_path);
+        if (!raw_res) {
+            log::warn("Missing VTF texture '{}'", vtf_path);
+            texture_cache.emplace(cache_key, k_invalid_index);
+            return k_invalid_index;
         }
 
         SceneTexture st{};
-        st.vtfPath = vtfPath;
-        st.sourceId = rawRes->sourceId;
+        st.vtf_path = vtf_path;
+        st.source_id = raw_res->source_id;
 
-        if (options.decodeTextures) {
-            auto parsed = formats::ParseVtf(rawRes->data);
+        if (options.decode_textures) {
+            auto parsed = formats::parse_vtf(raw_res->data);
             if (!parsed) {
-                log::Warn("Failed to decode VTF '{}': {}", vtfPath, parsed.error().message);
-                textureCache.emplace(cacheKey, kInvalidIndex);
-                return kInvalidIndex;
+                log::warn("Failed to decode VTF '{}': {}", vtf_path, parsed.error().message);
+                texture_cache.emplace(cache_key, k_invalid_index);
+                return k_invalid_index;
             }
-            st.isSrgb = wantSrgb && !parsed->isHdrLinear &&
-                        parsed->gpuFormat != formats::GpuTextureFormat::Rg8Snorm &&
-                        parsed->gpuFormat != formats::GpuTextureFormat::Bc5;
+            st.is_srgb = want_srgb && !parsed->is_hdr_linear &&
+                         parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
+                         parsed->gpu_format != formats::GpuTextureFormat::Bc5;
             st.decoded = true;
             st.texture = std::move(*parsed);
         } else {
-            auto hdr = formats::InspectVtfHeader(rawRes->data);
+            auto hdr = formats::inspect_vtf_header(raw_res->data);
             if (!hdr) {
-                textureCache.emplace(cacheKey, kInvalidIndex);
-                return kInvalidIndex;
+                texture_cache.emplace(cache_key, k_invalid_index);
+                return k_invalid_index;
             }
             st.texture.header = *hdr;
-            st.isSrgb = wantSrgb && (hdr->highResFormat != formats::VtfImageFormat::Rgba16161616F) &&
-                        (hdr->highResFormat != formats::VtfImageFormat::Uv88) &&
-                        (hdr->highResFormat != formats::VtfImageFormat::Ati2N);
+            st.is_srgb = want_srgb && (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F) &&
+                         (hdr->high_res_format != formats::VtfImageFormat::Uv88) &&
+                         (hdr->high_res_format != formats::VtfImageFormat::Ati2N);
             st.decoded = false;
         }
 
         const uint32_t idx = static_cast<uint32_t>(scene.textures.size());
         scene.textures.push_back(std::move(st));
-        textureCache.emplace(cacheKey, idx);
+        texture_cache.emplace(cache_key, idx);
         return idx;
     }
 
-    uint32_t GetOrLoadCubemap(std::string_view envMapName) {
-        if (envMapName.empty()) return kInvalidIndex;
-        std::string name(envMapName);
-        std::replace(name.begin(), name.end(), '\\', '/');
-        for (char& c : name) {
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-        }
+    uint32_t get_or_load_cubemap(std::string_view env_map_name) {
+        if (env_map_name.empty()) return k_invalid_index;
+        std::string name = util::to_lower_ascii(env_map_name);
+        util::normalize_slashes_in_place(name);
         if (name == "env_cubemap") {
-            return kInvalidIndex; // Generic placeholder; caller may pick nearest entity cubemap
+            return k_invalid_index; // Generic placeholder; caller may pick nearest entity cubemap
         }
-        while (!name.empty() && name.front() == '/') name.erase(name.begin());
+        while (!name.empty() && name.front() == '/')
+            name.erase(name.begin());
         if (!name.starts_with("materials/")) name.insert(0, "materials/");
         if (name.ends_with(".vtf")) name.resize(name.size() - 4);
         if (name.ends_with(".hdr")) name.resize(name.size() - 4);
 
-        const std::string hdrPath = name + ".hdr.vtf";
-        const std::string ldrPath = name + ".vtf";
-        std::string chosenPath;
-        if (bsp.usingHdr && vfs.Exists(hdrPath)) {
-            chosenPath = hdrPath;
-        } else if (vfs.Exists(ldrPath)) {
-            chosenPath = ldrPath;
-        } else if (vfs.Exists(hdrPath)) {
-            chosenPath = hdrPath;
+        const std::string hdr_path = name + ".hdr.vtf";
+        const std::string ldr_path = name + ".vtf";
+        std::string chosen_path;
+        if (bsp.using_hdr && vfs.exists(hdr_path)) {
+            chosen_path = hdr_path;
+        } else if (vfs.exists(ldr_path)) {
+            chosen_path = ldr_path;
+        } else if (vfs.exists(hdr_path)) {
+            chosen_path = hdr_path;
         } else {
-            return kInvalidIndex;
+            return k_invalid_index;
         }
 
-        const std::string cacheKey = "C:" + chosenPath;
-        if (auto it = textureCache.find(cacheKey); it != textureCache.end()) {
+        const std::string cache_key = "C:" + chosen_path;
+        if (auto it = texture_cache.find(cache_key); it != texture_cache.end()) {
             return it->second;
         }
 
-        auto rawRes = vfs.ReadFile(chosenPath);
-        if (!rawRes) {
-            textureCache.emplace(cacheKey, kInvalidIndex);
-            return kInvalidIndex;
+        auto raw_res = vfs.read_file(chosen_path);
+        if (!raw_res) {
+            texture_cache.emplace(cache_key, k_invalid_index);
+            return k_invalid_index;
         }
 
         SceneTexture st{};
-        st.vtfPath = chosenPath;
-        st.sourceId = rawRes->sourceId;
-        st.isCubemap = true;
+        st.vtf_path = chosen_path;
+        st.source_id = raw_res->source_id;
+        st.is_cubemap = true;
 
-        if (options.decodeTextures) {
-            auto parsed = formats::ParseVtf(rawRes->data);
-            if (!parsed || !parsed->header.IsCubemap() || parsed->slices.empty() ||
-                parsed->header.width == 0u || parsed->header.width != parsed->header.height ||
-                parsed->header.depth != 1u) {
-                textureCache.emplace(cacheKey, kInvalidIndex);
-                return kInvalidIndex;
+        if (options.decode_textures) {
+            auto parsed = formats::parse_vtf(raw_res->data);
+            if (!parsed || !parsed->header.is_cubemap() || parsed->slices.empty() || parsed->header.width == 0u ||
+                parsed->header.width != parsed->header.height || parsed->header.depth != 1u) {
+                texture_cache.emplace(cache_key, k_invalid_index);
+                return k_invalid_index;
             }
-            st.isSrgb = !parsed->isHdrLinear &&
-                        parsed->gpuFormat != formats::GpuTextureFormat::Rg8Snorm &&
-                        parsed->gpuFormat != formats::GpuTextureFormat::Bc5;
+            st.is_srgb = !parsed->is_hdr_linear && parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
+                         parsed->gpu_format != formats::GpuTextureFormat::Bc5;
             st.decoded = true;
             st.texture = std::move(*parsed);
         } else {
-            auto hdr = formats::InspectVtfHeader(rawRes->data);
-            if (!hdr || !hdr->IsCubemap() || hdr->width == 0u || hdr->width != hdr->height || hdr->depth != 1u) {
-                textureCache.emplace(cacheKey, kInvalidIndex);
-                return kInvalidIndex;
+            auto hdr = formats::inspect_vtf_header(raw_res->data);
+            if (!hdr || !hdr->is_cubemap() || hdr->width == 0u || hdr->width != hdr->height || hdr->depth != 1u) {
+                texture_cache.emplace(cache_key, k_invalid_index);
+                return k_invalid_index;
             }
             st.texture.header = *hdr;
-            st.isSrgb = (hdr->highResFormat != formats::VtfImageFormat::Rgba16161616F);
+            st.is_srgb = (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F);
             st.decoded = false;
         }
 
         const uint32_t idx = static_cast<uint32_t>(scene.textures.size());
         scene.textures.push_back(std::move(st));
-        textureCache.emplace(cacheKey, idx);
-        scene.cubemapCount += 1u;
+        texture_cache.emplace(cache_key, idx);
+        scene.cubemap_count += 1u;
         return idx;
     }
 
-    uint32_t FindNearestCubemap(const glm::vec3& pos) {
-        if (scene.cubemapOrigins.empty()) return kInvalidIndex;
-        std::string mapBase = scene.mapName;
-        if (auto slash = mapBase.find_last_of("/\\"); slash != std::string::npos) {
-            mapBase = mapBase.substr(slash + 1);
+    uint32_t find_nearest_cubemap(const glm::vec3& pos) {
+        if (scene.cubemap_origins.empty()) return k_invalid_index;
+        std::string map_base = scene.map_name;
+        if (auto slash = map_base.find_last_of("/\\"); slash != std::string::npos) {
+            map_base = map_base.substr(slash + 1);
         }
-        if (mapBase.ends_with(".bsp")) mapBase.resize(mapBase.size() - 4);
-        for (char& c : mapBase) {
-            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-        }
+        map_base = util::to_lower_ascii(map_base);
+        if (map_base.ends_with(".bsp")) map_base.resize(map_base.size() - 4);
 
         // Sort closest candidates first (check up to 4 nearest until an existing VTF is found).
         std::vector<std::pair<float, size_t>> cands;
-        cands.reserve(scene.cubemapOrigins.size());
-        for (size_t i = 0; i < scene.cubemapOrigins.size(); ++i) {
-            const glm::vec3 d = scene.cubemapOrigins[i] - pos;
+        cands.reserve(scene.cubemap_origins.size());
+        for (size_t i = 0; i < scene.cubemap_origins.size(); ++i) {
+            const glm::vec3 d = scene.cubemap_origins[i] - pos;
             cands.emplace_back(glm::dot(d, d), i);
         }
-        const size_t checkN = std::min<size_t>(4u, cands.size());
-        std::partial_sort(cands.begin(), cands.begin() + static_cast<ptrdiff_t>(checkN), cands.end());
-        for (size_t k = 0; k < checkN; ++k) {
-            const glm::vec3& o = scene.cubemapOrigins[cands[k].second];
+        const size_t check_n = std::min<size_t>(4u, cands.size());
+        std::partial_sort(cands.begin(), cands.begin() + static_cast<ptrdiff_t>(check_n), cands.end());
+        for (size_t k = 0; k < check_n; ++k) {
+            const glm::vec3& o = scene.cubemap_origins[cands[k].second];
             const int ix = static_cast<int>(std::lround(o.x));
             const int iy = static_cast<int>(std::lround(o.y));
             const int iz = static_cast<int>(std::lround(o.z));
-            const std::string envName = "maps/" + mapBase + "/c" +
-                                        std::to_string(ix) + "_" + std::to_string(iy) + "_" + std::to_string(iz);
-            const uint32_t idx = GetOrLoadCubemap(envName);
-            if (idx != kInvalidIndex) return idx;
+            const std::string env_name =
+                "maps/" + map_base + "/c" + std::to_string(ix) + "_" + std::to_string(iy) + "_" + std::to_string(iz);
+            const uint32_t idx = get_or_load_cubemap(env_name);
+            if (idx != k_invalid_index) return idx;
         }
-        return kInvalidIndex;
+        return k_invalid_index;
     }
 
-    uint32_t GetOrLoadMaterial(std::string_view rawMatName, uint32_t texInfoFlags, bool& outSkipFace) {
-        outSkipFace = false;
-        if (rawMatName.empty()) {
-            outSkipFace = true;
-            return kInvalidIndex;
+    uint32_t get_or_load_material(std::string_view raw_mat_name, uint32_t tex_info_flags, bool& out_skip_face) {
+        out_skip_face = false;
+        if (raw_mat_name.empty()) {
+            out_skip_face = true;
+            return k_invalid_index;
         }
 
-        auto normRes = formats::NormalizeMaterialVmtPath(rawMatName);
-        if (!normRes) {
-            outSkipFace = true;
-            return kInvalidIndex;
+        auto norm_res = formats::normalize_material_vmt_path(raw_mat_name);
+        if (!norm_res) {
+            out_skip_face = true;
+            return k_invalid_index;
         }
-        const std::string& vmtPath = *normRes;
+        const std::string& vmt_path = *norm_res;
 
-        if (auto it = materialCache.find(vmtPath); it != materialCache.end()) {
+        if (auto it = material_cache.find(vmt_path); it != material_cache.end()) {
             const uint32_t idx = it->second;
-            if (idx == kInvalidIndex) {
-                outSkipFace = true;
+            if (idx == k_invalid_index) {
+                out_skip_face = true;
             }
             return idx;
         }
 
-        auto vmtRes = formats::LoadAndResolveVmt(vfs, vmtPath);
-        if (!vmtRes) {
-            log::Warn("Missing VMT '{}': {}", vmtPath, vmtRes.error().message);
-            materialCache.emplace(vmtPath, kInvalidIndex);
-            outSkipFace = true;
-            return kInvalidIndex;
+        auto vmt_res = formats::load_and_resolve_vmt(vfs, vmt_path);
+        if (!vmt_res) {
+            log::warn("Missing VMT '{}': {}", vmt_path, vmt_res.error().message);
+            material_cache.emplace(vmt_path, k_invalid_index);
+            out_skip_face = true;
+            return k_invalid_index;
         }
 
-        const formats::VmtMaterial& vmt = *vmtRes;
-        if (vmt.noDraw) {
-            materialCache.emplace(vmtPath, kInvalidIndex);
-            outSkipFace = true;
-            return kInvalidIndex;
+        const formats::VmtMaterial& vmt = *vmt_res;
+        if (vmt.no_draw) {
+            material_cache.emplace(vmt_path, k_invalid_index);
+            out_skip_face = true;
+            return k_invalid_index;
         }
-        if (options.hideWindowImposter && vmt.rawShaderName == "windowimposter") {
-            materialCache.emplace(vmtPath, kInvalidIndex);
-            outSkipFace = true;
-            return kInvalidIndex;
+        if (options.hide_window_imposter && vmt.raw_shader_name == "windowimposter") {
+            material_cache.emplace(vmt_path, k_invalid_index);
+            out_skip_face = true;
+            return k_invalid_index;
         }
 
         SceneMaterial sm{};
-        sm.vmtPath = vmt.materialPath;
+        sm.vmt_path = vmt.material_path;
         sm.shader = vmt.shader;
-        sm.usedFallback = vmt.usedFallback;
-        sm.alphaTest = vmt.alphaTest;
-        sm.alphaTestReference = vmt.alphaTestReference;
+        sm.used_fallback = vmt.used_fallback;
+        sm.alpha_test = vmt.alpha_test;
+        sm.alpha_test_reference = vmt.alpha_test_reference;
         sm.translucent = vmt.translucent;
         sm.additive = vmt.additive;
-        sm.noCull = vmt.noCull;
-        sm.selfIllum = vmt.selfIllum;
+        sm.no_cull = vmt.no_cull;
+        sm.self_illum = vmt.self_illum;
         sm.mod2x = vmt.mod2x;
-        sm.noSrgb = vmt.noSrgb;
-        sm.noFog = vmt.noFog;
-        sm.baseAlphaEnvMapMask = vmt.baseAlphaEnvMapMask;
-        sm.normalMapAlphaEnvMapMask = vmt.normalMapAlphaEnvMapMask;
+        sm.no_srgb = vmt.no_srgb;
+        sm.no_fog = vmt.no_fog;
+        sm.base_alpha_env_map_mask = vmt.base_alpha_env_map_mask;
+        sm.normal_map_alpha_env_map_mask = vmt.normal_map_alpha_env_map_mask;
         sm.alpha = vmt.alpha;
         sm.color = vmt.color;
-        sm.envMapTint = vmt.envMapTint;
-        sm.isWaterAbove = vmt.isWaterAbove;
-        sm.waterFogEnable = vmt.waterFogEnable;
-        sm.waterRefractAmount = vmt.waterRefractAmount;
-        sm.waterReflectAmount = vmt.waterReflectAmount;
-        sm.waterFogStart = vmt.waterFogStart;
-        sm.waterFogEnd = vmt.waterFogEnd;
-        sm.waterFogColor = vmt.waterFogColor;
-        sm.waterRefractTint = vmt.waterRefractTint;
-        sm.waterReflectTint = vmt.waterReflectTint;
-        sm.waterScroll1 = vmt.waterScroll1;
-        sm.waterScroll2 = vmt.waterScroll2;
-        sm.baseTexScroll = vmt.baseTexScroll;
-        sm.tex2Scroll = vmt.tex2Scroll;
-        sm.bumpTexScroll = vmt.bumpTexScroll;
-        sm.sourceIds = vmt.sourceIds;
+        sm.env_map_tint = vmt.env_map_tint;
+        sm.is_water_above = vmt.is_water_above;
+        sm.water_fog_enable = vmt.water_fog_enable;
+        sm.water_refract_amount = vmt.water_refract_amount;
+        sm.water_reflect_amount = vmt.water_reflect_amount;
+        sm.water_fog_start = vmt.water_fog_start;
+        sm.water_fog_end = vmt.water_fog_end;
+        sm.water_fog_color = vmt.water_fog_color;
+        sm.water_refract_tint = vmt.water_refract_tint;
+        sm.water_reflect_tint = vmt.water_reflect_tint;
+        sm.water_scroll1 = vmt.water_scroll1;
+        sm.water_scroll2 = vmt.water_scroll2;
+        sm.base_tex_scroll = vmt.base_tex_scroll;
+        sm.tex2_scroll = vmt.tex2_scroll;
+        sm.bump_tex_scroll = vmt.bump_tex_scroll;
+        sm.source_ids = vmt.source_ids;
 
-        const bool isTranslucent =
-            vmt.translucent || vmt.additive || vmt.alpha < 0.999f ||
-            vmt.shader == formats::ShaderKind::Water ||
-            (texInfoFlags & formats::kSurfTrans) != 0u;
+        const bool is_translucent = vmt.translucent || vmt.additive || vmt.alpha < 0.999f ||
+                                    vmt.shader == formats::ShaderKind::Water ||
+                                    (tex_info_flags & formats::k_surf_trans) != 0u;
 
-        if (isTranslucent) {
-            sm.passKind = RenderPassKind::Translucent;
-        } else if (vmt.alphaTest) {
-            sm.passKind = RenderPassKind::AlphaTest;
+        if (is_translucent) {
+            sm.pass_kind = RenderPassKind::Translucent;
+        } else if (vmt.alpha_test) {
+            sm.pass_kind = RenderPassKind::AlphaTest;
         } else {
-            sm.passKind = RenderPassKind::Opaque;
+            sm.pass_kind = RenderPassKind::Opaque;
         }
 
-        const bool wantSrgbAlbedo = !vmt.noSrgb;
-        const std::string& primaryTex =
-            (!vmt.baseTexture.empty()) ? vmt.baseTexture : vmt.hdrCompressedTexture;
-        sm.baseTextureIdx = GetOrLoadTexture(primaryTex, wantSrgbAlbedo);
-        sm.baseTexture2Idx = GetOrLoadTexture(vmt.baseTexture2, wantSrgbAlbedo);
-        sm.bumpTextureIdx = GetOrLoadTexture(vmt.bumpMap, false);
-        sm.normalTextureIdx = GetOrLoadTexture(vmt.normalMap, false);
-        sm.envMapMaskIdx = GetOrLoadTexture(vmt.envMapMask, false);
-        if (!vmt.envMap.empty()) {
-            std::string envLower = vmt.envMap;
-            for (char& c : envLower) {
-                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-            }
-            if (envLower == "env_cubemap") {
-                sm.wantsNearestCubemap = true;
+        const bool want_srgb_albedo = !vmt.no_srgb;
+        const std::string& primary_tex = (!vmt.base_texture.empty()) ? vmt.base_texture : vmt.hdr_compressed_texture;
+        sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo);
+        sm.base_texture2_idx = get_or_load_texture(vmt.base_texture2, want_srgb_albedo);
+        sm.bump_texture_idx = get_or_load_texture(vmt.bump_map, false);
+        sm.normal_texture_idx = get_or_load_texture(vmt.normal_map, false);
+        sm.env_map_mask_idx = get_or_load_texture(vmt.env_map_mask, false);
+        if (!vmt.env_map.empty()) {
+            if (util::equals_ignore_case(vmt.env_map, "env_cubemap")) {
+                sm.wants_nearest_cubemap = true;
             } else {
-                sm.envMapCubemapIdx = GetOrLoadCubemap(vmt.envMap);
+                sm.env_map_cubemap_idx = get_or_load_cubemap(vmt.env_map);
             }
         }
 
         const uint32_t idx = static_cast<uint32_t>(scene.materials.size());
         scene.materials.push_back(std::move(sm));
-        materialCache.emplace(vmtPath, idx);
+        material_cache.emplace(vmt_path, idx);
         return idx;
     }
 
     // Packs the flat lightmap for a face and returns its packer entry index (plus w/h), or std::nullopt if unlit/invalid.
     struct PackedLmRef {
-        uint32_t entryIndex = 0;
+        uint32_t entry_index = 0;
         uint32_t w = 0;
         uint32_t h = 0;
-        bool isBumped = false;
+        bool is_bumped = false;
     };
 
-    std::optional<PackedLmRef> PackFaceLightmap(const formats::BspFace& face, uint32_t texInfoFlags, bool wantBumped) {
-        if (!face.HasLightmap() || (texInfoFlags & formats::kSurfNoLight) != 0u) {
+    std::optional<PackedLmRef> pack_face_lightmap(const formats::BspFace& face, uint32_t tex_info_flags,
+                                                  bool want_bumped) {
+        if (!face.has_lightmap() || (tex_info_flags & formats::k_surf_no_light) != 0u) {
             return std::nullopt;
         }
 
-        const int32_t lmW = face.LightmapWidth();
-        const int32_t lmH = face.LightmapHeight();
-        if (lmW <= 0 || lmH <= 0 || lmW > 1024 || lmH > 1024) {
+        const int32_t lm_w = face.lightmap_width();
+        const int32_t lm_h = face.lightmap_height();
+        if (lm_w <= 0 || lm_h <= 0 || lm_w > 1024 || lm_h > 1024) {
             return std::nullopt;
         }
-        if (face.lightOffset < 0 || (face.lightOffset % 4) != 0) {
-            return std::nullopt;
-        }
-
-        const size_t sampleStart = static_cast<size_t>(face.lightOffset) / 4u;
-        const size_t texelCount = static_cast<size_t>(lmW) * static_cast<size_t>(lmH);
-        const bool isBumped = (texInfoFlags & formats::kSurfBumpLight) != 0u;
-        const size_t styleCount = std::max<size_t>(1u, face.LightStyleCount());
-        const size_t totalRequired = texelCount * (isBumped ? 4u : 1u) * styleCount;
-
-        if (sampleStart > bsp.lighting.size() || totalRequired > bsp.lighting.size() - sampleStart) {
+        if (face.light_offset < 0 || (face.light_offset % 4) != 0) {
             return std::nullopt;
         }
 
-        std::span<const formats::ColorRGBExp32> flatSpan(bsp.lighting.data() + sampleStart, texelCount);
-        if (isBumped && wantBumped) {
-            std::span<const formats::ColorRGBExp32> b1(bsp.lighting.data() + sampleStart + texelCount * 1u, texelCount);
-            std::span<const formats::ColorRGBExp32> b2(bsp.lighting.data() + sampleStart + texelCount * 2u, texelCount);
-            std::span<const formats::ColorRGBExp32> b3(bsp.lighting.data() + sampleStart + texelCount * 3u, texelCount);
-            auto idxRes = lmPacker.AddBumpedLightmap(
-                static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), flatSpan, b1, b2, b3);
-            if (idxRes) {
-                scene.bumpedLightmapFaceCount += 1u;
-                return PackedLmRef{ *idxRes, static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), true };
+        const size_t sample_start = static_cast<size_t>(face.light_offset) / 4u;
+        const size_t texel_count = static_cast<size_t>(lm_w) * static_cast<size_t>(lm_h);
+        const bool is_bumped = (tex_info_flags & formats::k_surf_bump_light) != 0u;
+        const size_t style_count = std::max<size_t>(1u, face.light_style_count());
+        const size_t total_required = texel_count * (is_bumped ? 4u : 1u) * style_count;
+
+        if (sample_start > bsp.lighting.size() || total_required > bsp.lighting.size() - sample_start) {
+            return std::nullopt;
+        }
+
+        std::span<const formats::ColorRGBExp32> flat_span(bsp.lighting.data() + sample_start, texel_count);
+        if (is_bumped && want_bumped) {
+            std::span<const formats::ColorRGBExp32> b1(bsp.lighting.data() + sample_start + texel_count * 1u,
+                                                       texel_count);
+            std::span<const formats::ColorRGBExp32> b2(bsp.lighting.data() + sample_start + texel_count * 2u,
+                                                       texel_count);
+            std::span<const formats::ColorRGBExp32> b3(bsp.lighting.data() + sample_start + texel_count * 3u,
+                                                       texel_count);
+            auto idx_res = lm_packer.add_bumped_lightmap(static_cast<uint32_t>(lm_w), static_cast<uint32_t>(lm_h),
+                                                         flat_span, b1, b2, b3);
+            if (idx_res) {
+                scene.bumped_lightmap_face_count += 1u;
+                return PackedLmRef{ *idx_res, static_cast<uint32_t>(lm_w), static_cast<uint32_t>(lm_h), true };
             }
             // Fall back to flat block if 4x width didn't fit.
-            log::Warn("Bumped lightmap ({}x{}) fallback to flat: {}", lmW, lmH, idxRes.error().message);
+            log::warn("Bumped lightmap ({}x{}) fallback to flat: {}", lm_w, lm_h, idx_res.error().message);
         }
 
-        auto idxRes = lmPacker.AddLightmap(static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), flatSpan);
-        if (!idxRes) {
-            log::Warn("Failed to pack lightmap ({}x{}): {}", lmW, lmH, idxRes.error().message);
+        auto idx_res = lm_packer.add_lightmap(static_cast<uint32_t>(lm_w), static_cast<uint32_t>(lm_h), flat_span);
+        if (!idx_res) {
+            log::warn("Failed to pack lightmap ({}x{}): {}", lm_w, lm_h, idx_res.error().message);
             return std::nullopt;
         }
-        return PackedLmRef{ *idxRes, static_cast<uint32_t>(lmW), static_cast<uint32_t>(lmH), false };
+        return PackedLmRef{ *idx_res, static_cast<uint32_t>(lm_w), static_cast<uint32_t>(lm_h), false };
     }
 
-    void AppendTriangle(
-        BatchAccumulator& acc,
-        uint32_t i0,
-        uint32_t i1,
-        uint32_t i2,
-        const glm::vec3& expectedNormal) {
+    void append_triangle(BatchAccumulator& acc, uint32_t i0, uint32_t i1, uint32_t i2,
+                         const glm::vec3& expected_normal) {
 
         const glm::vec3& p0 = scene.vertices[i0].position;
         const glm::vec3& p1 = scene.vertices[i1].position;
         const glm::vec3& p2 = scene.vertices[i2].position;
 
-        const glm::vec3 triCross = glm::cross(p1 - p0, p2 - p0);
-        // Enforce outward CCW winding relative to expectedNormal.
-        if (glm::dot(triCross, expectedNormal) < 0.0f) {
+        const glm::vec3 tri_cross = glm::cross(p1 - p0, p2 - p0);
+        // Enforce outward CCW winding relative to expected_normal.
+        if (glm::dot(tri_cross, expected_normal) < 0.0f) {
             std::swap(i1, i2);
         }
 
@@ -428,226 +421,219 @@ struct BuilderContext {
 
         for (uint32_t idx : { i0, i1, i2 }) {
             const glm::vec3& p = scene.vertices[idx].position;
-            acc.boundsMin = glm::min(acc.boundsMin, p);
-            acc.boundsMax = glm::max(acc.boundsMax, p);
-            acc.centroidAccum += p;
-            acc.vertexRefCount += 1u;
+            acc.bounds_min = glm::min(acc.bounds_min, p);
+            acc.bounds_max = glm::max(acc.bounds_max, p);
+            acc.centroid_accum += p;
+            acc.vertex_ref_count += 1u;
         }
     }
 
-    // Stores unnormalized (texel-space) lightmap coordinates into vertex.lightmapUv;
+    // Stores unnormalized (texel-space) lightmap coordinates into vertex.lightmap_uv;
     // normalized after the atlas finishes packing (in case the atlas resized dynamically!).
     struct DeferredLmUvFixup {
-        uint32_t firstVertex = 0;
-        uint32_t vertexCount = 0;
-        std::optional<uint32_t> lmEntryIndex; // empty -> default white texel
-        bool isBumped = false;
-        std::vector<glm::vec2> localLuxelCoords; // [0..w-1, 0..h-1] per vertex
+        uint32_t first_vertex = 0;
+        uint32_t vertex_count = 0;
+        std::optional<uint32_t> lm_entry_index; // empty -> default white texel
+        bool is_bumped = false;
+        std::vector<glm::vec2> local_luxel_coords; // [0..w-1, 0..h-1] per vertex
     };
-    std::vector<DeferredLmUvFixup> lmFixups;
+    std::vector<DeferredLmUvFixup> lm_fixups;
 
-    void EmitFace(
-        const formats::BspFace& face,
-        int32_t cluster,
-        bool is3DSkybox,
-        const glm::vec3& brushOrigin,
-        const glm::mat3& brushRot,
-        bool hasBrushTransform,
-        uint32_t entityId = kInvalidIndex) {
+    void emit_face(const formats::BspFace& face, int32_t cluster, bool is_3d_skybox, const glm::vec3& brush_origin,
+                   const glm::mat3& brush_rot, bool has_brush_transform, uint32_t entity_id = k_invalid_index) {
 
-        if (face.numEdges < 3 || face.firstEdge < 0) return;
-        if (face.texInfo < 0 || static_cast<size_t>(face.texInfo) >= bsp.texInfo.size()) return;
+        if (face.num_edges < 3 || face.first_edge < 0) return;
+        if (face.tex_info < 0 || static_cast<size_t>(face.tex_info) >= bsp.tex_info.size()) return;
 
-        const formats::BspTexInfo& ti = bsp.texInfo[static_cast<size_t>(face.texInfo)];
-        if ((ti.flags & kSkippedSurfaceMask) != 0u) {
-            scene.skippedToolFaceCount += 1u;
+        const formats::BspTexInfo& ti = bsp.tex_info[static_cast<size_t>(face.tex_info)];
+        if ((ti.flags & k_skipped_surface_mask) != 0u) {
+            scene.skipped_tool_face_count += 1u;
             return;
         }
 
-        if (ti.texData < 0 || static_cast<size_t>(ti.texData) >= bsp.texData.size()) return;
-        const formats::BspTexData& td = bsp.texData[static_cast<size_t>(ti.texData)];
+        if (ti.tex_data < 0 || static_cast<size_t>(ti.tex_data) >= bsp.tex_data.size()) return;
+        const formats::BspTexData& td = bsp.tex_data[static_cast<size_t>(ti.tex_data)];
 
-        bool skipMat = false;
-        const uint32_t matIdx = GetOrLoadMaterial(bsp.GetFaceMaterialName(face), ti.flags, skipMat);
-        if (skipMat || matIdx == kInvalidIndex) {
-            scene.skippedToolFaceCount += 1u;
+        bool skip_mat = false;
+        const uint32_t mat_idx = get_or_load_material(bsp.get_face_material_name(face), ti.flags, skip_mat);
+        if (skip_mat || mat_idx == k_invalid_index) {
+            scene.skipped_tool_face_count += 1u;
             return;
         }
 
-        const float texW = (td.width > 0) ? static_cast<float>(td.width) : 1.0f;
-        const float texH = (td.height > 0) ? static_cast<float>(td.height) : 1.0f;
+        const float tex_w = (td.width > 0) ? static_cast<float>(td.width) : 1.0f;
+        const float tex_h = (td.height > 0) ? static_cast<float>(td.height) : 1.0f;
 
         // Collect face boundary vertices in BSP local space
-        const size_t numEdges = static_cast<size_t>(face.numEdges);
-        if (static_cast<uint64_t>(face.firstEdge) + numEdges > bsp.surfEdges.size()) return;
+        const size_t num_edges = static_cast<size_t>(face.num_edges);
+        if (static_cast<uint64_t>(face.first_edge) + num_edges > bsp.surf_edges.size()) return;
 
-        std::vector<glm::vec3> polyPos;
-        polyPos.reserve(numEdges);
-        for (size_t e = 0; e < numEdges; ++e) {
-            const int32_t se = bsp.surfEdges[static_cast<size_t>(face.firstEdge) + e];
-            const size_t edgeIdx = static_cast<size_t>(se >= 0 ? se : -se);
-            if (edgeIdx >= bsp.edges.size()) return;
-            const uint16_t vIdx = (se >= 0) ? bsp.edges[edgeIdx].v0 : bsp.edges[edgeIdx].v1;
-            if (vIdx >= bsp.vertices.size()) return;
-            polyPos.push_back(bsp.vertices[vIdx]);
+        std::vector<glm::vec3> poly_pos;
+        poly_pos.reserve(num_edges);
+        for (size_t e = 0; e < num_edges; ++e) {
+            const int32_t se = bsp.surf_edges[static_cast<size_t>(face.first_edge) + e];
+            const size_t edge_idx = static_cast<size_t>(se >= 0 ? se : -se);
+            if (edge_idx >= bsp.edges.size()) return;
+            const uint16_t v_idx = (se >= 0) ? bsp.edges[edge_idx].v0 : bsp.edges[edge_idx].v1;
+            if (v_idx >= bsp.vertices.size()) return;
+            poly_pos.push_back(bsp.vertices[v_idx]);
         }
 
-        glm::vec3 faceNormal(0.0f, 0.0f, 1.0f);
-        if (face.planeNum < bsp.planes.size()) {
-            // In Source VBSP, face.planeNum already references the face-aligned outward plane
-            // (both side==0 and side==1 have surfEdges wound CW relative to +plane.normal).
+        glm::vec3 face_normal(0.0f, 0.0f, 1.0f);
+        if (face.plane_num < bsp.planes.size()) {
+            // In Source VBSP, face.plane_num already references the face-aligned outward plane
+            // (both side==0 and side==1 have surf_edges wound CW relative to +plane.normal).
             // Flipping by face.side would double-invert ~31% of map faces and displacements.
-            faceNormal = bsp.planes[face.planeNum].normal;
+            face_normal = bsp.planes[face.plane_num].normal;
         }
-        const glm::vec3 worldNormal = hasBrushTransform ? glm::normalize(brushRot * faceNormal) : faceNormal;
+        const glm::vec3 world_normal = has_brush_transform ? glm::normalize(brush_rot * face_normal) : face_normal;
 
-        const bool hasBumpMat = scene.materials[matIdx].bumpTextureIdx != kInvalidIndex;
-        const auto lmRect = PackFaceLightmap(face, ti.flags, hasBumpMat);
-        const RenderPassKind passKind = scene.materials[matIdx].passKind;
+        const bool has_bump_mat = scene.materials[mat_idx].bump_texture_idx != k_invalid_index;
+        const auto lm_rect = pack_face_lightmap(face, ti.flags, has_bump_mat);
+        const RenderPassKind pass_kind = scene.materials[mat_idx].pass_kind;
 
-        // Compute orthonormal world-space tangent basis along textureVecs[0] (S) and [1] (T).
-        glm::vec3 rawS = hasBrushTransform
-                             ? (brushRot * glm::vec3(ti.textureVecs[0]))
-                             : glm::vec3(ti.textureVecs[0]);
-        glm::vec3 rawT = hasBrushTransform
-                             ? (brushRot * glm::vec3(ti.textureVecs[1]))
-                             : glm::vec3(ti.textureVecs[1]);
-        glm::vec3 tanVec = rawS - worldNormal * glm::dot(rawS, worldNormal);
-        const float tanLen = glm::length(tanVec);
-        if (tanLen > 1e-6f) {
-            tanVec /= tanLen;
+        // Compute orthonormal world-space tangent basis along texture_vecs[0] (S) and [1] (T).
+        glm::vec3 raw_s =
+            has_brush_transform ? (brush_rot * glm::vec3(ti.texture_vecs[0])) : glm::vec3(ti.texture_vecs[0]);
+        glm::vec3 raw_t =
+            has_brush_transform ? (brush_rot * glm::vec3(ti.texture_vecs[1])) : glm::vec3(ti.texture_vecs[1]);
+        glm::vec3 tan_vec = raw_s - world_normal * glm::dot(raw_s, world_normal);
+        const float tan_len = glm::length(tan_vec);
+        if (tan_len > 1e-6f) {
+            tan_vec /= tan_len;
         } else {
-            tanVec = (std::abs(worldNormal.z) < 0.9f)
-                         ? glm::normalize(glm::cross(glm::vec3(0.0f, 0.0f, 1.0f), worldNormal))
-                         : glm::vec3(1.0f, 0.0f, 0.0f);
+            tan_vec = (std::abs(world_normal.z) < 0.9f)
+                          ? glm::normalize(glm::cross(glm::vec3(0.0f, 0.0f, 1.0f), world_normal))
+                          : glm::vec3(1.0f, 0.0f, 0.0f);
         }
-        const float bitanSign = (glm::dot(glm::cross(worldNormal, tanVec), rawT) < 0.0f) ? -1.0f : 1.0f;
-        const glm::vec4 worldTangent(tanVec, bitanSign);
+        const float bitan_sign = (glm::dot(glm::cross(world_normal, tan_vec), raw_t) < 0.0f) ? -1.0f : 1.0f;
+        const glm::vec4 world_tangent(tan_vec, bitan_sign);
 
-        auto computeBaseUv = [&](const glm::vec3& localPos) -> glm::vec2 {
-            const float u = (glm::dot(localPos, glm::vec3(ti.textureVecs[0])) + ti.textureVecs[0].w) / texW;
-            const float v = (glm::dot(localPos, glm::vec3(ti.textureVecs[1])) + ti.textureVecs[1].w) / texH;
+        auto compute_base_uv = [&](const glm::vec3& local_pos) -> glm::vec2 {
+            const float u = (glm::dot(local_pos, glm::vec3(ti.texture_vecs[0])) + ti.texture_vecs[0].w) / tex_w;
+            const float v = (glm::dot(local_pos, glm::vec3(ti.texture_vecs[1])) + ti.texture_vecs[1].w) / tex_h;
             return glm::vec2(u, v);
         };
 
         // -----------------------------------------------------------------
         // Path A: Displacement surface tessellation (DISPINFO + DISP_VERTS)
         // -----------------------------------------------------------------
-        if (face.dispInfo >= 0 && static_cast<size_t>(face.dispInfo) < bsp.dispInfos.size() && polyPos.size() == 4) {
-            const formats::BspDispInfo& disp = bsp.dispInfos[static_cast<size_t>(face.dispInfo)];
-            const uint32_t dim = disp.GridDimension();
-            const uint32_t vertCount = disp.VertexCount();
-            if (dim >= 5 && disp.dispVertStart >= 0 &&
-                static_cast<uint64_t>(disp.dispVertStart) + vertCount <= bsp.dispVerts.size()) {
+        if (face.disp_info >= 0 && static_cast<size_t>(face.disp_info) < bsp.disp_infos.size() &&
+            poly_pos.size() == 4) {
+            const formats::BspDispInfo& disp = bsp.disp_infos[static_cast<size_t>(face.disp_info)];
+            const uint32_t dim = disp.grid_dimension();
+            const uint32_t vert_count = disp.vertex_count();
+            if (dim >= 5 && disp.disp_vert_start >= 0 &&
+                static_cast<uint64_t>(disp.disp_vert_start) + vert_count <= bsp.disp_verts.size()) {
 
-                // Align corner 0 to disp.startPosition
-                size_t startCorner = 0;
-                float bestDistSq = std::numeric_limits<float>::max();
+                // Align corner 0 to disp.start_position
+                size_t start_corner = 0;
+                float best_dist_sq = std::numeric_limits<float>::max();
                 for (size_t c = 0; c < 4; ++c) {
-                    const glm::vec3 d = polyPos[c] - disp.startPosition;
-                    const float dSq = glm::dot(d, d);
-                    if (dSq < bestDistSq) {
-                        bestDistSq = dSq;
-                        startCorner = c;
+                    const glm::vec3 d = poly_pos[c] - disp.start_position;
+                    const float d_sq = glm::dot(d, d);
+                    if (d_sq < best_dist_sq) {
+                        best_dist_sq = d_sq;
+                        start_corner = c;
                     }
                 }
 
-                const glm::vec3 c0 = polyPos[(startCorner + 0u) % 4u];
-                const glm::vec3 c1 = polyPos[(startCorner + 1u) % 4u];
-                const glm::vec3 c2 = polyPos[(startCorner + 2u) % 4u];
-                const glm::vec3 c3 = polyPos[(startCorner + 3u) % 4u];
+                const glm::vec3 c0 = poly_pos[(start_corner + 0u) % 4u];
+                const glm::vec3 c1 = poly_pos[(start_corner + 1u) % 4u];
+                const glm::vec3 c2 = poly_pos[(start_corner + 2u) % 4u];
+                const glm::vec3 c3 = poly_pos[(start_corner + 3u) % 4u];
 
-                const uint32_t firstVertex = static_cast<uint32_t>(scene.vertices.size());
-                scene.vertices.resize(firstVertex + vertCount);
+                const uint32_t first_vertex = static_cast<uint32_t>(scene.vertices.size());
+                scene.vertices.resize(first_vertex + vert_count);
 
                 DeferredLmUvFixup fixup{};
-                fixup.firstVertex = firstVertex;
-                fixup.vertexCount = vertCount;
-                fixup.lmEntryIndex = lmRect ? std::optional<uint32_t>(lmRect->entryIndex) : std::nullopt;
-                fixup.isBumped = lmRect.has_value() && lmRect->isBumped;
-                fixup.localLuxelCoords.resize(vertCount);
+                fixup.first_vertex = first_vertex;
+                fixup.vertex_count = vert_count;
+                fixup.lm_entry_index = lm_rect ? std::optional<uint32_t>(lm_rect->entry_index) : std::nullopt;
+                fixup.is_bumped = lm_rect.has_value() && lm_rect->is_bumped;
+                fixup.local_luxel_coords.resize(vert_count);
 
-                const float invSteps = 1.0f / static_cast<float>(dim - 1u);
-                const float lmSpanX = lmRect ? static_cast<float>(lmRect->w - 1u) : 0.0f;
-                const float lmSpanY = lmRect ? static_cast<float>(lmRect->h - 1u) : 0.0f;
+                const float inv_steps = 1.0f / static_cast<float>(dim - 1u);
+                const float lm_span_x = lm_rect ? static_cast<float>(lm_rect->w - 1u) : 0.0f;
+                const float lm_span_y = lm_rect ? static_cast<float>(lm_rect->h - 1u) : 0.0f;
 
                 for (uint32_t y = 0; y < dim; ++y) {
-                    const float fy = static_cast<float>(y) * invSteps;
-                    const glm::vec3 leftEdge = glm::mix(c0, c1, fy);
-                    const glm::vec3 rightEdge = glm::mix(c3, c2, fy);
+                    const float fy = static_cast<float>(y) * inv_steps;
+                    const glm::vec3 left_edge = glm::mix(c0, c1, fy);
+                    const glm::vec3 right_edge = glm::mix(c3, c2, fy);
 
                     for (uint32_t x = 0; x < dim; ++x) {
-                        const float fx = static_cast<float>(x) * invSteps;
-                        const uint32_t localIdx = y * dim + x;
+                        const float fx = static_cast<float>(x) * inv_steps;
+                        const uint32_t local_idx = y * dim + x;
                         const formats::BspDispVert& dv =
-                            bsp.dispVerts[static_cast<size_t>(disp.dispVertStart) + localIdx];
+                            bsp.disp_verts[static_cast<size_t>(disp.disp_vert_start) + local_idx];
 
-                        const glm::vec3 basePos = glm::mix(leftEdge, rightEdge, fx);
-                        const glm::vec3 dispPos = basePos + dv.vec * dv.dist;
+                        const glm::vec3 base_pos = glm::mix(left_edge, right_edge, fx);
+                        const glm::vec3 disp_pos = base_pos + dv.vec * dv.dist;
 
-                        WorldVertex& v = scene.vertices[firstVertex + localIdx];
-                        v.position = hasBrushTransform ? (brushRot * dispPos + brushOrigin) : dispPos;
-                        v.normal = worldNormal;
-                        v.tangent = worldTangent;
-                        v.baseUv = computeBaseUv(basePos);
-                        v.blendAlpha = std::clamp(dv.alpha / 255.0f, 0.0f, 1.0f);
+                        WorldVertex& v = scene.vertices[first_vertex + local_idx];
+                        v.position = has_brush_transform ? (brush_rot * disp_pos + brush_origin) : disp_pos;
+                        v.normal = world_normal;
+                        v.tangent = world_tangent;
+                        v.base_uv = compute_base_uv(base_pos);
+                        v.blend_alpha = std::clamp(dv.alpha / 255.0f, 0.0f, 1.0f);
 
-                        fixup.localLuxelCoords[localIdx] = glm::vec2(fx * lmSpanX, fy * lmSpanY);
+                        fixup.local_luxel_coords[local_idx] = glm::vec2(fx * lm_span_x, fy * lm_span_y);
                     }
                 }
 
                 // Compute smooth displaced vertex normals from grid neighbors
                 for (uint32_t y = 0; y < dim; ++y) {
-                    const uint32_t yPrev = (y > 0) ? (y - 1u) : 0u;
-                    const uint32_t yNext = (y + 1u < dim) ? (y + 1u) : (dim - 1u);
+                    const uint32_t y_prev = (y > 0) ? (y - 1u) : 0u;
+                    const uint32_t y_next = (y + 1u < dim) ? (y + 1u) : (dim - 1u);
                     for (uint32_t x = 0; x < dim; ++x) {
-                        const uint32_t xPrev = (x > 0) ? (x - 1u) : 0u;
-                        const uint32_t xNext = (x + 1u < dim) ? (x + 1u) : (dim - 1u);
+                        const uint32_t x_prev = (x > 0) ? (x - 1u) : 0u;
+                        const uint32_t x_next = (x + 1u < dim) ? (x + 1u) : (dim - 1u);
 
-                        const glm::vec3& pL = scene.vertices[firstVertex + y * dim + xPrev].position;
-                        const glm::vec3& pR = scene.vertices[firstVertex + y * dim + xNext].position;
-                        const glm::vec3& pD = scene.vertices[firstVertex + yPrev * dim + x].position;
-                        const glm::vec3& pU = scene.vertices[firstVertex + yNext * dim + x].position;
+                        const glm::vec3& p_l = scene.vertices[first_vertex + y * dim + x_prev].position;
+                        const glm::vec3& p_r = scene.vertices[first_vertex + y * dim + x_next].position;
+                        const glm::vec3& p_d = scene.vertices[first_vertex + y_prev * dim + x].position;
+                        const glm::vec3& p_u = scene.vertices[first_vertex + y_next * dim + x].position;
 
-                        glm::vec3 n = glm::cross(pR - pL, pU - pD);
+                        glm::vec3 n = glm::cross(p_r - p_l, p_u - p_d);
                         const float len = glm::length(n);
                         if (len > 1e-6f) {
                             n /= len;
-                            if (glm::dot(n, worldNormal) < 0.0f) n = -n;
-                            scene.vertices[firstVertex + y * dim + x].normal = n;
+                            if (glm::dot(n, world_normal) < 0.0f) n = -n;
+                            scene.vertices[first_vertex + y * dim + x].normal = n;
                         }
                     }
                 }
 
-                lmFixups.push_back(std::move(fixup));
+                lm_fixups.push_back(std::move(fixup));
 
                 BatchKey key{};
                 key.cluster = cluster;
-                key.materialIndex = matIdx;
-                key.passKind = passKind;
-                key.is3DSkybox = is3DSkybox;
-                key.isDisplacement = true;
-                key.uniqueGroup = (passKind == RenderPassKind::Translucent) ? nextTranslucentGroup++ : 0u;
+                key.material_index = mat_idx;
+                key.pass_kind = pass_kind;
+                key.is_3d_skybox = is_3d_skybox;
+                key.is_displacement = true;
+                key.unique_group = (pass_kind == RenderPassKind::Translucent) ? next_translucent_group++ : 0u;
 
-                BatchAccumulator& acc = batchMap[key];
+                BatchAccumulator& acc = batch_map[key];
                 for (uint32_t y = 0; y + 1u < dim; ++y) {
                     for (uint32_t x = 0; x + 1u < dim; ++x) {
-                        const uint32_t i00 = firstVertex + y * dim + x;
-                        const uint32_t i10 = firstVertex + y * dim + (x + 1u);
-                        const uint32_t i01 = firstVertex + (y + 1u) * dim + x;
-                        const uint32_t i11 = firstVertex + (y + 1u) * dim + (x + 1u);
+                        const uint32_t i00 = first_vertex + y * dim + x;
+                        const uint32_t i10 = first_vertex + y * dim + (x + 1u);
+                        const uint32_t i01 = first_vertex + (y + 1u) * dim + x;
+                        const uint32_t i11 = first_vertex + (y + 1u) * dim + (x + 1u);
 
                         if (((x + y) & 1u) == 0u) {
-                            AppendTriangle(acc, i00, i01, i11, worldNormal);
-                            AppendTriangle(acc, i00, i11, i10, worldNormal);
+                            append_triangle(acc, i00, i01, i11, world_normal);
+                            append_triangle(acc, i00, i11, i10, world_normal);
                         } else {
-                            AppendTriangle(acc, i00, i01, i10, worldNormal);
-                            AppendTriangle(acc, i10, i01, i11, worldNormal);
+                            append_triangle(acc, i00, i01, i10, world_normal);
+                            append_triangle(acc, i10, i01, i11, world_normal);
                         }
                     }
                 }
 
-                scene.displacementCount += 1u;
+                scene.displacement_count += 1u;
                 return;
             }
         }
@@ -655,1031 +641,955 @@ struct BuilderContext {
         // -----------------------------------------------------------------
         // Path B: Standard convex brush polygon (triangle fan)
         // -----------------------------------------------------------------
-        const uint32_t firstVertex = static_cast<uint32_t>(scene.vertices.size());
-        scene.vertices.resize(firstVertex + static_cast<uint32_t>(polyPos.size()));
+        const uint32_t first_vertex = static_cast<uint32_t>(scene.vertices.size());
+        scene.vertices.resize(first_vertex + static_cast<uint32_t>(poly_pos.size()));
 
         DeferredLmUvFixup fixup{};
-        fixup.firstVertex = firstVertex;
-        fixup.vertexCount = static_cast<uint32_t>(polyPos.size());
-        fixup.lmEntryIndex = lmRect ? std::optional<uint32_t>(lmRect->entryIndex) : std::nullopt;
-        fixup.isBumped = lmRect.has_value() && lmRect->isBumped;
-        fixup.localLuxelCoords.resize(polyPos.size());
+        fixup.first_vertex = first_vertex;
+        fixup.vertex_count = static_cast<uint32_t>(poly_pos.size());
+        fixup.lm_entry_index = lm_rect ? std::optional<uint32_t>(lm_rect->entry_index) : std::nullopt;
+        fixup.is_bumped = lm_rect.has_value() && lm_rect->is_bumped;
+        fixup.local_luxel_coords.resize(poly_pos.size());
 
-        const float maxLu = lmRect ? static_cast<float>(lmRect->w - 1u) : 0.0f;
-        const float maxLv = lmRect ? static_cast<float>(lmRect->h - 1u) : 0.0f;
+        const float max_lu = lm_rect ? static_cast<float>(lm_rect->w - 1u) : 0.0f;
+        const float max_lv = lm_rect ? static_cast<float>(lm_rect->h - 1u) : 0.0f;
 
-        for (size_t i = 0; i < polyPos.size(); ++i) {
-            const glm::vec3& localPos = polyPos[i];
-            WorldVertex& v = scene.vertices[firstVertex + static_cast<uint32_t>(i)];
-            v.position = hasBrushTransform ? (brushRot * localPos + brushOrigin) : localPos;
-            v.normal = worldNormal;
-            v.tangent = worldTangent;
-            v.baseUv = computeBaseUv(localPos);
-            v.blendAlpha = 0.0f;
+        for (size_t i = 0; i < poly_pos.size(); ++i) {
+            const glm::vec3& local_pos = poly_pos[i];
+            WorldVertex& v = scene.vertices[first_vertex + static_cast<uint32_t>(i)];
+            v.position = has_brush_transform ? (brush_rot * local_pos + brush_origin) : local_pos;
+            v.normal = world_normal;
+            v.tangent = world_tangent;
+            v.base_uv = compute_base_uv(local_pos);
+            v.blend_alpha = 0.0f;
 
-            if (lmRect) {
-                const float lu = glm::dot(localPos, glm::vec3(ti.lightmapVecs[0])) +
-                                 ti.lightmapVecs[0].w - static_cast<float>(face.lightmapMinsInLuxels.x);
-                const float lv = glm::dot(localPos, glm::vec3(ti.lightmapVecs[1])) +
-                                 ti.lightmapVecs[1].w - static_cast<float>(face.lightmapMinsInLuxels.y);
-                fixup.localLuxelCoords[i] = glm::vec2(
-                    std::clamp(lu, 0.0f, maxLu),
-                    std::clamp(lv, 0.0f, maxLv));
+            if (lm_rect) {
+                const float lu = glm::dot(local_pos, glm::vec3(ti.lightmap_vecs[0])) + ti.lightmap_vecs[0].w -
+                                 static_cast<float>(face.lightmap_mins_in_luxels.x);
+                const float lv = glm::dot(local_pos, glm::vec3(ti.lightmap_vecs[1])) + ti.lightmap_vecs[1].w -
+                                 static_cast<float>(face.lightmap_mins_in_luxels.y);
+                fixup.local_luxel_coords[i] = glm::vec2(std::clamp(lu, 0.0f, max_lu), std::clamp(lv, 0.0f, max_lv));
             }
         }
 
-        lmFixups.push_back(std::move(fixup));
+        lm_fixups.push_back(std::move(fixup));
 
         BatchKey key{};
         key.cluster = cluster;
-        key.materialIndex = matIdx;
-        key.passKind = passKind;
-        key.is3DSkybox = is3DSkybox;
-        key.isDisplacement = false;
-        key.entityId = entityId;
-        key.uniqueGroup = (passKind == RenderPassKind::Translucent) ? nextTranslucentGroup++ : 0u;
+        key.material_index = mat_idx;
+        key.pass_kind = pass_kind;
+        key.is_3d_skybox = is_3d_skybox;
+        key.is_displacement = false;
+        key.entity_id = entity_id;
+        key.unique_group = (pass_kind == RenderPassKind::Translucent) ? next_translucent_group++ : 0u;
 
-        BatchAccumulator& acc = batchMap[key];
-        for (uint32_t i = 1; i + 1u < static_cast<uint32_t>(polyPos.size()); ++i) {
-            AppendTriangle(acc, firstVertex, firstVertex + i, firstVertex + i + 1u, worldNormal);
+        BatchAccumulator& acc = batch_map[key];
+        for (uint32_t i = 1; i + 1u < static_cast<uint32_t>(poly_pos.size()); ++i) {
+            append_triangle(acc, first_vertex, first_vertex + i, first_vertex + i + 1u, world_normal);
         }
 
-        scene.worldFaceCount += 1u;
+        scene.world_face_count += 1u;
     }
 
-    void Resolve2DSkybox() {
-        const auto worldspawns = bsp.entities.FindByClassName("worldspawn");
+    void resolve_2d_skybox() {
+        const auto worldspawns = bsp.entities.find_by_class_name("worldspawn");
         if (worldspawns.empty()) return;
 
-        auto skyNameOpt = worldspawns[0]->FindString("skyname");
-        if (!skyNameOpt || skyNameOpt->empty()) return;
+        auto sky_name_opt = worldspawns[0]->find_string("skyname");
+        if (!sky_name_opt || sky_name_opt->empty()) return;
 
-        scene.skybox2D.skyName = std::string(*skyNameOpt);
-        static constexpr std::array<std::string_view, 6> kSuffixes = {
-            "bk", "dn", "ft", "lf", "rt", "up"
-        };
+        scene.skybox_2d.sky_name = std::string(*sky_name_opt);
+        static constexpr std::array<std::string_view, 6> k_suffixes = { "bk", "dn", "ft", "lf", "rt", "up" };
 
-        bool anyHdr = false;
+        bool any_hdr = false;
         for (size_t i = 0; i < 6; ++i) {
-            const std::string basePath = "materials/skybox/" + scene.skybox2D.skyName + std::string(kSuffixes[i]) + ".vmt";
-            const std::string hdrPath  = "materials/skybox/" + scene.skybox2D.skyName + "_hdr" + std::string(kSuffixes[i]) + ".vmt";
+            const std::string base_path =
+                "materials/skybox/" + scene.skybox_2d.sky_name + std::string(k_suffixes[i]) + ".vmt";
+            const std::string hdr_path =
+                "materials/skybox/" + scene.skybox_2d.sky_name + "_hdr" + std::string(k_suffixes[i]) + ".vmt";
 
-            std::string chosenVmt = basePath;
-            if (bsp.usingHdr && vfs.Exists(hdrPath)) {
-                chosenVmt = hdrPath;
+            std::string chosen_vmt = base_path;
+            if (bsp.using_hdr && vfs.exists(hdr_path)) {
+                chosen_vmt = hdr_path;
             }
 
-            auto vmtRes = formats::LoadAndResolveVmt(vfs, chosenVmt);
-            if (!vmtRes) {
-                log::Warn("Missing 2D skybox face VMT '{}'", chosenVmt);
+            auto vmt_res = formats::load_and_resolve_vmt(vfs, chosen_vmt);
+            if (!vmt_res) {
+                log::warn("Missing 2D skybox face VMT '{}'", chosen_vmt);
                 continue;
             }
 
-            std::string texPath;
-            bool isHdrTex = false;
-            if (bsp.usingHdr && !vmtRes->hdrCompressedTexture.empty() && vfs.Exists(vmtRes->hdrCompressedTexture)) {
-                texPath = vmtRes->hdrCompressedTexture;
-                isHdrTex = true;
+            std::string tex_path;
+            bool is_hdr_tex = false;
+            if (bsp.using_hdr && !vmt_res->hdr_compressed_texture.empty() &&
+                vfs.exists(vmt_res->hdr_compressed_texture)) {
+                tex_path = vmt_res->hdr_compressed_texture;
+                is_hdr_tex = true;
             } else {
-                texPath = vmtRes->baseTexture;
+                tex_path = vmt_res->base_texture;
             }
 
-            if (isHdrTex) anyHdr = true;
+            if (is_hdr_tex) any_hdr = true;
             // Skybox LDR textures are sRGB; HDR compressed/RGBA16F textures are linear.
-            scene.skybox2D.faceTextureIndices[i] = GetOrLoadTexture(texPath, !isHdrTex);
+            scene.skybox_2d.face_texture_indices[i] = get_or_load_texture(tex_path, !is_hdr_tex);
         }
-        scene.skybox2D.isHdr = anyHdr;
+        scene.skybox_2d.is_hdr = any_hdr;
     }
 };
 
 } // namespace
 
-Result<WorldScene> BuildWorldScene(
-    const formats::BspFile& bsp,
-    const vfs::FileSystem& vfs,
-    std::string_view mapName,
-    const SceneBuildOptions& options) {
+Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::FileSystem& vfs, std::string_view map_name,
+                                     const SceneBuildOptions& options) {
 
     WorldScene scene{};
-    scene.mapName = std::string(mapName);
-    scene.usingHdr = bsp.usingHdr;
-    scene.initialCamera = formats::ResolveInitialCamera(bsp.entities);
-    scene.skybox3D = formats::ExtractSkyCamera(bsp.entities);
-    scene.fogController = formats::ExtractFogController(bsp.entities);
-    scene.cubemapOrigins = formats::ExtractEnvCubemaps(bsp.entities);
+    scene.map_name = std::string(map_name);
+    scene.using_hdr = bsp.using_hdr;
+    scene.initial_camera = formats::resolve_initial_camera(bsp.entities);
+    scene.skybox_3d = formats::extract_sky_camera(bsp.entities);
+    scene.fog_controller = formats::extract_fog_controller(bsp.entities);
+    scene.cubemap_origins = formats::extract_env_cubemaps(bsp.entities);
     scene.entities = bsp.entities;
 
     // Copy BSP visibility tree data for runtime CPU PVS culling
-    scene.bspPlanes = bsp.planes;
-    scene.bspNodes = bsp.nodes;
-    scene.leafClusters.resize(bsp.leafs.size());
+    scene.bsp_planes = bsp.planes;
+    scene.bsp_nodes = bsp.nodes;
+    scene.leaf_clusters.resize(bsp.leafs.size());
     for (size_t i = 0; i < bsp.leafs.size(); ++i) {
-        scene.leafClusters[i] = bsp.leafs[i].cluster;
+        scene.leaf_clusters[i] = bsp.leafs[i].cluster;
     }
-    scene.worldHeadNode = bsp.models.empty() ? 0 : bsp.models[0].headNode;
+    scene.world_head_node = bsp.models.empty() ? 0 : bsp.models[0].head_node;
     scene.visibility = bsp.visibility;
 
     // Identify 3D skybox clusters (visible from sky_camera leaf)
-    int32_t skyCluster = -1;
-    if (scene.skybox3D.has_value()) {
-        const int32_t skyLeaf = bsp.FindLeafForPoint(scene.skybox3D->origin);
-        if (skyLeaf >= 0 && static_cast<size_t>(skyLeaf) < bsp.leafs.size()) {
-            skyCluster = bsp.leafs[static_cast<size_t>(skyLeaf)].cluster;
+    int32_t sky_cluster = -1;
+    if (scene.skybox_3d.has_value()) {
+        const int32_t sky_leaf = bsp.find_leaf_for_point(scene.skybox_3d->origin);
+        if (sky_leaf >= 0 && static_cast<size_t>(sky_leaf) < bsp.leafs.size()) {
+            sky_cluster = bsp.leafs[static_cast<size_t>(sky_leaf)].cluster;
         }
     }
 
     // Map each world face to its primary cluster (first leaf with valid cluster referencing it)
-    std::vector<int32_t> faceCluster(bsp.faces.size(), -1);
+    std::vector<int32_t> face_cluster(bsp.faces.size(), -1);
     for (const auto& leaf : bsp.leafs) {
         if (leaf.cluster < 0) continue;
-        const size_t start = leaf.firstLeafFace;
-        const size_t end = std::min(bsp.leafFaces.size(), start + static_cast<size_t>(leaf.numLeafFaces));
+        const size_t start = leaf.first_leaf_face;
+        const size_t end = std::min(bsp.leaf_faces.size(), start + static_cast<size_t>(leaf.num_leaf_faces));
         for (size_t lf = start; lf < end; ++lf) {
-            const uint16_t faceIdx = bsp.leafFaces[lf];
-            if (faceIdx < faceCluster.size() && faceCluster[faceIdx] < 0) {
-                faceCluster[faceIdx] = leaf.cluster;
+            const uint16_t face_idx = bsp.leaf_faces[lf];
+            if (face_idx < face_cluster.size() && face_cluster[face_idx] < 0) {
+                face_cluster[face_idx] = leaf.cluster;
             }
         }
     }
 
     BuilderContext ctx(bsp, vfs, options, scene);
-    ctx.Resolve2DSkybox();
+    ctx.resolve_2d_skybox();
 
     // 1. Emit worldspawn geometry (models[0])
     if (!bsp.models.empty()) {
-        const formats::BspModel& worldModel = bsp.models[0];
-        const size_t firstFace = static_cast<size_t>(worldModel.firstFace);
-        const size_t endFace = firstFace + static_cast<size_t>(worldModel.numFaces);
-        const glm::mat3 identityRot(1.0f);
+        const formats::BspModel& world_model = bsp.models[0];
+        const size_t first_face = static_cast<size_t>(world_model.first_face);
+        const size_t end_face = first_face + static_cast<size_t>(world_model.num_faces);
+        const glm::mat3 identity_rot(1.0f);
 
-        for (size_t fIdx = firstFace; fIdx < endFace && fIdx < bsp.faces.size(); ++fIdx) {
-            const int32_t cluster = faceCluster[fIdx];
-            const bool isSky3D = (skyCluster >= 0 && cluster >= 0 &&
-                                  bsp.visibility.IsClusterVisible(skyCluster, cluster));
-            ctx.EmitFace(bsp.faces[fIdx], cluster, isSky3D, glm::vec3(0.0f), identityRot, false);
+        for (size_t f_idx = first_face; f_idx < end_face && f_idx < bsp.faces.size(); ++f_idx) {
+            const int32_t cluster = face_cluster[f_idx];
+            const bool is_sky_3d =
+                (sky_cluster >= 0 && cluster >= 0 && bsp.visibility.is_cluster_visible(sky_cluster, cluster));
+            ctx.emit_face(bsp.faces[f_idx], cluster, is_sky_3d, glm::vec3(0.0f), identity_rot, false);
         }
     }
 
     // 2. Emit brush entities in LOCAL entity space (M6: moved dynamically by SimWorld transforms)
-    const auto brushEntities = formats::CollectRenderableBrushEntities(bsp.entities);
-    for (const auto& be : brushEntities) {
-        if (be.modelIndex == 0 || be.modelIndex >= bsp.models.size()) {
+    const auto brush_entities = formats::collect_renderable_brush_entities(bsp.entities);
+    for (const auto& be : brush_entities) {
+        if (be.model_index == 0 || be.model_index >= bsp.models.size()) {
             continue;
         }
-        const bool initiallyHidden = be.startDisabled || be.renderMode == 10 || be.renderAmt <= 0;
-        if (initiallyHidden) {
-            scene.skippedDisabledBrushCount += 1u;
+        const bool initially_hidden = be.start_disabled || be.render_mode == 10 || be.render_amt <= 0;
+        if (initially_hidden) {
+            scene.skipped_disabled_brush_count += 1u;
         }
 
-        const formats::BspModel& model = bsp.models[be.modelIndex];
-        const math::BasisVectors basis = math::QAngleToBasis(be.angles);
+        const formats::BspModel& model = bsp.models[be.model_index];
+        const math::BasisVectors basis = math::qangle_to_basis(be.angles);
         const glm::mat3 rot(basis.forward, basis.left, basis.up);
-        const glm::vec3 localCenter = 0.5f * (model.mins + model.maxs);
-        const glm::vec3 worldCenter = rot * localCenter + be.origin;
+        const glm::vec3 local_center = 0.5f * (model.mins + model.maxs);
+        const glm::vec3 world_center = rot * local_center + be.origin;
 
-        int32_t brushCluster = -1;
-        const int32_t leaf = bsp.FindLeafForPoint(worldCenter);
-        if (leaf >= 0 && static_cast<size_t>(leaf) < bsp.leafs.size()) {
-            brushCluster = bsp.leafs[static_cast<size_t>(leaf)].cluster;
-        }
-        const bool isSky3D = (skyCluster >= 0 && brushCluster >= 0 &&
-                              bsp.visibility.IsClusterVisible(skyCluster, brushCluster));
+        const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, world_center);
 
         DynamicEntityMeta meta{};
-        meta.entityId = be.entityIndex;
-        meta.initialOrigin = be.origin;
-        meta.initialAngles = be.angles;
-        meta.localMins = model.mins;
-        meta.localMaxs = model.maxs;
-        meta.initialVisible = !initiallyHidden;
-        meta.is3DSkybox = isSky3D;
-        meta.cluster = brushCluster;
-        scene.dynamicEntities.push_back(meta);
+        meta.entity_id = be.entity_index;
+        meta.initial_origin = be.origin;
+        meta.initial_angles = be.angles;
+        meta.local_mins = model.mins;
+        meta.local_maxs = model.maxs;
+        meta.initial_visible = !initially_hidden;
+        meta.is_3d_skybox = vis.is_3d_skybox;
+        meta.cluster = vis.cluster;
+        scene.dynamic_entities.push_back(meta);
 
-        // Emit in local space (hasBrushTransform=false) with entityId so runtime multiplies by model matrix.
-        const glm::mat3 identityRot(1.0f);
-        const size_t firstFace = static_cast<size_t>(model.firstFace);
-        const size_t endFace = firstFace + static_cast<size_t>(model.numFaces);
-        for (size_t fIdx = firstFace; fIdx < endFace && fIdx < bsp.faces.size(); ++fIdx) {
-            ctx.EmitFace(bsp.faces[fIdx], brushCluster, isSky3D, glm::vec3(0.0f), identityRot, false, be.entityIndex);
+        // Emit in local space (has_brush_transform=false) with entity_id so runtime multiplies by model matrix.
+        const glm::mat3 identity_rot(1.0f);
+        const size_t first_face = static_cast<size_t>(model.first_face);
+        const size_t end_face = first_face + static_cast<size_t>(model.num_faces);
+        for (size_t f_idx = first_face; f_idx < end_face && f_idx < bsp.faces.size(); ++f_idx) {
+            ctx.emit_face(bsp.faces[f_idx], vis.cluster, vis.is_3d_skybox, glm::vec3(0.0f), identity_rot, false,
+                          be.entity_index);
         }
-        if (!initiallyHidden) {
-            scene.dynamicBrushEntityCount += 1u;
+        if (!initially_hidden) {
+            scene.dynamic_brush_entity_count += 1u;
         }
     }
 
     // 3. Finalize lightmap atlas and normalize all deferred lightmap UVs using final atlas dimensions
-    scene.lightmapAtlas = ctx.lmPacker.FinalizeAndReleasePixels();
-    const float invAtlasW = 1.0f / static_cast<float>(scene.lightmapAtlas.width);
-    const float invAtlasH = 1.0f / static_cast<float>(scene.lightmapAtlas.height);
+    scene.lightmap_atlas = ctx.lm_packer.finalize_and_release_pixels();
+    const float inv_atlas_w = 1.0f / static_cast<float>(scene.lightmap_atlas.width);
+    const float inv_atlas_h = 1.0f / static_cast<float>(scene.lightmap_atlas.height);
 
-    for (const auto& fix : ctx.lmFixups) {
-        const std::optional<LightmapRect> finalRect =
-            fix.lmEntryIndex.has_value()
-                ? std::optional<LightmapRect>(ctx.lmPacker.FinalRect(*fix.lmEntryIndex))
-                : std::nullopt;
-        for (uint32_t i = 0; i < fix.vertexCount; ++i) {
-            WorldVertex& v = scene.vertices[fix.firstVertex + i];
-            if (finalRect.has_value()) {
-                const glm::vec2& luxel = fix.localLuxelCoords[i];
-                v.lightmapUv = glm::vec2(
-                    (static_cast<float>(finalRect->x) + luxel.x + 0.5f) * invAtlasW,
-                    (static_cast<float>(finalRect->y) + luxel.y + 0.5f) * invAtlasH);
-                v.bumpLmStrideU = fix.isBumped
-                                      ? (static_cast<float>(finalRect->w + 2u) * invAtlasW)
-                                      : 0.0f;
+    for (const auto& fix : ctx.lm_fixups) {
+        const std::optional<LightmapRect> final_rect =
+            fix.lm_entry_index.has_value() ? std::optional<LightmapRect>(ctx.lm_packer.final_rect(*fix.lm_entry_index))
+                                           : std::nullopt;
+        for (uint32_t i = 0; i < fix.vertex_count; ++i) {
+            WorldVertex& v = scene.vertices[fix.first_vertex + i];
+            if (final_rect.has_value()) {
+                const glm::vec2& luxel = fix.local_luxel_coords[i];
+                v.lightmap_uv = glm::vec2((static_cast<float>(final_rect->x) + luxel.x + 0.5f) * inv_atlas_w,
+                                          (static_cast<float>(final_rect->y) + luxel.y + 0.5f) * inv_atlas_h);
+                v.bump_lm_stride_u = fix.is_bumped ? (static_cast<float>(final_rect->w + 2u) * inv_atlas_w) : 0.0f;
             } else {
-                v.lightmapUv = glm::vec2(scene.lightmapAtlas.defaultU, scene.lightmapAtlas.defaultV);
-                v.bumpLmStrideU = 0.0f;
+                v.lightmap_uv = glm::vec2(scene.lightmap_atlas.default_u, scene.lightmap_atlas.default_v);
+                v.bump_lm_stride_u = 0.0f;
             }
         }
     }
 
     // 4. Flatten accumulated batches into contiguous index buffer + DrawBatch array
-    scene.batches.reserve(ctx.batchMap.size());
-    for (auto& [key, acc] : ctx.batchMap) {
+    scene.batches.reserve(ctx.batch_map.size());
+    for (auto& [key, acc] : ctx.batch_map) {
         if (acc.indices.empty()) continue;
 
         DrawBatch batch{};
-        batch.firstIndex = static_cast<uint32_t>(scene.indices.size());
-        batch.indexCount = static_cast<uint32_t>(acc.indices.size());
-        batch.materialIndex = key.materialIndex;
-        batch.passKind = key.passKind;
+        batch.first_index = static_cast<uint32_t>(scene.indices.size());
+        batch.index_count = static_cast<uint32_t>(acc.indices.size());
+        batch.material_index = key.material_index;
+        batch.pass_kind = key.pass_kind;
         batch.cluster = key.cluster;
-        batch.is3DSkybox = key.is3DSkybox;
-        batch.isDisplacement = key.isDisplacement;
-        batch.isWater = (key.materialIndex < scene.materials.size() &&
-                         scene.materials[key.materialIndex].shader == formats::ShaderKind::Water);
-        if (batch.isWater) {
-            scene.hasWater = true;
-            scene.waterBatchCount += 1u;
-            const auto& wMat = scene.materials[key.materialIndex];
-            if (wMat.isWaterAbove && acc.indices.size() >= 3u) {
-                double sumArea = 0.0;
-                double weightedZ = 0.0;
-                double weightedNz = 0.0;
-                float minZ = std::numeric_limits<float>::max();
-                float maxZ = std::numeric_limits<float>::lowest();
+        batch.is_3d_skybox = key.is_3d_skybox;
+        batch.is_displacement = key.is_displacement;
+        batch.is_water = (key.material_index < scene.materials.size() &&
+                          scene.materials[key.material_index].shader == formats::ShaderKind::Water);
+        if (batch.is_water) {
+            scene.has_water = true;
+            scene.water_batch_count += 1u;
+            const auto& w_mat = scene.materials[key.material_index];
+            if (w_mat.is_water_above && acc.indices.size() >= 3u) {
+                double sum_area = 0.0;
+                double weighted_z = 0.0;
+                double weighted_nz = 0.0;
+                float min_z = std::numeric_limits<float>::max();
+                float max_z = std::numeric_limits<float>::lowest();
                 for (size_t t = 0; t + 2u < acc.indices.size(); t += 3u) {
                     const glm::vec3& p0 = scene.vertices[acc.indices[t + 0u]].position;
                     const glm::vec3& p1 = scene.vertices[acc.indices[t + 1u]].position;
                     const glm::vec3& p2 = scene.vertices[acc.indices[t + 2u]].position;
-                    minZ = std::min({ minZ, p0.z, p1.z, p2.z });
-                    maxZ = std::max({ maxZ, p0.z, p1.z, p2.z });
-                    const glm::vec3 crossV = glm::cross(p1 - p0, p2 - p0);
-                    const double area2 = static_cast<double>(glm::length(crossV));
+                    min_z = std::min({ min_z, p0.z, p1.z, p2.z });
+                    max_z = std::max({ max_z, p0.z, p1.z, p2.z });
+                    const glm::vec3 cross_v = glm::cross(p1 - p0, p2 - p0);
+                    const double area2 = static_cast<double>(glm::length(cross_v));
                     if (area2 > 1e-4) {
                         const double area = 0.5 * area2;
-                        sumArea += area;
-                        weightedZ += area * ((p0.z + p1.z + p2.z) / 3.0);
-                        weightedNz += area * (static_cast<double>(crossV.z) / area2);
+                        sum_area += area;
+                        weighted_z += area * ((p0.z + p1.z + p2.z) / 3.0);
+                        weighted_nz += area * (static_cast<double>(cross_v.z) / area2);
                     }
                 }
-                // Reject merged multi-height water batches (maxZ - minZ >= 4.0) so averaged Z doesn't miss both pools.
-                if (sumArea > 1.0 && (weightedNz / sumArea) > 0.9 && (maxZ - minZ) < 4.0f) {
-                    batch.isHorizontalWater = true;
-                    batch.waterPlaneZ = static_cast<float>(weightedZ / sumArea);
-                    batch.waterApproxArea = static_cast<float>(sumArea);
+                // Reject merged multi-height water batches (max_z - min_z >= 4.0) so averaged Z doesn't miss both pools.
+                if (sum_area > 1.0 && (weighted_nz / sum_area) > 0.9 && (max_z - min_z) < 4.0f) {
+                    batch.is_horizontal_water = true;
+                    batch.water_plane_z = static_cast<float>(weighted_z / sum_area);
+                    batch.water_approx_area = static_cast<float>(sum_area);
                 }
             }
         }
-        if (key.materialIndex < scene.materials.size()) {
-            const auto& mat = scene.materials[key.materialIndex];
-            if (mat.envMapCubemapIdx != kInvalidIndex) {
-                batch.envMapCubemapIdx = mat.envMapCubemapIdx;
-            } else if (batch.isWater || mat.wantsNearestCubemap) {
-                const glm::vec3 center = 0.5f * (acc.boundsMin + acc.boundsMax);
-                batch.envMapCubemapIdx = ctx.FindNearestCubemap(center);
+        if (key.material_index < scene.materials.size()) {
+            const auto& mat = scene.materials[key.material_index];
+            if (mat.env_map_cubemap_idx != k_invalid_index) {
+                batch.env_map_cubemap_idx = mat.env_map_cubemap_idx;
+            } else if (batch.is_water || mat.wants_nearest_cubemap) {
+                const glm::vec3 center = 0.5f * (acc.bounds_min + acc.bounds_max);
+                batch.env_map_cubemap_idx = ctx.find_nearest_cubemap(center);
             }
         }
-        batch.entityId = key.entityId;
-        batch.boundsMin = acc.boundsMin;
-        batch.boundsMax = acc.boundsMax;
-        batch.sortCenter = (acc.vertexRefCount > 0)
-            ? (acc.centroidAccum / static_cast<float>(acc.vertexRefCount))
-            : (0.5f * (acc.boundsMin + acc.boundsMax));
+        batch.entity_id = key.entity_id;
+        batch.bounds_min = acc.bounds_min;
+        batch.bounds_max = acc.bounds_max;
+        batch.sort_center = (acc.vertex_ref_count > 0) ? (acc.centroid_accum / static_cast<float>(acc.vertex_ref_count))
+                                                       : (0.5f * (acc.bounds_min + acc.bounds_max));
 
         scene.indices.insert(scene.indices.end(), acc.indices.begin(), acc.indices.end());
         scene.batches.push_back(batch);
     }
 
     // Extract strongest directional skylight as optional sun specular lobe for water (Phase 3),
-    // and populate WorldScene::staticLights (from BspWorldLight, baked) and dynamicLights (from entities).
+    // and populate WorldScene::static_lights (from BspWorldLight, baked) and dynamic_lights (from entities).
     {
-        float bestLum = 0.0f;
-        for (const auto& wl : bsp.worldLights) {
+        float best_lum = 0.0f;
+        for (const auto& wl : bsp.world_lights) {
             if (wl.type == formats::WorldLightType::SkyAmbient) continue;
-            if (wl.style != 0) continue; // Switchable/animated lights come from ExtractMapLights -> dynamicLights
+            if (wl.style != 0) continue; // Switchable/animated lights come from extract_map_lights -> dynamic_lights
             const float lum = 0.2126f * wl.intensity.r + 0.7152f * wl.intensity.g + 0.0722f * wl.intensity.b;
             if (lum <= 1e-4f) continue;
 
             if (wl.type == formats::WorldLightType::Skylight) {
-                const glm::vec3 toSun = -wl.normal;
-                const float len = glm::length(toSun);
+                const glm::vec3 to_sun = -wl.normal;
+                const float len = glm::length(to_sun);
                 if (len < 1e-4f) continue;
-                const glm::vec3 dirToSun = toSun / len;
-                if (lum > bestLum) {
-                    bestLum = lum;
+                const glm::vec3 dir_to_sun = to_sun / len;
+                if (lum > best_lum) {
+                    best_lum = lum;
                     SunLightInfo sun{};
-                    sun.dirToSun = dirToSun;
-                    sun.linearColor = wl.intensity / lum;
+                    sun.dir_to_sun = dir_to_sun;
+                    sun.linear_color = wl.intensity / lum;
                     sun.intensity = std::clamp(lum, 0.0f, 8.0f);
-                    scene.sunLight = sun;
+                    scene.sun_light = sun;
                 }
                 SceneLight sl{};
                 sl.kind = ecs::LightKind::Directional;
-                sl.dir = dirToSun;
-                sl.linearColor = wl.intensity;
+                sl.dir = dir_to_sun;
+                sl.linear_color = wl.intensity;
                 sl.intensity = 1.0f;
                 sl.radius = 0.0f;
-                sl.styleIndex = wl.style;
-                sl.flags = ecs::kLightFlagEnabled | ecs::kLightFlagBakedInLightmap;
-                scene.staticLights.push_back(std::move(sl));
+                sl.style_index = wl.style;
+                sl.flags = ecs::k_light_flag_enabled | ecs::k_light_flag_baked_in_lightmap;
+                scene.static_lights.push_back(std::move(sl));
                 continue;
             }
 
             // Point / Spotlight / Surface baked WorldLights for prop clustered forward evaluation.
             SceneLight sl{};
             sl.origin = wl.origin;
-            sl.linearColor = wl.intensity;
+            sl.linear_color = wl.intensity;
             sl.intensity = 1.0f;
-            sl.constantAttn = std::max(0.0f, wl.constantAttn);
-            sl.linearAttn = std::max(0.0f, wl.linearAttn);
-            sl.quadraticAttn = std::max(0.0f, wl.quadraticAttn);
-            if (sl.constantAttn <= 1e-6f && sl.linearAttn <= 1e-6f && sl.quadraticAttn <= 1e-6f) {
-                sl.quadraticAttn = 1.0f;
+            sl.constant_attn = std::max(0.0f, wl.constant_attn);
+            sl.linear_attn = std::max(0.0f, wl.linear_attn);
+            sl.quadratic_attn = std::max(0.0f, wl.quadratic_attn);
+            if (sl.constant_attn <= 1e-6f && sl.linear_attn <= 1e-6f && sl.quadratic_attn <= 1e-6f) {
+                sl.quadratic_attn = 1.0f;
             }
             if (wl.radius > 1.0f && std::isfinite(wl.radius)) {
                 sl.radius = std::clamp(wl.radius, 64.0f, 4096.0f);
             } else {
-                const float targetDenom = std::max(lum / 0.01f, 1.0f);
-                if (sl.quadraticAttn > 1e-6f) {
-                    const float disc = sl.linearAttn * sl.linearAttn - 4.0f * sl.quadraticAttn * (sl.constantAttn - targetDenom);
+                const float target_denom = std::max(lum / 0.01f, 1.0f);
+                if (sl.quadratic_attn > 1e-6f) {
+                    const float disc =
+                        sl.linear_attn * sl.linear_attn - 4.0f * sl.quadratic_attn * (sl.constant_attn - target_denom);
                     sl.radius = (disc > 0.0f)
-                                    ? std::clamp((-sl.linearAttn + std::sqrt(disc)) / (2.0f * sl.quadraticAttn), 64.0f, 4096.0f)
+                                    ? std::clamp((-sl.linear_attn + std::sqrt(disc)) / (2.0f * sl.quadratic_attn),
+                                                 64.0f, 4096.0f)
                                     : 512.0f;
-                } else if (sl.linearAttn > 1e-6f) {
-                    sl.radius = std::clamp((targetDenom - sl.constantAttn) / sl.linearAttn, 64.0f, 4096.0f);
+                } else if (sl.linear_attn > 1e-6f) {
+                    sl.radius = std::clamp((target_denom - sl.constant_attn) / sl.linear_attn, 64.0f, 4096.0f);
                 } else {
                     sl.radius = 512.0f;
                 }
             }
             if (wl.type == formats::WorldLightType::Spotlight) {
-                const float nLen = glm::length(wl.normal);
-                if (nLen > 1e-4f) {
+                const float n_len = glm::length(wl.normal);
+                if (n_len > 1e-4f) {
                     sl.kind = ecs::LightKind::Spot;
-                    sl.dir = wl.normal / nLen;
-                    sl.stopDot = wl.stopDot;
-                    sl.stopDot2 = std::min(wl.stopDot2, wl.stopDot - 1e-4f);
-                    sl.spotExponent = std::max(0.0f, wl.exponent);
+                    sl.dir = wl.normal / n_len;
+                    sl.stop_dot = wl.stop_dot;
+                    sl.stop_dot2 = std::min(wl.stop_dot2, wl.stop_dot - 1e-4f);
+                    sl.spot_exponent = std::max(0.0f, wl.exponent);
                 }
             }
-            sl.styleIndex = wl.style;
-            sl.flags = ecs::kLightFlagEnabled | ecs::kLightFlagBakedInLightmap;
-            scene.staticLights.push_back(std::move(sl));
+            sl.style_index = wl.style;
+            sl.flags = ecs::k_light_flag_enabled | ecs::k_light_flag_baked_in_lightmap;
+            scene.static_lights.push_back(std::move(sl));
         }
 
-        // Only emit non-baked HL2 light entities into dynamicLights so baked static lights
+        // Only emit non-baked HL2 light entities into dynamic_lights so baked static lights
         // already in WorldLights are never double-counted on props or world geometry.
-        for (const auto& ml : formats::ExtractMapLights(bsp.entities)) {
-            if (ml.bakedInLightmap) continue;
+        for (const auto& ml : formats::extract_map_lights(bsp.entities)) {
+            if (ml.baked_in_lightmap) continue;
             SceneLight dl{};
-            dl.entityId = ml.entityIndex;
+            dl.entity_id = ml.entity_index;
             dl.kind = static_cast<ecs::LightKind>(ml.kind);
             dl.origin = ml.origin;
             dl.dir = ml.dir;
-            dl.linearColor = ml.linearColor;
+            dl.linear_color = ml.linear_color;
             dl.intensity = ml.intensity;
             dl.radius = ml.radius;
-            dl.constantAttn = ml.constantAttn;
-            dl.linearAttn = ml.linearAttn;
-            dl.quadraticAttn = ml.quadraticAttn;
-            dl.stopDot = ml.stopDot;
-            dl.stopDot2 = ml.stopDot2;
-            dl.spotExponent = ml.spotExponent;
-            dl.styleIndex = ml.styleIndex;
-            dl.customPattern = ml.customPattern;
-            dl.startsOn = ml.startsOn;
-            dl.flags = (ml.startsOn ? ecs::kLightFlagEnabled : 0u) | ecs::kLightFlagDynamic;
-            scene.dynamicLights.push_back(std::move(dl));
+            dl.constant_attn = ml.constant_attn;
+            dl.linear_attn = ml.linear_attn;
+            dl.quadratic_attn = ml.quadratic_attn;
+            dl.stop_dot = ml.stop_dot;
+            dl.stop_dot2 = ml.stop_dot2;
+            dl.spot_exponent = ml.spot_exponent;
+            dl.style_index = ml.style_index;
+            dl.custom_pattern = ml.custom_pattern;
+            dl.starts_on = ml.starts_on;
+            dl.flags = (ml.starts_on ? ecs::k_light_flag_enabled : 0u) | ecs::k_light_flag_dynamic;
+            scene.dynamic_lights.push_back(std::move(dl));
         }
     }
 
     // 5. Build M5 static props (sprp v6, .mdl/.vvd/.dx90.vtx, Ambient Cubes + .vhv; lights via clustered forward)
-    if (!bsp.staticProps.empty() && !bsp.staticPropDict.empty()) {
-        uint32_t totalMissingVhvProps = 0;
-        uint32_t totalMissingVhvVerts = 0;
-        std::vector<std::optional<formats::ParsedStaticModel>> modelCache(bsp.staticPropDict.size());
-        std::vector<bool> modelTried(bsp.staticPropDict.size(), false);
+    if (!bsp.static_props.empty() && !bsp.static_prop_dict.empty()) {
+        uint32_t total_missing_vhv_props = 0;
+        uint32_t total_missing_vhv_verts = 0;
+        std::vector<std::optional<formats::ParsedStaticModel>> model_cache(bsp.static_prop_dict.size());
+        std::vector<bool> model_tried(bsp.static_prop_dict.size(), false);
 
-        auto getModel = [&](uint16_t propType) -> const formats::ParsedStaticModel* {
-            if (propType >= modelCache.size()) return nullptr;
-            if (!modelTried[propType]) {
-                modelTried[propType] = true;
-                auto loaded = formats::LoadStaticModelFromVfs(vfs, bsp.staticPropDict[propType]);
+        auto get_model = [&](uint16_t prop_type) -> const formats::ParsedStaticModel* {
+            if (prop_type >= model_cache.size()) return nullptr;
+            if (!model_tried[prop_type]) {
+                model_tried[prop_type] = true;
+                auto loaded = formats::load_static_model_from_vfs(vfs, bsp.static_prop_dict[prop_type]);
                 if (loaded) {
-                    modelCache[propType] = std::move(*loaded);
+                    model_cache[prop_type] = std::move(*loaded);
                 } else {
-                    log::Warn("Failed to load static prop model '{}': {}",
-                              bsp.staticPropDict[propType], loaded.error().message);
+                    log::warn("Failed to load static prop model '{}': {}", bsp.static_prop_dict[prop_type],
+                              loaded.error().message);
                 }
             }
-            return modelCache[propType].has_value() ? &(*modelCache[propType]) : nullptr;
+            return model_cache[prop_type].has_value() ? &(*model_cache[prop_type]) : nullptr;
         };
 
-        for (size_t propIdx = 0; propIdx < bsp.staticProps.size(); ++propIdx) {
-            const formats::BspStaticProp& sp = bsp.staticProps[propIdx];
-            if ((sp.flags & formats::kStaticPropFlagNoDraw) != 0u) continue;
+        for (size_t prop_idx = 0; prop_idx < bsp.static_props.size(); ++prop_idx) {
+            const formats::BspStaticProp& sp = bsp.static_props[prop_idx];
+            if ((sp.flags & formats::k_static_prop_flag_no_draw) != 0u) continue;
 
-            const formats::ParsedStaticModel* model = getModel(sp.propType);
+            const formats::ParsedStaticModel* model = get_model(sp.prop_type);
             if (!model || model->meshes.empty()) continue;
 
             // Optional per-vertex lighting (.vhv) for background06 / background07 (uses original 'sprp' index)
             std::optional<formats::VhvFile> vhv;
-            if ((sp.flags & formats::kStaticPropFlagNoPerVertexLighting) == 0u) {
-                const std::string vhvName = (bsp.usingHdr ? "sp_hdr_" : "sp_") + std::to_string(sp.sprpIndex) + ".vhv";
-                if (auto vhvBytes = vfs.ReadFile(vhvName)) {
-                    auto parsedVhv = formats::ParseVhv(vhvBytes->data);
-                    if (parsedVhv && parsedVhv->checksum == model->checksum) {
-                        vhv = std::move(*parsedVhv);
-                        scene.staticPropVhvCount += 1u;
+            if ((sp.flags & formats::k_static_prop_flag_no_per_vertex_lighting) == 0u) {
+                const std::string vhv_name =
+                    (bsp.using_hdr ? "sp_hdr_" : "sp_") + std::to_string(sp.sprp_index) + ".vhv";
+                if (auto vhv_bytes = vfs.read_file(vhv_name)) {
+                    auto parsed_vhv = formats::parse_vhv(vhv_bytes->data);
+                    if (parsed_vhv && parsed_vhv->checksum == model->checksum) {
+                        vhv = std::move(*parsed_vhv);
+                        scene.static_prop_vhv_count += 1u;
                     }
                 }
             }
 
-            const math::BasisVectors basis = math::QAngleToBasis(sp.angles);
+            const math::BasisVectors basis = math::qangle_to_basis(sp.angles);
             const glm::mat3 rot(basis.forward, basis.left, basis.up);
 
-            const glm::vec3 lightingPos = sp.hasLightingOrigin ? sp.lightingOrigin : sp.origin;
-            const int32_t propLeaf = bsp.FindLeafForPoint(lightingPos);
-            int32_t propCluster = -1;
-            if (propLeaf >= 0 && static_cast<size_t>(propLeaf) < bsp.leafs.size()) {
-                propCluster = bsp.leafs[static_cast<size_t>(propLeaf)].cluster;
-            }
-            const bool isSky3D = (skyCluster >= 0 && propCluster >= 0 &&
-                                  bsp.visibility.IsClusterVisible(skyCluster, propCluster));
+            const glm::vec3 lighting_pos = sp.has_lighting_origin ? sp.lighting_origin : sp.origin;
+            const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, lighting_pos);
 
-            const std::array<glm::vec3, 6> ambientCube = bsp.SampleAmbientCube(lightingPos);
+            const std::array<glm::vec3, 6> ambient_cube = bsp.sample_ambient_cube(lighting_pos);
 
-            uint32_t missingVhvVerts = 0;
+            uint32_t missing_vhv_verts = 0;
             for (const auto& mesh : model->meshes) {
-                if (mesh.subModelIndex != 0u) continue; // Static props always use sub-model 0
+                if (mesh.sub_model_index != 0u) continue; // Static props always use sub-model 0
                 if (mesh.vertices.empty() || mesh.indices.empty()) continue;
 
-                const int32_t texIdx = model->ResolveTextureIndex(sp.skin, mesh.skinRefIndex);
-                const std::string vmtPath = formats::ResolveModelMaterialVmtPath(vfs, *model, texIdx);
-                bool skipMat = false;
-                const uint32_t matIdx = ctx.GetOrLoadMaterial(vmtPath, 0u, skipMat);
-                if (skipMat || matIdx == kInvalidIndex) continue;
+                const int32_t tex_idx = model->resolve_texture_index(sp.skin, mesh.skin_ref_index);
+                const std::string vmt_path = formats::resolve_model_material_vmt_path(vfs, *model, tex_idx);
+                bool skip_mat = false;
+                const uint32_t mat_idx = ctx.get_or_load_material(vmt_path, 0u, skip_mat);
+                if (skip_mat || mat_idx == k_invalid_index) continue;
 
-                const uint32_t vBase = static_cast<uint32_t>(scene.propVertices.size());
-                const uint32_t iBase = static_cast<uint32_t>(scene.propIndices.size());
+                const uint32_t v_base = static_cast<uint32_t>(scene.prop_vertices.size());
+                const uint32_t i_base = static_cast<uint32_t>(scene.prop_indices.size());
 
-                glm::vec3 bMin(std::numeric_limits<float>::max());
-                glm::vec3 bMax(std::numeric_limits<float>::lowest());
+                glm::vec3 b_min(std::numeric_limits<float>::max());
+                glm::vec3 b_max(std::numeric_limits<float>::lowest());
 
-                scene.propVertices.reserve(scene.propVertices.size() + mesh.vertices.size());
+                scene.prop_vertices.reserve(scene.prop_vertices.size() + mesh.vertices.size());
                 for (const auto& mv : mesh.vertices) {
                     PropVertex pv{};
                     pv.position = rot * mv.position + sp.origin;
                     pv.normal = glm::normalize(rot * mv.normal);
                     if (!std::isfinite(pv.normal.x)) pv.normal = glm::vec3(0.0f, 0.0f, 1.0f);
                     pv.uv = mv.uv;
-                    pv.vertexColor = glm::vec3(1.0f);
+                    pv.vertex_color = glm::vec3(1.0f);
 
                     if (vhv.has_value()) {
-                        if (mv.vhvMeshIndex < vhv->meshColors.size() &&
-                            mv.vhvVertexIndex < vhv->meshColors[mv.vhvMeshIndex].size()) {
-                            pv.vertexColor = vhv->meshColors[mv.vhvMeshIndex][mv.vhvVertexIndex];
+                        if (mv.vhv_mesh_index < vhv->mesh_colors.size() &&
+                            mv.vhv_vertex_index < vhv->mesh_colors[mv.vhv_mesh_index].size()) {
+                            pv.vertex_color = vhv->mesh_colors[mv.vhv_mesh_index][mv.vhv_vertex_index];
                         } else {
-                            missingVhvVerts += 1u;
+                            missing_vhv_verts += 1u;
                         }
                     }
 
-                    bMin = glm::min(bMin, pv.position);
-                    bMax = glm::max(bMax, pv.position);
-                    scene.propVertices.push_back(pv);
+                    b_min = glm::min(b_min, pv.position);
+                    b_max = glm::max(b_max, pv.position);
+                    scene.prop_vertices.push_back(pv);
                 }
 
-                scene.propIndices.reserve(scene.propIndices.size() + mesh.indices.size());
+                scene.prop_indices.reserve(scene.prop_indices.size() + mesh.indices.size());
                 for (uint32_t idx : mesh.indices) {
-                    scene.propIndices.push_back(vBase + idx);
+                    scene.prop_indices.push_back(v_base + idx);
                 }
 
                 PropBatch pb{};
-                pb.firstIndex = iBase;
-                pb.indexCount = static_cast<uint32_t>(mesh.indices.size());
-                pb.materialIndex = matIdx;
-                pb.passKind = scene.materials[matIdx].passKind;
-                pb.cluster = propCluster;
-                pb.is3DSkybox = isSky3D;
-                pb.useVhv = vhv.has_value();
-                pb.boundsMin = bMin;
-                pb.boundsMax = bMax;
-                pb.sortCenter = 0.5f * (bMin + bMax);
-                pb.ambientCube = ambientCube;
-                scene.propBatches.push_back(pb);
+                pb.first_index = i_base;
+                pb.index_count = static_cast<uint32_t>(mesh.indices.size());
+                pb.material_index = mat_idx;
+                pb.pass_kind = scene.materials[mat_idx].pass_kind;
+                pb.cluster = vis.cluster;
+                pb.is_3d_skybox = vis.is_3d_skybox;
+                pb.use_vhv = vhv.has_value();
+                pb.bounds_min = b_min;
+                pb.bounds_max = b_max;
+                pb.sort_center = 0.5f * (b_min + b_max);
+                pb.ambient_cube = ambient_cube;
+                scene.prop_batches.push_back(pb);
             }
-            if (missingVhvVerts > 0u) {
-                totalMissingVhvProps += 1u;
-                totalMissingVhvVerts += missingVhvVerts;
-                log::Debug("Static prop {} ('{}') had {} vertices missing from .vhv; defaulted to white",
-                           sp.sprpIndex, bsp.staticPropDict[sp.propType], missingVhvVerts);
+            if (missing_vhv_verts > 0u) {
+                total_missing_vhv_props += 1u;
+                total_missing_vhv_verts += missing_vhv_verts;
+                log::debug("Static prop {} ('{}') had {} vertices missing from .vhv; defaulted to white", sp.sprp_index,
+                           bsp.static_prop_dict[sp.prop_type], missing_vhv_verts);
             }
-            scene.staticPropCount += 1u;
+            scene.static_prop_count += 1u;
         }
-        if (totalMissingVhvProps > 0u) {
-            log::Warn("Static props: {} props ({} vertices) missing from .vhv; defaulted to white",
-                      totalMissingVhvProps, totalMissingVhvVerts);
+        if (total_missing_vhv_props > 0u) {
+            log::warn("Static props: {} props ({} vertices) missing from .vhv; defaulted to white",
+                      total_missing_vhv_props, total_missing_vhv_verts);
         }
     }
 
     // 6. Build M6/M9/M10 prop_dynamic / prop_dynamic_override & HL2 NPC entities
     // (skeletal animation + bodygroups + parenting + template NPCs)
     {
-        std::unordered_map<std::string, std::optional<formats::ParsedStaticModel>> dynModelCache;
-        std::unordered_map<std::string, uint32_t> dynSkeletonCache;
-
-        auto toLowerStr = [](std::string_view sv) {
-            std::string out(sv);
-            for (char& c : out) {
-                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-            }
-            return out;
-        };
-
-        auto eqCI = [](std::string_view a, std::string_view b) noexcept {
-            if (a.size() != b.size()) return false;
-            for (size_t k = 0; k < a.size(); ++k) {
-                const unsigned char ca = static_cast<unsigned char>(a[k]);
-                const unsigned char cb = static_cast<unsigned char>(b[k]);
-                const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
-                const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
-                if (la != lb) return false;
-            }
-            return true;
-        };
+        std::unordered_map<std::string, std::optional<formats::ParsedStaticModel>> dyn_model_cache;
+        std::unordered_map<std::string, uint32_t> dyn_skeleton_cache;
 
         // Collect all NPC template targetnames referenced by npc_template_maker entities.
-        std::unordered_set<std::string> npcTemplateNames;
+        std::unordered_set<std::string> npc_template_names;
         for (const formats::Entity& ent : bsp.entities.entities) {
-            if (eqCI(ent.ClassName(), "npc_template_maker")) {
-                if (auto tn = ent.FindString("TemplateName"); tn && !tn->empty()) {
-                    npcTemplateNames.insert(toLowerStr(*tn));
+            if (util::equals_ignore_case(ent.class_name(), "npc_template_maker")) {
+                if (auto tn = ent.find_string("TemplateName"); tn && !tn->empty()) {
+                    npc_template_names.insert(util::to_lower_ascii(*tn));
                 }
             }
         }
 
-        auto defaultNpcModel = [&](std::string_view cls) -> std::string_view {
-            if (eqCI(cls, "npc_citizen")) return "models/humans/group01/male_01.mdl";
-            if (eqCI(cls, "npc_metropolice")) return "models/police.mdl";
-            if (eqCI(cls, "npc_combine_s")) return "models/combine_soldier.mdl";
-            if (eqCI(cls, "npc_cscanner")) return "models/combine_scanner.mdl";
-            if (eqCI(cls, "npc_crow")) return "models/crow.mdl";
-            if (eqCI(cls, "npc_pigeon")) return "models/pigeon.mdl";
-            if (eqCI(cls, "npc_seagull")) return "models/seagull.mdl";
-            if (eqCI(cls, "npc_stalker")) return "models/stalker.mdl";
-            if (eqCI(cls, "npc_combine_camera")) return "models/combine_camera/combine_camera.mdl";
-            if (eqCI(cls, "npc_gman")) return "models/gman.mdl";
-            if (eqCI(cls, "npc_alyx")) return "models/alyx.mdl";
-            if (eqCI(cls, "npc_breen")) return "models/breen.mdl";
-            if (eqCI(cls, "npc_barney")) return "models/barney.mdl";
-            if (eqCI(cls, "npc_kleiner")) return "models/kleiner.mdl";
-            if (eqCI(cls, "npc_eli")) return "models/eli.mdl";
-            if (eqCI(cls, "npc_monk")) return "models/monk.mdl";
-            if (eqCI(cls, "npc_mossman")) return "models/mossman.mdl";
-            if (eqCI(cls, "npc_vortigaunt")) return "models/vortigaunt.mdl";
-            if (eqCI(cls, "npc_manhack")) return "models/manhack.mdl";
-            if (eqCI(cls, "npc_strider")) return "models/combine_strider.mdl";
-            if (eqCI(cls, "npc_helicopter")) return "models/combine_helicopter.mdl";
-            if (eqCI(cls, "npc_combinegunship")) return "models/gunship.mdl";
-            if (eqCI(cls, "npc_turret_floor")) return "models/combine_turrets/floor_turret.mdl";
+        auto default_npc_model = [](std::string_view cls) -> std::string_view {
+            if (util::equals_ignore_case(cls, "npc_citizen")) return "models/humans/group01/male_01.mdl";
+            if (util::equals_ignore_case(cls, "npc_metropolice")) return "models/police.mdl";
+            if (util::equals_ignore_case(cls, "npc_combine_s")) return "models/combine_soldier.mdl";
+            if (util::equals_ignore_case(cls, "npc_cscanner")) return "models/combine_scanner.mdl";
+            if (util::equals_ignore_case(cls, "npc_crow")) return "models/crow.mdl";
+            if (util::equals_ignore_case(cls, "npc_pigeon")) return "models/pigeon.mdl";
+            if (util::equals_ignore_case(cls, "npc_seagull")) return "models/seagull.mdl";
+            if (util::equals_ignore_case(cls, "npc_stalker")) return "models/stalker.mdl";
+            if (util::equals_ignore_case(cls, "npc_combine_camera")) return "models/combine_camera/combine_camera.mdl";
+            if (util::equals_ignore_case(cls, "npc_gman")) return "models/gman.mdl";
+            if (util::equals_ignore_case(cls, "npc_alyx")) return "models/alyx.mdl";
+            if (util::equals_ignore_case(cls, "npc_breen")) return "models/breen.mdl";
+            if (util::equals_ignore_case(cls, "npc_barney")) return "models/barney.mdl";
+            if (util::equals_ignore_case(cls, "npc_kleiner")) return "models/kleiner.mdl";
+            if (util::equals_ignore_case(cls, "npc_eli")) return "models/eli.mdl";
+            if (util::equals_ignore_case(cls, "npc_monk")) return "models/monk.mdl";
+            if (util::equals_ignore_case(cls, "npc_mossman")) return "models/mossman.mdl";
+            if (util::equals_ignore_case(cls, "npc_vortigaunt")) return "models/vortigaunt.mdl";
+            if (util::equals_ignore_case(cls, "npc_manhack")) return "models/manhack.mdl";
+            if (util::equals_ignore_case(cls, "npc_strider")) return "models/combine_strider.mdl";
+            if (util::equals_ignore_case(cls, "npc_helicopter")) return "models/combine_helicopter.mdl";
+            if (util::equals_ignore_case(cls, "npc_combinegunship")) return "models/gunship.mdl";
+            if (util::equals_ignore_case(cls, "npc_turret_floor")) return "models/combine_turrets/floor_turret.mdl";
             return {};
         };
 
-        auto getDynModel = [&](const std::string& path) -> const formats::ParsedStaticModel* {
+        auto get_dyn_model = [&](const std::string& path) -> const formats::ParsedStaticModel* {
             if (path.empty()) return nullptr;
-            std::string key = toLowerStr(path);
-            auto it = dynModelCache.find(key);
-            if (it == dynModelCache.end()) {
-                auto loaded = formats::LoadStaticModelFromVfs(vfs, key);
+            std::string key = util::to_lower_ascii(path);
+            auto it = dyn_model_cache.find(key);
+            if (it == dyn_model_cache.end()) {
+                auto loaded = formats::load_static_model_from_vfs(vfs, key);
                 if (loaded) {
-                    it = dynModelCache.emplace(key, std::move(*loaded)).first;
+                    it = dyn_model_cache.emplace(key, std::move(*loaded)).first;
                 } else {
-                    log::Warn("Failed to load dynamic/NPC model '{}': {}", key, loaded.error().message);
-                    it = dynModelCache.emplace(key, std::nullopt).first;
+                    log::warn("Failed to load dynamic/NPC model '{}': {}", key, loaded.error().message);
+                    it = dyn_model_cache.emplace(key, std::nullopt).first;
                 }
             }
             return it->second.has_value() ? &(*it->second) : nullptr;
         };
 
-        auto getDynSkeletonIndex = [&](const std::string& path) -> uint32_t {
-            if (path.empty()) return kInvalidIndex;
-            std::string key = toLowerStr(path);
-            auto it = dynSkeletonCache.find(key);
-            if (it != dynSkeletonCache.end()) return it->second;
+        auto get_dyn_skeleton_index = [&](const std::string& path) -> uint32_t {
+            if (path.empty()) return k_invalid_index;
+            std::string key = util::to_lower_ascii(path);
+            auto it = dyn_skeleton_cache.find(key);
+            if (it != dyn_skeleton_cache.end()) return it->second;
 
-            uint32_t resultIdx = kInvalidIndex;
-            auto skelRes = formats::LoadModelSkeletonFromVfs(vfs, key, true);
-            if (skelRes && !skelRes->bones.empty()) {
-                bool hasAnimData = skelRes->bones.size() > 1u || skelRes->sequences.size() > 1u;
-                if (!hasAnimData) {
-                    for (const auto& clip : skelRes->anims) {
-                        if (clip.numFrames > 1u || !clip.tracks.empty()) {
-                            hasAnimData = true;
+            uint32_t result_idx = k_invalid_index;
+            auto skel_res = formats::load_model_skeleton_from_vfs(vfs, key, true);
+            if (skel_res && !skel_res->bones.empty()) {
+                bool has_anim_data = skel_res->bones.size() > 1u || skel_res->sequences.size() > 1u;
+                if (!has_anim_data) {
+                    for (const auto& clip : skel_res->anims) {
+                        if (clip.num_frames > 1u || !clip.tracks.empty()) {
+                            has_anim_data = true;
                             break;
                         }
                     }
                 }
-                if (hasAnimData) {
-                    resultIdx = static_cast<uint32_t>(scene.skeletons.size());
-                    scene.skeletons.push_back(std::move(*skelRes));
+                if (has_anim_data) {
+                    result_idx = static_cast<uint32_t>(scene.skeletons.size());
+                    scene.skeletons.push_back(std::move(*skel_res));
                 }
             }
-            dynSkeletonCache.emplace(std::move(key), resultIdx);
-            return resultIdx;
+            dyn_skeleton_cache.emplace(std::move(key), result_idx);
+            return result_idx;
         };
 
-        for (size_t entIdx = 0; entIdx < bsp.entities.entities.size(); ++entIdx) {
-            const formats::Entity& ent = bsp.entities.entities[entIdx];
-            const std::string_view cls = ent.ClassName();
-            const bool isDynProp = eqCI(cls, "prop_dynamic") || eqCI(cls, "prop_dynamic_override");
-            const std::string_view fallbackNpcMdl = defaultNpcModel(cls);
-            const bool isNpc = !fallbackNpcMdl.empty();
-            if (!isDynProp && !isNpc) continue;
+        for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
+            const formats::Entity& ent = bsp.entities.entities[ent_idx];
+            const std::string_view cls = ent.class_name();
+            const bool is_dyn_prop =
+                util::equals_ignore_case(cls, "prop_dynamic") || util::equals_ignore_case(cls, "prop_dynamic_override");
+            const std::string_view fallback_npc_mdl = default_npc_model(cls);
+            const bool is_npc = !fallback_npc_mdl.empty();
+            if (!is_dyn_prop && !is_npc) continue;
 
-            std::string mdlPath(ent.Model());
-            if (mdlPath.empty() && isNpc) {
-                mdlPath = std::string(fallbackNpcMdl);
+            std::string mdl_path(ent.model());
+            if (mdl_path.empty() && is_npc) {
+                mdl_path = std::string(fallback_npc_mdl);
             }
-            if (mdlPath.empty()) continue;
-            std::replace(mdlPath.begin(), mdlPath.end(), '\\', '/');
-            const formats::ParsedStaticModel* model = getDynModel(mdlPath);
-            if ((!model || model->meshes.empty()) && isNpc && !fallbackNpcMdl.empty()) {
+            if (mdl_path.empty()) continue;
+            util::normalize_slashes_in_place(mdl_path);
+            const formats::ParsedStaticModel* model = get_dyn_model(mdl_path);
+            if ((!model || model->meshes.empty()) && is_npc && !fallback_npc_mdl.empty()) {
                 // Fallback for legacy HL2 map model paths (e.g. models/humans/male_01.mdl)
-                mdlPath = std::string(fallbackNpcMdl);
-                model = getDynModel(mdlPath);
+                mdl_path = std::string(fallback_npc_mdl);
+                model = get_dyn_model(mdl_path);
             }
             if (!model || model->meshes.empty()) continue;
 
-            const uint32_t skelIdx = getDynSkeletonIndex(mdlPath);
-            const bool isSkinned = (skelIdx != kInvalidIndex);
-            const uint32_t numSkelBones = isSkinned
-                ? static_cast<uint32_t>(scene.skeletons[skelIdx].bones.size())
-                : 0u;
+            const uint32_t skel_idx = get_dyn_skeleton_index(mdl_path);
+            const bool is_skinned = (skel_idx != k_invalid_index);
+            const uint32_t num_skel_bones =
+                is_skinned ? static_cast<uint32_t>(scene.skeletons[skel_idx].bones.size()) : 0u;
 
-            const glm::vec3 origin = ent.Origin();
-            const glm::vec3 angles = ent.Angles();
-            const int32_t skin = ent.FindInt("skin").value_or(0);
-            const uint32_t bodyGroup = static_cast<uint32_t>(std::max<int32_t>(0,
-                ent.FindInt("SetBodyGroup").value_or(ent.FindInt("body").value_or(0))));
-            const int32_t spawnFlags = ent.FindInt("spawnflags").value_or(0);
-            const bool startDisabled = ent.FindInt("StartDisabled").value_or(0) != 0;
-            const int32_t renderMode = ent.FindInt("rendermode").value_or(0);
-            const int32_t renderAmt = ent.FindInt("renderamt").value_or(255);
-            const bool holdAnim = ent.FindInt("HoldAnimation").value_or(0) != 0;
-            const bool randomAnim = ent.FindInt("RandomAnimation").value_or(0) != 0;
+            const glm::vec3 origin = ent.origin();
+            const glm::vec3 angles = ent.angles();
+            const int32_t skin = ent.find_int("skin").value_or(0);
+            const uint32_t body_group = static_cast<uint32_t>(
+                std::max<int32_t>(0, ent.find_int("SetBodyGroup").value_or(ent.find_int("body").value_or(0))));
+            const int32_t spawn_flags = ent.find_int("spawnflags").value_or(0);
+            const bool start_disabled = ent.find_int("StartDisabled").value_or(0) != 0;
+            const int32_t render_mode = ent.find_int("rendermode").value_or(0);
+            const int32_t render_amt = ent.find_int("renderamt").value_or(255);
+            const bool hold_anim = ent.find_int("HoldAnimation").value_or(0) != 0;
+            const bool random_anim = ent.find_int("RandomAnimation").value_or(0) != 0;
 
-            bool isNpcTemplate = false;
-            if (isNpc) {
+            bool is_npc_template = false;
+            if (is_npc) {
                 // SF_NPC_TEMPLATE = 2048 (0x800), or referenced by npc_template_maker::TemplateName
-                if ((spawnFlags & 2048) != 0) {
-                    isNpcTemplate = true;
-                } else if (!ent.TargetName().empty() &&
-                           npcTemplateNames.contains(toLowerStr(ent.TargetName()))) {
-                    isNpcTemplate = true;
+                if ((spawn_flags & 2048) != 0) {
+                    is_npc_template = true;
+                } else if (!ent.target_name().empty() &&
+                           npc_template_names.contains(util::to_lower_ascii(ent.target_name()))) {
+                    is_npc_template = true;
                 }
             }
 
-            int32_t initSeq = 0;
-            if (isSkinned) {
-                if (auto defAnim = ent.FindString("DefaultAnim"); defAnim && !defAnim->empty()) {
-                    const int32_t found = scene.skeletons[skelIdx].FindSequence(*defAnim);
-                    if (found >= 0) initSeq = found;
-                } else if (isNpc) {
-                    const bool isFlyer = eqCI(cls, "npc_cscanner") || eqCI(cls, "npc_crow") ||
-                                         eqCI(cls, "npc_pigeon") || eqCI(cls, "npc_seagull") ||
-                                         eqCI(cls, "npc_helicopter") || eqCI(cls, "npc_combinegunship");
-                    const std::array<std::string_view, 8> candidates = isFlyer
-                        ? std::array<std::string_view, 8>{ "idle", "Idle01", "Fly01", "fly", "hover", "idle01", "idle1", "" }
-                        : std::array<std::string_view, 8>{ "idle_subtle", "Idle01", "idle01", "idle1", "Idle1", "batonidle1", "idle", "reference" };
+            int32_t init_seq = 0;
+            if (is_skinned) {
+                if (auto def_anim = ent.find_string("DefaultAnim"); def_anim && !def_anim->empty()) {
+                    const int32_t found = scene.skeletons[skel_idx].find_sequence(*def_anim);
+                    if (found >= 0) init_seq = found;
+                } else if (is_npc) {
+                    const bool is_flyer =
+                        util::equals_ignore_case(cls, "npc_cscanner") || util::equals_ignore_case(cls, "npc_crow") ||
+                        util::equals_ignore_case(cls, "npc_pigeon") || util::equals_ignore_case(cls, "npc_seagull") ||
+                        util::equals_ignore_case(cls, "npc_helicopter") ||
+                        util::equals_ignore_case(cls, "npc_combinegunship");
+                    const std::array<std::string_view, 8> candidates =
+                        is_flyer
+                            ? std::array<std::string_view, 8>{ "idle",  "Idle01", "Fly01", "fly",
+                                                               "hover", "idle01", "idle1", "" }
+                            : std::array<std::string_view, 8>{ "idle_subtle", "Idle01",     "idle01", "idle1",
+                                                               "Idle1",       "batonidle1", "idle",   "reference" };
                     for (std::string_view cand : candidates) {
                         if (cand.empty()) continue;
-                        const int32_t found = scene.skeletons[skelIdx].FindSequence(cand);
+                        const int32_t found = scene.skeletons[skel_idx].find_sequence(cand);
                         if (found >= 0) {
-                            initSeq = found;
+                            init_seq = found;
                             break;
                         }
                     }
                 }
             }
 
-            const int32_t propLeaf = bsp.FindLeafForPoint(origin);
-            int32_t propCluster = -1;
-            if (propLeaf >= 0 && static_cast<size_t>(propLeaf) < bsp.leafs.size()) {
-                propCluster = bsp.leafs[static_cast<size_t>(propLeaf)].cluster;
-            }
-            const bool isSky3D = (skyCluster >= 0 && propCluster >= 0 &&
-                                  bsp.visibility.IsClusterVisible(skyCluster, propCluster));
+            const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, origin);
+            const std::array<glm::vec3, 6> ambient_cube = bsp.sample_ambient_cube(origin);
 
-            const std::array<glm::vec3, 6> ambientCube = bsp.SampleAmbientCube(origin);
-
-            glm::vec3 localMins(std::numeric_limits<float>::max());
-            glm::vec3 localMaxs(std::numeric_limits<float>::lowest());
+            glm::vec3 local_mins(std::numeric_limits<float>::max());
+            glm::vec3 local_maxs(std::numeric_limits<float>::lowest());
 
             for (const auto& mesh : model->meshes) {
                 if (mesh.vertices.empty() || mesh.indices.empty()) continue;
 
-                const int32_t texIdx = model->ResolveTextureIndex(skin, mesh.skinRefIndex);
-                const std::string vmtPath = formats::ResolveModelMaterialVmtPath(vfs, *model, texIdx);
-                bool skipMat = false;
-                const uint32_t matIdx = ctx.GetOrLoadMaterial(vmtPath, 0u, skipMat);
-                if (skipMat || matIdx == kInvalidIndex) continue;
+                const int32_t tex_idx = model->resolve_texture_index(skin, mesh.skin_ref_index);
+                const std::string vmt_path = formats::resolve_model_material_vmt_path(vfs, *model, tex_idx);
+                bool skip_mat = false;
+                const uint32_t mat_idx = ctx.get_or_load_material(vmt_path, 0u, skip_mat);
+                if (skip_mat || mat_idx == k_invalid_index) continue;
 
-                glm::vec3 bMin(std::numeric_limits<float>::max());
-                glm::vec3 bMax(std::numeric_limits<float>::lowest());
+                glm::vec3 b_min(std::numeric_limits<float>::max());
+                glm::vec3 b_max(std::numeric_limits<float>::lowest());
 
-                uint32_t iBase = 0;
-                if (isSkinned) {
-                    const uint32_t vBase = static_cast<uint32_t>(scene.skinnedVertices.size());
-                    iBase = static_cast<uint32_t>(scene.skinnedIndices.size());
+                uint32_t i_base = 0;
+                if (is_skinned) {
+                    const uint32_t v_base = static_cast<uint32_t>(scene.skinned_vertices.size());
+                    i_base = static_cast<uint32_t>(scene.skinned_indices.size());
 
-                    scene.skinnedVertices.reserve(scene.skinnedVertices.size() + mesh.vertices.size());
+                    scene.skinned_vertices.reserve(scene.skinned_vertices.size() + mesh.vertices.size());
                     for (const auto& mv : mesh.vertices) {
                         SkinnedVertex sv{};
                         sv.position = mv.position;
                         sv.normal = mv.normal;
                         sv.uv = mv.uv;
 
-                        const uint8_t nb = std::min<uint8_t>(mv.numBones, 3u);
+                        const uint8_t nb = std::min<uint8_t>(mv.num_bones, 3u);
                         glm::vec4 w(0.0f);
                         std::array<uint32_t, 4> bi{ 0u, 0u, 0u, 0u };
-                        float wSum = 0.0f;
+                        float w_sum = 0.0f;
                         for (uint8_t k = 0; k < nb; ++k) {
-                            const float wk = std::max(0.0f, mv.boneWeights[k]);
+                            const float wk = std::max(0.0f, mv.bone_weights[k]);
                             w[k] = wk;
-                            wSum += wk;
-                            bi[k] = (numSkelBones > 0u)
-                                ? std::min<uint32_t>(mv.boneIndices[k], numSkelBones - 1u)
-                                : 0u;
+                            w_sum += wk;
+                            bi[k] = (num_skel_bones > 0u) ? std::min<uint32_t>(mv.bone_indices[k], num_skel_bones - 1u)
+                                                          : 0u;
                         }
-                        if (wSum > 1e-5f) {
-                            w /= wSum;
+                        if (w_sum > 1e-5f) {
+                            w /= w_sum;
                         } else {
                             w = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
                             bi = { 0u, 0u, 0u, 0u };
                         }
-                        sv.boneWeights = w;
-                        sv.boneIndices = bi;
+                        sv.bone_weights = w;
+                        sv.bone_indices = bi;
 
-                        bMin = glm::min(bMin, sv.position);
-                        bMax = glm::max(bMax, sv.position);
-                        scene.skinnedVertices.push_back(sv);
+                        b_min = glm::min(b_min, sv.position);
+                        b_max = glm::max(b_max, sv.position);
+                        scene.skinned_vertices.push_back(sv);
                     }
 
-                    scene.skinnedIndices.reserve(scene.skinnedIndices.size() + mesh.indices.size());
+                    scene.skinned_indices.reserve(scene.skinned_indices.size() + mesh.indices.size());
                     for (uint32_t idx : mesh.indices) {
-                        scene.skinnedIndices.push_back(vBase + idx);
+                        scene.skinned_indices.push_back(v_base + idx);
                     }
                 } else {
-                    const uint32_t vBase = static_cast<uint32_t>(scene.propVertices.size());
-                    iBase = static_cast<uint32_t>(scene.propIndices.size());
+                    const uint32_t v_base = static_cast<uint32_t>(scene.prop_vertices.size());
+                    i_base = static_cast<uint32_t>(scene.prop_indices.size());
 
-                    scene.propVertices.reserve(scene.propVertices.size() + mesh.vertices.size());
+                    scene.prop_vertices.reserve(scene.prop_vertices.size() + mesh.vertices.size());
                     for (const auto& mv : mesh.vertices) {
                         PropVertex pv{};
                         pv.position = mv.position; // Local space; transformed by SimWorld entity matrix
                         pv.normal = mv.normal;
                         pv.uv = mv.uv;
-                        pv.vertexColor = glm::vec3(1.0f);
-                        bMin = glm::min(bMin, pv.position);
-                        bMax = glm::max(bMax, pv.position);
-                        scene.propVertices.push_back(pv);
+                        pv.vertex_color = glm::vec3(1.0f);
+                        b_min = glm::min(b_min, pv.position);
+                        b_max = glm::max(b_max, pv.position);
+                        scene.prop_vertices.push_back(pv);
                     }
 
-                    scene.propIndices.reserve(scene.propIndices.size() + mesh.indices.size());
+                    scene.prop_indices.reserve(scene.prop_indices.size() + mesh.indices.size());
                     for (uint32_t idx : mesh.indices) {
-                        scene.propIndices.push_back(vBase + idx);
+                        scene.prop_indices.push_back(v_base + idx);
                     }
                 }
-                localMins = glm::min(localMins, bMin);
-                localMaxs = glm::max(localMaxs, bMax);
+                local_mins = glm::min(local_mins, b_min);
+                local_maxs = glm::max(local_maxs, b_max);
 
                 PropBatch pb{};
-                pb.firstIndex = iBase;
-                pb.indexCount = static_cast<uint32_t>(mesh.indices.size());
-                pb.materialIndex = matIdx;
-                pb.passKind = scene.materials[matIdx].passKind;
-                pb.cluster = propCluster;
-                pb.is3DSkybox = isSky3D;
-                pb.useVhv = false;
-                pb.isSkinned = isSkinned;
-                pb.skeletonIndex = skelIdx;
-                pb.entityId = static_cast<uint32_t>(entIdx);
-                pb.bodyPartIndex = mesh.bodyPartIndex;
-                pb.subModelIndex = mesh.subModelIndex;
-                if (mesh.bodyPartIndex < model->bodyPartBaseValues.size() &&
-                    mesh.bodyPartIndex < model->bodyPartModelCounts.size()) {
-                    pb.bodyPartBase = model->bodyPartBaseValues[mesh.bodyPartIndex];
-                    pb.bodyPartModelCount = model->bodyPartModelCounts[mesh.bodyPartIndex];
+                pb.first_index = i_base;
+                pb.index_count = static_cast<uint32_t>(mesh.indices.size());
+                pb.material_index = mat_idx;
+                pb.pass_kind = scene.materials[mat_idx].pass_kind;
+                pb.cluster = vis.cluster;
+                pb.is_3d_skybox = vis.is_3d_skybox;
+                pb.use_vhv = false;
+                pb.is_skinned = is_skinned;
+                pb.skeleton_index = skel_idx;
+                pb.entity_id = static_cast<uint32_t>(ent_idx);
+                pb.body_part_index = mesh.body_part_index;
+                pb.sub_model_index = mesh.sub_model_index;
+                if (mesh.body_part_index < model->body_part_base_values.size() &&
+                    mesh.body_part_index < model->body_part_model_counts.size()) {
+                    pb.body_part_base = model->body_part_base_values[mesh.body_part_index];
+                    pb.body_part_model_count = model->body_part_model_counts[mesh.body_part_index];
                 }
-                pb.boundsMin = bMin;
-                pb.boundsMax = bMax;
-                if (isSkinned && initSeq >= 0 &&
-                    static_cast<size_t>(initSeq) < scene.skeletons[skelIdx].sequences.size()) {
-                    const auto& seqBbMin = scene.skeletons[skelIdx].sequences[static_cast<size_t>(initSeq)].bbMin;
-                    const auto& seqBbMax = scene.skeletons[skelIdx].sequences[static_cast<size_t>(initSeq)].bbMax;
-                    if (seqBbMin.x < seqBbMax.x && seqBbMin.y < seqBbMax.y && seqBbMin.z < seqBbMax.z) {
-                        pb.boundsMin = glm::min(pb.boundsMin, seqBbMin);
-                        pb.boundsMax = glm::max(pb.boundsMax, seqBbMax);
+                pb.bounds_min = b_min;
+                pb.bounds_max = b_max;
+                if (is_skinned && init_seq >= 0 &&
+                    static_cast<size_t>(init_seq) < scene.skeletons[skel_idx].sequences.size()) {
+                    const auto& seq_bb_min = scene.skeletons[skel_idx].sequences[static_cast<size_t>(init_seq)].bb_min;
+                    const auto& seq_bb_max = scene.skeletons[skel_idx].sequences[static_cast<size_t>(init_seq)].bb_max;
+                    if (seq_bb_min.x < seq_bb_max.x && seq_bb_min.y < seq_bb_max.y && seq_bb_min.z < seq_bb_max.z) {
+                        pb.bounds_min = glm::min(pb.bounds_min, seq_bb_min);
+                        pb.bounds_max = glm::max(pb.bounds_max, seq_bb_max);
                     }
                 }
-                pb.sortCenter = 0.5f * (pb.boundsMin + pb.boundsMax);
-                pb.ambientCube = ambientCube;
-                scene.propBatches.push_back(pb);
+                pb.sort_center = 0.5f * (pb.bounds_min + pb.bounds_max);
+                pb.ambient_cube = ambient_cube;
+                scene.prop_batches.push_back(pb);
             }
 
-            if (localMins.x <= localMaxs.x) {
+            if (local_mins.x <= local_maxs.x) {
                 DynamicEntityMeta meta{};
-                meta.entityId = static_cast<uint32_t>(entIdx);
-                meta.initialOrigin = origin;
-                meta.initialAngles = angles;
-                meta.localMins = localMins;
-                meta.localMaxs = localMaxs;
-                meta.initialVisible = !startDisabled && !isNpcTemplate && renderMode != 10 && renderAmt > 0;
-                meta.initialBodyGroup = bodyGroup;
-                meta.is3DSkybox = isSky3D;
-                meta.cluster = propCluster;
-                meta.skeletonIndex = skelIdx;
-                meta.initialSequence = initSeq;
-                meta.holdAnimation = holdAnim;
-                meta.randomAnimation = randomAnim;
-                meta.playbackRate = 1.0f;
-                scene.dynamicEntities.push_back(meta);
-                if (isNpc) {
-                    scene.npcCount += 1u;
+                meta.entity_id = static_cast<uint32_t>(ent_idx);
+                meta.initial_origin = origin;
+                meta.initial_angles = angles;
+                meta.local_mins = local_mins;
+                meta.local_maxs = local_maxs;
+                meta.initial_visible = !start_disabled && !is_npc_template && render_mode != 10 && render_amt > 0;
+                meta.initial_body_group = body_group;
+                meta.is_3d_skybox = vis.is_3d_skybox;
+                meta.cluster = vis.cluster;
+                meta.skeleton_index = skel_idx;
+                meta.initial_sequence = init_seq;
+                meta.hold_animation = hold_anim;
+                meta.random_animation = random_anim;
+                meta.playback_rate = 1.0f;
+                scene.dynamic_entities.push_back(meta);
+                if (is_npc) {
+                    scene.npc_count += 1u;
                 } else {
-                    scene.dynamicPropCount += 1u;
+                    scene.dynamic_prop_count += 1u;
                 }
-                if (isSkinned) scene.skinnedPropCount += 1u;
+                if (is_skinned) scene.skinned_prop_count += 1u;
             }
         }
     }
 
     // 7. Build M7 env_sprite billboard instances
     {
-        auto eqCI = [](std::string_view a, std::string_view b) noexcept {
-            if (a.size() != b.size()) return false;
-            for (size_t k = 0; k < a.size(); ++k) {
-                const unsigned char ca = static_cast<unsigned char>(a[k]);
-                const unsigned char cb = static_cast<unsigned char>(b[k]);
-                const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
-                const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
-                if (la != lb) return false;
-            }
-            return true;
-        };
+        for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
+            const formats::Entity& ent = bsp.entities.entities[ent_idx];
+            if (!util::equals_ignore_case(ent.class_name(), "env_sprite")) continue;
 
-        for (size_t entIdx = 0; entIdx < bsp.entities.entities.size(); ++entIdx) {
-            const formats::Entity& ent = bsp.entities.entities[entIdx];
-            if (!eqCI(ent.ClassName(), "env_sprite")) continue;
-
-            std::string modelStr(ent.Model());
-            if (modelStr.empty()) continue;
-            std::replace(modelStr.begin(), modelStr.end(), '\\', '/');
-            for (char& c : modelStr) {
-                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            std::string model_str = util::to_lower_ascii(ent.model());
+            if (model_str.empty()) continue;
+            util::normalize_slashes_in_place(model_str);
+            if (model_str.ends_with(".spr")) {
+                model_str.resize(model_str.size() - 4);
+                model_str.append(".vmt");
             }
-            if (modelStr.ends_with(".spr")) {
-                modelStr.resize(modelStr.size() - 4);
-                modelStr.append(".vmt");
-            }
-            if (!modelStr.starts_with("materials/")) {
-                modelStr.insert(0, "materials/");
+            if (!model_str.starts_with("materials/")) {
+                model_str.insert(0, "materials/");
             }
 
-            bool skipMat = false;
-            const uint32_t matIdx = ctx.GetOrLoadMaterial(modelStr, 0u, skipMat);
-            if (skipMat || matIdx == kInvalidIndex) continue;
+            bool skip_mat = false;
+            const uint32_t mat_idx = ctx.get_or_load_material(model_str, 0u, skip_mat);
+            if (skip_mat || mat_idx == k_invalid_index) continue;
 
-            const auto& mat = scene.materials[matIdx];
-            float texW = 64.0f;
-            float texH = 64.0f;
-            if (mat.baseTextureIdx != kInvalidIndex && mat.baseTextureIdx < scene.textures.size()) {
-                const auto& hdr = scene.textures[mat.baseTextureIdx].texture.header;
-                if (hdr.width > 0) texW = static_cast<float>(hdr.width);
-                if (hdr.height > 0) texH = static_cast<float>(hdr.height);
+            const auto& mat = scene.materials[mat_idx];
+            float tex_w = 64.0f;
+            float tex_h = 64.0f;
+            if (mat.base_texture_idx != k_invalid_index && mat.base_texture_idx < scene.textures.size()) {
+                const auto& hdr = scene.textures[mat.base_texture_idx].texture.header;
+                if (hdr.width > 0) tex_w = static_cast<float>(hdr.width);
+                if (hdr.height > 0) tex_h = static_cast<float>(hdr.height);
             }
 
-            const glm::vec3 origin = ent.Origin();
-            const int32_t leaf = bsp.FindLeafForPoint(origin);
-            int32_t cluster = -1;
-            if (leaf >= 0 && static_cast<size_t>(leaf) < bsp.leafs.size()) {
-                cluster = bsp.leafs[static_cast<size_t>(leaf)].cluster;
-            }
-            const bool isSky3D = (skyCluster >= 0 && cluster >= 0 &&
-                                  bsp.visibility.IsClusterVisible(skyCluster, cluster));
+            const glm::vec3 origin = ent.origin();
+            const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, origin);
 
-            const std::string_view targetName = ent.TargetName();
-            const int32_t spawnFlags = ent.FindInt("spawnflags").value_or(0);
-            const int32_t renderMode = ent.FindInt("rendermode").value_or(5);
-            const float alpha = std::clamp(static_cast<float>(ent.FindInt("renderamt").value_or(255)) / 255.0f, 0.0f, 1.0f);
+            const std::string_view target_name = ent.target_name();
+            const int32_t spawn_flags = ent.find_int("spawnflags").value_or(0);
+            const int32_t render_mode = ent.find_int("rendermode").value_or(5);
+            const float alpha =
+                std::clamp(static_cast<float>(ent.find_int("renderamt").value_or(255)) / 255.0f, 0.0f, 1.0f);
             glm::vec3 col(1.0f);
-            if (auto c = ent.FindVec3("rendercolor")) {
+            if (auto c = ent.find_vec3("rendercolor")) {
                 col = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
             }
-            const float scale = std::max(0.01f, ent.FindFloat("scale").value_or(1.0f));
-            const float hdrColorScale = std::max(0.0f, ent.FindFloat("HDRColorScale").value_or(1.0f));
-            const bool visible = (targetName.empty() || (spawnFlags & 1) != 0) && renderMode != 10 && alpha > 0.0f;
+            const float scale = std::max(0.01f, ent.find_float("scale").value_or(1.0f));
+            const float hdr_color_scale = std::max(0.0f, ent.find_float("HDRColorScale").value_or(1.0f));
+            const bool visible = (target_name.empty() || (spawn_flags & 1) != 0) && render_mode != 10 && alpha > 0.0f;
 
             SpriteInstanceMeta sm{};
-            sm.entityId = static_cast<uint32_t>(entIdx);
-            sm.materialIndex = matIdx;
+            sm.entity_id = static_cast<uint32_t>(ent_idx);
+            sm.material_index = mat_idx;
             sm.origin = origin;
             sm.color = col;
             sm.alpha = alpha;
             sm.scale = scale;
-            sm.hdrColorScale = hdrColorScale;
-            sm.baseWidth = texW;
-            sm.baseHeight = texH;
-            sm.renderMode = renderMode;
-            sm.initialVisible = visible;
-            sm.is3DSkybox = isSky3D;
-            sm.cluster = cluster;
+            sm.hdr_color_scale = hdr_color_scale;
+            sm.base_width = tex_w;
+            sm.base_height = tex_h;
+            sm.render_mode = render_mode;
+            sm.initial_visible = visible;
+            sm.is_3d_skybox = vis.is_3d_skybox;
+            sm.cluster = vis.cluster;
             scene.sprites.push_back(sm);
-            scene.spriteCount += 1u;
+            scene.sprite_count += 1u;
         }
     }
 
     // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)
     {
-        auto ainRes = formats::LoadAinFromVfs(vfs, mapName);
-        if (ainRes) {
-            scene.navGraph = std::move(*ainRes);
-            log::Info("Loaded AIN nodegraph for '{}': {} nodes, {} links (v{}, mapRev={})",
-                      scene.mapName, scene.navGraph.nodes.size(), scene.navGraph.links.size(),
-                      scene.navGraph.version, scene.navGraph.mapVersion);
+        auto ain_res = formats::load_ain_from_vfs(vfs, map_name);
+        if (ain_res) {
+            scene.nav_graph = std::move(*ain_res);
+            log::info("Loaded AIN nodegraph for '{}': {} nodes, {} links (v{}, mapRev={})", scene.map_name,
+                      scene.nav_graph.nodes.size(), scene.nav_graph.links.size(), scene.nav_graph.version,
+                      scene.nav_graph.map_version);
         } else {
-            scene.navGraph = formats::BuildFallbackAinFromEntities(bsp.entities);
-            if (!scene.navGraph.Empty()) {
-                log::Info("Built fallback entity nodegraph for '{}': {} nodes, {} links",
-                          scene.mapName, scene.navGraph.nodes.size(), scene.navGraph.links.size());
+            scene.nav_graph = formats::build_fallback_ain_from_entities(bsp.entities);
+            if (!scene.nav_graph.empty()) {
+                log::info("Built fallback entity nodegraph for '{}': {} nodes, {} links", scene.map_name,
+                          scene.nav_graph.nodes.size(), scene.nav_graph.links.size());
             }
         }
     }
 
-    log::Info("Built WorldScene '{}': verts={}, tris={}, batches={}, bumpedFaces={}, waterBatches={}, cubemaps={}, sprites={}, npcs={}, navNodes={}, props={} (vhv={}, batches={}), mats={}, textures={}, lightmap={}x{} ({} faces)",
-              scene.mapName,
-              scene.vertices.size(),
-              scene.indices.size() / 3u,
-              scene.batches.size(),
-              scene.bumpedLightmapFaceCount,
-              scene.waterBatchCount,
-              scene.cubemapCount,
-              scene.spriteCount,
-              scene.npcCount,
-              scene.navGraph.nodes.size(),
-              scene.staticPropCount,
-              scene.staticPropVhvCount,
-              scene.propBatches.size(),
-              scene.materials.size(),
-              scene.textures.size(),
-              scene.lightmapAtlas.width,
-              scene.lightmapAtlas.height,
-              scene.lightmapAtlas.packedFaceCount);
+    log::info("Built WorldScene '{}': verts={}, tris={}, batches={}, bumpedFaces={}, waterBatches={}, cubemaps={}, "
+              "sprites={}, npcs={}, navNodes={}, props={} (vhv={}, batches={}), mats={}, textures={}, lightmap={}x{} "
+              "({} faces)",
+              scene.map_name, scene.vertices.size(), scene.indices.size() / 3u, scene.batches.size(),
+              scene.bumped_lightmap_face_count, scene.water_batch_count, scene.cubemap_count, scene.sprite_count,
+              scene.npc_count, scene.nav_graph.nodes.size(), scene.static_prop_count, scene.static_prop_vhv_count,
+              scene.prop_batches.size(), scene.materials.size(), scene.textures.size(), scene.lightmap_atlas.width,
+              scene.lightmap_atlas.height, scene.lightmap_atlas.packed_face_count);
 
     return scene;
 }
 
-Result<WorldScene> LoadWorldSceneFromVfs(
-    vfs::FileSystem& vfs,
-    std::string_view mapNameOrPath,
-    const SceneBuildOptions& options) {
+Result<WorldScene> load_world_scene_from_vfs(vfs::FileSystem& vfs, std::string_view map_name_or_path,
+                                             const SceneBuildOptions& options) {
 
-    std::string mapPath(mapNameOrPath);
-    std::replace(mapPath.begin(), mapPath.end(), '\\', '/');
-    if (!mapPath.starts_with("maps/")) mapPath.insert(0, "maps/");
-    if (!mapPath.ends_with(".bsp")) mapPath.append(".bsp");
+    const std::string map_path = util::normalize_map_virtual_path(map_name_or_path, false);
 
-    auto rawBsp = vfs.ReadFile(mapPath);
-    if (!rawBsp) return std::unexpected(rawBsp.error());
+    auto raw_bsp = vfs.read_file(map_path);
+    if (!raw_bsp) return std::unexpected(raw_bsp.error());
 
-    auto bspRes = formats::ParseBsp(rawBsp->data);
-    if (!bspRes) return std::unexpected(bspRes.error());
+    auto bsp_res = formats::parse_bsp(raw_bsp->data);
+    if (!bsp_res) return std::unexpected(bsp_res.error());
 
-    auto pakRes = formats::ExtractBspPakfile(rawBsp->data);
-    if (pakRes && !pakRes->empty()) {
-        if (auto m = vfs.MountPakfile(std::move(*pakRes)); !m) {
+    auto pak_res = formats::extract_bsp_pakfile(raw_bsp->data);
+    if (pak_res && !pak_res->empty()) {
+        if (auto m = vfs.mount_pakfile(std::move(*pak_res)); !m) {
             return std::unexpected(m.error());
         }
     } else {
-        vfs.UnmountPakfile();
+        vfs.unmount_pakfile();
     }
 
     // Release raw BSP bytes before building textures, lightmaps, and props.
-    std::vector<std::byte>().swap(rawBsp->data);
+    std::vector<std::byte>().swap(raw_bsp->data);
 
-    return BuildWorldScene(*bspRes, vfs, mapNameOrPath, options);
+    return build_world_scene(*bsp_res, vfs, map_name_or_path, options);
 }
 
 } // namespace slw::scene
