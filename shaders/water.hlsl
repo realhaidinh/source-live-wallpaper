@@ -6,13 +6,11 @@ WaterPushConstants g_pc;
 
 struct VSInput
 {
-    float3 position      : POSITION;
-    float3 normal        : NORMAL;
-    float2 baseUv        : TEXCOORD0;
-    float2 lightmapUv    : TEXCOORD1;
-    float  blendAlpha    : TEXCOORD2;
-    float4 tangent       : TANGENT;
-    float  bumpLmStrideU : TEXCOORD3;
+    float3 position    : POSITION;
+    float2 octNormal   : NORMAL;
+    float2 baseUv      : TEXCOORD0;
+    float2 octTangent  : TANGENT;
+    float  tangentSign : TEXCOORD1;
 };
 
 struct VSOutput
@@ -80,15 +78,17 @@ float EvalGgxSpecular(float3 N, float3 V, float3 L, float roughness)
 VSOutput VSMain(VSInput input)
 {
     float4 q = g_pc.modelQuat;
+    float3 n = DecodeOctSnorm(input.octNormal);
+    float3 t = DecodeOctSnorm(input.octTangent);
     float3 wp = RotateByQuatWater(input.position, q) + g_pc.modelPos;
-    float3 wn = RotateByQuatWater(input.normal, q);
-    float3 wt = RotateByQuatWater(input.tangent.xyz, q);
+    float3 wn = RotateByQuatWater(n, q);
+    float3 wt = RotateByQuatWater(t, q);
 
     VSOutput o;
     o.position = mul(g_pc.viewProj, float4(wp, 1.0f));
     o.worldPos = wp;
     o.worldNormal = wn;
-    o.worldTan = float4(wt, input.tangent.w);
+    o.worldTan = float4(wt, input.tangentSign);
     o.uv = input.baseUv;
     o.viewDepth = o.position.w;
     return o;

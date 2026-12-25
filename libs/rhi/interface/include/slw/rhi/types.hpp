@@ -86,6 +86,14 @@ enum class VertexFormat : uint8_t {
     Float3,
     Float4,
     Uint4,
+    Snorm16x2,
+    Unorm16x2,
+    Unorm16x1,
+    Float16x1,
+    Float16x2,
+    Unorm8x4,
+    Uint8x4,
+    Uint1,
 };
 
 enum class SamplerSlot : uint32_t {

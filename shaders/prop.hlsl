@@ -7,13 +7,13 @@ PropPushConstants g_pc;
 struct VSInput
 {
     float3 position    : POSITION;
-    float3 normal      : NORMAL;
+    float2 octNormal   : NORMAL;
     float2 uv          : TEXCOORD0;
 #ifdef SLW_SKINNED
     float4 boneWeights : BLENDWEIGHT0;
     uint4  boneIndices : BLENDINDICES0;
 #else
-    float3 vertexColor : COLOR0;
+    uint   rgb9e5Color : COLOR0;
 #endif
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
@@ -40,7 +40,7 @@ VSOutput VSMain(VSInput input)
     PropDrawData pd = g_propDraws[input.drawIndex];
     VSOutput o;
     float3 localPos = input.position;
-    float3 localNrm = input.normal;
+    float3 localNrm = DecodeOctSnorm(input.octNormal);
 
 #ifdef SLW_SKINNED
     uint b0 = (pd.boneOffset + input.boneIndices.x) * 3u;
@@ -62,10 +62,11 @@ VSOutput VSMain(VSInput input)
               + g_boneMatrices[b3 + 2u] * input.boneWeights.w;
 
     float4 p4 = float4(input.position, 1.0f);
+    float3 origNrm = localNrm;
     localPos = float3(dot(r0, p4), dot(r1, p4), dot(r2, p4));
-    localNrm = float3(dot(r0.xyz, input.normal), dot(r1.xyz, input.normal), dot(r2.xyz, input.normal));
+    localNrm = float3(dot(r0.xyz, origNrm), dot(r1.xyz, origNrm), dot(r2.xyz, origNrm));
     float nLen = length(localNrm);
-    localNrm = (nLen > 1e-5f) ? (localNrm / nLen) : input.normal;
+    localNrm = (nLen > 1e-5f) ? (localNrm / nLen) : origNrm;
 #endif
 
     float3 wp = RotateByQuat(localPos, pd.modelQuat) + pd.modelPos;
@@ -77,7 +78,7 @@ VSOutput VSMain(VSInput input)
 #ifdef SLW_SKINNED
     o.vertexColor = float3(1.0f, 1.0f, 1.0f);
 #else
-    o.vertexColor = input.vertexColor;
+    o.vertexColor = UnpackRgb9e5(input.rgb9e5Color);
 #endif
     o.viewDepth = o.position.w;
     o.drawIndex = input.drawIndex;

@@ -214,6 +214,146 @@ inline uint32_t pack_half2(float a, float b) noexcept {
     return static_cast<uint32_t>(scene::float_to_half(a)) | (static_cast<uint32_t>(scene::float_to_half(b)) << 16u);
 }
 
+inline void encode_oct_snorm16(const glm::vec3& n_in, int16_t out[2]) noexcept {
+    const float len = glm::length(n_in);
+    const glm::vec3 n = (len > 1e-6f) ? (n_in / len) : glm::vec3(0.0f, 0.0f, 1.0f);
+    const float l1 = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+    float ox = n.x / l1;
+    float oy = n.y / l1;
+    if (n.z < 0.0f) {
+        const float tx = (1.0f - std::abs(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+        const float ty = (1.0f - std::abs(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+        ox = tx;
+        oy = ty;
+    }
+    out[0] = static_cast<int16_t>(std::lround(std::clamp(ox, -1.0f, 1.0f) * 32767.0f));
+    out[1] = static_cast<int16_t>(std::lround(std::clamp(oy, -1.0f, 1.0f) * 32767.0f));
+}
+
+inline uint16_t pack_unorm16(float v) noexcept {
+    return static_cast<uint16_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f));
+}
+
+inline uint32_t pack_rgb9e5(const glm::vec3& c) noexcept {
+    constexpr float k_max_rgb9e5 = 65408.0f;
+    const float r = std::clamp(c.r, 0.0f, k_max_rgb9e5);
+    const float g = std::clamp(c.g, 0.0f, k_max_rgb9e5);
+    const float b = std::clamp(c.b, 0.0f, k_max_rgb9e5);
+    const float max_c = std::max({ r, g, b });
+    if (max_c < (1.0f / 65536.0f)) return 0u;
+    int exp_shared = std::max(0, static_cast<int>(std::floor(std::log2(max_c))) + 16);
+    float denom = std::ldexp(1.0f, exp_shared - 24);
+    if (static_cast<int>(std::lround(max_c / denom)) == 512) {
+        exp_shared += 1;
+        denom *= 2.0f;
+    }
+    if (exp_shared > 31) return (31u << 27u) | (511u << 18u) | (511u << 9u) | 511u;
+    const uint32_t mr = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(std::lround(r / denom)), 0, 511));
+    const uint32_t mg = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(std::lround(g / denom)), 0, 511));
+    const uint32_t mb = static_cast<uint32_t>(std::clamp<int>(static_cast<int>(std::lround(b / denom)), 0, 511));
+    return (static_cast<uint32_t>(exp_shared) << 27u) | (mb << 18u) | (mg << 9u) | mr;
+}
+
+// Compact GPU-uploaded vertex formats (WorldScene & SLWC disk cache stay unchanged)
+struct GpuWorldVertex {
+    glm::vec3 position{ 0.0f };
+    int16_t oct_normal[2]{ 0, 0 };
+    glm::vec2 base_uv{ 0.0f };
+    uint16_t lightmap_uv[2]{ 0, 0 };
+    uint16_t blend_alpha = 0;
+    uint16_t bump_lm_stride_u = 0;
+};
+static_assert(sizeof(GpuWorldVertex) == 32);
+
+struct GpuWaterVertex {
+    glm::vec3 position{ 0.0f };
+    int16_t oct_normal[2]{ 0, 0 };
+    glm::vec2 base_uv{ 0.0f };
+    int16_t oct_tangent[2]{ 0, 0 };
+    float tangent_sign = 1.0f;
+};
+static_assert(sizeof(GpuWaterVertex) == 32);
+
+struct GpuPropVertex {
+    glm::vec3 position{ 0.0f };
+    int16_t oct_normal[2]{ 0, 0 };
+    uint16_t uv[2]{ 0, 0 };
+    uint32_t rgb9e5_color = 0;
+};
+static_assert(sizeof(GpuPropVertex) == 24);
+
+struct GpuSkinnedVertex {
+    glm::vec3 position{ 0.0f };
+    int16_t oct_normal[2]{ 0, 0 };
+    uint16_t uv[2]{ 0, 0 };
+    uint8_t bone_weights[4]{ 0, 0, 0, 0 };
+    uint8_t bone_indices[4]{ 0, 0, 0, 0 };
+};
+static_assert(sizeof(GpuSkinnedVertex) == 28);
+
+inline GpuWorldVertex pack_world_vertex(const scene::WorldVertex& v) noexcept {
+    GpuWorldVertex g{};
+    g.position = v.position;
+    encode_oct_snorm16(v.normal, g.oct_normal);
+    g.base_uv = v.base_uv;
+    g.lightmap_uv[0] = pack_unorm16(v.lightmap_uv.x);
+    g.lightmap_uv[1] = pack_unorm16(v.lightmap_uv.y);
+    g.blend_alpha = pack_unorm16(v.blend_alpha);
+    g.bump_lm_stride_u = scene::float_to_half(v.bump_lm_stride_u);
+    return g;
+}
+
+inline GpuWaterVertex pack_water_vertex(const scene::WorldVertex& v) noexcept {
+    GpuWaterVertex g{};
+    g.position = v.position;
+    encode_oct_snorm16(v.normal, g.oct_normal);
+    g.base_uv = v.base_uv;
+    encode_oct_snorm16(glm::vec3(v.tangent.x, v.tangent.y, v.tangent.z), g.oct_tangent);
+    g.tangent_sign = (v.tangent.w < 0.0f) ? -1.0f : 1.0f;
+    return g;
+}
+
+inline GpuPropVertex pack_prop_vertex(const scene::PropVertex& v) noexcept {
+    GpuPropVertex g{};
+    g.position = v.position;
+    encode_oct_snorm16(v.normal, g.oct_normal);
+    g.uv[0] = scene::float_to_half(v.uv.x);
+    g.uv[1] = scene::float_to_half(v.uv.y);
+    g.rgb9e5_color = pack_rgb9e5(v.vertex_color);
+    return g;
+}
+
+inline GpuSkinnedVertex pack_skinned_vertex(const scene::SkinnedVertex& v) noexcept {
+    GpuSkinnedVertex g{};
+    g.position = v.position;
+    encode_oct_snorm16(v.normal, g.oct_normal);
+    g.uv[0] = scene::float_to_half(v.uv.x);
+    g.uv[1] = scene::float_to_half(v.uv.y);
+    const float w[4] = { std::max(0.0f, v.bone_weights.x), std::max(0.0f, v.bone_weights.y),
+                         std::max(0.0f, v.bone_weights.z), std::max(0.0f, v.bone_weights.w) };
+    const float w_sum = w[0] + w[1] + w[2] + w[3];
+    if (w_sum > 1e-6f) {
+        int q[4]{};
+        int sum_q = 0;
+        int max_i = 0;
+        for (int i = 0; i < 4; ++i) {
+            q[i] = std::clamp<int>(static_cast<int>(std::lround((w[i] / w_sum) * 255.0f)), 0, 255);
+            sum_q += q[i];
+            if (w[i] > w[max_i]) max_i = i;
+        }
+        q[max_i] = std::clamp(q[max_i] + (255 - sum_q), 0, 255);
+        for (int i = 0; i < 4; ++i)
+            g.bone_weights[i] = static_cast<uint8_t>(q[i]);
+    } else {
+        g.bone_weights[0] = 255u;
+    }
+    g.bone_indices[0] = static_cast<uint8_t>(std::min<uint32_t>(v.bone_indices[0], 255u));
+    g.bone_indices[1] = static_cast<uint8_t>(std::min<uint32_t>(v.bone_indices[1], 255u));
+    g.bone_indices[2] = static_cast<uint8_t>(std::min<uint32_t>(v.bone_indices[2], 255u));
+    g.bone_indices[3] = static_cast<uint8_t>(std::min<uint32_t>(v.bone_indices[3], 255u));
+    return g;
+}
+
 inline glm::mat4 make_reflect_z_matrix(float plane_z) noexcept {
     glm::mat4 m(1.0f);
     m[2][2] = -1.0f;
@@ -619,6 +759,8 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle vertex_buffer{};
     rhi::BufferHandle index_buffer{};
     uint32_t index_count = 0;
+    rhi::BufferHandle water_vertex_buffer{};
+    rhi::BufferHandle water_index_buffer{};
     rhi::BufferHandle prop_vertex_buffer{};
     rhi::BufferHandle prop_index_buffer{};
     rhi::BufferHandle skinned_vertex_buffer{};
@@ -804,6 +946,14 @@ struct WorldRenderer::Impl {
             rhi->destroy_buffer(index_buffer);
             index_buffer = {};
         }
+        if (water_vertex_buffer.is_valid()) {
+            rhi->destroy_buffer(water_vertex_buffer);
+            water_vertex_buffer = {};
+        }
+        if (water_index_buffer.is_valid()) {
+            rhi->destroy_buffer(water_index_buffer);
+            water_index_buffer = {};
+        }
         if (prop_vertex_buffer.is_valid()) {
             rhi->destroy_buffer(prop_vertex_buffer);
             prop_vertex_buffer = {};
@@ -931,33 +1081,42 @@ struct WorldRenderer::Impl {
         destroy_msaa_pipelines();
 
         const bool use_msaa = (samples != rhi::SampleCount::Count1);
-        const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(
-                                                                              sizeof(scene::WorldVertex)) } };
+        const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0,
+                                                                         static_cast<uint32_t>(sizeof(GpuWorldVertex)) } };
         const std::vector<rhi::VertexAttributeDesc> world_attrs = {
-            { 0, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, position)), rhi::VertexFormat::Float3 },
-            { 1, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, normal)), rhi::VertexFormat::Float3 },
-            { 2, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, base_uv)), rhi::VertexFormat::Float2 },
-            { 3, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, lightmap_uv)), rhi::VertexFormat::Float2 },
-            { 4, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, blend_alpha)), rhi::VertexFormat::Float1 },
-            { 5, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, tangent)), rhi::VertexFormat::Float4 },
-            { 6, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float1 },
+            { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3 },
+            { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+            { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2 },
+            { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2 },
+            { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, blend_alpha)), rhi::VertexFormat::Unorm16x1 },
+            { 5, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float16x1 },
         };
-        const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0, static_cast<uint32_t>(
-                                                                             sizeof(scene::PropVertex)) } };
+        const std::vector<rhi::VertexBindingDesc> water_bindings = { { 0,
+                                                                         static_cast<uint32_t>(sizeof(GpuWaterVertex)) } };
+        const std::vector<rhi::VertexAttributeDesc> water_attrs = {
+            { 0, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, position)), rhi::VertexFormat::Float3 },
+            { 1, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+            { 2, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, base_uv)), rhi::VertexFormat::Float2 },
+            { 3, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, oct_tangent)), rhi::VertexFormat::Snorm16x2 },
+            { 4, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, tangent_sign)), rhi::VertexFormat::Float1 },
+        };
+        const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0,
+                                                                        static_cast<uint32_t>(sizeof(GpuPropVertex)) } };
         const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
-            { 0, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, position)), rhi::VertexFormat::Float3 },
-            { 1, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, normal)), rhi::VertexFormat::Float3 },
-            { 2, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, uv)), rhi::VertexFormat::Float2 },
-            { 3, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, vertex_color)), rhi::VertexFormat::Float3 },
+            { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3 },
+            { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+            { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float16x2 },
+            { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1 },
         };
-        const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = { { 0, static_cast<uint32_t>(
-                                                                                     sizeof(scene::SkinnedVertex)) } };
+        const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = {
+            { 0, static_cast<uint32_t>(sizeof(GpuSkinnedVertex)) }
+        };
         const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
-            { 0, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, position)), rhi::VertexFormat::Float3 },
-            { 1, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, normal)), rhi::VertexFormat::Float3 },
-            { 2, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, uv)), rhi::VertexFormat::Float2 },
-            { 3, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_weights)), rhi::VertexFormat::Float4 },
-            { 4, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_indices)), rhi::VertexFormat::Uint4 },
+            { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3 },
+            { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+            { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float16x2 },
+            { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4 },
+            { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
         };
 
         auto assign_pipe = [&](rhi::PipelineHandle& dst, VkPipeline& raw_dst,
@@ -1121,8 +1280,8 @@ struct WorldRenderer::Impl {
             rhi::GraphicsPipelineDesc d{};
             d.vertex_spirv = water_vs_spv;
             d.fragment_spirv = use_msaa ? water_ps_spv : water_1x_ps_spv;
-            d.vertex_bindings = world_bindings;
-            d.vertex_attributes = world_attrs;
+            d.vertex_bindings = water_bindings;
+            d.vertex_attributes = water_attrs;
             d.color_format = hdr_format;
             d.depth_format = rhi::TextureFormat::D32Float;
             d.samples = samples;
@@ -1136,8 +1295,8 @@ struct WorldRenderer::Impl {
 
             rhi::GraphicsPipelineDesc dd{};
             dd.vertex_spirv = water_vs_spv;
-            dd.vertex_bindings = world_bindings;
-            dd.vertex_attributes = world_attrs;
+            dd.vertex_bindings = water_bindings;
+            dd.vertex_attributes = water_attrs;
             dd.color_format = rhi::TextureFormat::Unknown;
             dd.depth_format = rhi::TextureFormat::D32Float;
             dd.samples = samples;
@@ -2230,33 +2389,31 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         return r;
     }
 
-    const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(
-                                                                          sizeof(scene::WorldVertex)) } };
+    const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWorldVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> world_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, normal)), rhi::VertexFormat::Float3 },
-        { 2, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, base_uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, lightmap_uv)), rhi::VertexFormat::Float2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, blend_alpha)), rhi::VertexFormat::Float1 },
-        { 5, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, tangent)), rhi::VertexFormat::Float4 },
-        { 6, 0, static_cast<uint32_t>(offsetof(scene::WorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float1 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, blend_alpha)), rhi::VertexFormat::Unorm16x1 },
+        { 5, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float16x1 },
     };
-    const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0,
-                                                                  static_cast<uint32_t>(sizeof(scene::PropVertex)) } };
+    const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuPropVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, normal)), rhi::VertexFormat::Float3 },
-        { 2, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(scene::PropVertex, vertex_color)), rhi::VertexFormat::Float3 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float16x2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1 },
     };
-    const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = { { 0, static_cast<uint32_t>(
-                                                                                 sizeof(scene::SkinnedVertex)) } };
+    const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = {
+        { 0, static_cast<uint32_t>(sizeof(GpuSkinnedVertex)) }
+    };
     const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, normal)), rhi::VertexFormat::Float3 },
-        { 2, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_weights)), rhi::VertexFormat::Float4 },
-        { 4, 0, static_cast<uint32_t>(offsetof(scene::SkinnedVertex, bone_indices)), rhi::VertexFormat::Uint4 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float16x2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
     };
 
     auto assign_pipe = [&](rhi::PipelineHandle& dst, VkPipeline& raw_dst,
@@ -2599,14 +2756,18 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_stats = {};
     };
 
-    // 1. Upload vertex buffer
+    // 1. Pack & upload compact GpuWorldVertex buffer (64 B -> 32 B)
     if (!scene.vertices.empty()) {
+        std::vector<GpuWorldVertex> gpu_verts;
+        gpu_verts.reserve(scene.vertices.size());
+        for (const auto& v : scene.vertices) {
+            gpu_verts.push_back(pack_world_vertex(v));
+        }
         rhi::BufferDesc vb_desc{};
-        vb_desc.size_bytes = static_cast<uint64_t>(scene.vertices.size()) * sizeof(scene::WorldVertex);
+        vb_desc.size_bytes = static_cast<uint64_t>(gpu_verts.size()) * sizeof(GpuWorldVertex);
         vb_desc.usage = rhi::k_buffer_usage_vertex;
         vb_desc.host_visible = false;
-        auto vb_res =
-            m_impl->rhi->create_buffer(vb_desc, std::as_bytes(std::span<const scene::WorldVertex>(scene.vertices)));
+        auto vb_res = m_impl->rhi->create_buffer(vb_desc, std::as_bytes(std::span<const GpuWorldVertex>(gpu_verts)));
         if (!vb_res) {
             fail_cleanup();
             return std::unexpected(vb_res.error());
@@ -2693,7 +2854,59 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         }
     }
 
-    // 2. Upload index buffer
+    // 2. Upload index buffer (+ dedicated compact water VB/IB with octahedral tangents)
+    if (scene.has_water && !scene.vertices.empty() && !upload_indices.empty()) {
+        if (merged_batches.empty()) {
+            merged_batches.assign(upload_batches.begin(), upload_batches.end());
+            upload_batches = merged_batches;
+        }
+        std::vector<GpuWaterVertex> water_verts;
+        std::vector<uint32_t> water_indices;
+        std::unordered_map<uint32_t, uint32_t> water_remap;
+        for (auto& b : merged_batches) {
+            if (!b.is_water || b.index_count == 0u) continue;
+            if (static_cast<uint64_t>(b.first_index) + b.index_count > upload_indices.size()) continue;
+            const uint32_t new_first = static_cast<uint32_t>(water_indices.size());
+            water_indices.reserve(water_indices.size() + b.index_count);
+            for (uint32_t k = 0; k < b.index_count; ++k) {
+                const uint32_t old_vi = upload_indices[b.first_index + k];
+                auto [it, inserted] = water_remap.emplace(old_vi, static_cast<uint32_t>(water_verts.size()));
+                if (inserted && old_vi < scene.vertices.size()) {
+                    water_verts.push_back(pack_water_vertex(scene.vertices[old_vi]));
+                } else if (inserted) {
+                    water_verts.push_back(GpuWaterVertex{});
+                }
+                water_indices.push_back(it->second);
+            }
+            b.first_index = new_first;
+        }
+        if (!water_verts.empty() && !water_indices.empty()) {
+            rhi::BufferDesc wvb_desc{};
+            wvb_desc.size_bytes = static_cast<uint64_t>(water_verts.size()) * sizeof(GpuWaterVertex);
+            wvb_desc.usage = rhi::k_buffer_usage_vertex;
+            wvb_desc.host_visible = false;
+            auto wvb_res =
+                m_impl->rhi->create_buffer(wvb_desc, std::as_bytes(std::span<const GpuWaterVertex>(water_verts)));
+            if (!wvb_res) {
+                fail_cleanup();
+                return std::unexpected(wvb_res.error());
+            }
+            m_impl->water_vertex_buffer = *wvb_res;
+
+            rhi::BufferDesc wib_desc{};
+            wib_desc.size_bytes = static_cast<uint64_t>(water_indices.size()) * sizeof(uint32_t);
+            wib_desc.usage = rhi::k_buffer_usage_index;
+            wib_desc.host_visible = false;
+            auto wib_res =
+                m_impl->rhi->create_buffer(wib_desc, std::as_bytes(std::span<const uint32_t>(water_indices)));
+            if (!wib_res) {
+                fail_cleanup();
+                return std::unexpected(wib_res.error());
+            }
+            m_impl->water_index_buffer = *wib_res;
+        }
+    }
+
     if (!upload_indices.empty()) {
         rhi::BufferDesc ib_desc{};
         ib_desc.size_bytes = static_cast<uint64_t>(upload_indices.size()) * sizeof(uint32_t);
@@ -2708,14 +2921,19 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->index_count = static_cast<uint32_t>(upload_indices.size());
     }
 
-    // 2b. Upload static prop vertex/index buffers and lighting storage buffer (Set 0, binding 2)
+    // 2b. Pack & upload compact static prop vertex/index buffers (44 B -> 24 B) and lighting storage buffer (Set 0, binding 2)
     if (!scene.prop_vertices.empty()) {
+        std::vector<GpuPropVertex> gpu_prop_verts;
+        gpu_prop_verts.reserve(scene.prop_vertices.size());
+        for (const auto& v : scene.prop_vertices) {
+            gpu_prop_verts.push_back(pack_prop_vertex(v));
+        }
         rhi::BufferDesc pvb_desc{};
-        pvb_desc.size_bytes = static_cast<uint64_t>(scene.prop_vertices.size()) * sizeof(scene::PropVertex);
+        pvb_desc.size_bytes = static_cast<uint64_t>(gpu_prop_verts.size()) * sizeof(GpuPropVertex);
         pvb_desc.usage = rhi::k_buffer_usage_vertex;
         pvb_desc.host_visible = false;
         auto pvb_res = m_impl->rhi->create_buffer(
-            pvb_desc, std::as_bytes(std::span<const scene::PropVertex>(scene.prop_vertices)));
+            pvb_desc, std::as_bytes(std::span<const GpuPropVertex>(gpu_prop_verts)));
         if (!pvb_res) {
             fail_cleanup();
             return std::unexpected(pvb_res.error());
@@ -2737,14 +2955,19 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->prop_index_buffer = *pib_res;
     }
 
-    // 2c. Upload GPU-skinned prop vertex/index buffers and retain skeleton metadata for Render-thread TRS evaluation
+    // 2c. Pack & upload compact GPU-skinned prop vertex/index buffers (64 B -> 28 B)
     if (!scene.skinned_vertices.empty()) {
+        std::vector<GpuSkinnedVertex> gpu_skinned_verts;
+        gpu_skinned_verts.reserve(scene.skinned_vertices.size());
+        for (const auto& v : scene.skinned_vertices) {
+            gpu_skinned_verts.push_back(pack_skinned_vertex(v));
+        }
         rhi::BufferDesc svb_desc{};
-        svb_desc.size_bytes = static_cast<uint64_t>(scene.skinned_vertices.size()) * sizeof(scene::SkinnedVertex);
+        svb_desc.size_bytes = static_cast<uint64_t>(gpu_skinned_verts.size()) * sizeof(GpuSkinnedVertex);
         svb_desc.usage = rhi::k_buffer_usage_vertex;
         svb_desc.host_visible = false;
         auto svb_res = m_impl->rhi->create_buffer(
-            svb_desc, std::as_bytes(std::span<const scene::SkinnedVertex>(scene.skinned_vertices)));
+            svb_desc, std::as_bytes(std::span<const GpuSkinnedVertex>(gpu_skinned_verts)));
         if (!svb_res) {
             fail_cleanup();
             return std::unexpected(svb_res.error());
@@ -4350,6 +4573,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
     const VkBuffer vb = rhi->get_vk_buffer(m_impl->vertex_buffer);
     const VkBuffer ib = rhi->get_vk_buffer(m_impl->index_buffer);
+    const VkBuffer wvb = rhi->get_vk_buffer(m_impl->water_vertex_buffer);
+    const VkBuffer wib = rhi->get_vk_buffer(m_impl->water_index_buffer);
     const VkBuffer pvb = rhi->get_vk_buffer(m_impl->prop_vertex_buffer);
     const VkBuffer pib = rhi->get_vk_buffer(m_impl->prop_index_buffer);
     const VkBuffer svb = rhi->get_vk_buffer(m_impl->skinned_vertex_buffer);
@@ -4861,12 +5086,12 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
             if (has_sky3d_draws && !sky3d_water.empty()) {
                 set_depth_range_viewport(0.900f, 0.999f);
-                m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref, active_refract_idx, 0u,
+                m_impl->draw_water_list(cmd, sky3d_water, wvb, wib, sky3d_view_proj, sky_ref, active_refract_idx, 0u,
                                         false, simple_water, no_sun_glint, false, draw_calls, pipe_binds, push_bytes);
             }
             if (!world_water.empty()) {
                 set_depth_range_viewport(0.0f, world_max_depth);
-                m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin, active_refract_idx,
+                m_impl->draw_water_list(cmd, world_water, wvb, wib, world_view_proj, camera.origin, active_refract_idx,
                                         active_depth_1x_idx, can_sample_depth, simple_water, no_sun_glint, false,
                                         draw_calls, pipe_binds, push_bytes);
             }
@@ -4903,12 +5128,12 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 vkCmdSetScissor(cmd, 0, 1, &pass_b_sc);
                 if (has_sky3d_draws && !sky3d_water.empty()) {
                     set_depth_range_viewport(0.900f, 0.999f);
-                    m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref, 0u, 0u, false, false,
+                    m_impl->draw_water_list(cmd, sky3d_water, wvb, wib, sky3d_view_proj, sky_ref, 0u, 0u, false, false,
                                             false, true, draw_calls, pipe_binds, push_bytes);
                 }
                 if (!world_water.empty()) {
                     set_depth_range_viewport(0.0f, world_max_depth);
-                    m_impl->draw_water_list(cmd, world_water, vb, ib, world_view_proj, camera.origin, 0u, 0u, false,
+                    m_impl->draw_water_list(cmd, world_water, wvb, wib, world_view_proj, camera.origin, 0u, 0u, false,
                                             false, false, true, draw_calls, pipe_binds, push_bytes);
                 }
                 vkCmdEndRendering(cmd);

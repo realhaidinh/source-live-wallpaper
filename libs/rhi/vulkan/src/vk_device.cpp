@@ -101,6 +101,22 @@ VkFormat to_vk_vertex_format(VertexFormat f) noexcept {
         return VK_FORMAT_R32G32B32A32_SFLOAT;
     case VertexFormat::Uint4:
         return VK_FORMAT_R32G32B32A32_UINT;
+    case VertexFormat::Snorm16x2:
+        return VK_FORMAT_R16G16_SNORM;
+    case VertexFormat::Unorm16x2:
+        return VK_FORMAT_R16G16_UNORM;
+    case VertexFormat::Unorm16x1:
+        return VK_FORMAT_R16_UNORM;
+    case VertexFormat::Float16x1:
+        return VK_FORMAT_R16_SFLOAT;
+    case VertexFormat::Float16x2:
+        return VK_FORMAT_R16G16_SFLOAT;
+    case VertexFormat::Unorm8x4:
+        return VK_FORMAT_R8G8B8A8_UNORM;
+    case VertexFormat::Uint8x4:
+        return VK_FORMAT_R8G8B8A8_UINT;
+    case VertexFormat::Uint1:
+        return VK_FORMAT_R32_UINT;
     }
     return VK_FORMAT_R32G32B32_SFLOAT;
 }

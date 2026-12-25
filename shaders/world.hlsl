@@ -7,11 +7,10 @@ WorldPushConstants g_pc;
 struct VSInput
 {
     float3 position      : POSITION;
-    float3 normal        : NORMAL;
+    float2 octNormal     : NORMAL;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
     float  blendAlpha    : TEXCOORD2;
-    float4 tangent       : TANGENT;
     float  bumpLmStrideU : TEXCOORD3;
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
@@ -39,7 +38,7 @@ VSOutput VSMain(VSInput input)
     VSOutput o;
     o.position = mul(g_pc.viewProj, float4(input.position, 1.0f));
     o.worldPos = input.position;
-    o.worldNormal = input.normal;
+    o.worldNormal = DecodeOctSnorm(input.octNormal);
     o.baseUv = input.baseUv;
     o.lightmapUv = input.lightmapUv;
     o.blendAlpha = input.blendAlpha;

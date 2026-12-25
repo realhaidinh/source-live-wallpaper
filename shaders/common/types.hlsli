@@ -210,6 +210,24 @@ float2 UnpackHalf2(uint packed)
     return float2(f16tof32(packed & 0xFFFFu), f16tof32((packed >> 16u) & 0xFFFFu));
 }
 
+float3 DecodeOctSnorm(float2 e)
+{
+    float3 v = float3(e.x, e.y, 1.0f - abs(e.x) - abs(e.y));
+    float t = saturate(-v.z);
+    v.xy += select(v.xy >= 0.0f, float2(-t, -t), float2(t, t));
+    return normalize(v);
+}
+
+float3 UnpackRgb9e5(uint packed)
+{
+    int exp = int((packed >> 27u) & 0x1Fu) - 24;
+    float scale = exp2(float(exp));
+    return float3(
+        float(packed & 0x1FFu),
+        float((packed >> 9u) & 0x1FFu),
+        float((packed >> 18u) & 0x1FFu)) * scale;
+}
+
 float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
 {
     if ((flags & SLW_MAT_NO_FOG) != 0u)
