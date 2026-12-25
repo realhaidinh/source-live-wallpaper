@@ -40,6 +40,7 @@ enum class MsgType : uint16_t {
     MonitorList = 26,
     ClearCache = 27,
     ReloadConfig = 28,
+    SetGraphics = 29,
     Ack = 100,
     Error = 101,
 };
@@ -109,6 +110,11 @@ struct SetSettingsPayload {
     bool enable_desktop_click = true;
 };
 
+struct SetGraphicsPayload {
+    GraphicsConfig graphics{};
+    bool persist = true;
+};
+
 struct TelemetryPayload {
     double fps = 0.0;
     uint32_t fps_cap = 30;
@@ -165,6 +171,9 @@ struct ErrorPayload {
 
 [[nodiscard]] std::vector<std::byte> serialize_set_settings(const SetSettingsPayload& p);
 [[nodiscard]] Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> bytes);
+
+[[nodiscard]] std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p);
+[[nodiscard]] Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes);
 
 [[nodiscard]] std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p);
 [[nodiscard]] Result<TelemetryPayload> deserialize_telemetry(std::span<const std::byte> bytes);

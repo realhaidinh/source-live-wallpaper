@@ -9,6 +9,43 @@ namespace {
 constexpr uint32_t k_max_list_entries = 16384u;
 constexpr uint32_t k_max_str_bytes = 65536u;
 
+void write_graphics_config(util::BinaryWriter& w, const GraphicsConfig& g) {
+    w.write_pod(static_cast<uint8_t>(g.resolution));
+    w.write_pod(static_cast<uint8_t>(g.anti_aliasing));
+    w.write_pod(static_cast<uint8_t>(g.texture_filtering));
+    w.write_pod(static_cast<uint8_t>(g.model_detail));
+    w.write_pod(static_cast<uint8_t>(g.lighting_detail));
+    w.write_pod(static_cast<uint8_t>(g.water_detail));
+    w.write_pod(static_cast<uint8_t>(g.particle_detail));
+}
+
+bool read_graphics_config(util::BinaryReader& r, GraphicsConfig& g) {
+    uint8_t res = 0;
+    uint8_t aa = 0;
+    uint8_t tf = 0;
+    uint8_t md = 0;
+    uint8_t ld = 0;
+    uint8_t wd = 0;
+    uint8_t pd = 0;
+    if (!r.read_pod(res) || !r.read_pod(aa) || !r.read_pod(tf) || !r.read_pod(md) || !r.read_pod(ld) ||
+        !r.read_pod(wd) || !r.read_pod(pd)) {
+        return false;
+    }
+    GraphicsConfig out{};
+    out.resolution = static_cast<ResolutionTarget>(res);
+    out.anti_aliasing = static_cast<AntiAliasingMode>(aa);
+    out.texture_filtering = static_cast<TextureFilterMode>(tf);
+    out.model_detail = static_cast<QualityLevel>(md);
+    out.lighting_detail = static_cast<QualityLevel>(ld);
+    out.water_detail = static_cast<WaterDetail>(wd);
+    out.particle_detail = static_cast<QualityLevel>(pd);
+    if (!is_valid_graphics_config(out)) {
+        return false;
+    }
+    g = out;
+    return true;
+}
+
 } // namespace
 
 Result<std::vector<std::byte>> encode_frame(MsgType type, std::span<const std::byte> payload, uint16_t flags) {
@@ -167,6 +204,22 @@ Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> b
     return p;
 }
 
+std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
+    util::BinaryWriter w(8u);
+    write_graphics_config(w, p.graphics);
+    w.write_bool(p.persist);
+    return w.take_bytes();
+}
+
+Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
+    SetGraphicsPayload p{};
+    if (!read_graphics_config(r, p.graphics) || !r.read_bool(p.persist) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
+    }
+    return p;
+}
+
 std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p) {
     util::BinaryWriter w;
     w.write_pod(p.fps);
@@ -219,6 +272,7 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     }
     w.write_bool(cfg.enable_head_tracking);
     w.write_bool(cfg.enable_desktop_click);
+    write_graphics_config(w, cfg.graphics);
     return w.take_bytes();
 }
 
@@ -244,8 +298,13 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
         cfg.camera_override = cam;
     }
     if (!r.at_end()) {
-        if (!r.read_bool(cfg.enable_head_tracking) || !r.read_bool(cfg.enable_desktop_click) || !r.at_end()) {
+        if (!r.read_bool(cfg.enable_head_tracking) || !r.read_bool(cfg.enable_desktop_click)) {
             return make_error(ErrorCode::InvalidFormat, "Trailing bytes in ConfigData");
+        }
+        if (!r.at_end()) {
+            if (!read_graphics_config(r, cfg.graphics) || !r.at_end()) {
+                return make_error(ErrorCode::InvalidFormat, "Invalid graphics config in ConfigData");
+            }
         }
     }
     return cfg;

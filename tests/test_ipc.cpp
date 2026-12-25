@@ -64,7 +64,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(tel_out->current_map == "background02");
     CHECK(tel_out->last_load_cache_hit == true);
 
-    // ConfigData
+    // ConfigData with custom GraphicsConfig
     slw::Config cfg{};
     cfg.game_dir = "E:/hl2";
     cfg.map = "background05";
@@ -74,13 +74,59 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     cfg.monitor = "span";
     cfg.enable_disk_cache = true;
     cfg.camera_override = slw::CameraOverride{ glm::vec3(1, 2, 3), glm::vec3(4, 5, 6), 85.0f };
+    cfg.graphics = slw::graphics_preset_config(slw::QualityPreset::Low);
+    cfg.graphics.resolution = slw::ResolutionTarget::P1440;
 
-    auto cfg_out = slw::ipc::deserialize_config_data(slw::ipc::serialize_config_data(cfg));
+    const auto cfg_bytes = slw::ipc::serialize_config_data(cfg);
+    auto cfg_out = slw::ipc::deserialize_config_data(cfg_bytes);
     REQUIRE(cfg_out.has_value());
     CHECK(cfg_out->map == "background05");
     CHECK(cfg_out->monitor == "span");
     REQUIRE(cfg_out->camera_override.has_value());
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
+    CHECK(cfg_out->graphics == cfg.graphics);
+
+    // Legacy ConfigData without trailing 7 graphics bytes defaults to High
+    REQUIRE(cfg_bytes.size() > 7u);
+    auto legacy_cfg = slw::ipc::deserialize_config_data(std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 7u));
+    REQUIRE(legacy_cfg.has_value());
+    CHECK(legacy_cfg->graphics == slw::graphics_preset_config(slw::QualityPreset::High));
+
+    // Corrupted trailing graphics enum byte is rejected
+    auto bad_cfg_bytes = cfg_bytes;
+    bad_cfg_bytes.back() = std::byte{ 99 };
+    auto bad_cfg = slw::ipc::deserialize_config_data(bad_cfg_bytes);
+    CHECK(!bad_cfg.has_value());
+    if (!bad_cfg.has_value()) {
+        CHECK(bad_cfg.error().code == slw::ErrorCode::InvalidFormat);
+    }
+
+    // SetGraphics round-trip and out-of-range enum rejection
+    slw::ipc::SetGraphicsPayload sg{};
+    sg.graphics = slw::graphics_preset_config(slw::QualityPreset::Medium);
+    sg.graphics.texture_filtering = slw::TextureFilterMode::Aniso16x;
+    sg.persist = true;
+    const auto sg_bytes = slw::ipc::serialize_set_graphics(sg);
+    auto sg_frame = slw::ipc::encode_frame(slw::ipc::MsgType::SetGraphics, sg_bytes, slw::ipc::k_flag_none);
+    REQUIRE(sg_frame.has_value());
+    auto sg_dec = slw::ipc::decode_frame(*sg_frame);
+    REQUIRE(sg_dec.has_value());
+    CHECK(sg_dec->msg_type == slw::ipc::MsgType::SetGraphics);
+    auto sg_out = slw::ipc::deserialize_set_graphics(sg_dec->payload);
+    REQUIRE(sg_out.has_value());
+    CHECK(sg_out->graphics == sg.graphics);
+    CHECK(sg_out->persist == true);
+
+    for (size_t i = 0; i < 7u; ++i) {
+        auto mutated = sg_bytes;
+        mutated[i] = std::byte{ 99 };
+        auto res = slw::ipc::deserialize_set_graphics(mutated);
+        CHECK(!res.has_value());
+        if (!res.has_value()) {
+            CHECK(res.error().code == slw::ErrorCode::InvalidFormat);
+        }
+    }
+    CHECK(!slw::ipc::deserialize_set_graphics(std::span<const std::byte>(sg_bytes.data(), 3u)).has_value());
 
     // MapList & MonitorList
     std::vector<std::string> maps = { "background01", "background02", "d1_trainstation_01" };
@@ -102,6 +148,7 @@ TEST_CASE("Win32 Named Pipe IPC server/client handshake and command round-trip (
     const std::wstring test_pipe = L"\\\\.\\pipe\\slw_ipc_unit_test_pipe";
     slw::ipc::PipeServer server;
     std::string last_loaded_map;
+    slw::GraphicsConfig last_graphics{};
 
     auto start_res = server.start(
         [&](const slw::ipc::Frame& req) -> slw::ipc::Frame {
@@ -111,6 +158,13 @@ TEST_CASE("Win32 Named Pipe IPC server/client handshake and command round-trip (
                     last_loaded_map = p->map_name;
                     return slw::ipc::Frame{ slw::ipc::MsgType::Ack, slw::ipc::k_flag_response,
                                             slw::ipc::serialize_ack({ "Loaded " + p->map_name }) };
+                }
+            } else if (req.msg_type == slw::ipc::MsgType::SetGraphics) {
+                auto p = slw::ipc::deserialize_set_graphics(req.payload);
+                if (p) {
+                    last_graphics = p->graphics;
+                    return slw::ipc::Frame{ slw::ipc::MsgType::Ack, slw::ipc::k_flag_response,
+                                            slw::ipc::serialize_ack({ "Graphics updated" }) };
                 }
             }
             return slw::ipc::Frame{ slw::ipc::MsgType::Error, slw::ipc::k_flag_response | slw::ipc::k_flag_error,
@@ -141,6 +195,14 @@ TEST_CASE("Win32 Named Pipe IPC server/client handshake and command round-trip (
     REQUIRE(ack.has_value());
     CHECK(ack->message == "Loaded background04");
     CHECK(last_loaded_map == "background04");
+
+    // SetGraphics -> Ack
+    const slw::GraphicsConfig want_gfx = slw::graphics_preset_config(slw::QualityPreset::Low);
+    auto sg_resp = client.send_request(slw::ipc::MsgType::SetGraphics,
+                                       slw::ipc::serialize_set_graphics({ want_gfx, false }));
+    REQUIRE(sg_resp.has_value());
+    CHECK(sg_resp->msg_type == slw::ipc::MsgType::Ack);
+    CHECK(last_graphics == want_gfx);
 
     client.disconnect();
     server.stop();
