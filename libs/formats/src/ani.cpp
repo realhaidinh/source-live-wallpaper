@@ -368,7 +368,86 @@ void decode_frame_anim_section(std::span<const std::byte> anim_data, size_t sect
     }
 }
 
-// Merges an included model's pose_params, anims, and sequences into dst, remapping bone indices by name.
+// Appends a decoded BoneAnimTrack into a flat AnimTrackBank, collapsing constant multi-frame channels
+// and quantizing rotations to 8-byte smallest-3 PackedQuat.
+bool append_track_to_bank(AnimTrackBank& bank, const BoneAnimTrack& src, uint32_t num_frames) {
+    FlatBoneTrack ft{};
+    ft.bone_index = src.bone_index;
+    if (src.is_delta) ft.flags |= k_track_flag_delta;
+
+    // Position channel (collapse constant multi-frame tracks to 1 key; reject NaN as non-constant)
+    if (src.positions.size() == 1u) {
+        if (bank.positions.size() < UINT32_MAX) {
+            ft.flags |= k_track_flag_const_pos;
+            ft.pos_offset = static_cast<uint32_t>(bank.positions.size());
+            bank.positions.push_back(src.positions[0]);
+        }
+    } else if (src.positions.size() >= num_frames && num_frames > 0u) {
+        bool all_equal = true;
+        const glm::vec3& p0 = src.positions[0];
+        for (uint32_t f = 1u; f < num_frames; ++f) {
+            const glm::vec3 d = src.positions[f] - p0;
+            if (!(glm::dot(d, d) <= 1e-8f)) {
+                all_equal = false;
+                break;
+            }
+        }
+        const uint32_t need = all_equal ? 1u : num_frames;
+        if (need <= UINT32_MAX - bank.positions.size()) {
+            ft.pos_offset = static_cast<uint32_t>(bank.positions.size());
+            if (all_equal) {
+                ft.flags |= k_track_flag_const_pos;
+                bank.positions.push_back(p0);
+            } else {
+                ft.flags |= k_track_flag_anim_pos;
+                bank.positions.insert(bank.positions.end(), src.positions.begin(),
+                                      src.positions.begin() + static_cast<ptrdiff_t>(num_frames));
+            }
+        }
+    }
+
+    // Rotation channel (collapse constant multi-frame tracks to 1 key, quantize to PackedQuat)
+    if (src.rotations.size() == 1u) {
+        if (bank.rotations.size() < UINT32_MAX) {
+            ft.flags |= k_track_flag_const_rot;
+            ft.rot_offset = static_cast<uint32_t>(bank.rotations.size());
+            bank.rotations.push_back(encode_packed_quat(src.rotations[0]));
+        }
+    } else if (src.rotations.size() >= num_frames && num_frames > 0u) {
+        bool all_equal = true;
+        const glm::quat& q0 = src.rotations[0];
+        for (uint32_t f = 1u; f < num_frames; ++f) {
+            if (!(std::abs(glm::dot(q0, src.rotations[f])) >= 0.9999995f)) {
+                all_equal = false;
+                break;
+            }
+        }
+        const uint32_t need = all_equal ? 1u : num_frames;
+        if (need <= UINT32_MAX - bank.rotations.size()) {
+            ft.rot_offset = static_cast<uint32_t>(bank.rotations.size());
+            if (all_equal) {
+                ft.flags |= k_track_flag_const_rot;
+                bank.rotations.push_back(encode_packed_quat(q0));
+            } else {
+                ft.flags |= k_track_flag_anim_rot;
+                bank.rotations.reserve(bank.rotations.size() + num_frames);
+                for (uint32_t f = 0u; f < num_frames; ++f) {
+                    bank.rotations.push_back(encode_packed_quat(src.rotations[f]));
+                }
+            }
+        }
+    }
+
+    if ((ft.flags &
+         (k_track_flag_const_pos | k_track_flag_anim_pos | k_track_flag_const_rot | k_track_flag_anim_rot)) == 0u) {
+        return false;
+    }
+    bank.tracks.push_back(ft);
+    return true;
+}
+
+// Merges an included model's pose_params, anims, and sequences into dst, sharing AnimTrackBanks
+// via shared_ptr with composed per-bank bone_remap tables (zero keyframe copies).
 void merge_included_skeleton(ParsedSkeleton& dst, const ParsedSkeleton& src) {
     // 1. Build src bone -> dst bone map by case-insensitive bone name.
     std::vector<int32_t> bone_map(src.bones.size(), -1);
@@ -388,23 +467,39 @@ void merge_included_skeleton(ParsedSkeleton& dst, const ParsedSkeleton& src) {
         }
     }
 
-    // 3. Append remapped AnimClips.
+    // 3. Share src's track_banks by composing each bank's bone_remap through src->dst bone_map.
+    const uint32_t bank_base = static_cast<uint32_t>(dst.track_banks.size());
+    dst.track_banks.reserve(dst.track_banks.size() + src.track_banks.size());
+    for (const TrackBankBinding& sb : src.track_banks) {
+        TrackBankBinding binding{};
+        binding.bank = sb.bank;
+        if (sb.bone_remap.empty()) {
+            binding.bone_remap.resize(bone_map.size(), -1);
+            for (size_t i = 0; i < bone_map.size(); ++i) {
+                binding.bone_remap[i] = static_cast<int16_t>(bone_map[i]);
+            }
+        } else {
+            binding.bone_remap.resize(sb.bone_remap.size(), -1);
+            for (size_t i = 0; i < sb.bone_remap.size(); ++i) {
+                const int16_t mid = sb.bone_remap[i];
+                if (mid >= 0 && static_cast<size_t>(mid) < bone_map.size()) {
+                    binding.bone_remap[i] = static_cast<int16_t>(bone_map[static_cast<size_t>(mid)]);
+                }
+            }
+        }
+        dst.track_banks.push_back(std::move(binding));
+    }
+
+    // 4. Append remapped AnimClip headers (O(1) per clip, zero track data copied).
     const int32_t anim_base = static_cast<int32_t>(dst.anims.size());
     dst.anims.reserve(dst.anims.size() + src.anims.size());
     for (const AnimClip& sc : src.anims) {
-        AnimClip dc{};
-        dc.name = sc.name;
-        dc.fps = sc.fps;
-        dc.flags = sc.flags;
-        dc.num_frames = sc.num_frames;
-        dc.tracks.reserve(sc.tracks.size());
-        for (const BoneAnimTrack& st : sc.tracks) {
-            if (st.bone_index >= bone_map.size()) continue;
-            const int32_t dst_bone = bone_map[st.bone_index];
-            if (dst_bone < 0) continue;
-            BoneAnimTrack dt = st;
-            dt.bone_index = static_cast<uint16_t>(dst_bone);
-            dc.tracks.push_back(std::move(dt));
+        AnimClip dc = sc;
+        if (dc.track_count > 0u) {
+            dc.bank_index = bank_base + sc.bank_index;
+        } else {
+            dc.bank_index = 0u;
+            dc.first_track = 0u;
         }
         dst.anims.push_back(std::move(dc));
     }
@@ -477,6 +572,63 @@ void merge_included_skeleton(ParsedSkeleton& dst, const ParsedSkeleton& src) {
 }
 
 } // namespace
+
+PackedQuat encode_packed_quat(const glm::quat& q_in) noexcept {
+    constexpr float k_sqrt2 = 1.4142135623730950488f;
+    constexpr uint32_t k_q20_max = (1u << 20u) - 1u;
+
+    const float len = glm::length(q_in);
+    const glm::quat q = (len > 1e-6f) ? (q_in / len) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    float c[4] = { q.x, q.y, q.z, q.w };
+
+    uint32_t max_idx = 0u;
+    float max_abs = std::abs(c[0]);
+    for (uint32_t i = 1u; i < 4u; ++i) {
+        const float a = std::abs(c[i]);
+        if (a > max_abs) {
+            max_abs = a;
+            max_idx = i;
+        }
+    }
+    if (c[max_idx] < 0.0f) {
+        for (float& v : c)
+            v = -v;
+    }
+
+    uint32_t u[3]{};
+    uint32_t k = 0u;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        if (i == max_idx) continue;
+        const float scaled = std::clamp(c[i] * k_sqrt2, -1.0f, 1.0f);
+        const long rounded = std::lround((scaled * 0.5f + 0.5f) * static_cast<float>(k_q20_max));
+        u[k++] = static_cast<uint32_t>(std::clamp<long>(rounded, 0L, static_cast<long>(k_q20_max)));
+    }
+
+    const uint64_t bits = (static_cast<uint64_t>(max_idx) << 60u) | (static_cast<uint64_t>(u[2]) << 40u) |
+                          (static_cast<uint64_t>(u[1]) << 20u) | static_cast<uint64_t>(u[0]);
+    return PackedQuat{ bits };
+}
+
+glm::quat decode_packed_quat(PackedQuat pq) noexcept {
+    constexpr float k_inv_sqrt2 = 0.7071067811865475244f;
+    constexpr uint32_t k_q20_max = (1u << 20u) - 1u;
+    constexpr float k_scale = (2.0f / static_cast<float>(k_q20_max)) * k_inv_sqrt2;
+
+    const uint32_t max_idx = static_cast<uint32_t>((pq.bits >> 60u) & 3u);
+    const float v[3] = {
+        static_cast<float>(static_cast<uint32_t>(pq.bits & k_q20_max)) * k_scale - k_inv_sqrt2,
+        static_cast<float>(static_cast<uint32_t>((pq.bits >> 20u) & k_q20_max)) * k_scale - k_inv_sqrt2,
+        static_cast<float>(static_cast<uint32_t>((pq.bits >> 40u) & k_q20_max)) * k_scale - k_inv_sqrt2,
+    };
+    const float dropped = std::sqrt(std::max(0.0f, 1.0f - v[0] * v[0] - v[1] * v[1] - v[2] * v[2]));
+
+    float c[4]{};
+    uint32_t k = 0u;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        c[i] = (i == max_idx) ? dropped : v[k++];
+    }
+    return glm::quat(c[3], c[0], c[1], c[2]);
+}
 
 float decode_float16(uint16_t h) noexcept {
     const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16u;
@@ -600,6 +752,34 @@ bool ParsedSkeleton::sequence_is_looping(int32_t seq_idx) const noexcept {
         }
     }
     return false;
+}
+
+int32_t ParsedSkeleton::add_local_clip(std::string name, float fps, uint32_t flags, uint32_t num_frames,
+                                       std::span<const BoneAnimTrack> tracks) {
+    AnimClip clip{};
+    clip.name = std::move(name);
+    clip.fps = fps;
+    clip.flags = flags;
+    clip.num_frames = std::max(1u, num_frames);
+
+    if (!tracks.empty()) {
+        auto bank = std::make_shared<AnimTrackBank>();
+        bank->source_path = model_path;
+        bank->tracks.reserve(tracks.size());
+        for (const auto& tr : tracks) {
+            append_track_to_bank(*bank, tr, clip.num_frames);
+        }
+        if (!bank->tracks.empty()) {
+            clip.bank_index = static_cast<uint32_t>(track_banks.size());
+            clip.first_track = 0u;
+            clip.track_count = static_cast<uint32_t>(bank->tracks.size());
+            track_banks.push_back(TrackBankBinding{ std::move(bank), {} });
+        }
+    }
+
+    const int32_t idx = static_cast<int32_t>(anims.size());
+    anims.push_back(std::move(clip));
+    return idx;
 }
 
 Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::span<const std::byte> mdl_bytes,
@@ -762,6 +942,11 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
     out.local_anim_count = static_cast<uint32_t>(num_local_anim);
     out.anims.reserve(static_cast<size_t>(num_local_anim));
 
+    auto local_bank = std::make_shared<AnimTrackBank>();
+    local_bank->source_path = out.model_path;
+    std::vector<BoneAnimTrack> per_bone(out.bones.size());
+    std::vector<uint8_t> touched(out.bones.size(), 0u);
+
     auto resolve_anim_span = [&](size_t anim_desc_off, int32_t block_idx, int32_t rel_anim_idx,
                                  std::span<const std::byte>& out_span, size_t& out_offset) -> bool {
         if (block_idx == 0) {
@@ -807,8 +992,14 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
         if (is_frame_anim) out.frame_anim_count += 1u;
 
         if (!is_all_zeros && !out.bones.empty()) {
-            std::vector<BoneAnimTrack> per_bone(out.bones.size());
-            std::vector<uint8_t> touched(out.bones.size(), 0u);
+            for (size_t b = 0; b < out.bones.size(); ++b) {
+                if (touched[b]) {
+                    per_bone[b].positions.clear();
+                    per_bone[b].rotations.clear();
+                    per_bone[b].is_delta = false;
+                    touched[b] = 0u;
+                }
+            }
 
             if (section_frames > 0 && section_index != 0) {
                 out.section_anim_count += 1u;
@@ -853,14 +1044,28 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
                 }
             }
 
+            const uint32_t first_tr = static_cast<uint32_t>(local_bank->tracks.size());
             for (size_t b = 0; b < out.bones.size(); ++b) {
                 if (touched[b] && (!per_bone[b].positions.empty() || !per_bone[b].rotations.empty())) {
-                    clip.tracks.push_back(std::move(per_bone[b]));
+                    append_track_to_bank(*local_bank, per_bone[b], clip.num_frames);
                 }
+            }
+            const uint32_t tr_count = static_cast<uint32_t>(local_bank->tracks.size()) - first_tr;
+            if (tr_count > 0u) {
+                clip.bank_index = 0u;
+                clip.first_track = first_tr;
+                clip.track_count = tr_count;
             }
         }
 
         out.anims.push_back(std::move(clip));
+    }
+
+    if (!local_bank->tracks.empty()) {
+        local_bank->tracks.shrink_to_fit();
+        local_bank->positions.shrink_to_fit();
+        local_bank->rotations.shrink_to_fit();
+        out.track_banks.push_back(TrackBankBinding{ std::move(local_bank), {} });
     }
 
     // 6. Local Sequences (mstudioseqdesc_t)
@@ -1027,7 +1232,7 @@ Result<ParsedSkeleton> load_single_skeleton_from_vfs(const vfs::FileSystem& vfs,
 
 void load_includes_recursive(const vfs::FileSystem& vfs, ParsedSkeleton& root,
                              const std::vector<IncludeModelRef>& includes, std::unordered_set<std::string>& visited,
-                             uint32_t depth) {
+                             SkeletonIncludeCache* include_cache, uint32_t depth) {
 
     if (depth > 8u) return;
 
@@ -1041,25 +1246,47 @@ void load_includes_recursive(const vfs::FileSystem& vfs, ParsedSkeleton& root,
         }
         if (!visited.insert(inc_path).second) continue;
 
-        auto child_res = load_single_skeleton_from_vfs(vfs, inc_path);
-        if (!child_res) {
-            log::warn("MDL '{}' failed to load $includemodel '{}': {}", root.model_path, inc_path,
-                      child_res.error().message);
-            continue;
+        std::shared_ptr<const ParsedSkeleton> cached_child;
+        if (include_cache) {
+            if (auto it = include_cache->parsed_includes.find(inc_path); it != include_cache->parsed_includes.end()) {
+                cached_child = it->second;
+            }
         }
 
-        // First recurse on child's own includes, then merge child into root.
-        if (!child_res->include_models.empty()) {
-            load_includes_recursive(vfs, *child_res, child_res->include_models, visited, depth + 1u);
+        if (!cached_child) {
+            auto child_res = load_single_skeleton_from_vfs(vfs, inc_path);
+            if (!child_res) {
+                log::warn("MDL '{}' failed to load $includemodel '{}': {}", root.model_path, inc_path,
+                          child_res.error().message);
+                continue;
+            }
+            // Recurse on child's own includes using a fresh visited set so the cached included skeleton is self-contained.
+            if (!child_res->include_models.empty()) {
+                std::unordered_set<std::string> child_visited;
+                child_visited.insert(normalize_model_path(child_res->model_path));
+                load_includes_recursive(vfs, *child_res, child_res->include_models, child_visited, include_cache,
+                                        depth + 1u);
+            }
+            cached_child = std::make_shared<ParsedSkeleton>(std::move(*child_res));
+            if (include_cache) {
+                include_cache->parsed_includes.emplace(inc_path, cached_child);
+            }
         }
-        merge_included_skeleton(root, *child_res);
+
+        merge_included_skeleton(root, *cached_child);
+        // Mark any transitive includes already bundled into cached_child as visited to avoid diamond duplication.
+        for (const auto& tb : cached_child->track_banks) {
+            if (tb.bank && !tb.bank->source_path.empty()) {
+                visited.insert(normalize_model_path(tb.bank->source_path));
+            }
+        }
     }
 }
 
 } // namespace
 
 Result<ParsedSkeleton> load_model_skeleton_from_vfs(const vfs::FileSystem& vfs, std::string_view model_path,
-                                                    bool load_include_models) {
+                                                    bool load_include_models, SkeletonIncludeCache* include_cache) {
 
     auto root_res = load_single_skeleton_from_vfs(vfs, model_path);
     if (!root_res) return std::unexpected(root_res.error());
@@ -1067,7 +1294,7 @@ Result<ParsedSkeleton> load_model_skeleton_from_vfs(const vfs::FileSystem& vfs, 
     if (load_include_models && !root_res->include_models.empty()) {
         std::unordered_set<std::string> visited;
         visited.insert(normalize_model_path(root_res->model_path));
-        load_includes_recursive(vfs, *root_res, root_res->include_models, visited, 0u);
+        load_includes_recursive(vfs, *root_res, root_res->include_models, visited, include_cache, 0u);
     }
 
     return root_res;

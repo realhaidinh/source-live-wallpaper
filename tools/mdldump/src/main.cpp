@@ -172,7 +172,7 @@ int dump_model(const slw::vfs::FileSystem& vfs, const std::string& model_path, c
     uint32_t delta_anims = 0;
     for (const auto& clip : skel.anims) {
         if (clip.is_delta()) ++delta_anims;
-        non_empty_tracks += static_cast<uint32_t>(clip.tracks.size());
+        non_empty_tracks += clip.track_count;
     }
 
     std::printf("=== %s ===\n", skel.model_path.c_str());

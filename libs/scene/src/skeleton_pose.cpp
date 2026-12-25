@@ -273,7 +273,11 @@ void sample_anim_clip(const formats::ParsedSkeleton& skel, int32_t anim_idx, flo
     const formats::AnimClip& clip = skel.anims[static_cast<size_t>(anim_idx)];
     fill_rest_pose(skel, clip.is_delta(), out_pose);
 
-    if (clip.tracks.empty() || skel.bones.empty()) return;
+    if (clip.track_count == 0u || skel.bones.empty() || clip.bank_index >= skel.track_banks.size()) return;
+    const formats::TrackBankBinding& binding = skel.track_banks[clip.bank_index];
+    if (!binding.bank) return;
+    const formats::AnimTrackBank& bank = *binding.bank;
+    if (clip.first_track > bank.tracks.size() || clip.track_count > bank.tracks.size() - clip.first_track) return;
 
     const bool looping = clip.is_looping();
     const float c = wrap_cycle(cycle, looping);
@@ -288,26 +292,44 @@ void sample_anim_clip(const formats::ParsedSkeleton& skel, int32_t anim_idx, flo
         frac = f - static_cast<float>(f0);
     }
 
-    for (const auto& track : clip.tracks) {
-        if (track.bone_index >= out_pose.size()) continue;
-        BonePose& bp = out_pose[track.bone_index];
-        const bool apply_as_delta_on_rest = track.is_delta && !clip.is_delta();
+    const uint32_t end_track = clip.first_track + clip.track_count;
+    for (uint32_t ti = clip.first_track; ti < end_track; ++ti) {
+        const formats::FlatBoneTrack& track = bank.tracks[ti];
+        const int32_t dst_bone = binding.map_bone(track.bone_index);
+        if (dst_bone < 0 || static_cast<size_t>(dst_bone) >= out_pose.size()) continue;
+        BonePose& bp = out_pose[static_cast<size_t>(dst_bone)];
+        const bool apply_as_delta_on_rest = track.is_delta() && !clip.is_delta();
 
-        if (track.positions.size() == 1u) {
-            bp.pos = apply_as_delta_on_rest ? (bp.pos + track.positions[0]) : track.positions[0];
-        } else if (track.positions.size() >= clip.num_frames && clip.num_frames > 0u) {
-            const glm::vec3 p = (frac <= 1e-5f || f0 == f1) ? track.positions[f0]
-                                                            : glm::mix(track.positions[f0], track.positions[f1], frac);
-            bp.pos = apply_as_delta_on_rest ? (bp.pos + p) : p;
+        if (track.has_const_pos()) {
+            if (track.pos_offset < bank.positions.size()) {
+                const glm::vec3& p = bank.positions[track.pos_offset];
+                bp.pos = apply_as_delta_on_rest ? (bp.pos + p) : p;
+            }
+        } else if (track.has_anim_pos() && clip.num_frames > 0u) {
+            if (track.pos_offset <= bank.positions.size() &&
+                clip.num_frames <= bank.positions.size() - track.pos_offset) {
+                const glm::vec3* pos_ptr = bank.positions.data() + track.pos_offset;
+                const glm::vec3 p =
+                    (frac <= 1e-5f || f0 == f1) ? pos_ptr[f0] : glm::mix(pos_ptr[f0], pos_ptr[f1], frac);
+                bp.pos = apply_as_delta_on_rest ? (bp.pos + p) : p;
+            }
         }
 
-        if (track.rotations.size() == 1u) {
-            bp.rot = apply_as_delta_on_rest ? safe_normalize(bp.rot * track.rotations[0]) : track.rotations[0];
-        } else if (track.rotations.size() >= clip.num_frames && clip.num_frames > 0u) {
-            const glm::quat q = (frac <= 1e-5f || f0 == f1)
-                                    ? track.rotations[f0]
-                                    : nlerp_shortest(track.rotations[f0], track.rotations[f1], frac);
-            bp.rot = apply_as_delta_on_rest ? safe_normalize(bp.rot * q) : q;
+        if (track.has_const_rot()) {
+            if (track.rot_offset < bank.rotations.size()) {
+                const glm::quat q = formats::decode_packed_quat(bank.rotations[track.rot_offset]);
+                bp.rot = apply_as_delta_on_rest ? safe_normalize(bp.rot * q) : q;
+            }
+        } else if (track.has_anim_rot() && clip.num_frames > 0u) {
+            if (track.rot_offset <= bank.rotations.size() &&
+                clip.num_frames <= bank.rotations.size() - track.rot_offset) {
+                const formats::PackedQuat* rot_ptr = bank.rotations.data() + track.rot_offset;
+                const glm::quat q0 = formats::decode_packed_quat(rot_ptr[f0]);
+                const glm::quat q = (frac <= 1e-5f || f0 == f1)
+                                        ? q0
+                                        : nlerp_shortest(q0, formats::decode_packed_quat(rot_ptr[f1]), frac);
+                bp.rot = apply_as_delta_on_rest ? safe_normalize(bp.rot * q) : q;
+            }
         }
     }
 }

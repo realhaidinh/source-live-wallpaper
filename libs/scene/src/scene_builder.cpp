@@ -1168,6 +1168,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
     {
         std::unordered_map<std::string, std::optional<formats::ParsedStaticModel>> dyn_model_cache;
         std::unordered_map<std::string, uint32_t> dyn_skeleton_cache;
+        formats::SkeletonIncludeCache dyn_include_cache;
 
         // Collect all NPC template targetnames referenced by npc_template_maker entities.
         std::unordered_set<std::string> npc_template_names;
@@ -1229,12 +1230,12 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             if (it != dyn_skeleton_cache.end()) return it->second;
 
             uint32_t result_idx = k_invalid_index;
-            auto skel_res = formats::load_model_skeleton_from_vfs(vfs, key, true);
+            auto skel_res = formats::load_model_skeleton_from_vfs(vfs, key, true, &dyn_include_cache);
             if (skel_res && !skel_res->bones.empty()) {
                 bool has_anim_data = skel_res->bones.size() > 1u || skel_res->sequences.size() > 1u;
                 if (!has_anim_data) {
                     for (const auto& clip : skel_res->anims) {
-                        if (clip.num_frames > 1u || !clip.tracks.empty()) {
+                        if (clip.num_frames > 1u || clip.track_count > 0u) {
                             has_anim_data = true;
                             break;
                         }

@@ -93,36 +93,24 @@ slw::formats::ParsedSkeleton make_head_tracking_skeleton() {
     skel.pose_params = { pp_yaw, pp_pitch };
 
     // Anim 0: idle
-    slw::formats::AnimClip idle{};
-    idle.name = "idle_subtle";
-    idle.fps = 30.0f;
-    idle.num_frames = 31u;
-    idle.flags = slw::formats::k_studio_looping;
+    skel.add_local_clip("idle_subtle", 30.0f, slw::formats::k_studio_looping, 31u, {});
 
-    // Anims 1..3: head_yaw delta (-65, 0, +65 deg around +Z)
-    auto make_rot_delta = [](const char* name, float deg, glm::vec3 axis) {
-        slw::formats::AnimClip c{};
-        c.name = name;
-        c.fps = 30.0f;
-        c.num_frames = 1u;
-        c.flags = slw::formats::k_studio_delta;
+    // Anims 1..6: head_yaw / head_pitch delta clips
+    auto add_rot_delta = [&](const char* name, float deg, glm::vec3 axis) {
         slw::formats::BoneAnimTrack tr{};
         tr.bone_index = 1;
         tr.is_delta = true;
         tr.rotations.push_back(glm::angleAxis(glm::radians(deg), axis));
-        c.tracks.push_back(std::move(tr));
-        return c;
+        skel.add_local_clip(name, 30.0f, slw::formats::k_studio_delta, 1u,
+                            std::span<const slw::formats::BoneAnimTrack>(&tr, 1));
     };
 
-    skel.anims = {
-        idle,
-        make_rot_delta("head_yaw_r", -65.0f, glm::vec3(0, 0, 1)),
-        make_rot_delta("head_yaw_c", 0.0f, glm::vec3(0, 0, 1)),
-        make_rot_delta("head_yaw_l", 65.0f, glm::vec3(0, 0, 1)),
-        make_rot_delta("head_pitch_u", -35.0f, glm::vec3(0, 1, 0)),
-        make_rot_delta("head_pitch_c", 0.0f, glm::vec3(0, 1, 0)),
-        make_rot_delta("head_pitch_d", 25.0f, glm::vec3(0, 1, 0)),
-    };
+    add_rot_delta("head_yaw_r", -65.0f, glm::vec3(0, 0, 1));
+    add_rot_delta("head_yaw_c", 0.0f, glm::vec3(0, 0, 1));
+    add_rot_delta("head_yaw_l", 65.0f, glm::vec3(0, 0, 1));
+    add_rot_delta("head_pitch_u", -35.0f, glm::vec3(0, 1, 0));
+    add_rot_delta("head_pitch_c", 0.0f, glm::vec3(0, 1, 0));
+    add_rot_delta("head_pitch_d", 25.0f, glm::vec3(0, 1, 0));
 
     slw::formats::SequenceDesc seq_idle{};
     seq_idle.name = "idle_subtle";

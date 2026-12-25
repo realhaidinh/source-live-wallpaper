@@ -40,6 +40,7 @@ namespace {
 constexpr uint32_t k_max_device_lost_retries = 3;
 constexpr uint32_t k_frames_to_reset_retries = 60;
 constexpr uint32_t k_max_smoke_test_seconds = 86400;
+constexpr uint32_t k_default_idle_pause_release_seconds = 30;
 constexpr UINT_PTR k_smoke_test_timer_id = 9001;
 constexpr wchar_t k_single_instance_mutex[] = L"Local\\SlwDaemonSingleInstance";
 
@@ -49,6 +50,7 @@ struct DaemonCliOptions {
     std::optional<uint32_t> fps_override;
     std::wstring ipc_pipe_override;
     uint32_t smoke_test_seconds = 0;
+    uint32_t idle_pause_release_seconds = k_default_idle_pause_release_seconds;
     bool ignore_occlusion = false;
     bool reinit_test = false; // Verifies VkDeviceContext initialize -> shutdown -> initialize cycle cleanly
     bool disable_cache = false;
@@ -192,6 +194,16 @@ DaemonCliOptions parse_command_line() {
             opt.reinit_test = true;
         } else if (arg == "--no-cache") {
             opt.disable_cache = true;
+        } else if (arg == "--pause-release-sec") {
+            if (i + 1 >= argc) {
+                slw::log::warn("Missing value for --pause-release-sec");
+                continue;
+            }
+            if (const auto sec = slw::util::parse_uint32(to_utf8(argv[++i]))) {
+                opt.idle_pause_release_seconds = std::min(*sec, k_max_smoke_test_seconds);
+            } else {
+                slw::log::warn("Ignoring invalid --pause-release-sec value");
+            }
         } else if (arg == "--ipc-pipe") {
             if (i + 1 >= argc) {
                 slw::log::warn("Missing value for --ipc-pipe");
@@ -269,6 +281,7 @@ struct DaemonSharedState {
 
     slw::Config config;
     std::filesystem::path shader_dir;
+    uint32_t idle_pause_release_seconds = k_default_idle_pause_release_seconds;
 
     slw::PauseState pause_state;
 
@@ -335,6 +348,12 @@ struct RenderRuntime {
 
     void release_gpu() {
         stop_sim();
+        sim_world.clear();
+        dynamic_transforms.clear();
+        dynamic_sprites.clear();
+        dynamic_lights.clear();
+        dynamic_anims.clear();
+        loaded_map.clear();
         renderer.shutdown();
         rhi.shutdown();
         gpu_ready = false;
@@ -533,6 +552,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
     double window_pres_ms_sum = 0.0;
     double window_pres_ms_max = 0.0;
     bool was_paused = false;
+    std::optional<std::chrono::steady_clock::time_point> paused_since;
     auto reset_slo_window = [&]() {
         window_start = std::chrono::steady_clock::now();
         window_frames = 0;
@@ -587,6 +607,8 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         uint32_t height = 0;
         slw::host::MonitorRect monitor_rect{};
         bool do_release = false;
+        bool do_idle_release = false;
+        uint32_t idle_release_sec = 0;
         bool do_resize = false;
         bool do_reload = false;
         slw::Config cfg_copy;
@@ -594,22 +616,38 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
 
         {
             std::unique_lock lock(shared.mutex);
-            const bool paused_before_wait = shared.pause_state.is_paused();
-            if (paused_before_wait) {
-                was_paused = true;
-            }
-            shared.cv.wait(lock, [&]() {
+            const auto wake_pred = [&]() {
                 return shared.shutdown_requested || shared.gpu_release_requested ||
                        (!shared.pause_state.is_paused() && shared.wallpaper_hwnd != nullptr && shared.width > 0 &&
                         shared.height > 0);
-            });
+            };
+            const bool paused_before_wait = shared.pause_state.is_paused();
+            if (paused_before_wait) {
+                was_paused = true;
+            } else {
+                paused_since.reset();
+            }
+            idle_release_sec = shared.idle_pause_release_seconds;
+            if (rt.gpu_ready && idle_release_sec > 0u && paused_before_wait && !wake_pred()) {
+                if (!paused_since.has_value()) {
+                    paused_since = std::chrono::steady_clock::now();
+                }
+                const auto deadline = *paused_since + std::chrono::seconds(idle_release_sec);
+                if (!shared.cv.wait_until(lock, deadline, wake_pred)) {
+                    if (shared.pause_state.is_paused() && !shared.shutdown_requested && !shared.gpu_release_requested) {
+                        do_idle_release = true;
+                    }
+                }
+            } else {
+                shared.cv.wait(lock, wake_pred);
+            }
 
             if (shared.shutdown_requested) {
                 break;
             }
             if (shared.gpu_release_requested) {
                 do_release = true;
-            } else {
+            } else if (!do_idle_release) {
                 // Only consume resize/reload once unpaused with a valid surface so events while
                 // paused are never dropped.
                 do_resize = shared.display_resize_pending;
@@ -627,6 +665,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
 
         if (do_release) {
             rt.release_gpu();
+            paused_since.reset();
             {
                 std::scoped_lock lock(shared.mutex);
                 shared.gpu_release_requested = false;
@@ -636,10 +675,21 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             continue;
         }
 
+        if (do_idle_release) {
+            const double before_mb = query_working_set_mb();
+            rt.release_gpu();
+            SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+            paused_since.reset();
+            slw::log::info("Paused for >= {} s -> released GPU & scene resources (RAM {:.1f} MB -> {:.1f} MB)",
+                           idle_release_sec, before_mb, query_working_set_mb());
+            continue;
+        }
+
         if (shared.pause_state.is_paused() || !hwnd || width == 0 || height == 0) {
             was_paused = true;
             continue;
         }
+        paused_since.reset();
         if (was_paused) {
             was_paused = false;
             reset_slo_window();
@@ -1058,6 +1108,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     DaemonSharedState shared{};
+    shared.idle_pause_release_seconds = cli.idle_pause_release_seconds;
     shared.config = config;
     shared.shader_dir = shader_dir;
     shared.wallpaper_hwnd = desktop_host->wallpaper_hwnd();

@@ -1,12 +1,15 @@
 #include "slw/scene/scene_cache.hpp"
-#include "slw/core/binary_reader.hpp"
 #include "slw/core/hash.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/string_util.hpp"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <fstream>
+#include <memory>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace slw::scene {
@@ -14,6 +17,7 @@ namespace slw::scene {
 namespace {
 
 constexpr uint64_t k_max_cache_file_bytes = 512ull * 1024ull * 1024ull; // 512 MiB sanity cap
+constexpr size_t k_stream_buf_bytes = 64u * 1024u;                      // 64 KiB streaming I/O buffer
 
 struct CacheFileHeader {
     uint32_t magic = k_scene_cache_magic;
@@ -25,6 +29,206 @@ struct CacheFileHeader {
     uint64_t payload_checksum = 0;
 };
 static_assert(sizeof(CacheFileHeader) == 40);
+
+// Buffered streaming binary writer that computes FNV-1a 64-bit checksum incrementally
+// without holding a second full-scene copy in RAM.
+class StreamBinaryWriter {
+public:
+    explicit StreamBinaryWriter(std::ofstream& ofs) : m_ofs(ofs), m_buf(k_stream_buf_bytes) {}
+
+    void write_bytes(const void* src, size_t size) {
+        if (!m_ok || size == 0u) return;
+        const auto* ptr = static_cast<const std::byte*>(src);
+        m_checksum = util::fnv1a_64_update(m_checksum, std::span<const std::byte>(ptr, size));
+        m_total_written += size;
+
+        if (size >= m_buf.size()) {
+            flush();
+            if (!m_ok) return;
+            m_ofs.write(reinterpret_cast<const char*>(ptr), static_cast<std::streamsize>(size));
+            if (!m_ofs.good()) m_ok = false;
+            return;
+        }
+        if (m_used + size > m_buf.size()) {
+            flush();
+            if (!m_ok) return;
+        }
+        std::memcpy(m_buf.data() + m_used, ptr, size);
+        m_used += size;
+    }
+
+    template <typename T>
+    void write_pod(const T& value) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        write_bytes(&value, sizeof(T));
+    }
+
+    void write_bool(bool value) {
+        const uint8_t b = value ? 1u : 0u;
+        write_pod(b);
+    }
+
+    void write_string(const std::string& str) {
+        const uint32_t len = static_cast<uint32_t>(str.size());
+        write_pod(len);
+        if (len > 0u) {
+            write_bytes(str.data(), len);
+        }
+    }
+
+    template <typename T>
+    void write_pod_vector(const std::vector<T>& vec) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        const uint32_t count = static_cast<uint32_t>(vec.size());
+        write_pod(count);
+        if (count > 0u) {
+            write_bytes(vec.data(), static_cast<size_t>(count) * sizeof(T));
+        }
+    }
+
+    template <typename T>
+    void write_optional_pod(const std::optional<T>& opt) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        write_bool(opt.has_value());
+        if (opt.has_value()) {
+            write_pod(*opt);
+        }
+    }
+
+    bool flush() {
+        if (!m_ok) return false;
+        if (m_used > 0u) {
+            m_ofs.write(reinterpret_cast<const char*>(m_buf.data()), static_cast<std::streamsize>(m_used));
+            m_used = 0u;
+            if (!m_ofs.good()) {
+                m_ok = false;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] bool ok() const noexcept { return m_ok; }
+    [[nodiscard]] uint64_t total_written() const noexcept { return m_total_written; }
+    [[nodiscard]] uint64_t checksum() const noexcept { return m_checksum; }
+
+private:
+    std::ofstream& m_ofs;
+    std::vector<std::byte> m_buf;
+    size_t m_used = 0u;
+    uint64_t m_total_written = 0u;
+    uint64_t m_checksum = util::k_fnv1a_64_basis;
+    bool m_ok = true;
+};
+
+// Bounds-checked buffered streaming binary reader bounded strictly by payload_size.
+// Deserializes directly from disk without buffering the entire cache file in RAM.
+class StreamBinaryReader {
+public:
+    static constexpr uint32_t k_default_max_string_bytes = 1u * 1024u * 1024u;
+    static constexpr uint32_t k_default_max_vector_elements = 32u * 1024u * 1024u;
+
+    StreamBinaryReader(std::ifstream& ifs, uint64_t payload_size)
+        : m_ifs(ifs), m_buf(k_stream_buf_bytes), m_total_size(payload_size) {}
+
+    [[nodiscard]] uint64_t remaining() const noexcept { return m_total_size - m_consumed; }
+    [[nodiscard]] bool at_end() const noexcept { return m_consumed == m_total_size; }
+
+    [[nodiscard]] bool read_bytes(void* dst, size_t size) {
+        if (size == 0u) return true;
+        if (size > remaining()) return false;
+
+        auto* out = static_cast<std::byte*>(dst);
+        size_t need = size;
+
+        // 1. Drain buffered bytes first.
+        const size_t avail = m_buf_len - m_buf_pos;
+        if (avail > 0u) {
+            const size_t take = std::min(avail, need);
+            std::memcpy(out, m_buf.data() + m_buf_pos, take);
+            m_buf_pos += take;
+            out += take;
+            need -= take;
+            m_consumed += take;
+            if (need == 0u) return true;
+        }
+
+        // 2. Large reads go directly into destination (zero double-copy).
+        if (need >= m_buf.size()) {
+            m_ifs.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(need));
+            if (static_cast<size_t>(m_ifs.gcount()) != need) return false;
+            m_consumed += need;
+            return true;
+        }
+
+        // 3. Refill buffer for small reads.
+        const size_t to_read = static_cast<size_t>(std::min<uint64_t>(m_buf.size(), remaining()));
+        m_ifs.read(reinterpret_cast<char*>(m_buf.data()), static_cast<std::streamsize>(to_read));
+        const size_t got = static_cast<size_t>(m_ifs.gcount());
+        m_buf_pos = 0u;
+        m_buf_len = got;
+        if (got < need) return false;
+
+        std::memcpy(out, m_buf.data(), need);
+        m_buf_pos = need;
+        m_consumed += need;
+        return true;
+    }
+
+    template <typename T>
+    [[nodiscard]] bool read_pod(T& out) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        return read_bytes(&out, sizeof(T));
+    }
+
+    [[nodiscard]] bool read_bool(bool& out) {
+        uint8_t b = 0;
+        if (!read_pod(b) || b > 1u) return false;
+        out = (b != 0u);
+        return true;
+    }
+
+    [[nodiscard]] bool read_string(std::string& out, uint32_t max_bytes = k_default_max_string_bytes) {
+        uint32_t len = 0;
+        if (!read_pod(len) || len > max_bytes || len > remaining()) return false;
+        out.resize(len);
+        return (len == 0u) || read_bytes(out.data(), len);
+    }
+
+    template <typename T>
+    [[nodiscard]] bool read_pod_vector(std::vector<T>& out, uint32_t max_elements = k_default_max_vector_elements) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        uint32_t count = 0;
+        if (!read_pod(count) || count > max_elements) return false;
+        if (count > 0u && static_cast<uint64_t>(count) > remaining() / sizeof(T)) return false;
+        const size_t total_bytes = static_cast<size_t>(count) * sizeof(T);
+        out.resize(count);
+        return (total_bytes == 0u) || read_bytes(out.data(), total_bytes);
+    }
+
+    template <typename T>
+    [[nodiscard]] bool read_optional_pod(std::optional<T>& out) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        bool has_val = false;
+        if (!read_bool(has_val)) return false;
+        if (!has_val) {
+            out.reset();
+            return true;
+        }
+        T val{};
+        if (!read_pod(val)) return false;
+        out = val;
+        return true;
+    }
+
+private:
+    std::ifstream& m_ifs;
+    std::vector<std::byte> m_buf;
+    size_t m_buf_pos = 0u;
+    size_t m_buf_len = 0u;
+    uint64_t m_total_size = 0u;
+    uint64_t m_consumed = 0u;
+};
 
 std::string sanitize_map_cache_key(std::string_view map_name) {
     std::string s = util::to_lower_ascii(map_name);
@@ -43,7 +247,7 @@ std::string sanitize_map_cache_key(std::string_view map_name) {
     return out;
 }
 
-void write_material(util::BinaryWriter& w, const SceneMaterial& m) {
+void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_string(m.vmt_path);
     w.write_pod(m.shader);
     w.write_pod(m.pass_kind);
@@ -86,7 +290,7 @@ void write_material(util::BinaryWriter& w, const SceneMaterial& m) {
     w.write_pod_vector(m.source_ids);
 }
 
-bool read_material(util::BinaryReader& r, SceneMaterial& m) {
+bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
     return r.read_string(m.vmt_path) && r.read_pod(m.shader) && r.read_pod(m.pass_kind) &&
            r.read_bool(m.used_fallback) && r.read_pod(m.base_texture_idx) && r.read_pod(m.base_texture2_idx) &&
            r.read_pod(m.bump_texture_idx) && r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
@@ -103,7 +307,7 @@ bool read_material(util::BinaryReader& r, SceneMaterial& m) {
            r.read_pod_vector(m.source_ids);
 }
 
-void write_texture(util::BinaryWriter& w, const SceneTexture& t) {
+void write_texture(StreamBinaryWriter& w, const SceneTexture& t) {
     w.write_string(t.vtf_path);
     w.write_bool(t.is_srgb);
     w.write_bool(t.is_cubemap);
@@ -116,7 +320,7 @@ void write_texture(util::BinaryWriter& w, const SceneTexture& t) {
     w.write_pod_vector(t.texture.pixel_data);
 }
 
-bool read_texture(util::BinaryReader& r, SceneTexture& t) {
+bool read_texture(StreamBinaryReader& r, SceneTexture& t) {
     if (!r.read_string(t.vtf_path) || !r.read_bool(t.is_srgb) || !r.read_bool(t.is_cubemap) ||
         !r.read_bool(t.decoded) || !r.read_pod(t.source_id) || !r.read_pod(t.texture.header) ||
         !r.read_pod(t.texture.gpu_format) || !r.read_bool(t.texture.is_hdr_linear) ||
@@ -132,7 +336,7 @@ bool read_texture(util::BinaryReader& r, SceneTexture& t) {
     return true;
 }
 
-void write_scene_light(util::BinaryWriter& w, const SceneLight& l) {
+void write_scene_light(StreamBinaryWriter& w, const SceneLight& l) {
     w.write_pod(l.entity_id);
     w.write_pod(l.kind);
     w.write_pod(l.origin);
@@ -152,7 +356,7 @@ void write_scene_light(util::BinaryWriter& w, const SceneLight& l) {
     w.write_bool(l.starts_on);
 }
 
-bool read_scene_light(util::BinaryReader& r, SceneLight& l) {
+bool read_scene_light(StreamBinaryReader& r, SceneLight& l) {
     return r.read_pod(l.entity_id) && r.read_pod(l.kind) && r.read_pod(l.origin) && r.read_pod(l.dir) &&
            r.read_pod(l.linear_color) && r.read_pod(l.intensity) && r.read_pod(l.radius) &&
            r.read_pod(l.constant_attn) && r.read_pod(l.linear_attn) && r.read_pod(l.quadratic_attn) &&
@@ -161,7 +365,7 @@ bool read_scene_light(util::BinaryReader& r, SceneLight& l) {
            r.read_bool(l.starts_on);
 }
 
-void write_entity_list(util::BinaryWriter& w, const formats::EntityList& list) {
+void write_entity_list(StreamBinaryWriter& w, const formats::EntityList& list) {
     const uint32_t count = static_cast<uint32_t>(list.entities.size());
     w.write_pod(count);
     for (const auto& ent : list.entities) {
@@ -184,7 +388,7 @@ void write_entity_list(util::BinaryWriter& w, const formats::EntityList& list) {
     }
 }
 
-bool read_entity_list(util::BinaryReader& r, formats::EntityList& list) {
+bool read_entity_list(StreamBinaryReader& r, formats::EntityList& list) {
     uint32_t count = 0;
     if (!r.read_pod(count) || count > 262144u || count > r.remaining() / (sizeof(uint32_t) * 2u)) return false;
     list.entities.resize(count);
@@ -213,7 +417,20 @@ bool read_entity_list(util::BinaryReader& r, formats::EntityList& list) {
     return true;
 }
 
-void write_skeleton(util::BinaryWriter& w, const formats::ParsedSkeleton& s) {
+void write_track_bank(StreamBinaryWriter& w, const formats::AnimTrackBank& bank) {
+    w.write_string(bank.source_path);
+    w.write_pod_vector(bank.tracks);
+    w.write_pod_vector(bank.positions);
+    w.write_pod_vector(bank.rotations);
+}
+
+bool read_track_bank(StreamBinaryReader& r, formats::AnimTrackBank& bank) {
+    return r.read_string(bank.source_path) && r.read_pod_vector(bank.tracks, 1048576u) &&
+           r.read_pod_vector(bank.positions, 16777216u) && r.read_pod_vector(bank.rotations, 33554432u);
+}
+
+void write_skeleton(StreamBinaryWriter& w, const formats::ParsedSkeleton& s,
+                    const std::unordered_map<const formats::AnimTrackBank*, uint32_t>& bank_to_id) {
     w.write_string(s.model_path);
     w.write_pod(s.version);
     w.write_pod(s.checksum);
@@ -243,6 +460,19 @@ void write_skeleton(util::BinaryWriter& w, const formats::ParsedSkeleton& s) {
         w.write_pod(p.loop);
     }
 
+    const uint32_t binding_count = static_cast<uint32_t>(s.track_banks.size());
+    w.write_pod(binding_count);
+    for (const auto& tb : s.track_banks) {
+        uint32_t bank_id = UINT32_MAX;
+        if (tb.bank) {
+            if (auto it = bank_to_id.find(tb.bank.get()); it != bank_to_id.end()) {
+                bank_id = it->second;
+            }
+        }
+        w.write_pod(bank_id);
+        w.write_pod_vector(tb.bone_remap);
+    }
+
     const uint32_t anim_count = static_cast<uint32_t>(s.anims.size());
     w.write_pod(anim_count);
     for (const auto& a : s.anims) {
@@ -250,14 +480,9 @@ void write_skeleton(util::BinaryWriter& w, const formats::ParsedSkeleton& s) {
         w.write_pod(a.fps);
         w.write_pod(a.flags);
         w.write_pod(a.num_frames);
-        const uint32_t track_count = static_cast<uint32_t>(a.tracks.size());
-        w.write_pod(track_count);
-        for (const auto& t : a.tracks) {
-            w.write_pod(t.bone_index);
-            w.write_bool(t.is_delta);
-            w.write_pod_vector(t.positions);
-            w.write_pod_vector(t.rotations);
-        }
+        w.write_pod(a.bank_index);
+        w.write_pod(a.first_track);
+        w.write_pod(a.track_count);
     }
 
     const uint32_t seq_count = static_cast<uint32_t>(s.sequences.size());
@@ -292,7 +517,8 @@ void write_skeleton(util::BinaryWriter& w, const formats::ParsedSkeleton& s) {
     w.write_pod(s.frame_anim_count);
 }
 
-bool read_skeleton(util::BinaryReader& r, formats::ParsedSkeleton& s) {
+bool read_skeleton(StreamBinaryReader& r, formats::ParsedSkeleton& s,
+                   const std::vector<std::shared_ptr<const formats::AnimTrackBank>>& shared_banks) {
     if (!r.read_string(s.model_path) || !r.read_pod(s.version) || !r.read_pod(s.checksum) ||
         !r.read_string(s.anim_block_file_name)) {
         return false;
@@ -319,20 +545,47 @@ bool read_skeleton(util::BinaryReader& r, formats::ParsedSkeleton& s) {
         }
     }
 
+    uint32_t binding_count = 0;
+    if (!r.read_pod(binding_count) || binding_count > 256u || binding_count > r.remaining() / 8u) return false;
+    s.track_banks.resize(binding_count);
+    for (auto& tb : s.track_banks) {
+        uint32_t bank_id = UINT32_MAX;
+        if (!r.read_pod(bank_id) || !r.read_pod_vector(tb.bone_remap, 1024u)) return false;
+        for (int16_t mapped : tb.bone_remap) {
+            if (mapped < -1 || mapped >= static_cast<int32_t>(s.bones.size())) return false;
+        }
+        if (bank_id != UINT32_MAX) {
+            if (bank_id >= shared_banks.size()) return false;
+            tb.bank = shared_banks[bank_id];
+        }
+    }
+
     uint32_t anim_count = 0;
-    if (!r.read_pod(anim_count) || anim_count > 16384u || anim_count > r.remaining() / 20u) return false;
+    if (!r.read_pod(anim_count) || anim_count > 16384u || anim_count > r.remaining() / 24u) return false;
     s.anims.resize(anim_count);
     for (auto& a : s.anims) {
-        if (!r.read_string(a.name) || !r.read_pod(a.fps) || !r.read_pod(a.flags) || !r.read_pod(a.num_frames)) {
+        if (!r.read_string(a.name) || !r.read_pod(a.fps) || !r.read_pod(a.flags) || !r.read_pod(a.num_frames) ||
+            !r.read_pod(a.bank_index) || !r.read_pod(a.first_track) || !r.read_pod(a.track_count)) {
             return false;
         }
-        uint32_t track_count = 0;
-        if (!r.read_pod(track_count) || track_count > 1024u || track_count > r.remaining() / 13u) return false;
-        a.tracks.resize(track_count);
-        for (auto& t : a.tracks) {
-            if (!r.read_pod(t.bone_index) || !r.read_bool(t.is_delta) || !r.read_pod_vector(t.positions, 65536u) ||
-                !r.read_pod_vector(t.rotations, 65536u)) {
-                return false;
+        if (a.num_frames == 0u) return false;
+        if (a.track_count > 0u) {
+            if (a.bank_index >= s.track_banks.size() || !s.track_banks[a.bank_index].bank) return false;
+            const auto& bank = *s.track_banks[a.bank_index].bank;
+            if (a.first_track > bank.tracks.size() || a.track_count > bank.tracks.size() - a.first_track) return false;
+            const uint32_t end_t = a.first_track + a.track_count;
+            for (uint32_t ti = a.first_track; ti < end_t; ++ti) {
+                const auto& tr = bank.tracks[ti];
+                if (tr.has_const_pos() && tr.pos_offset >= bank.positions.size()) return false;
+                if (tr.has_anim_pos() &&
+                    (tr.pos_offset > bank.positions.size() || a.num_frames > bank.positions.size() - tr.pos_offset)) {
+                    return false;
+                }
+                if (tr.has_const_rot() && tr.rot_offset >= bank.rotations.size()) return false;
+                if (tr.has_anim_rot() &&
+                    (tr.rot_offset > bank.rotations.size() || a.num_frames > bank.rotations.size() - tr.rot_offset)) {
+                    return false;
+                }
             }
         }
     }
@@ -374,110 +627,6 @@ std::filesystem::path scene_cache_path_for_map(const std::filesystem::path& cach
 
 VoidResult save_scene_cache(const std::filesystem::path& cache_path, const WorldScene& scene,
                             uint64_t source_fingerprint, const SceneBuildOptions& options) {
-    util::BinaryWriter w(4 * 1024 * 1024);
-
-    w.write_string(scene.map_name);
-    w.write_bool(scene.using_hdr);
-
-    w.write_pod_vector(scene.vertices);
-    w.write_pod_vector(scene.indices);
-    w.write_pod_vector(scene.batches);
-    w.write_pod_vector(scene.prop_vertices);
-    w.write_pod_vector(scene.prop_indices);
-    w.write_pod_vector(scene.skinned_vertices);
-    w.write_pod_vector(scene.skinned_indices);
-    w.write_pod_vector(scene.prop_batches);
-
-    const uint32_t skel_count = static_cast<uint32_t>(scene.skeletons.size());
-    w.write_pod(skel_count);
-    for (const auto& sk : scene.skeletons) {
-        write_skeleton(w, sk);
-    }
-
-    const uint32_t mat_count = static_cast<uint32_t>(scene.materials.size());
-    w.write_pod(mat_count);
-    for (const auto& m : scene.materials) {
-        write_material(w, m);
-    }
-
-    const uint32_t tex_count = static_cast<uint32_t>(scene.textures.size());
-    w.write_pod(tex_count);
-    for (const auto& t : scene.textures) {
-        write_texture(w, t);
-    }
-
-    w.write_pod(scene.lightmap_atlas.width);
-    w.write_pod(scene.lightmap_atlas.height);
-    w.write_pod(scene.lightmap_atlas.default_u);
-    w.write_pod(scene.lightmap_atlas.default_v);
-    w.write_pod(scene.lightmap_atlas.packed_face_count);
-    w.write_pod_vector(scene.lightmap_atlas.rgba16f_data);
-
-    w.write_string(scene.skybox_2d.sky_name);
-    w.write_pod(scene.skybox_2d.face_texture_indices);
-    w.write_bool(scene.skybox_2d.is_hdr);
-
-    w.write_optional_pod(scene.skybox_3d);
-    w.write_optional_pod(scene.fog_controller);
-    w.write_optional_pod(scene.initial_camera);
-    w.write_pod_vector(scene.cubemap_origins);
-    w.write_pod_vector(scene.sprites);
-    w.write_optional_pod(scene.sun_light);
-
-    const uint32_t static_light_count = static_cast<uint32_t>(scene.static_lights.size());
-    w.write_pod(static_light_count);
-    for (const auto& l : scene.static_lights)
-        write_scene_light(w, l);
-
-    const uint32_t dyn_light_count = static_cast<uint32_t>(scene.dynamic_lights.size());
-    w.write_pod(dyn_light_count);
-    for (const auto& l : scene.dynamic_lights)
-        write_scene_light(w, l);
-
-    w.write_bool(scene.has_water);
-
-    write_entity_list(w, scene.entities);
-    w.write_pod_vector(scene.dynamic_entities);
-
-    w.write_pod(scene.nav_graph.version);
-    w.write_pod(scene.nav_graph.map_version);
-    w.write_pod_vector(scene.nav_graph.nodes);
-    w.write_pod_vector(scene.nav_graph.links);
-
-    w.write_pod_vector(scene.bsp_planes);
-    w.write_pod_vector(scene.bsp_nodes);
-    w.write_pod_vector(scene.leaf_clusters);
-    w.write_pod(scene.world_head_node);
-    w.write_pod(scene.visibility.num_clusters);
-    w.write_pod(scene.visibility.row_bytes);
-    w.write_pod_vector(scene.visibility.pvs_bits);
-
-    w.write_pod(scene.world_face_count);
-    w.write_pod(scene.displacement_count);
-    w.write_pod(scene.static_brush_entity_count);
-    w.write_pod(scene.dynamic_brush_entity_count);
-    w.write_pod(scene.skipped_disabled_brush_count);
-    w.write_pod(scene.skipped_tool_face_count);
-    w.write_pod(scene.static_prop_count);
-    w.write_pod(scene.static_prop_vhv_count);
-    w.write_pod(scene.dynamic_prop_count);
-    w.write_pod(scene.skinned_prop_count);
-    w.write_pod(scene.npc_count);
-    w.write_pod(scene.bumped_lightmap_face_count);
-    w.write_pod(scene.cubemap_count);
-    w.write_pod(scene.water_batch_count);
-    w.write_pod(scene.sprite_count);
-
-    const std::span<const std::byte> payload = w.bytes();
-    CacheFileHeader hdr{};
-    hdr.magic = k_scene_cache_magic;
-    hdr.version = k_scene_cache_version;
-    hdr.source_fingerprint = source_fingerprint;
-    hdr.options_hash = hash_build_options(options);
-    hdr.reserved = 0;
-    hdr.payload_size = payload.size();
-    hdr.payload_checksum = util::fnv1a_64(payload);
-
     std::error_code ec;
     if (cache_path.has_parent_path()) {
         std::filesystem::create_directories(cache_path.parent_path(), ec);
@@ -493,12 +642,142 @@ VoidResult save_scene_cache(const std::filesystem::path& cache_path, const World
         if (!ofs.is_open()) {
             return make_error(ErrorCode::IoError, "Unable to open temp cache file: {}", tmp_path.string());
         }
+
+        // Write placeholder header; finalized after streaming payload completes.
+        CacheFileHeader hdr{};
+        hdr.magic = k_scene_cache_magic;
+        hdr.version = k_scene_cache_version;
+        hdr.source_fingerprint = source_fingerprint;
+        hdr.options_hash = hash_build_options(options);
         ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
-        if (!payload.empty()) {
-            ofs.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-        }
-        ofs.flush();
         if (!ofs.good()) {
+            ofs.close();
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_path, rm_ec);
+            return make_error(ErrorCode::IoError, "Failed writing cache header: {}", tmp_path.string());
+        }
+
+        StreamBinaryWriter w(ofs);
+
+        w.write_string(scene.map_name);
+        w.write_bool(scene.using_hdr);
+
+        w.write_pod_vector(scene.vertices);
+        w.write_pod_vector(scene.indices);
+        w.write_pod_vector(scene.batches);
+        w.write_pod_vector(scene.prop_vertices);
+        w.write_pod_vector(scene.prop_indices);
+        w.write_pod_vector(scene.skinned_vertices);
+        w.write_pod_vector(scene.skinned_indices);
+        w.write_pod_vector(scene.prop_batches);
+
+        // Deduplicate shared AnimTrackBank instances across all skeletons before writing.
+        std::vector<const formats::AnimTrackBank*> unique_banks;
+        std::unordered_map<const formats::AnimTrackBank*, uint32_t> bank_to_id;
+        for (const auto& sk : scene.skeletons) {
+            for (const auto& tb : sk.track_banks) {
+                if (tb.bank && bank_to_id.find(tb.bank.get()) == bank_to_id.end()) {
+                    const uint32_t id = static_cast<uint32_t>(unique_banks.size());
+                    bank_to_id.emplace(tb.bank.get(), id);
+                    unique_banks.push_back(tb.bank.get());
+                }
+            }
+        }
+        const uint32_t bank_count = static_cast<uint32_t>(unique_banks.size());
+        w.write_pod(bank_count);
+        for (const formats::AnimTrackBank* bank : unique_banks) {
+            write_track_bank(w, *bank);
+        }
+
+        const uint32_t skel_count = static_cast<uint32_t>(scene.skeletons.size());
+        w.write_pod(skel_count);
+        for (const auto& sk : scene.skeletons) {
+            write_skeleton(w, sk, bank_to_id);
+        }
+
+        const uint32_t mat_count = static_cast<uint32_t>(scene.materials.size());
+        w.write_pod(mat_count);
+        for (const auto& m : scene.materials) {
+            write_material(w, m);
+        }
+
+        const uint32_t tex_count = static_cast<uint32_t>(scene.textures.size());
+        w.write_pod(tex_count);
+        for (const auto& t : scene.textures) {
+            write_texture(w, t);
+        }
+
+        w.write_pod(scene.lightmap_atlas.width);
+        w.write_pod(scene.lightmap_atlas.height);
+        w.write_pod(scene.lightmap_atlas.default_u);
+        w.write_pod(scene.lightmap_atlas.default_v);
+        w.write_pod(scene.lightmap_atlas.packed_face_count);
+        w.write_pod_vector(scene.lightmap_atlas.rgba16f_data);
+
+        w.write_string(scene.skybox_2d.sky_name);
+        w.write_pod(scene.skybox_2d.face_texture_indices);
+        w.write_bool(scene.skybox_2d.is_hdr);
+
+        w.write_optional_pod(scene.skybox_3d);
+        w.write_optional_pod(scene.fog_controller);
+        w.write_optional_pod(scene.initial_camera);
+        w.write_pod_vector(scene.cubemap_origins);
+        w.write_pod_vector(scene.sprites);
+        w.write_optional_pod(scene.sun_light);
+
+        const uint32_t static_light_count = static_cast<uint32_t>(scene.static_lights.size());
+        w.write_pod(static_light_count);
+        for (const auto& l : scene.static_lights)
+            write_scene_light(w, l);
+
+        const uint32_t dyn_light_count = static_cast<uint32_t>(scene.dynamic_lights.size());
+        w.write_pod(dyn_light_count);
+        for (const auto& l : scene.dynamic_lights)
+            write_scene_light(w, l);
+
+        w.write_bool(scene.has_water);
+
+        write_entity_list(w, scene.entities);
+        w.write_pod_vector(scene.dynamic_entities);
+
+        w.write_pod(scene.nav_graph.version);
+        w.write_pod(scene.nav_graph.map_version);
+        w.write_pod_vector(scene.nav_graph.nodes);
+        w.write_pod_vector(scene.nav_graph.links);
+
+        w.write_pod_vector(scene.bsp_planes);
+        w.write_pod_vector(scene.bsp_nodes);
+        w.write_pod_vector(scene.leaf_clusters);
+        w.write_pod(scene.world_head_node);
+        w.write_pod(scene.visibility.num_clusters);
+        w.write_pod(scene.visibility.row_bytes);
+        w.write_pod_vector(scene.visibility.pvs_bits);
+
+        w.write_pod(scene.world_face_count);
+        w.write_pod(scene.displacement_count);
+        w.write_pod(scene.static_brush_entity_count);
+        w.write_pod(scene.dynamic_brush_entity_count);
+        w.write_pod(scene.skipped_disabled_brush_count);
+        w.write_pod(scene.skipped_tool_face_count);
+        w.write_pod(scene.static_prop_count);
+        w.write_pod(scene.static_prop_vhv_count);
+        w.write_pod(scene.dynamic_prop_count);
+        w.write_pod(scene.skinned_prop_count);
+        w.write_pod(scene.npc_count);
+        w.write_pod(scene.bumped_lightmap_face_count);
+        w.write_pod(scene.cubemap_count);
+        w.write_pod(scene.water_batch_count);
+        w.write_pod(scene.sprite_count);
+
+        const bool flushed = w.flush();
+        if (flushed && w.ok()) {
+            hdr.payload_size = w.total_written();
+            hdr.payload_checksum = w.checksum();
+            ofs.seekp(0, std::ios::beg);
+            ofs.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+            ofs.flush();
+        }
+        if (!flushed || !w.ok() || !ofs.good()) {
             ofs.close();
             std::error_code rm_ec;
             std::filesystem::remove(tmp_path, rm_ec);
@@ -555,19 +834,33 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
         return make_error(ErrorCode::OutOfBounds, "Cache payload size mismatch");
     }
 
-    std::vector<std::byte> payload(static_cast<size_t>(hdr.payload_size));
-    if (!payload.empty()) {
-        ifs.read(reinterpret_cast<char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-        if (!ifs) {
-            return make_error(ErrorCode::IoError, "Failed reading cache payload");
+    // Pass 1: Verify payload checksum via 64 KiB streaming chunks (no full-file allocation).
+    {
+        std::vector<std::byte> chunk(k_stream_buf_bytes);
+        uint64_t hash = util::k_fnv1a_64_basis;
+        uint64_t rem = hdr.payload_size;
+        while (rem > 0u) {
+            const size_t n = static_cast<size_t>(std::min<uint64_t>(chunk.size(), rem));
+            ifs.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(n));
+            if (static_cast<size_t>(ifs.gcount()) != n) {
+                return make_error(ErrorCode::IoError, "Failed reading cache payload for checksum");
+            }
+            hash = util::fnv1a_64_update(hash, std::span<const std::byte>(chunk.data(), n));
+            rem -= n;
+        }
+        if (hash != hdr.payload_checksum) {
+            return make_error(ErrorCode::InvalidFormat, "Cache checksum mismatch (corrupted file)");
         }
     }
 
-    if (util::fnv1a_64(payload) != hdr.payload_checksum) {
-        return make_error(ErrorCode::InvalidFormat, "Cache checksum mismatch (corrupted file)");
+    // Pass 2: Stream-deserialize directly into WorldScene.
+    ifs.clear();
+    ifs.seekg(static_cast<std::streamoff>(sizeof(CacheFileHeader)), std::ios::beg);
+    if (!ifs.good()) {
+        return make_error(ErrorCode::IoError, "Failed seeking cache stream");
     }
 
-    util::BinaryReader r(payload);
+    StreamBinaryReader r(ifs, hdr.payload_size);
     WorldScene scene{};
 
     if (!r.read_string(scene.map_name) || !r.read_bool(scene.using_hdr) || !r.read_pod_vector(scene.vertices) ||
@@ -578,13 +871,27 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
         return make_error(ErrorCode::InvalidFormat, "Corrupt geometry section in cache");
     }
 
+    uint32_t bank_count = 0;
+    if (!r.read_pod(bank_count) || bank_count > 4096u || bank_count > r.remaining() / 16u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid animation track bank count in cache");
+    }
+    std::vector<std::shared_ptr<const formats::AnimTrackBank>> shared_banks;
+    shared_banks.reserve(bank_count);
+    for (uint32_t bi = 0; bi < bank_count; ++bi) {
+        auto bank = std::make_shared<formats::AnimTrackBank>();
+        if (!read_track_bank(r, *bank)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt animation track bank in cache");
+        }
+        shared_banks.push_back(std::move(bank));
+    }
+
     uint32_t skel_count = 0;
     if (!r.read_pod(skel_count) || skel_count > 4096u || skel_count > r.remaining() / 32u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid skeleton count in cache");
     }
     scene.skeletons.resize(skel_count);
     for (auto& sk : scene.skeletons) {
-        if (!read_skeleton(r, sk)) {
+        if (!read_skeleton(r, sk, shared_banks)) {
             return make_error(ErrorCode::InvalidFormat, "Corrupt skeleton entry in cache");
         }
     }

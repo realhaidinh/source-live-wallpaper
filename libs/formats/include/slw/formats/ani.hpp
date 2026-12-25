@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/core/error.hpp"
+#include "slw/core/hash.hpp"
 #include "slw/vfs/vfs.hpp"
 
 #include <glm/gtc/quaternion.hpp>
@@ -10,9 +11,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace slw::formats {
@@ -42,6 +45,24 @@ inline constexpr uint32_t k_studio_al_no_blend = 0x0200u;
 inline constexpr uint32_t k_studio_al_local = 0x1000u;
 inline constexpr uint32_t k_studio_al_pose = 0x4000u;
 
+// FlatBoneTrack channel flags
+inline constexpr uint8_t k_track_flag_delta = 1u << 0u;
+inline constexpr uint8_t k_track_flag_const_pos = 1u << 1u;
+inline constexpr uint8_t k_track_flag_anim_pos = 1u << 2u;
+inline constexpr uint8_t k_track_flag_const_rot = 1u << 3u;
+inline constexpr uint8_t k_track_flag_anim_rot = 1u << 4u;
+
+// Smallest-3 quantized unit quaternion (8 bytes vs 16-byte glm::quat; 20-bit per component, < 1e-6 error).
+// Layout: bits [61:60] = dropped largest-magnitude component index (0=x, 1=y, 2=z, 3=w),
+//         bits [59:40], [39:20], [19:0] = remaining 3 components in [-1/sqrt(2), +1/sqrt(2)].
+struct PackedQuat {
+    uint64_t bits = 0u;
+};
+static_assert(sizeof(PackedQuat) == 8u);
+
+[[nodiscard]] PackedQuat encode_packed_quat(const glm::quat& q) noexcept;
+[[nodiscard]] glm::quat decode_packed_quat(PackedQuat pq) noexcept;
+
 struct BoneDesc {
     std::string name;
     int32_t parent = -1;
@@ -68,6 +89,7 @@ struct PoseParamDesc {
     float loop = 0.0f;
 };
 
+// Builder/temporary representation for constructing synthetic or intermediate bone tracks.
 struct BoneAnimTrack {
     uint16_t bone_index = 0;
     bool is_delta = false;
@@ -81,12 +103,51 @@ struct BoneAnimTrack {
     std::vector<glm::quat> rotations;
 };
 
+// Compact 12-byte POD track referencing flat contiguous arrays inside an AnimTrackBank.
+struct FlatBoneTrack {
+    uint16_t bone_index = 0; // Bone index in the owning AnimTrackBank (remapped via TrackBankBinding::bone_remap)
+    uint8_t flags = 0;
+    uint8_t _pad = 0;
+    uint32_t pos_offset = 0; // Offset into AnimTrackBank::positions (1 key if const_pos, num_frames if anim_pos)
+    uint32_t rot_offset = 0; // Offset into AnimTrackBank::rotations (1 key if const_rot, num_frames if anim_rot)
+
+    [[nodiscard]] bool is_delta() const noexcept { return (flags & k_track_flag_delta) != 0u; }
+    [[nodiscard]] bool has_const_pos() const noexcept { return (flags & k_track_flag_const_pos) != 0u; }
+    [[nodiscard]] bool has_anim_pos() const noexcept { return (flags & k_track_flag_anim_pos) != 0u; }
+    [[nodiscard]] bool has_const_rot() const noexcept { return (flags & k_track_flag_const_rot) != 0u; }
+    [[nodiscard]] bool has_anim_rot() const noexcept { return (flags & k_track_flag_anim_rot) != 0u; }
+};
+static_assert(sizeof(FlatBoneTrack) == 12u);
+
+// Immutable, shareable flat animation keyframe storage for a single .mdl/.ani source.
+// Multiple skeletons including the same $includemodel share one AnimTrackBank via shared_ptr.
+struct AnimTrackBank {
+    std::string source_path;
+    std::vector<FlatBoneTrack> tracks;
+    std::vector<glm::vec3> positions;
+    std::vector<PackedQuat> rotations;
+};
+
+struct TrackBankBinding {
+    std::shared_ptr<const AnimTrackBank> bank;
+    // Empty -> identity mapping (bank bone index == skeleton bone index).
+    // Non-empty -> maps bank bone index -> skeleton bone index (-1 if unmapped).
+    std::vector<int16_t> bone_remap;
+
+    [[nodiscard]] int32_t map_bone(uint16_t bank_bone) const noexcept {
+        if (bone_remap.empty()) return static_cast<int32_t>(bank_bone);
+        return (bank_bone < bone_remap.size()) ? static_cast<int32_t>(bone_remap[bank_bone]) : -1;
+    }
+};
+
 struct AnimClip {
     std::string name;
     float fps = 30.0f;
     uint32_t flags = 0;
     uint32_t num_frames = 1;
-    std::vector<BoneAnimTrack> tracks;
+    uint32_t bank_index = 0;  // Index into ParsedSkeleton::track_banks
+    uint32_t first_track = 0; // Offset into track_banks[bank_index].bank->tracks
+    uint32_t track_count = 0; // Number of FlatBoneTrack entries for this clip
 
     [[nodiscard]] bool is_looping() const noexcept { return (flags & k_studio_looping) != 0u; }
     [[nodiscard]] bool is_delta() const noexcept { return (flags & k_studio_delta) != 0u; }
@@ -144,6 +205,7 @@ struct ParsedSkeleton {
 
     std::vector<BoneDesc> bones;
     std::vector<PoseParamDesc> pose_params;
+    std::vector<TrackBankBinding> track_banks;
     std::vector<AnimClip> anims;
     std::vector<SequenceDesc> sequences;
     std::vector<IncludeModelRef> include_models;
@@ -160,6 +222,18 @@ struct ParsedSkeleton {
     [[nodiscard]] int32_t find_pose_param(std::string_view name) const noexcept;
     [[nodiscard]] float sequence_duration(int32_t seq_idx) const noexcept;
     [[nodiscard]] bool sequence_is_looping(int32_t seq_idx) const noexcept;
+
+    // Convenience helper to append a clip and its BoneAnimTracks into a dedicated local AnimTrackBank.
+    int32_t add_local_clip(std::string name, float fps, uint32_t flags, uint32_t num_frames,
+                           std::span<const BoneAnimTrack> tracks);
+};
+
+// Optional shared cache across multiple load_model_skeleton_from_vfs() calls during scene build
+// so repeated $includemodel libraries (e.g. male_shared/male_ss/male_gestures/male_postures)
+// are parsed once and share immutable AnimTrackBank storage.
+struct SkeletonIncludeCache {
+    std::unordered_map<std::string, std::shared_ptr<const ParsedSkeleton>, util::TransparentStringHash, std::equal_to<>>
+        parsed_includes;
 };
 
 // Low-level Source 1 compressed math decoders (exposed for unit testing).
@@ -174,7 +248,10 @@ struct ParsedSkeleton {
                                                           std::span<const std::byte> ani_bytes = {});
 
 // Loads .mdl, optional .ani, and recursively merges $includemodel sequences/anims with bone remapping.
-[[nodiscard]] Result<ParsedSkeleton>
-load_model_skeleton_from_vfs(const vfs::FileSystem& vfs, std::string_view model_path, bool load_include_models = true);
+// Pass include_cache when loading multiple skeletons in a scene to deduplicate shared $includemodel banks.
+[[nodiscard]] Result<ParsedSkeleton> load_model_skeleton_from_vfs(const vfs::FileSystem& vfs,
+                                                                  std::string_view model_path,
+                                                                  bool load_include_models = true,
+                                                                  SkeletonIncludeCache* include_cache = nullptr);
 
 } // namespace slw::formats

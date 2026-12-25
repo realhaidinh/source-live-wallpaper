@@ -56,26 +56,17 @@ formats::ParsedSkeleton make_synthetic_skeleton() {
     skel.pose_params = { pp };
 
     // Clip 0: "idle" (looping, 1.0s, moves root Z from 0 -> 10)
-    formats::AnimClip idle_clip{};
-    idle_clip.name = "idle";
-    idle_clip.fps = 10.0f;
-    idle_clip.num_frames = 11u;
-    idle_clip.flags = formats::k_studio_looping;
     {
         formats::BoneAnimTrack tr{};
         tr.bone_index = 0;
         for (uint32_t f = 0; f < 11u; ++f) {
             tr.positions.push_back(glm::vec3(0.0f, 0.0f, static_cast<float>(f)));
         }
-        idle_clip.tracks.push_back(std::move(tr));
+        skel.add_local_clip("idle", 10.0f, formats::k_studio_looping, 11u,
+                            std::span<const formats::BoneAnimTrack>(&tr, 1));
     }
 
     // Clip 1: "wave" (non-looping, 0.5s, rotates child +90 deg around Z)
-    formats::AnimClip wave_clip{};
-    wave_clip.name = "wave";
-    wave_clip.fps = 10.0f;
-    wave_clip.num_frames = 6u;
-    wave_clip.flags = 0u;
     {
         formats::BoneAnimTrack tr{};
         tr.bone_index = 1;
@@ -83,47 +74,32 @@ formats::ParsedSkeleton make_synthetic_skeleton() {
             const float angle = glm::half_pi<float>() * (static_cast<float>(f) / 5.0f);
             tr.rotations.push_back(glm::angleAxis(angle, glm::vec3(0.0f, 0.0f, 1.0f)));
         }
-        wave_clip.tracks.push_back(std::move(tr));
+        skel.add_local_clip("wave", 10.0f, 0u, 6u, std::span<const formats::BoneAnimTrack>(&tr, 1));
     }
 
     // Clip 2 & 3: left/right pose-parameter blend endpoints for "aim_blend"
-    formats::AnimClip aim_left{};
-    aim_left.name = "aim_left";
-    aim_left.fps = 30.0f;
-    aim_left.num_frames = 1u;
     {
         formats::BoneAnimTrack tr{};
         tr.bone_index = 1;
         tr.positions.push_back(glm::vec3(10.0f, -5.0f, 0.0f));
-        aim_left.tracks.push_back(std::move(tr));
+        skel.add_local_clip("aim_left", 30.0f, 0u, 1u, std::span<const formats::BoneAnimTrack>(&tr, 1));
     }
-
-    formats::AnimClip aim_right{};
-    aim_right.name = "aim_right";
-    aim_right.fps = 30.0f;
-    aim_right.num_frames = 1u;
     {
         formats::BoneAnimTrack tr{};
         tr.bone_index = 1;
         tr.positions.push_back(glm::vec3(10.0f, 5.0f, 0.0f));
-        aim_right.tracks.push_back(std::move(tr));
+        skel.add_local_clip("aim_right", 30.0f, 0u, 1u, std::span<const formats::BoneAnimTrack>(&tr, 1));
     }
 
     // Clip 4: additive delta clip shifting child +4 Z
-    formats::AnimClip delta_clip{};
-    delta_clip.name = "delta_lift";
-    delta_clip.fps = 30.0f;
-    delta_clip.num_frames = 1u;
-    delta_clip.flags = formats::k_studio_delta;
     {
         formats::BoneAnimTrack tr{};
         tr.bone_index = 1;
         tr.is_delta = true;
         tr.positions.push_back(glm::vec3(0.0f, 0.0f, 4.0f));
-        delta_clip.tracks.push_back(std::move(tr));
+        skel.add_local_clip("delta_lift", 30.0f, formats::k_studio_delta, 1u,
+                            std::span<const formats::BoneAnimTrack>(&tr, 1));
     }
-
-    skel.anims = { idle_clip, wave_clip, aim_left, aim_right, delta_clip };
 
     // Seq 0: idle
     formats::SequenceDesc s_idle{};
@@ -505,19 +481,13 @@ TEST_CASE("SkeletonPoseScratch matches un-scratched evaluation and retains capac
     skel.pose_params.push_back(pp_y);
 
     auto make_clip = [&](const glm::vec3& p0, const glm::vec3& p1, float rz0, float rz1, bool is_delta = false) {
-        formats::AnimClip clip;
-        clip.num_frames = 2u;
-        clip.fps = 30.0f;
-        clip.flags = is_delta ? formats::k_studio_delta : 0u;
         formats::BoneAnimTrack t;
         t.bone_index = 1u;
         t.positions = { p0, p1 };
         t.rotations = { glm::angleAxis(rz0, glm::vec3(0.0f, 0.0f, 1.0f)),
                         glm::angleAxis(rz1, glm::vec3(0.0f, 0.0f, 1.0f)) };
-        clip.tracks.push_back(t);
-        const int32_t idx = static_cast<int32_t>(skel.anims.size());
-        skel.anims.push_back(std::move(clip));
-        return idx;
+        return skel.add_local_clip("", 30.0f, is_delta ? formats::k_studio_delta : 0u, 2u,
+                                   std::span<const formats::BoneAnimTrack>(&t, 1));
     };
 
     const int32_t a00 = make_clip(glm::vec3(0.0f, 0.0f, 10.0f), glm::vec3(2.0f, 0.0f, 10.0f), 0.0f, 0.3f);
@@ -749,4 +719,84 @@ TEST_CASE("SIMD: VTF BGRA8888 and BGR888 swizzle parity on non-aligned sizes") {
             CHECK(std::to_integer<uint8_t>(res->pixel_data[i * 4u + 3u]) == 255u);
         }
     }
+}
+
+TEST_CASE("M12: PackedQuat precision, constant-track collapse, and shared AnimTrackBank cache round-trip") {
+    // 1. Smallest-3 PackedQuat round-trip across all 4 dominant components
+    const std::array<glm::quat, 6> samples = {
+        glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+        glm::normalize(glm::quat(0.05f, 0.98f, -0.12f, 0.15f)),
+        glm::normalize(glm::quat(-0.10f, 0.14f, -0.97f, 0.16f)),
+        glm::normalize(glm::quat(0.20f, -0.18f, 0.11f, -0.95f)),
+        glm::angleAxis(glm::radians(137.5f), glm::normalize(glm::vec3(1.0f, -2.0f, 3.0f))),
+        glm::angleAxis(glm::radians(-89.3f), glm::normalize(glm::vec3(-0.4f, 0.7f, -0.6f))),
+    };
+    for (const glm::quat& q : samples) {
+        const formats::PackedQuat pq = formats::encode_packed_quat(q);
+        const glm::quat dec = formats::decode_packed_quat(pq);
+        const float dot_abs = std::abs(glm::dot(q, dec));
+        CHECK(dot_abs > 0.999999f);
+    }
+
+    // 2. Multi-frame constant track collapses to 1 key
+    formats::ParsedSkeleton skel{};
+    skel.bones.resize(1u);
+    skel.bones[0].name = "root";
+    formats::BoneAnimTrack flat_tr{};
+    flat_tr.bone_index = 0u;
+    const glm::vec3 const_p(3.0f, -4.0f, 5.0f);
+    const glm::quat const_q = glm::angleAxis(glm::radians(42.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    flat_tr.positions.assign(16u, const_p);
+    flat_tr.rotations.assign(16u, const_q);
+    skel.add_local_clip("const_clip", 30.0f, 0u, 16u, std::span<const formats::BoneAnimTrack>(&flat_tr, 1));
+    REQUIRE(skel.track_banks.size() == 1u);
+    REQUIRE(skel.track_banks[0].bank != nullptr);
+    CHECK(skel.track_banks[0].bank->tracks.size() == 1u);
+    CHECK(skel.track_banks[0].bank->tracks[0].has_const_pos());
+    CHECK(skel.track_banks[0].bank->tracks[0].has_const_rot());
+    CHECK(skel.track_banks[0].bank->positions.size() == 1u);
+    CHECK(skel.track_banks[0].bank->rotations.size() == 1u);
+
+    // 3. Shared AnimTrackBank deduplication across real HL2 male_01 & male_02 + SLWC v5 round-trip
+    auto hl2_dir = vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
+    vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+
+    formats::SkeletonIncludeCache include_cache;
+    auto m1 = formats::load_model_skeleton_from_vfs(vfs, "models/humans/group01/male_01.mdl", true, &include_cache);
+    auto m2 = formats::load_model_skeleton_from_vfs(vfs, "models/humans/group01/male_02.mdl", true, &include_cache);
+    REQUIRE(m1.has_value());
+    REQUIRE(m2.has_value());
+
+    size_t shared_count = 0u;
+    for (const auto& b1 : m1->track_banks) {
+        for (const auto& b2 : m2->track_banks) {
+            if (b1.bank && b1.bank == b2.bank) ++shared_count;
+        }
+    }
+    CHECK(shared_count >= 4u); // male_shared, male_ss, male_gestures, male_postures
+
+    // Verify SLWC v5 preserves shared bank pointer identity across save/load
+    scene::WorldScene src{};
+    src.map_name = "test_shared_banks";
+    src.skeletons.push_back(std::move(*m1));
+    src.skeletons.push_back(std::move(*m2));
+
+    const auto tmp_file = std::filesystem::temp_directory_path() / "slw_test_shared_banks_v5.slwcache";
+    std::error_code ec;
+    std::filesystem::remove(tmp_file, ec);
+    REQUIRE(scene::save_scene_cache(tmp_file, src, 0xCAFEBABE12345678ull).has_value());
+    auto loaded = scene::load_scene_cache(tmp_file, 0xCAFEBABE12345678ull);
+    std::filesystem::remove(tmp_file, ec);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->skeletons.size() == 2u);
+
+    size_t loaded_shared_count = 0u;
+    for (const auto& b1 : loaded->skeletons[0].track_banks) {
+        for (const auto& b2 : loaded->skeletons[1].track_banks) {
+            if (b1.bank && b1.bank == b2.bank) ++loaded_shared_count;
+        }
+    }
+    CHECK(loaded_shared_count == shared_count);
 }
