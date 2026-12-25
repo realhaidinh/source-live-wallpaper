@@ -98,6 +98,7 @@ public:
 
     // Accessors for M3.3 renderer command recording
     [[nodiscard]] VkBuffer get_vk_buffer(BufferHandle handle) const noexcept;
+    [[nodiscard]] void* get_buffer_mapped_ptr(BufferHandle handle) const noexcept;
     [[nodiscard]] VkTextureInfo get_vk_texture(TextureHandle handle) const noexcept;
     [[nodiscard]] uint32_t get_bindless_index(TextureHandle handle) const noexcept;
     [[nodiscard]] VkPipeline get_vk_pipeline(PipelineHandle handle) const noexcept;
@@ -125,6 +126,7 @@ public:
     void bind_global_lights_buffer(BufferHandle handle);
     void bind_global_cluster_buffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices);
     void bind_global_bone_matrices_buffer(BufferHandle handle);
+    void bind_global_draw_data_buffers(BufferHandle world_draws, BufferHandle prop_draws);
     [[nodiscard]] VkFormat swapchain_vk_format() const noexcept;
     [[nodiscard]] TextureFormat swapchain_format() const noexcept;
     [[nodiscard]] uint32_t swapchain_width() const noexcept;
@@ -134,6 +136,7 @@ public:
     [[nodiscard]] bool supports_sampled_depth(SampleCount samples) const noexcept;
     [[nodiscard]] bool supports_sampled_msaa_depth() const noexcept;
     [[nodiscard]] bool supports_demote_to_helper_invocation() const noexcept;
+    [[nodiscard]] bool supports_multi_draw_indirect() const noexcept;
     [[nodiscard]] VkDevice raw_device() const noexcept;
     [[nodiscard]] float timestamp_period_ns() const noexcept;
     [[nodiscard]] uint32_t timestamp_valid_bits() const noexcept;

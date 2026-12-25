@@ -15,6 +15,8 @@
 //   binding 10: cluster grid (offset, count) (3456 x 8 B)
 //   binding 11: cluster light index list (3456 * 128 uints)
 //   binding 12: GPU skinning bone matrices (M9: 3 x float4 row-major 3x4 per bone)
+//   binding 13: per-draw WorldDrawData[] SSBO (multi-draw indirect)
+//   binding 14: per-draw PropDrawData[] SSBO (multi-draw indirect)
 static const uint SLW_CLUSTER_X = 16u;
 static const uint SLW_CLUSTER_Y = 9u;
 static const uint SLW_CLUSTER_Z = 24u;
@@ -135,7 +137,40 @@ struct FrameGlobalsData
 [[vk::binding(10, 0)]] StructuredBuffer<ClusterGridEntry> g_clusterGrid;
 [[vk::binding(11, 0)]] StructuredBuffer<uint> g_clusterIndices;
 #endif
+// 64 bytes exact (per-draw payload for World multi-draw indirect)
+struct WorldDrawData
+{
+    uint   baseTexIndex;
+    uint   baseTex2Index;
+    uint   lightmapTexIndex;
+    uint   flags;
+    float4 tintAndAlpha;
+    float  alphaTestRef;
+    uint   bumpTexIndex;
+    uint   packedEnvIndices;   // low16 = cubemap bindless idx, high16 = envMapMask bindless idx
+    uint   packedEnvTintRG;    // f16x2 (envTint.r, envTint.g)
+    uint   packedEnvTintB_Pad; // low16 = envTint.b
+    uint   packedBaseScroll;   // f16x2 (baseScroll.x, baseScroll.y)
+    uint   packedTex2Scroll;   // f16x2 (tex2Scroll.x, tex2Scroll.y)
+    uint   _pad;
+};
+
+// 64 bytes exact (per-draw payload for Prop multi-draw indirect)
+struct PropDrawData
+{
+    uint   baseTexIndex;
+    uint   flags;
+    uint   lightEntryIndex;
+    uint   boneOffset;
+    float4 tintAndAlpha;
+    float  alphaTestRef;
+    float3 modelPos;
+    float4 modelQuat;
+};
+
 [[vk::binding(12, 0)]] StructuredBuffer<float4> g_boneMatrices;
+[[vk::binding(13, 0)]] StructuredBuffer<WorldDrawData> g_worldDraws;
+[[vk::binding(14, 0)]] StructuredBuffer<PropDrawData> g_propDraws;
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
@@ -231,37 +266,16 @@ float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
     return lerp(color, fc, fogFactor);
 }
 
-// 128 bytes (exact Vulkan minimum guaranteed push constant budget)
+// 64 bytes (view-projection matrix shared across an indirect draw batch)
 struct WorldPushConstants
 {
     float4x4 viewProj;
-    uint baseTexIndex;
-    uint baseTex2Index;
-    uint lightmapTexIndex;
-    uint flags;
-    float4 tintAndAlpha;
-    float alphaTestRef;
-    uint bumpTexIndex;
-    uint packedEnvIndices;   // low16 = cubemap bindless idx, high16 = envMapMask bindless idx
-    uint packedEnvTintRG;    // f16x2 (envTint.r, envTint.g)
-    uint packedEnvTintB_Pad; // low16 = envTint.b
-    uint packedBaseScroll;   // f16x2 (baseScroll.x, baseScroll.y)
-    uint packedTex2Scroll;   // f16x2 (tex2Scroll.x, tex2Scroll.y)
-    float _pad;
 };
 
-// 128 bytes (exact Vulkan minimum guaranteed push constant budget)
+// 64 bytes (view-projection matrix shared across an indirect draw batch)
 struct PropPushConstants
 {
     float4x4 viewProj;
-    uint baseTexIndex;
-    uint flags;
-    uint lightEntryIndex;
-    uint boneOffset;   // Starting bone index in g_boneMatrices (3 float4s/bone) for SLW_SKINNED
-    float4 tintAndAlpha;
-    float alphaTestRef;
-    float3 modelPos;   // World translation for dynamic props (0 for static props)
-    float4 modelQuat;  // Unit rotation quaternion (x,y,z,w) for dynamic props ((0,0,0,1) for static)
 };
 
 // 112 bytes (<= 128 byte budget; full fp32 indices & transforms, static params in g_waterMats[waterMatIndex])

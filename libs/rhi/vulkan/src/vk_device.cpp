@@ -113,6 +113,7 @@ VkBufferUsageFlags to_vk_buffer_usage(uint32_t usage) noexcept {
     if (usage & k_buffer_usage_storage) flags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (usage & k_buffer_usage_transfer_src) flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (usage & k_buffer_usage_transfer_dst) flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (usage & k_buffer_usage_indirect) flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     return flags;
 }
 
@@ -136,6 +137,7 @@ struct BufferSlot {
     VkBuffer buffer = VK_NULL_HANDLE;
     VmaAllocation allocation = VK_NULL_HANDLE;
     uint64_t size_bytes = 0;
+    void* mapped_ptr = nullptr;
 };
 
 struct TextureSlot {
@@ -254,6 +256,7 @@ struct VkDeviceContext::Impl {
     VkSampleCountFlags sampled_depth_sample_counts = 0;
     bool supports_sampled_msaa_depth = false;
     bool supports_demote_to_helper_invocation = false;
+    bool supports_multi_draw_indirect = false;
     bool prefer_mailbox_present = false;
     uint32_t graphics_queue_family = UINT32_MAX;
     VkQueue graphics_queue = VK_NULL_HANDLE;
@@ -754,12 +757,23 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
     // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout,
     // and shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard).
+    VkPhysicalDeviceVulkan11Features supported11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
     VkPhysicalDeviceVulkan13Features supported13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    supported13.pNext = &supported11;
     VkPhysicalDeviceFeatures2 supported2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     supported2.pNext = &supported13;
     vkGetPhysicalDeviceFeatures2(m_impl->physical_device, &supported2);
 
+    const bool has_mdi = (supported2.features.multiDrawIndirect != VK_FALSE) &&
+                         (supported2.features.drawIndirectFirstInstance != VK_FALSE) &&
+                         (supported11.shaderDrawParameters != VK_FALSE);
+    m_impl->supports_multi_draw_indirect = has_mdi;
+
+    VkPhysicalDeviceVulkan11Features feat11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+    feat11.shaderDrawParameters = supported11.shaderDrawParameters;
+
     VkPhysicalDeviceVulkan13Features feat13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
+    feat13.pNext = &feat11;
     feat13.dynamicRendering = VK_TRUE;
     feat13.synchronization2 = VK_TRUE;
     feat13.shaderDemoteToHelperInvocation = supported13.shaderDemoteToHelperInvocation;
@@ -778,6 +792,8 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     feat2.pNext = &feat12;
     feat2.features.samplerAnisotropy = VK_TRUE;
+    feat2.features.multiDrawIndirect = has_mdi ? VK_TRUE : VK_FALSE;
+    feat2.features.drawIndirectFirstInstance = has_mdi ? VK_TRUE : VK_FALSE;
 
     const float queue_priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
@@ -948,8 +964,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 10: 1 global storage buffer (ClusterGridEntry array, FS|CS)
     //   binding 11: 1 global storage buffer (cluster light index list uint[], FS|CS)
     //   binding 12: 1 global storage buffer (skeletal skinning bone matrices, VS)
+    //   binding 13: 1 global storage buffer (per-draw WorldDrawData[], VS|FS)
+    //   binding 14: 1 global storage buffer (per-draw PropDrawData[], VS|FS)
     {
-        VkDescriptorSetLayoutBinding bindings[13]{};
+        VkDescriptorSetLayoutBinding bindings[15]{};
         constexpr VkShaderStageFlags k_all_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -1018,11 +1036,23 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[12].descriptorCount = 1;
         bindings[12].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
-        VkDescriptorBindingFlags bind_flags[13] = {
+        bindings[13].binding = 13;
+        bindings[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[13].descriptorCount = 1;
+        bindings[13].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+
+        bindings[14].binding = 14;
+        bindings[14].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[14].descriptorCount = 1;
+        bindings[14].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+
+        VkDescriptorBindingFlags bind_flags[15] = {
             0,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
@@ -1037,13 +1067,13 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
         };
-        flags_info.bindingCount = 13;
+        flags_info.bindingCount = 15;
         flags_info.pBindingFlags = bind_flags;
 
         VkDescriptorSetLayoutCreateInfo dsl_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         dsl_info.pNext = &flags_info;
         dsl_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        dsl_info.bindingCount = 13;
+        dsl_info.bindingCount = 15;
         dsl_info.pBindings = bindings;
 
         if (vkCreateDescriptorSetLayout(m_impl->device, &dsl_info, nullptr, &m_impl->bindless_set_layout) !=
@@ -1054,7 +1084,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         VkDescriptorPoolSize pool_sizes[4] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
             { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, k_max_bindless_textures + k_max_bindless_cubemaps + 1u },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10 },
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 }
         };
         VkDescriptorPoolCreateInfo dp_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
@@ -1595,6 +1625,7 @@ Result<BufferHandle> VkDeviceContext::create_buffer(const BufferDesc& desc, std:
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
     if (desc.host_visible) {
         alloc_info.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+        alloc_info.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     }
 
     VkBuffer vk_buf = VK_NULL_HANDLE;
@@ -1644,6 +1675,7 @@ Result<BufferHandle> VkDeviceContext::create_buffer(const BufferDesc& desc, std:
     slot.buffer = vk_buf;
     slot.allocation = vma_alloc;
     slot.size_bytes = desc.size_bytes;
+    slot.mapped_ptr = desc.host_visible ? vma_out.pMappedData : nullptr;
     return BufferHandle{ idx, slot.generation };
 }
 
@@ -1654,6 +1686,7 @@ void VkDeviceContext::destroy_buffer(BufferHandle handle) {
     vmaDestroyBuffer(m_impl->allocator, slot.buffer, slot.allocation);
     slot.buffer = VK_NULL_HANDLE;
     slot.allocation = VK_NULL_HANDLE;
+    slot.mapped_ptr = nullptr;
     slot.alive = false;
 }
 
@@ -2068,6 +2101,12 @@ VkBuffer VkDeviceContext::get_vk_buffer(BufferHandle handle) const noexcept {
     return (s.alive && s.generation == handle.generation) ? s.buffer : VK_NULL_HANDLE;
 }
 
+void* VkDeviceContext::get_buffer_mapped_ptr(BufferHandle handle) const noexcept {
+    if (!handle.is_valid() || handle.index >= m_impl->buffers.size()) return nullptr;
+    const auto& s = m_impl->buffers[handle.index];
+    return (s.alive && s.generation == handle.generation) ? s.mapped_ptr : nullptr;
+}
+
 VkTextureInfo VkDeviceContext::get_vk_texture(TextureHandle handle) const noexcept {
     if (!handle.is_valid() || handle.index >= m_impl->textures.size()) return {};
     const auto& s = m_impl->textures[handle.index];
@@ -2243,6 +2282,11 @@ void VkDeviceContext::bind_global_bone_matrices_buffer(BufferHandle handle) {
     bind_global_buffer(12u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, handle);
 }
 
+void VkDeviceContext::bind_global_draw_data_buffers(BufferHandle world_draws, BufferHandle prop_draws) {
+    bind_global_buffer(13u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, world_draws);
+    bind_global_buffer(14u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, prop_draws);
+}
+
 SampleCount VkDeviceContext::clamp_supported_msaa(SampleCount requested, TextureFormat color_fmt) const noexcept {
     if (!m_impl || m_impl->physical_device == VK_NULL_HANDLE || requested == SampleCount::Count1) {
         return SampleCount::Count1;
@@ -2287,6 +2331,10 @@ bool VkDeviceContext::supports_sampled_msaa_depth() const noexcept {
 
 bool VkDeviceContext::supports_demote_to_helper_invocation() const noexcept {
     return m_impl && m_impl->supports_demote_to_helper_invocation;
+}
+
+bool VkDeviceContext::supports_multi_draw_indirect() const noexcept {
+    return m_impl && m_impl->supports_multi_draw_indirect;
 }
 
 VkFormat VkDeviceContext::swapchain_vk_format() const noexcept {

@@ -37,6 +37,7 @@ enum BufferUsageFlags : uint32_t {
     k_buffer_usage_storage = 1u << 3u,
     k_buffer_usage_transfer_src = 1u << 4u,
     k_buffer_usage_transfer_dst = 1u << 5u,
+    k_buffer_usage_indirect = 1u << 6u,
 };
 
 enum TextureUsageFlags : uint32_t {

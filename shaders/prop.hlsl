@@ -15,6 +15,7 @@ struct VSInput
 #else
     float3 vertexColor : COLOR0;
 #endif
+    [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
 
 struct VSOutput
@@ -25,6 +26,7 @@ struct VSOutput
     float2 uv          : TEXCOORD2;
     float3 vertexColor : COLOR0;
     float  viewDepth   : TEXCOORD3;
+    nointerpolation uint drawIndex : TEXCOORD4;
 };
 
 float3 RotateByQuat(float3 v, float4 q)
@@ -35,15 +37,16 @@ float3 RotateByQuat(float3 v, float4 q)
 
 VSOutput VSMain(VSInput input)
 {
+    PropDrawData pd = g_propDraws[input.drawIndex];
     VSOutput o;
     float3 localPos = input.position;
     float3 localNrm = input.normal;
 
 #ifdef SLW_SKINNED
-    uint b0 = (g_pc.boneOffset + input.boneIndices.x) * 3u;
-    uint b1 = (g_pc.boneOffset + input.boneIndices.y) * 3u;
-    uint b2 = (g_pc.boneOffset + input.boneIndices.z) * 3u;
-    uint b3 = (g_pc.boneOffset + input.boneIndices.w) * 3u;
+    uint b0 = (pd.boneOffset + input.boneIndices.x) * 3u;
+    uint b1 = (pd.boneOffset + input.boneIndices.y) * 3u;
+    uint b2 = (pd.boneOffset + input.boneIndices.z) * 3u;
+    uint b3 = (pd.boneOffset + input.boneIndices.w) * 3u;
 
     float4 r0 = g_boneMatrices[b0 + 0u] * input.boneWeights.x
               + g_boneMatrices[b1 + 0u] * input.boneWeights.y
@@ -65,8 +68,8 @@ VSOutput VSMain(VSInput input)
     localNrm = (nLen > 1e-5f) ? (localNrm / nLen) : input.normal;
 #endif
 
-    float3 wp = RotateByQuat(localPos, g_pc.modelQuat) + g_pc.modelPos;
-    float3 wn = RotateByQuat(localNrm, g_pc.modelQuat);
+    float3 wp = RotateByQuat(localPos, pd.modelQuat) + pd.modelPos;
+    float3 wn = RotateByQuat(localNrm, pd.modelQuat);
     o.position = mul(g_pc.viewProj, float4(wp, 1.0f));
     o.worldPos = wp;
     o.worldNormal = wn;
@@ -77,6 +80,7 @@ VSOutput VSMain(VSInput input)
     o.vertexColor = input.vertexColor;
 #endif
     o.viewDepth = o.position.w;
+    o.drawIndex = input.drawIndex;
     return o;
 }
 
@@ -92,9 +96,10 @@ float3 EvalAmbientCube(float3 n, PropLightingEntry entry)
 
 float4 PSMain(VSOutput input) : SV_Target0
 {
+    PropDrawData pd = g_propDraws[input.drawIndex];
 #ifdef SLW_PLANAR_CLIP
     {
-        float4 activeClip = ((g_pc.flags & SLW_MAT_SKY3D) != 0u) ? g_frame.skyClipPlane : g_frame.clipPlane;
+        float4 activeClip = ((pd.flags & SLW_MAT_SKY3D) != 0u) ? g_frame.skyClipPlane : g_frame.clipPlane;
         if (dot(activeClip.xyz, input.worldPos) + activeClip.w < 0.0f)
         {
             discard;
@@ -102,33 +107,33 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 #endif
 
-    float4 albedo = g_textures[g_pc.baseTexIndex].Sample(
+    float4 albedo = g_textures[NonUniformResourceIndex(pd.baseTexIndex)].Sample(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
 
-    float3 baseRgb = albedo.rgb * g_pc.tintAndAlpha.rgb;
-    float outAlpha = albedo.a * g_pc.tintAndAlpha.a;
+    float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
+    float outAlpha = albedo.a * pd.tintAndAlpha.a;
 
-    if ((g_pc.flags & SLW_MAT_ALPHA_TEST) != 0u)
+    if ((pd.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
 #if defined(SLW_PLANAR_CLIP) || defined(SLW_ALPHA_TEST_DISCARD)
-        if (outAlpha < g_pc.alphaTestRef)
+        if (outAlpha < pd.alphaTestRef)
         {
             discard;
         }
 #endif
         float fw = max(fwidth(outAlpha), 1e-4f);
-        outAlpha = saturate((outAlpha - g_pc.alphaTestRef) / fw + 0.5f);
+        outAlpha = saturate((outAlpha - pd.alphaTestRef) / fw + 0.5f);
     }
 
     float3 finalRgb;
-    if ((g_pc.flags & SLW_MAT_UNLIT) != 0u)
+    if ((pd.flags & SLW_MAT_UNLIT) != 0u)
     {
         finalRgb = baseRgb;
     }
     else
     {
         float3 litRgb;
-        if ((g_pc.flags & SLW_MAT_PROP_VHV) != 0u)
+        if ((pd.flags & SLW_MAT_PROP_VHV) != 0u)
         {
             // Static prop pre-baked vertex lighting (.vhv) for background06 / background07
             litRgb = baseRgb * input.vertexColor;
@@ -136,7 +141,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         else
         {
             float3 n = normalize(input.worldNormal);
-            PropLightingEntry entry = g_propLights[g_pc.lightEntryIndex];
+            PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
             float3 irradiance = EvalAmbientCube(n, entry);
 
 #ifdef SLW_PLANAR_CLIP
@@ -147,7 +152,7 @@ float4 PSMain(VSOutput input) : SV_Target0
                     (g_frame.sunDirAndIntensity.w * saturate(dot(n, normalize(g_frame.sunDirAndIntensity.xyz))));
             }
 #else
-            if ((g_pc.flags & SLW_MAT_SKY3D) != 0u)
+            if ((pd.flags & SLW_MAT_SKY3D) != 0u)
             {
                 // 3D skybox uses lightweight directional sun + ambientCube (no second cluster grid).
                 if (g_frame.sunDirAndIntensity.w > 0.0f)
@@ -166,9 +171,9 @@ float4 PSMain(VSOutput input) : SV_Target0
             litRgb = baseRgb * irradiance;
         }
 
-        if ((g_pc.flags & SLW_MAT_SELF_ILLUM) != 0u &&
-            (g_pc.flags & SLW_MAT_ALPHA_TEST) == 0u &&
-            (g_pc.flags & SLW_MAT_TRANSLUCENT) == 0u)
+        if ((pd.flags & SLW_MAT_SELF_ILLUM) != 0u &&
+            (pd.flags & SLW_MAT_ALPHA_TEST) == 0u &&
+            (pd.flags & SLW_MAT_TRANSLUCENT) == 0u)
         {
             finalRgb = lerp(litRgb, baseRgb, albedo.a);
         }
@@ -178,9 +183,9 @@ float4 PSMain(VSOutput input) : SV_Target0
         }
     }
 
-    finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, g_pc.flags);
+    finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, pd.flags);
 #ifndef SLW_PLANAR_CLIP
-    if ((g_pc.flags & SLW_MAT_SKY3D) == 0u)
+    if ((pd.flags & SLW_MAT_SKY3D) == 0u)
     {
         finalRgb = ApplyClusterDebugHeatmap(finalRgb, input.position.xy, input.viewDepth);
     }

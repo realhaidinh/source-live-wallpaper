@@ -51,7 +51,11 @@ constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
 constexpr uint32_t k_tonemap_flag_supersample = 1u << 0u;
 
 constexpr uint32_t k_max_water_materials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
-constexpr uint32_t k_max_bone_matrices = 8192u; // 8192 * 48 B = 384 KiB (uploaded in <= 64 KiB chunks)
+constexpr uint32_t k_max_bone_matrices = 8192u; // 8192 * 48 B = 384 KiB per ring slot
+constexpr uint32_t k_draw_ring_slots = 3u;
+constexpr uint32_t k_max_world_draws_per_frame = 8192u;
+constexpr uint32_t k_max_prop_draws_per_frame = 8192u;
+constexpr uint32_t k_max_indirect_cmds_per_frame = 16384u;
 
 constexpr uint32_t k_cluster_x = 16u;
 constexpr uint32_t k_cluster_y = 9u;
@@ -273,8 +277,8 @@ struct FrameGlobalsGpu {
 };
 static_assert(sizeof(FrameGlobalsGpu) == 448);
 
-struct WorldPushConstants {
-    glm::mat4 view_proj{ 1.0f };
+// 64 bytes (matches WorldDrawData in shaders/common/types.hlsli)
+struct WorldDrawDataGpu {
     uint32_t base_tex_index = 0;
     uint32_t base_tex2_index = 0;
     uint32_t lightmap_tex_index = 0;
@@ -287,9 +291,27 @@ struct WorldPushConstants {
     uint32_t packed_env_tint_b_pad = 0;
     uint32_t packed_base_scroll = 0;
     uint32_t packed_tex2_scroll = 0;
-    float _pad = 0.0f;
+    uint32_t _pad = 0;
 };
-static_assert(sizeof(WorldPushConstants) == 128);
+static_assert(sizeof(WorldDrawDataGpu) == 64);
+
+// 64 bytes (matches PropDrawData in shaders/common/types.hlsli)
+struct PropDrawDataGpu {
+    uint32_t base_tex_index = 0;
+    uint32_t flags = 0;
+    uint32_t light_entry_index = 0;
+    uint32_t bone_offset = 0;
+    glm::vec4 tint_and_alpha{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float alpha_test_ref = 0.5f;
+    glm::vec3 model_pos{ 0.0f };
+    glm::vec4 model_quat{ 0.0f, 0.0f, 0.0f, 1.0f }; // (x, y, z, w) unit quaternion
+};
+static_assert(sizeof(PropDrawDataGpu) == 64);
+
+struct WorldPushConstants {
+    glm::mat4 view_proj{ 1.0f };
+};
+static_assert(sizeof(WorldPushConstants) == 64);
 
 // 112 bytes (matches WaterPushConstants in shaders/common/types.hlsli)
 struct WaterPushConstants {
@@ -323,16 +345,8 @@ static_assert(sizeof(ExposurePushConstants) == 16);
 
 struct PropPushConstants {
     glm::mat4 view_proj{ 1.0f };
-    uint32_t base_tex_index = 0;
-    uint32_t flags = 0;
-    uint32_t light_entry_index = 0;
-    uint32_t bone_offset = 0;
-    glm::vec4 tint_and_alpha{ 1.0f, 1.0f, 1.0f, 1.0f };
-    float alpha_test_ref = 0.5f;
-    glm::vec3 model_pos{ 0.0f };
-    glm::vec4 model_quat{ 0.0f, 0.0f, 0.0f, 1.0f }; // (x, y, z, w) unit quaternion
 };
-static_assert(sizeof(PropPushConstants) == 128);
+static_assert(sizeof(PropPushConstants) == 64);
 
 struct PropLightingEntryGpu {
     glm::vec4 ambient_cube[6]{};
@@ -549,7 +563,21 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle cluster_grid_buffer{};
     rhi::BufferHandle cluster_indices_buffer{};
     rhi::BufferHandle bone_matrices_buffer{};
+    scene::SkinMatrix3x4* bone_matrices_mapped = nullptr;
     bool bone_matrices_initialized = false;
+    rhi::BufferHandle world_draws_buffer{};
+    rhi::BufferHandle prop_draws_buffer{};
+    rhi::BufferHandle indirect_cmds_buffer{};
+    WorldDrawDataGpu* world_draws_mapped = nullptr;
+    PropDrawDataGpu* prop_draws_mapped = nullptr;
+    VkDrawIndexedIndirectCommand* indirect_cmds_mapped = nullptr;
+    VkBuffer vk_indirect_cmds_buf = VK_NULL_HANDLE;
+    uint32_t draw_ring_slot = 0u;
+    uint32_t world_draw_cursor = 0u;
+    uint32_t prop_draw_cursor = 0u;
+    uint32_t indirect_cmd_cursor = 0u;
+    bool use_mdi = false;
+    bool draw_ring_overflow_warned = false;
     bool exposure_needs_reset = true;
     uint32_t last_cluster_width = 0;
     uint32_t last_cluster_height = 0;
@@ -1262,6 +1290,129 @@ struct WorldRenderer::Impl {
         kill(refl_skybox_pipe, vk_refl_skybox_pipe);
     }
 
+    uint32_t alloc_world_draw(const WorldDrawDataGpu& wd) noexcept {
+        if (!world_draws_mapped || world_draw_cursor >= k_max_world_draws_per_frame) {
+            if (!draw_ring_overflow_warned) {
+                draw_ring_overflow_warned = true;
+                log::warn("World draw ring buffer capacity ({}) exceeded; excess draws skipped",
+                          k_max_world_draws_per_frame);
+            }
+            return UINT32_MAX;
+        }
+        const uint32_t global_idx = draw_ring_slot * k_max_world_draws_per_frame + world_draw_cursor++;
+        world_draws_mapped[global_idx] = wd;
+        return global_idx;
+    }
+
+    uint32_t alloc_prop_draw(const PropDrawDataGpu& pd) noexcept {
+        if (!prop_draws_mapped || prop_draw_cursor >= k_max_prop_draws_per_frame) {
+            if (!draw_ring_overflow_warned) {
+                draw_ring_overflow_warned = true;
+                log::warn("Prop draw ring buffer capacity ({}) exceeded; excess draws skipped",
+                          k_max_prop_draws_per_frame);
+            }
+            return UINT32_MAX;
+        }
+        const uint32_t global_idx = draw_ring_slot * k_max_prop_draws_per_frame + prop_draw_cursor++;
+        prop_draws_mapped[global_idx] = pd;
+        return global_idx;
+    }
+
+    bool push_indirect_cmd(uint32_t cmd_index_count, uint32_t first_index, uint32_t first_instance,
+                           uint32_t& io_cmd_idx) noexcept {
+        if (!indirect_cmds_mapped || indirect_cmd_cursor >= k_max_indirect_cmds_per_frame) {
+            if (!draw_ring_overflow_warned) {
+                draw_ring_overflow_warned = true;
+                log::warn("Indirect command ring buffer capacity ({}) exceeded; excess draws skipped",
+                          k_max_indirect_cmds_per_frame);
+            }
+            return false;
+        }
+        io_cmd_idx = draw_ring_slot * k_max_indirect_cmds_per_frame + indirect_cmd_cursor++;
+        VkDrawIndexedIndirectCommand& c = indirect_cmds_mapped[io_cmd_idx];
+        c.indexCount = cmd_index_count;
+        c.instanceCount = 1u;
+        c.firstIndex = first_index;
+        c.vertexOffset = 0;
+        c.firstInstance = first_instance;
+        return true;
+    }
+
+    void flush_indirect_run(VkCommandBuffer cmd, uint32_t run_start, uint32_t run_count,
+                            uint32_t& io_draw_calls) const noexcept {
+        if (run_count == 0u) return;
+        if (use_mdi && vk_indirect_cmds_buf != VK_NULL_HANDLE) {
+            const VkDeviceSize offset = static_cast<VkDeviceSize>(run_start) * sizeof(VkDrawIndexedIndirectCommand);
+            vkCmdDrawIndexedIndirect(cmd, vk_indirect_cmds_buf, offset, run_count,
+                                     static_cast<uint32_t>(sizeof(VkDrawIndexedIndirectCommand)));
+            io_draw_calls += 1u;
+        } else {
+            for (uint32_t i = 0; i < run_count; ++i) {
+                const auto& c = indirect_cmds_mapped[run_start + i];
+                vkCmdDrawIndexed(cmd, c.indexCount, c.instanceCount, c.firstIndex, c.vertexOffset, c.firstInstance);
+            }
+            io_draw_calls += run_count;
+        }
+    }
+
+    WorldDrawDataGpu build_world_draw_data(const RenderWorldBatchComponent& batch, const CullBoundsComponent& cb,
+                                           const GpuMaterial& mat, const CameraParams& camera) const noexcept {
+        WorldDrawDataGpu wd{};
+        wd.base_tex_index = mat.base_tex_bindless;
+        wd.base_tex2_index = mat.base_tex2_bindless;
+        wd.lightmap_tex_index = camera.debug_no_lightmap ? white_fallback_bindless : lightmap_bindless;
+        wd.flags = mat.base_flags;
+        if (cb.is_3d_skybox) wd.flags |= k_mat_flag_sky3d;
+        if (camera.debug_no_lightmap) wd.flags |= k_mat_flag_unlit;
+        if (batch.is_displacement) wd.flags |= k_mat_flag_displacement;
+        wd.tint_and_alpha = mat.tint_and_alpha;
+        wd.alpha_test_ref = mat.alpha_test_ref;
+        wd.bump_tex_index = mat.bump_tex_bindless;
+        uint32_t env_cube_idx = mat.env_cubemap_bindless;
+        if (batch.env_cubemap_bindless != rhi::k_invalid_bindless_index) {
+            env_cube_idx = batch.env_cubemap_bindless;
+            wd.flags |= k_mat_flag_has_env_map;
+        }
+        if (graphics.lighting_detail == QualityLevel::Low) {
+            wd.flags &= ~(k_mat_flag_has_bump | k_mat_flag_has_env_map);
+        }
+        wd.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
+        wd.packed_env_tint_rg = mat.packed_env_tint_rg;
+        wd.packed_env_tint_b_pad = mat.packed_env_tint_b_pad;
+        wd.packed_base_scroll = mat.packed_base_scroll;
+        wd.packed_tex2_scroll = mat.packed_tex2_scroll;
+        return wd;
+    }
+
+    bool build_prop_draw_data(entt::entity e, const RenderPropBatchComponent& pb, const CullBoundsComponent& cb,
+                              const GpuMaterial& mat, const CameraParams& camera,
+                              PropDrawDataGpu& out_pd) const noexcept {
+        PropDrawDataGpu pd{};
+        if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
+            link && link->state_entity != entt::null) {
+            const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+            pd.model_pos = st.active_pos;
+            pd.model_quat = st.active_quat;
+            if (pb.is_skinned) {
+                if (st.active_bone_offset == UINT32_MAX) return false; // Palette overflow guard
+                pd.bone_offset = st.active_bone_offset;
+            }
+        }
+        pd.base_tex_index = mat.base_tex_bindless;
+        pd.flags = mat.base_flags;
+        if (cb.is_3d_skybox) pd.flags |= k_mat_flag_sky3d;
+        if (camera.debug_no_lightmap) {
+            pd.flags |= k_mat_flag_unlit;
+        } else if (pb.use_vhv) {
+            pd.flags |= k_mat_flag_prop_vhv;
+        }
+        pd.light_entry_index = pb.light_entry_index;
+        pd.tint_and_alpha = mat.tint_and_alpha;
+        pd.alpha_test_ref = mat.alpha_test_ref;
+        out_pd = pd;
+        return true;
+    }
+
     void draw_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, const glm::mat4& view_proj,
                          const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind, const CameraParams& camera,
                          uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes,
@@ -1269,10 +1420,9 @@ struct WorldRenderer::Impl {
 
         if (batch_entities.empty()) return;
 
-        // Sort opaque/alpha-test front-to-back to maximize hardware early-Z rejection on 4x MSAA iGPU.
-        // Group by pipeline variant (CullBack vs NoCull) first to keep pipeline binds minimal.
+        // Sort opaque/alpha-test front-to-back within (is_dynamic, no_cull) so static draws coalesce
+        // into a single vkCmdDrawIndexedIndirect call per pipeline with one viewProj push constant.
         if (pass_kind != scene::RenderPassKind::Translucent) {
-            // Precompute sort keys once (avoids O(N log N) EnTT sparse-set lookups inside std::sort).
             scratch_sort_keys.clear();
             scratch_sort_keys.reserve(batch_entities.size());
             const auto& cb_pool = render_registry.storage<CullBoundsComponent>();
@@ -1285,14 +1435,17 @@ struct WorldRenderer::Impl {
                 const bool no_cull =
                     camera.debug_no_cull || (mat_idx < gpu_materials.size() && gpu_materials[mat_idx].no_cull);
                 glm::vec3 sc = cb.sort_center;
+                bool is_dynamic = false;
                 if (link_pool.contains(e)) {
                     const entt::entity st_ent = link_pool.get(e).state_entity;
                     if (st_ent != entt::null && st_pool.contains(st_ent)) {
                         sc = glm::vec3(st_pool.get(st_ent).active_model * glm::vec4(sc, 1.0f));
+                        is_dynamic = true;
                     }
                 }
                 const glm::vec3 d = sc - sort_ref_pos;
-                scratch_sort_keys.push_back(SortDrawKey{ glm::dot(d, d), no_cull ? 1u : 0u, e });
+                const uint32_t sort_flags = (is_dynamic ? 2u : 0u) | (no_cull ? 1u : 0u);
+                scratch_sort_keys.push_back(SortDrawKey{ glm::dot(d, d), sort_flags, e });
             }
             std::sort(scratch_sort_keys.begin(), scratch_sort_keys.end(),
                       [](const SortDrawKey& a, const SortDrawKey& b) {
@@ -1307,6 +1460,12 @@ struct WorldRenderer::Impl {
 
         VkPipeline active_pipe = VK_NULL_HANDLE;
         const VkPipelineLayout layout = rhi->shared_pipeline_layout();
+        const VkShaderStageFlags k_push_stages =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+        uint32_t run_start = 0u;
+        uint32_t run_count = 0u;
+        bool static_mvp_pushed = false;
 
         for (entt::entity e : batch_entities) {
             const auto& batch = render_registry.get<RenderWorldBatchComponent>(e);
@@ -1326,51 +1485,48 @@ struct WorldRenderer::Impl {
                 desired_pipe = mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe;
             }
             if (desired_pipe == VK_NULL_HANDLE) continue;
+
+            const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
+            const bool is_dynamic = (link && link->state_entity != entt::null);
+
+            const uint32_t draw_idx = alloc_world_draw(build_world_draw_data(batch, cb, mat, camera));
+            if (draw_idx == UINT32_MAX) break;
+
             if (desired_pipe != active_pipe) {
+                flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
+                run_count = 0u;
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desired_pipe);
                 active_pipe = desired_pipe;
                 io_pipe_binds += 1u;
             }
 
-            WorldPushConstants pc{};
-            glm::mat4 mvp = view_proj;
-            if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
-                link && link->state_entity != entt::null) {
-                mvp = view_proj * render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model;
+            if (is_dynamic) {
+                flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
+                run_count = 0u;
+                const WorldPushConstants pc{
+                    view_proj * render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model
+                };
+                vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(pc), &pc);
+                io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                static_mvp_pushed = false;
+                vkCmdDrawIndexed(cmd, batch.index_count, 1u, batch.first_index, 0, draw_idx);
+                io_draw_calls += 1u;
+            } else {
+                if (!static_mvp_pushed) {
+                    flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
+                    run_count = 0u;
+                    const WorldPushConstants pc{ view_proj };
+                    vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(pc), &pc);
+                    io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                    static_mvp_pushed = true;
+                }
+                uint32_t cmd_idx = 0u;
+                if (!push_indirect_cmd(batch.index_count, batch.first_index, draw_idx, cmd_idx)) break;
+                if (run_count == 0u) run_start = cmd_idx;
+                run_count += 1u;
             }
-            pc.view_proj = mvp;
-            pc.base_tex_index = mat.base_tex_bindless;
-            pc.base_tex2_index = mat.base_tex2_bindless;
-            pc.lightmap_tex_index = camera.debug_no_lightmap ? white_fallback_bindless : lightmap_bindless;
-            pc.flags = mat.base_flags;
-            if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
-            if (camera.debug_no_lightmap) pc.flags |= k_mat_flag_unlit;
-            if (batch.is_displacement) pc.flags |= k_mat_flag_displacement;
-            pc.tint_and_alpha = mat.tint_and_alpha;
-            pc.alpha_test_ref = mat.alpha_test_ref;
-            pc.bump_tex_index = mat.bump_tex_bindless;
-            uint32_t env_cube_idx = mat.env_cubemap_bindless;
-            if (batch.env_cubemap_bindless != rhi::k_invalid_bindless_index) {
-                env_cube_idx = batch.env_cubemap_bindless;
-                pc.flags |= k_mat_flag_has_env_map;
-            }
-            if (graphics.lighting_detail == QualityLevel::Low) {
-                pc.flags &= ~(k_mat_flag_has_bump | k_mat_flag_has_env_map);
-            }
-            pc.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
-            pc.packed_env_tint_rg = mat.packed_env_tint_rg;
-            pc.packed_env_tint_b_pad = mat.packed_env_tint_b_pad;
-            pc.packed_base_scroll = mat.packed_base_scroll;
-            pc.packed_tex2_scroll = mat.packed_tex2_scroll;
-
-            vkCmdPushConstants(cmd, layout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(pc), &pc);
-            io_push_bytes += static_cast<uint32_t>(sizeof(pc));
-
-            vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
-            io_draw_calls += 1u;
         }
+        flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
     }
 
     void draw_prop_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, VkBuffer prop_vb,
@@ -1382,7 +1538,6 @@ struct WorldRenderer::Impl {
         if (batch_entities.empty()) return;
 
         if (pass_kind != scene::RenderPassKind::Translucent) {
-            // Precompute sort keys once (avoids O(N log N) EnTT sparse-set lookups inside std::sort).
             scratch_sort_keys.clear();
             scratch_sort_keys.reserve(batch_entities.size());
             const auto& cb_pool = render_registry.storage<CullBoundsComponent>();
@@ -1421,6 +1576,12 @@ struct WorldRenderer::Impl {
         VkPipeline active_pipe = VK_NULL_HANDLE;
         const VkPipelineLayout layout = rhi->shared_pipeline_layout();
         const VkDeviceSize vb_offset = 0;
+        const VkShaderStageFlags k_push_stages =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bool mvp_pushed = false;
+        uint32_t run_start = 0u;
+        uint32_t run_count = 0u;
 
         for (entt::entity e : batch_entities) {
             const auto& pb = render_registry.get<RenderPropBatchComponent>(e);
@@ -1431,18 +1592,8 @@ struct WorldRenderer::Impl {
             const int want_geo = pb.is_skinned ? 1 : 0;
             if (want_geo == 1) {
                 if (skinned_vb == VK_NULL_HANDLE || skinned_ib == VK_NULL_HANDLE) continue;
-                if (active_geo != 1) {
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
-                    vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
-                    active_geo = 1;
-                }
             } else {
                 if (prop_vb == VK_NULL_HANDLE || prop_ib == VK_NULL_HANDLE) continue;
-                if (active_geo != 0) {
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
-                    vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
-                    active_geo = 0;
-                }
             }
 
             const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
@@ -1472,46 +1623,45 @@ struct WorldRenderer::Impl {
                 }
             }
             if (desired_pipe == VK_NULL_HANDLE) continue;
-            if (desired_pipe != active_pipe) {
-                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desired_pipe);
-                active_pipe = desired_pipe;
-                io_pipe_binds += 1u;
-            }
 
-            PropPushConstants pc{};
-            pc.view_proj = view_proj;
-            uint32_t bone_offset = 0u;
-            if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
-                link && link->state_entity != entt::null) {
-                const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
-                pc.model_pos = st.active_pos;
-                pc.model_quat = st.active_quat;
-                if (pb.is_skinned) {
-                    if (st.active_bone_offset == UINT32_MAX) continue; // Palette overflow guard
-                    bone_offset = st.active_bone_offset;
+            PropDrawDataGpu pd{};
+            if (!build_prop_draw_data(e, pb, cb, mat, camera, pd)) continue;
+            const uint32_t draw_idx = alloc_prop_draw(pd);
+            if (draw_idx == UINT32_MAX) break;
+
+            if (active_geo != want_geo || desired_pipe != active_pipe) {
+                flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
+                run_count = 0u;
+                if (active_geo != want_geo) {
+                    if (want_geo == 1) {
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
+                        vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
+                    } else {
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
+                        vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
+                    }
+                    active_geo = want_geo;
+                }
+                if (desired_pipe != active_pipe) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, desired_pipe);
+                    active_pipe = desired_pipe;
+                    io_pipe_binds += 1u;
                 }
             }
-            pc.base_tex_index = mat.base_tex_bindless;
-            pc.flags = mat.base_flags;
-            if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
-            if (camera.debug_no_lightmap) {
-                pc.flags |= k_mat_flag_unlit;
-            } else if (pb.use_vhv) {
-                pc.flags |= k_mat_flag_prop_vhv;
+
+            if (!mvp_pushed) {
+                const PropPushConstants pc{ view_proj };
+                vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(pc), &pc);
+                io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                mvp_pushed = true;
             }
-            pc.light_entry_index = pb.light_entry_index;
-            pc.bone_offset = bone_offset;
-            pc.tint_and_alpha = mat.tint_and_alpha;
-            pc.alpha_test_ref = mat.alpha_test_ref;
 
-            vkCmdPushConstants(cmd, layout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(pc), &pc);
-            io_push_bytes += static_cast<uint32_t>(sizeof(pc));
-
-            vkCmdDrawIndexed(cmd, pb.index_count, 1, pb.first_index, 0, 0);
-            io_draw_calls += 1u;
+            uint32_t cmd_idx = 0u;
+            if (!push_indirect_cmd(pb.index_count, pb.first_index, draw_idx, cmd_idx)) break;
+            if (run_count == 0u) run_start = cmd_idx;
+            run_count += 1u;
         }
+        flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
     }
 
     void draw_translucent_interleaved(VkCommandBuffer cmd, const std::vector<entt::entity>& world_list,
@@ -1550,10 +1700,16 @@ struct WorldRenderer::Impl {
         std::sort(items.begin(), items.end(),
                   [](const TranslucentDrawItem& a, const TranslucentDrawItem& b) { return a.dist_sq > b.dist_sq; });
 
-        int active_geo = -1; // 0=world, 1=prop
+        int active_geo = -1; // 0=world, 1=prop, 2=skinned
         VkPipeline active_pipe = VK_NULL_HANDLE;
         const VkPipelineLayout layout = rhi->shared_pipeline_layout();
         const VkDeviceSize vb_offset = 0;
+        const VkShaderStageFlags k_push_stages =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bool static_mvp_pushed = false;
+        uint32_t run_start = 0u;
+        uint32_t run_count = 0u;
 
         for (const auto& item : items) {
             const auto& cb = render_registry.get<CullBoundsComponent>(item.entity);
@@ -1561,115 +1717,104 @@ struct WorldRenderer::Impl {
                 const auto& batch = render_registry.get<RenderWorldBatchComponent>(item.entity);
                 if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
                 const GpuMaterial& mat = gpu_materials[batch.material_index];
-                if (active_geo != 0) {
-                    vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb, &vb_offset);
-                    vkCmdBindIndexBuffer(cmd, world_ib, 0, VK_INDEX_TYPE_UINT32);
-                    active_geo = 0;
-                }
                 const VkPipeline pipe = mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe;
                 if (pipe == VK_NULL_HANDLE) continue;
-                if (pipe != active_pipe) {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                    active_pipe = pipe;
-                    io_pipe_binds += 1u;
+
+                const uint32_t draw_idx = alloc_world_draw(build_world_draw_data(batch, cb, mat, camera));
+                if (draw_idx == UINT32_MAX) break;
+
+                if (active_geo != 0 || pipe != active_pipe) {
+                    flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
+                    run_count = 0u;
+                    if (active_geo != 0) {
+                        vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb, &vb_offset);
+                        vkCmdBindIndexBuffer(cmd, world_ib, 0, VK_INDEX_TYPE_UINT32);
+                        active_geo = 0;
+                    }
+                    if (pipe != active_pipe) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                        active_pipe = pipe;
+                        io_pipe_binds += 1u;
+                    }
                 }
-                WorldPushConstants pc{};
-                glm::mat4 mvp = view_proj;
-                if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(item.entity);
-                    link && link->state_entity != entt::null) {
-                    mvp = view_proj * render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model;
+
+                const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(item.entity);
+                if (link && link->state_entity != entt::null) {
+                    flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
+                    run_count = 0u;
+                    const WorldPushConstants pc{
+                        view_proj *
+                        render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model
+                    };
+                    vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(pc), &pc);
+                    io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                    static_mvp_pushed = false;
+                    vkCmdDrawIndexed(cmd, batch.index_count, 1u, batch.first_index, 0, draw_idx);
+                    io_draw_calls += 1u;
+                } else {
+                    if (!static_mvp_pushed) {
+                        const WorldPushConstants pc{ view_proj };
+                        vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(pc), &pc);
+                        io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                        static_mvp_pushed = true;
+                    }
+                    uint32_t cmd_idx = 0u;
+                    if (!push_indirect_cmd(batch.index_count, batch.first_index, draw_idx, cmd_idx)) break;
+                    if (run_count == 0u) run_start = cmd_idx;
+                    run_count += 1u;
                 }
-                pc.view_proj = mvp;
-                pc.base_tex_index = mat.base_tex_bindless;
-                pc.base_tex2_index = mat.base_tex2_bindless;
-                pc.lightmap_tex_index = camera.debug_no_lightmap ? white_fallback_bindless : lightmap_bindless;
-                pc.flags = mat.base_flags;
-                if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
-                if (camera.debug_no_lightmap) pc.flags |= k_mat_flag_unlit;
-                if (batch.is_displacement) pc.flags |= k_mat_flag_displacement;
-                pc.tint_and_alpha = mat.tint_and_alpha;
-                pc.alpha_test_ref = mat.alpha_test_ref;
-                pc.bump_tex_index = mat.bump_tex_bindless;
-                uint32_t env_cube_idx = mat.env_cubemap_bindless;
-                if (batch.env_cubemap_bindless != rhi::k_invalid_bindless_index) {
-                    env_cube_idx = batch.env_cubemap_bindless;
-                    pc.flags |= k_mat_flag_has_env_map;
-                }
-                if (graphics.lighting_detail == QualityLevel::Low) {
-                    pc.flags &= ~(k_mat_flag_has_bump | k_mat_flag_has_env_map);
-                }
-                pc.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
-                pc.packed_env_tint_rg = mat.packed_env_tint_rg;
-                pc.packed_env_tint_b_pad = mat.packed_env_tint_b_pad;
-                pc.packed_base_scroll = mat.packed_base_scroll;
-                pc.packed_tex2_scroll = mat.packed_tex2_scroll;
-                vkCmdPushConstants(cmd, layout,
-                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
-                                       VK_SHADER_STAGE_COMPUTE_BIT,
-                                   0, sizeof(pc), &pc);
-                io_push_bytes += static_cast<uint32_t>(sizeof(pc));
-                vkCmdDrawIndexed(cmd, batch.index_count, 1, batch.first_index, 0, 0);
             } else {
                 const auto& pb = render_registry.get<RenderPropBatchComponent>(item.entity);
                 if (pb.index_count == 0 || pb.material_index >= gpu_materials.size()) continue;
                 const GpuMaterial& mat = gpu_materials[pb.material_index];
-                if (pb.is_skinned) {
+                const int want_geo = pb.is_skinned ? 2 : 1;
+                if (want_geo == 2) {
                     if (skinned_vb == VK_NULL_HANDLE || skinned_ib == VK_NULL_HANDLE) continue;
-                    if (active_geo != 2) {
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
-                        vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
-                        active_geo = 2;
-                    }
                 } else {
                     if (prop_vb == VK_NULL_HANDLE || prop_ib == VK_NULL_HANDLE) continue;
-                    if (active_geo != 1) {
-                        vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
-                        vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
-                        active_geo = 1;
-                    }
                 }
                 const VkPipeline pipe =
                     pb.is_skinned ? (mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe)
                                   : (mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe);
                 if (pipe == VK_NULL_HANDLE) continue;
-                if (pipe != active_pipe) {
-                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                    active_pipe = pipe;
-                    io_pipe_binds += 1u;
-                }
-                PropPushConstants pc{};
-                pc.view_proj = view_proj;
-                uint32_t bone_offset = 0u;
-                if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(item.entity);
-                    link && link->state_entity != entt::null) {
-                    const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
-                    pc.model_pos = st.active_pos;
-                    pc.model_quat = st.active_quat;
-                    if (pb.is_skinned) {
-                        if (st.active_bone_offset == UINT32_MAX) continue; // Palette overflow guard
-                        bone_offset = st.active_bone_offset;
+
+                PropDrawDataGpu pd{};
+                if (!build_prop_draw_data(item.entity, pb, cb, mat, camera, pd)) continue;
+                const uint32_t draw_idx = alloc_prop_draw(pd);
+                if (draw_idx == UINT32_MAX) break;
+
+                if (active_geo != want_geo || pipe != active_pipe) {
+                    flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
+                    run_count = 0u;
+                    if (active_geo != want_geo) {
+                        if (want_geo == 2) {
+                            vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
+                            vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
+                        } else {
+                            vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
+                            vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
+                        }
+                        active_geo = want_geo;
+                    }
+                    if (pipe != active_pipe) {
+                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                        active_pipe = pipe;
+                        io_pipe_binds += 1u;
                     }
                 }
-                pc.base_tex_index = mat.base_tex_bindless;
-                pc.flags = mat.base_flags;
-                if (cb.is_3d_skybox) pc.flags |= k_mat_flag_sky3d;
-                if (camera.debug_no_lightmap)
-                    pc.flags |= k_mat_flag_unlit;
-                else if (pb.use_vhv)
-                    pc.flags |= k_mat_flag_prop_vhv;
-                pc.light_entry_index = pb.light_entry_index;
-                pc.bone_offset = bone_offset;
-                pc.tint_and_alpha = mat.tint_and_alpha;
-                pc.alpha_test_ref = mat.alpha_test_ref;
-                vkCmdPushConstants(cmd, layout,
-                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
-                                       VK_SHADER_STAGE_COMPUTE_BIT,
-                                   0, sizeof(pc), &pc);
-                io_push_bytes += static_cast<uint32_t>(sizeof(pc));
-                vkCmdDrawIndexed(cmd, pb.index_count, 1, pb.first_index, 0, 0);
+                if (!static_mvp_pushed) {
+                    const PropPushConstants pc{ view_proj };
+                    vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(pc), &pc);
+                    io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+                    static_mvp_pushed = true;
+                }
+                uint32_t cmd_idx = 0u;
+                if (!push_indirect_cmd(pb.index_count, pb.first_index, draw_idx, cmd_idx)) break;
+                if (run_count == 0u) run_start = cmd_idx;
+                run_count += 1u;
             }
-            io_draw_calls += 1u;
         }
+        flush_indirect_run(cmd, run_start, run_count, io_draw_calls);
     }
 
     void draw_water_list(VkCommandBuffer cmd, std::vector<entt::entity>& water_list, VkBuffer world_vb,
@@ -1968,21 +2113,70 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         m_impl->scratch_dir_lights.reserve(k_max_directional_lights);
     }
 
-    // 1e. Persistent GPU skinning bone matrices buffer (Set 0 binding 12)
+    // 1e. Persistent 3-slot mapped GPU skinning bone matrices buffer (Set 0 binding 12)
+    //     and per-draw SSBO + indirect command ring buffers (Set 0 bindings 13..14).
     {
-        std::vector<scene::SkinMatrix3x4> init_bones(k_max_bone_matrices);
+        std::vector<scene::SkinMatrix3x4> init_bones(static_cast<size_t>(k_max_bone_matrices) * k_draw_ring_slots);
         rhi::BufferDesc b_desc{};
-        b_desc.size_bytes = static_cast<uint64_t>(k_max_bone_matrices) * sizeof(scene::SkinMatrix3x4);
-        b_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
-        b_desc.host_visible = false;
+        b_desc.size_bytes = static_cast<uint64_t>(init_bones.size()) * sizeof(scene::SkinMatrix3x4);
+        b_desc.usage = rhi::k_buffer_usage_storage;
+        b_desc.host_visible = true;
         auto b_res = rhi.create_buffer(b_desc, std::as_bytes(std::span<const scene::SkinMatrix3x4>(init_bones)));
         if (!b_res) {
             shutdown();
             return std::unexpected(b_res.error());
         }
         m_impl->bone_matrices_buffer = *b_res;
+        m_impl->bone_matrices_mapped =
+            static_cast<scene::SkinMatrix3x4*>(rhi.get_buffer_mapped_ptr(m_impl->bone_matrices_buffer));
         m_impl->bone_matrices_initialized = true;
         rhi.bind_global_bone_matrices_buffer(m_impl->bone_matrices_buffer);
+
+        rhi::BufferDesc wd_desc{};
+        wd_desc.size_bytes =
+            static_cast<uint64_t>(k_max_world_draws_per_frame) * k_draw_ring_slots * sizeof(WorldDrawDataGpu);
+        wd_desc.usage = rhi::k_buffer_usage_storage;
+        wd_desc.host_visible = true;
+        auto wd_res = rhi.create_buffer(wd_desc);
+        if (!wd_res) {
+            shutdown();
+            return std::unexpected(wd_res.error());
+        }
+        m_impl->world_draws_buffer = *wd_res;
+        m_impl->world_draws_mapped =
+            static_cast<WorldDrawDataGpu*>(rhi.get_buffer_mapped_ptr(m_impl->world_draws_buffer));
+
+        rhi::BufferDesc pd_desc{};
+        pd_desc.size_bytes =
+            static_cast<uint64_t>(k_max_prop_draws_per_frame) * k_draw_ring_slots * sizeof(PropDrawDataGpu);
+        pd_desc.usage = rhi::k_buffer_usage_storage;
+        pd_desc.host_visible = true;
+        auto pd_res = rhi.create_buffer(pd_desc);
+        if (!pd_res) {
+            shutdown();
+            return std::unexpected(pd_res.error());
+        }
+        m_impl->prop_draws_buffer = *pd_res;
+        m_impl->prop_draws_mapped =
+            static_cast<PropDrawDataGpu*>(rhi.get_buffer_mapped_ptr(m_impl->prop_draws_buffer));
+
+        rhi::BufferDesc ic_desc{};
+        ic_desc.size_bytes = static_cast<uint64_t>(k_max_indirect_cmds_per_frame) * k_draw_ring_slots *
+                             sizeof(VkDrawIndexedIndirectCommand);
+        ic_desc.usage = rhi::k_buffer_usage_indirect;
+        ic_desc.host_visible = true;
+        auto ic_res = rhi.create_buffer(ic_desc);
+        if (!ic_res) {
+            shutdown();
+            return std::unexpected(ic_res.error());
+        }
+        m_impl->indirect_cmds_buffer = *ic_res;
+        m_impl->indirect_cmds_mapped =
+            static_cast<VkDrawIndexedIndirectCommand*>(rhi.get_buffer_mapped_ptr(m_impl->indirect_cmds_buffer));
+        m_impl->vk_indirect_cmds_buf = rhi.get_vk_buffer(m_impl->indirect_cmds_buffer);
+        m_impl->use_mdi = rhi.supports_multi_draw_indirect();
+        rhi.bind_global_draw_data_buffers(m_impl->world_draws_buffer, m_impl->prop_draws_buffer);
+        log::info("Draw ring buffers initialized (MDI={})", m_impl->use_mdi ? "enabled" : "fallback");
     }
 
     // 2. Load compiled SPIR-V shaders
@@ -2316,10 +2510,27 @@ void WorldRenderer::shutdown() {
     m_impl->destroy_scene_resources();
     m_impl->destroy_targets();
     m_impl->destroy_pipelines();
+    if (m_impl->indirect_cmds_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->indirect_cmds_buffer);
+        m_impl->indirect_cmds_buffer = {};
+    }
+    m_impl->indirect_cmds_mapped = nullptr;
+    m_impl->vk_indirect_cmds_buf = VK_NULL_HANDLE;
+    if (m_impl->prop_draws_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->prop_draws_buffer);
+        m_impl->prop_draws_buffer = {};
+    }
+    m_impl->prop_draws_mapped = nullptr;
+    if (m_impl->world_draws_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->world_draws_buffer);
+        m_impl->world_draws_buffer = {};
+    }
+    m_impl->world_draws_mapped = nullptr;
     if (m_impl->bone_matrices_buffer.is_valid()) {
         m_impl->rhi->destroy_buffer(m_impl->bone_matrices_buffer);
         m_impl->bone_matrices_buffer = {};
     }
+    m_impl->bone_matrices_mapped = nullptr;
     if (m_impl->cluster_indices_buffer.is_valid()) {
         m_impl->rhi->destroy_buffer(m_impl->cluster_indices_buffer);
         m_impl->cluster_indices_buffer = {};
@@ -3089,6 +3300,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     auto* rhi = m_impl->rhi;
+    m_impl->draw_ring_slot = (m_impl->draw_ring_slot + 1u) % k_draw_ring_slots;
+    m_impl->world_draw_cursor = 0u;
+    m_impl->prop_draw_cursor = 0u;
+    m_impl->indirect_cmd_cursor = 0u;
     const uint32_t rw = m_impl->target_width;
     const uint32_t rh = m_impl->target_height;
     const bool use_msaa = (m_impl->active_samples != rhi::SampleCount::Count1);
@@ -3872,10 +4087,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     const VkPipelineLayout layout = rhi->shared_pipeline_layout();
 
     // Clustered forward compute pass: upload active lights, rebuild AABBs on projection change, cull per frame.
-    // Also evaluate & upload GPU skinning bone matrices (M9) before Planar Reflection / Pass A.
+    // Also evaluate & write GPU skinning bone matrices (M9) into this frame's mapped ring slot (zero barriers).
     {
-        const VkBuffer bone_buf = rhi->get_vk_buffer(m_impl->bone_matrices_buffer);
-        if (m_impl->has_scene && !m_impl->skeletons.empty() && bone_buf != VK_NULL_HANDLE) {
+        if (m_impl->has_scene && !m_impl->skeletons.empty() && m_impl->bone_matrices_mapped != nullptr) {
             auto& anim_lookup = m_impl->scratch_anim_lookup;
             anim_lookup.clear();
             if (atmosphere && !atmosphere->anims.empty()) {
@@ -3884,9 +4098,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 }
             }
 
-            auto& all_bones = m_impl->scratch_bone_matrices;
-            all_bones.clear();
-            all_bones.push_back(scene::SkinMatrix3x4{}); // Slot 0 = safe identity fallback
+            const uint32_t bone_slot_base = m_impl->draw_ring_slot * k_max_bone_matrices;
+            scene::SkinMatrix3x4* slot_bones = m_impl->bone_matrices_mapped + bone_slot_base;
+            uint32_t local_bone_cursor = 0u;
+            slot_bones[local_bone_cursor++] = scene::SkinMatrix3x4{}; // Slot 0 = safe identity fallback
 
             auto st_view = m_impl->render_registry.view<DynamicEntityStateComponent>();
             for (auto [ent, st] : st_view.each()) {
@@ -3894,7 +4109,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 if (!st.active_visible || st.skeleton_index >= m_impl->skeletons.size()) continue;
                 const auto& skel = m_impl->skeletons[st.skeleton_index];
                 if (skel.bones.empty()) continue;
-                if (all_bones.size() + skel.bones.size() > k_max_bone_matrices) continue;
+                if (local_bone_cursor + skel.bones.size() > k_max_bone_matrices) continue;
 
                 scene::AnimEvalParams eval{};
                 eval.sequence = st.default_sequence;
@@ -3915,48 +4130,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
                 scene::evaluate_skeleton_skin_matrices(skel, eval, m_impl->scratch_entity_skin_mats,
                                                        &m_impl->scratch_pose);
-                const uint32_t base_offset = static_cast<uint32_t>(all_bones.size());
-                all_bones.insert(all_bones.end(), m_impl->scratch_entity_skin_mats.begin(),
-                                 m_impl->scratch_entity_skin_mats.end());
-                st.active_bone_offset = base_offset;
-            }
-
-            if (all_bones.size() > 1u) {
-                const VkDeviceSize total_bytes =
-                    static_cast<VkDeviceSize>(all_bones.size()) * sizeof(scene::SkinMatrix3x4);
-                VkBufferMemoryBarrier2 pre_b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-                pre_b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-                pre_b.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-                pre_b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                pre_b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                pre_b.buffer = bone_buf;
-                pre_b.offset = 0;
-                pre_b.size = total_bytes;
-                VkDependencyInfo pre_dep_b{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-                pre_dep_b.bufferMemoryBarrierCount = 1;
-                pre_dep_b.pBufferMemoryBarriers = &pre_b;
-                vkCmdPipelineBarrier2(cmd, &pre_dep_b);
-
-                // vkCmdUpdateBuffer supports <= 65536 bytes per call; chunk safely.
-                constexpr VkDeviceSize k_max_update_chunk = 65536u;
-                const auto* raw_ptr = reinterpret_cast<const uint8_t*>(all_bones.data());
-                for (VkDeviceSize off = 0; off < total_bytes; off += k_max_update_chunk) {
-                    const VkDeviceSize chunk = std::min(k_max_update_chunk, total_bytes - off);
-                    vkCmdUpdateBuffer(cmd, bone_buf, off, chunk, raw_ptr + off);
-                }
-
-                VkBufferMemoryBarrier2 post_b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-                post_b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-                post_b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-                post_b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
-                post_b.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-                post_b.buffer = bone_buf;
-                post_b.offset = 0;
-                post_b.size = total_bytes;
-                VkDependencyInfo post_dep_b{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-                post_dep_b.bufferMemoryBarrierCount = 1;
-                post_dep_b.pBufferMemoryBarriers = &post_b;
-                vkCmdPipelineBarrier2(cmd, &post_dep_b);
+                std::memcpy(slot_bones + local_bone_cursor, m_impl->scratch_entity_skin_mats.data(),
+                            m_impl->scratch_entity_skin_mats.size() * sizeof(scene::SkinMatrix3x4));
+                st.active_bone_offset = bone_slot_base + local_bone_cursor;
+                local_bone_cursor += static_cast<uint32_t>(m_impl->scratch_entity_skin_mats.size());
             }
         }
     }
