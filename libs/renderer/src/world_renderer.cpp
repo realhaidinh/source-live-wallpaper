@@ -621,7 +621,7 @@ static_assert(sizeof(SpritePushConstants) == 128);
 struct ExposurePushConstants {
     uint32_t hdr_texture_index = 0;
     uint32_t reset = 0;
-    float key_value = 0.23f;
+    float key_value = 0.16f;
     float _pad = 0.0f;
 };
 static_assert(sizeof(ExposurePushConstants) == 16);

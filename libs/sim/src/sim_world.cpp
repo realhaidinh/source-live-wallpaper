@@ -46,6 +46,7 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "env_fog_controller")) return SimEntityKind::EnvFogController;
     if (util::equals_ignore_case(cls, "env_tonemap_controller")) return SimEntityKind::EnvTonemapController;
     if (util::equals_ignore_case(cls, "env_sprite")) return SimEntityKind::EnvSprite;
+    if (util::equals_ignore_case(cls, "env_physimpact")) return SimEntityKind::EnvPhysImpact;
     if (util::equals_ignore_case(cls, "light") || util::equals_ignore_case(cls, "light_spot") ||
         util::equals_ignore_case(cls, "light_dynamic") || util::equals_ignore_case(cls, "point_spotlight")) {
         return SimEntityKind::Light;
@@ -60,6 +61,12 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "func_tracktrain")) return SimEntityKind::FuncTracktrain;
     if (util::equals_ignore_case(cls, "prop_dynamic") || util::equals_ignore_case(cls, "prop_dynamic_override")) {
         return SimEntityKind::PropDynamic;
+    }
+    if (util::equals_ignore_case(cls, "prop_physics") ||
+        util::equals_ignore_case(cls, "prop_physics_multiplayer") ||
+        util::equals_ignore_case(cls, "prop_physics_override") ||
+        util::equals_ignore_case(cls, "prop_physics_respawnable")) {
+        return SimEntityKind::PropPhysics;
     }
     if (util::equals_ignore_case(cls, "npc_template_maker") || util::equals_ignore_case(cls, "npc_maker")) {
         return SimEntityKind::NpcTemplateMaker;
@@ -94,6 +101,7 @@ bool is_render_tracked_kind(SimEntityKind k) noexcept {
     case SimEntityKind::FuncRotating:
     case SimEntityKind::FuncTracktrain:
     case SimEntityKind::PropDynamic:
+    case SimEntityKind::PropPhysics:
     case SimEntityKind::Npc:
         return true;
     default:
@@ -150,6 +158,7 @@ void SimWorld::clear() {
     m_cursor_ray_origin = glm::vec3(0.0f);
     m_cursor_ray_dir = glm::vec3(1.0f, 0.0f, 0.0f);
     m_sound_stimulus_count = 0;
+    m_water_surfaces.clear();
     m_nav_graph.clear();
     m_collision_bvh.clear();
     m_surface_names.clear();
@@ -449,21 +458,34 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             m_registry.emplace<SpriteComponent>(h, sc);
             break;
         }
+        case SimEntityKind::EnvPhysImpact: {
+            PhysImpactComponent pi{};
+            const auto finite_float_or = [](const std::optional<float>& v, float fallback) noexcept {
+                return (v && std::isfinite(*v)) ? *v : fallback;
+            };
+            pi.magnitude = std::clamp(finite_float_or(src.find_float("magnitude"), 6.0f), 0.0f, 1000.0f);
+            pi.distance = std::clamp(finite_float_or(src.find_float("distance"), 256.0f), 1.0f, 4096.0f);
+            pi.target_name = std::string(src.find_string("directionentityname").value_or(""));
+            pi.spawn_flags = spawn_flags;
+            m_registry.emplace<PhysImpactComponent>(h, std::move(pi));
+            break;
+        }
         case SimEntityKind::Npc: {
             NpcComponent npc{};
             const bool is_bird = util::equals_ignore_case(class_name, "npc_crow") ||
                                  util::equals_ignore_case(class_name, "npc_pigeon") ||
                                  util::equals_ignore_case(class_name, "npc_seagull");
-            const bool is_flyer = is_bird || util::equals_ignore_case(class_name, "npc_cscanner") ||
-                                  util::equals_ignore_case(class_name, "npc_helicopter") ||
+            const bool is_heli = util::equals_ignore_case(class_name, "npc_helicopter");
+            const bool is_flyer = is_bird || util::equals_ignore_case(class_name, "npc_cscanner") || is_heli ||
                                   util::equals_ignore_case(class_name, "npc_combinegunship");
             const bool is_antlion = util::equals_ignore_case(class_name, "npc_antlion");
             npc.hull = is_flyer ? NpcHullKind::Air : NpcHullKind::Ground;
+            npc.is_helicopter = is_heli;
             npc.is_stationary = util::equals_ignore_case(class_name, "npc_combine_camera") ||
                                 util::equals_ignore_case(class_name, "npc_turret_floor") ||
                                 util::equals_ignore_case(class_name, "npc_antlion_grub");
-            npc.walk_speed = is_flyer ? 130.0f : (is_antlion ? 110.0f : 68.0f);
-            npc.run_speed = is_flyer ? 220.0f : (is_antlion ? 260.0f : 160.0f);
+            npc.walk_speed = is_heli ? 480.0f : (is_flyer ? 130.0f : (is_antlion ? 110.0f : 68.0f));
+            npc.run_speed = is_heli ? 850.0f : (is_flyer ? 220.0f : (is_antlion ? 260.0f : 160.0f));
             npc.walk_ref_speed = npc.walk_speed;
             npc.run_ref_speed = npc.run_speed;
             npc.is_template = (spawn_flags & 2048) != 0;
@@ -1200,6 +1222,12 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                             t_npc->ambient_state = AmbientFsmState::Idle;
                             t_npc->ambient_timer = m_sim_time + 4.5;
                             t_npc->initial_path_target = t_npc->configured_initial_path_target;
+                            t_npc->running = false;
+                            t_npc->heli_use_path_track = false;
+                            t_npc->heli_last_track = entt::null;
+                            t_npc->heli_stop_track.clear();
+                            t_npc->heli_bank_roll = 0.0f;
+                            t_npc->heli_pitch = 0.0f;
                             glm::vec3 spawn_pos = t_npc->spawn_origin;
                             t_npc->grounded_once = false;
                             if (t_npc->hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
@@ -1593,6 +1621,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::PropDynamic:
+    case SimEntityKind::PropPhysics:
     case SimEntityKind::Npc:
         if (kind == SimEntityKind::Npc) {
             if (util::equals_ignore_case(ev.input, "FlyAway")) {
@@ -1602,6 +1631,51 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
             if (util::equals_ignore_case(ev.input, "JumpAtTarget")) {
                 start_npc_jump_at_target(handle, ev.parameter);
                 break;
+            }
+            if (auto* npc = m_registry.try_get<NpcComponent>(handle); npc && npc->is_helicopter && !npc->is_template) {
+                if (util::equals_ignore_case(ev.input, "Activate")) {
+                    break;
+                }
+                if (util::equals_ignore_case(ev.input, "MoveTopSpeed")) {
+                    npc->running = true;
+                    break;
+                }
+                if (util::equals_ignore_case(ev.input, "FlyToSpecificTrackViaPath")) {
+                    if (npc->goal_kind == NpcGoalKind::PathCorner && !npc->heli_use_path_track) {
+                        break;
+                    }
+                    npc->heli_stop_track = ev.parameter;
+                    if (npc->goal_kind == NpcGoalKind::None) {
+                        entt::entity start_pt = entt::null;
+                        if (!npc->initial_path_target.empty()) {
+                            start_pt = find_first_handle_by_target(npc->initial_path_target);
+                            if (start_pt != entt::null) {
+                                npc->initial_path_target.clear();
+                            }
+                        } else if (npc->heli_last_track != entt::null && m_registry.valid(npc->heli_last_track)) {
+                            if (const auto* io = m_registry.try_get<EntityIoComponent>(npc->heli_last_track)) {
+                                if (auto next_name = find_prop(io, "target");
+                                    next_name && !next_name->empty()) {
+                                    const entt::entity cand = find_first_handle_by_target(*next_name);
+                                    if (cand != npc->heli_last_track) {
+                                        start_pt = cand;
+                                    }
+                                }
+                            }
+                        }
+                        if (start_pt != entt::null) {
+                            start_helicopter_track(handle, start_pt, false);
+                        }
+                    } else {
+                        npc->heli_use_path_track = true;
+                    }
+                    break;
+                }
+                if (util::equals_ignore_case(ev.input, "SetTrack")) {
+                    const entt::entity pt_h = find_first_handle_by_target(ev.parameter);
+                    start_helicopter_track(handle, pt_h, true);
+                    break;
+                }
             }
         }
         if (auto* ac = m_registry.try_get<AnimComponent>(handle); ac && ac->skeleton_index < m_skeletons.size()) {
@@ -1645,6 +1719,52 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                                 break;
                             }
                         }
+                    }
+                }
+            }
+        }
+        break;
+
+    case SimEntityKind::EnvPhysImpact:
+        if (util::equals_ignore_case(ev.input, "Impact")) {
+            if (const auto* pi = m_registry.try_get<PhysImpactComponent>(handle)) {
+                entt::entity tgt = entt::null;
+                if (!pi->target_name.empty()) {
+                    const entt::entity named = find_first_handle_by_target(pi->target_name);
+                    if (named != entt::null && m_registry.valid(named)) {
+                        const auto* t_vis = m_registry.try_get<ecs::Visibility>(named);
+                        if (t_vis && t_vis->alive && m_registry.any_of<BuoyancyComponent>(named)) {
+                            tgt = named;
+                        }
+                    }
+                    // Do not fall back to unrelated nearby props when target_name was explicitly specified.
+                } else {
+                    const auto& imp_wt = m_registry.get<ecs::WorldTransform>(handle);
+                    float best_d2 = pi->distance * pi->distance;
+                    auto b_view =
+                        m_registry.view<const ecs::Visibility, const ecs::WorldTransform, const BuoyancyComponent>();
+                    for (auto [bh, bvis, bwt, bc] : b_view.each()) {
+                        (void)bc;
+                        if (!bvis.alive) continue;
+                        const glm::vec3 d = bwt.pos - imp_wt.pos;
+                        const float d2 = glm::dot(d, d);
+                        if (d2 < best_d2) {
+                            best_d2 = d2;
+                            tgt = bh;
+                        }
+                    }
+                }
+                if (tgt != entt::null && m_registry.valid(tgt)) {
+                    if (auto* bc = m_registry.try_get<BuoyancyComponent>(tgt)) {
+                        const float r1 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
+                        const float r2 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
+                        const float r3 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
+                        const float strength = std::clamp(pi->magnitude * 0.65f, 0.5f, 18.0f);
+                        bc->vel_z = std::clamp(bc->vel_z - strength * (0.5f + 0.5f * std::abs(r1)), -24.0f, 24.0f);
+                        bc->vel_xy.x = std::clamp(bc->vel_xy.x + r2 * strength * 0.45f, -12.0f, 12.0f);
+                        bc->vel_xy.y = std::clamp(bc->vel_xy.y + r3 * strength * 0.45f, -12.0f, 12.0f);
+                        bc->vel_pitch = std::clamp(bc->vel_pitch + r2 * strength * 3.8f, -55.0f, 55.0f);
+                        bc->vel_roll = std::clamp(bc->vel_roll + r3 * strength * 4.2f, -55.0f, 55.0f);
                     }
                 }
             }
@@ -2014,6 +2134,120 @@ void SimWorld::run_track_train_system(float fdt) {
                 rem = 0.0f;
             }
         }
+    }
+}
+
+void SimWorld::set_water_surfaces(std::vector<WaterSurfaceBox> surfaces) {
+    m_water_surfaces = std::move(surfaces);
+    if (m_water_surfaces.empty()) {
+        m_registry.clear<BuoyancyComponent>();
+        return;
+    }
+
+    auto view =
+        m_registry.view<const ecs::EntityId, const ecs::NameTag, const EntityKindTag, const EntityIoComponent,
+                        const ecs::WorldTransform, const ecs::Visibility>();
+    for (auto [h, id, tag, kind_tag, io, wt, vis] : view.each()) {
+        if (!vis.alive || kind_tag.kind != SimEntityKind::PropPhysics) {
+            m_registry.remove<BuoyancyComponent>(h);
+            continue;
+        }
+        // Skip parented props so buoyancy does not fight parent hierarchy transforms.
+        if (!tag.parent_name.empty() || m_registry.any_of<ecs::ParentLink>(h)) {
+            m_registry.remove<BuoyancyComponent>(h);
+            continue;
+        }
+        // Skip anchored props with SF_PHYSPROP_MOTIONDISABLED (bit 8).
+        const auto sf_opt = find_prop(&io, "spawnflags");
+        const int32_t sf = sf_opt ? util::parse_int(*sf_opt).value_or(0) : 0;
+        if ((sf & 8) != 0) {
+            m_registry.remove<BuoyancyComponent>(h);
+            continue;
+        }
+
+        // Preserve original spawn home_pos/rest_angles across repeated set_water_surfaces() calls.
+        const auto* existing_bc = m_registry.try_get<BuoyancyComponent>(h);
+        const glm::vec3 check_pos = existing_bc ? existing_bc->home_pos : wt.pos;
+        const glm::vec3 check_ang = existing_bc ? existing_bc->rest_angles : wt.angles;
+
+        bool inside_water = false;
+        for (const WaterSurfaceBox& ws : m_water_surfaces) {
+            constexpr float k_margin = 4.0f;
+            if (check_pos.x < ws.mins.x - k_margin || check_pos.x > ws.maxs.x + k_margin ||
+                check_pos.y < ws.mins.y - k_margin || check_pos.y > ws.maxs.y + k_margin) {
+                continue;
+            }
+            if (check_pos.z < ws.water_z - 64.0f || check_pos.z > ws.water_z + 24.0f) continue;
+            inside_water = true;
+            break;
+        }
+
+        if (!inside_water) {
+            m_registry.remove<BuoyancyComponent>(h);
+            continue;
+        }
+        if (existing_bc) continue;
+
+        BuoyancyComponent bc{};
+        bc.home_pos = check_pos;
+        bc.rest_angles = check_ang;
+        const uint32_t h_seed = util::fnv1a_32_update(2166136261u, id.value);
+        bc.phase = (static_cast<float>(h_seed & 0xFFFFu) / 65535.0f) * 6.2831853f;
+        const auto mdl_opt = find_prop(&io, "model");
+        const bool is_crate =
+            mdl_opt.has_value() && util::to_lower_ascii(*mdl_opt).find("crate") != std::string::npos;
+        bc.bob_amp = is_crate ? 1.4f : 1.9f;
+        bc.tilt_amp = is_crate ? 4.5f : 7.5f;
+        m_registry.emplace<BuoyancyComponent>(h, bc);
+    }
+}
+
+void SimWorld::run_buoyancy_system(float fdt) {
+    if (!std::isfinite(fdt) || fdt <= 0.0f) return;
+    // Substep spring integration (capped total dt) so large frame spikes never destabilize Euler.
+    const float clamped_dt = std::min(fdt, 0.25f);
+    constexpr float k_max_substep = 0.05f;
+    const uint32_t substeps = std::max(1u, static_cast<uint32_t>(std::ceil(clamped_dt / k_max_substep)));
+    const float h_dt = clamped_dt / static_cast<float>(substeps);
+
+    const float t = static_cast<float>(m_sim_time);
+    auto view = m_registry.view<const ecs::Visibility, BuoyancyComponent, ecs::LocalTransform>();
+    for (auto [h, vis, bc, lt] : view.each()) {
+        if (!vis.alive) continue;
+
+        // Multi-frequency canal wave swell seeded deterministically per prop.
+        const float p = bc.phase;
+        const float target_z =
+            bc.bob_amp * (0.65f * std::sin(t * 1.45f + p) + 0.35f * std::sin(t * 2.75f + p * 1.7f));
+        const float target_pitch =
+            bc.tilt_amp * (0.60f * std::sin(t * 1.15f + p * 1.3f) + 0.40f * std::cos(t * 2.15f + p * 0.7f));
+        const float target_roll =
+            bc.tilt_amp * (0.60f * std::cos(t * 1.30f + p * 0.9f) + 0.40f * std::sin(t * 2.35f + p * 1.5f));
+
+        // Underdamped spring return + impulse integration (substepped and bounded for 24h soaks).
+        constexpr float k_spring_z = 16.0f;
+        constexpr float k_damp_z = 5.2f;
+        constexpr float k_spring_xy = 4.5f;
+        constexpr float k_damp_xy = 3.6f;
+        constexpr float k_spring_ang = 14.0f;
+        constexpr float k_damp_ang = 4.2f;
+
+        for (uint32_t s = 0; s < substeps; ++s) {
+            bc.vel_z += ((target_z - bc.offset_z) * k_spring_z - bc.vel_z * k_damp_z) * h_dt;
+            bc.vel_xy += ((-bc.offset_xy) * k_spring_xy - bc.vel_xy * k_damp_xy) * h_dt;
+            bc.vel_pitch += ((target_pitch - bc.cur_pitch) * k_spring_ang - bc.vel_pitch * k_damp_ang) * h_dt;
+            bc.vel_roll += ((target_roll - bc.cur_roll) * k_spring_ang - bc.vel_roll * k_damp_ang) * h_dt;
+
+            bc.offset_z = std::clamp(bc.offset_z + bc.vel_z * h_dt, -10.0f, 10.0f);
+            bc.offset_xy.x = std::clamp(bc.offset_xy.x + bc.vel_xy.x * h_dt, -8.0f, 8.0f);
+            bc.offset_xy.y = std::clamp(bc.offset_xy.y + bc.vel_xy.y * h_dt, -8.0f, 8.0f);
+            bc.cur_pitch = std::clamp(bc.cur_pitch + bc.vel_pitch * h_dt, -28.0f, 28.0f);
+            bc.cur_roll = std::clamp(bc.cur_roll + bc.vel_roll * h_dt, -28.0f, 28.0f);
+        }
+
+        lt.origin = bc.home_pos + glm::vec3(bc.offset_xy.x, bc.offset_xy.y, bc.offset_z);
+        lt.angles = bc.rest_angles + glm::vec3(bc.cur_pitch, 0.0f, bc.cur_roll);
+        lt.local_quat = qangle_to_quat(lt.angles);
     }
 }
 
@@ -2594,6 +2828,7 @@ void SimWorld::step(double dt) {
     run_door_system(fdt);
     run_rotating_system(fdt);
     run_track_train_system(fdt);
+    run_buoyancy_system(fdt);
     run_fog_lerp_system();
     run_npc_maker_system();
     run_act_busy_system();

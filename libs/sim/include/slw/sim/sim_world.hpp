@@ -34,6 +34,12 @@ struct EntityBounds {
     glm::vec3 local_maxs{ 0.0f };
 };
 
+struct WaterSurfaceBox {
+    glm::vec3 mins{ 0.0f };
+    glm::vec3 maxs{ 0.0f };
+    float water_z = 0.0f;
+};
+
 struct EntitySkeletonBinding {
     uint32_t entity_id = 0;
     uint32_t skeleton_index = UINT32_MAX;
@@ -58,6 +64,9 @@ public:
 
     // Attaches M10 navigation nodegraph (.ain) and brush/displacement grounding BVH.
     void set_navigation_data(const formats::AinGraph& ain, NavCollisionBvh collision_bvh);
+
+    // Attaches horizontal water surface bounds used for buoyant prop_physics bobbing/env_physimpact.
+    void set_water_surfaces(std::vector<WaterSurfaceBox> surfaces);
 
     // Maps NavCollisionBvh GroundHit::surface_index -> lowercase $surfaceprop name (index 0 = "default").
     void set_surface_names(std::vector<std::string> surface_names);
@@ -120,6 +129,7 @@ private:
     void run_door_system(float fdt);
     void run_rotating_system(float fdt);
     void run_track_train_system(float fdt);
+    void run_buoyancy_system(float fdt);
     void run_fog_lerp_system();
     void run_anim_system(float fdt);
     void run_stress_motion_system(double dt);
@@ -147,6 +157,8 @@ private:
     void release_npc_hint(entt::entity npc_handle);
     bool assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& goal_pos, bool run, bool align_yaw,
                               float yaw_deg);
+    bool start_helicopter_track(entt::entity npc_handle, entt::entity track_handle, bool clear_stop);
+    bool advance_helicopter_track(entt::entity npc_handle, NpcComponent& npc, const ecs::EntityId& id);
     bool start_act_busy_for_npc(entt::entity goal_handle, entt::entity npc_handle,
                                 std::string_view forced_hint_name = {});
     bool start_act_busy_leave_for_npc(entt::entity goal_handle, entt::entity npc_handle);
@@ -188,6 +200,7 @@ private:
     static constexpr uint64_t k_default_rng_seed = 0x9E3779B97F4A7C15ull;
 
     std::vector<SimSkeletonMeta> m_skeletons;
+    std::vector<WaterSurfaceBox> m_water_surfaces;
     entt::registry m_registry;
     std::unordered_map<uint32_t, entt::entity> m_entity_handles;
     std::unordered_map<std::string, std::vector<entt::entity>, util::TransparentStringHash, std::equal_to<>>

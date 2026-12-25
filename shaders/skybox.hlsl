@@ -10,14 +10,15 @@ struct VSOutput
 };
 
 // Generates a unit cube face quad centered at the camera origin in Source Z-up right-handed space,
-// matching Valve's actual skybox VTF edge adjacency verified on HL2 sky_day01_01:
+// matching Valve's skybox VTF edge adjacency and world yaw orientation (verified against HL2
+// background01 sky_day01_01_hdr and background02 sky_day01_05_hdr light_environment sun directions):
 //   Ring left->right (clockwise viewed from +Z): bk -> rt -> ft -> lf -> bk
-//   0: bk (-X)  right = +Y, up = +Z   (bk.right meets rt.left)
-//   1: dn (-Z)  right = +X, up = +Y
-//   2: ft (+X)  right = -Y, up = +Z   (ft.right meets lf.left)
-//   3: lf (-Y)  right = -X, up = +Z   (lf.right meets bk.left)
-//   4: rt (+Y)  right = +X, up = +Z   (rt.right meets ft.left)
-//   5: up (+Z)  right = +X, up = -Y
+//   0: bk (+Y)  right = +X, up = +Z   (bk.right meets rt.left)
+//   1: dn (-Z)  right = -Y, up = +X
+//   2: ft (-Y)  right = -X, up = +Z   (ft.right meets lf.left)
+//   3: lf (-X)  right = +Y, up = +Z   (lf.right meets bk.left)
+//   4: rt (+X)  right = -Y, up = +Z   (rt.right meets ft.left)
+//   5: up (+Z)  right = -Y, up = -X
 VSOutput VSMain(uint vertexId : SV_VertexID)
 {
     static const float2 kUvs[6] = {
@@ -37,41 +38,41 @@ VSOutput VSMain(uint vertexId : SV_VertexID)
     float3 right;
     float3 up;
 
-    if (g_pc.faceIndex == 0u) // bk (-X)
-    {
-        forward = float3(-1.0f, 0.0f, 0.0f);
-        right   = float3(0.0f, 1.0f, 0.0f);
-        up      = float3(0.0f, 0.0f, 1.0f);
-    }
-    else if (g_pc.faceIndex == 1u) // dn (-Z)
-    {
-        forward = float3(0.0f, 0.0f, -1.0f);
-        right   = float3(1.0f, 0.0f, 0.0f);
-        up      = float3(0.0f, 1.0f, 0.0f);
-    }
-    else if (g_pc.faceIndex == 2u) // ft (+X)
-    {
-        forward = float3(1.0f, 0.0f, 0.0f);
-        right   = float3(0.0f, -1.0f, 0.0f);
-        up      = float3(0.0f, 0.0f, 1.0f);
-    }
-    else if (g_pc.faceIndex == 3u) // lf (-Y)
-    {
-        forward = float3(0.0f, -1.0f, 0.0f);
-        right   = float3(-1.0f, 0.0f, 0.0f);
-        up      = float3(0.0f, 0.0f, 1.0f);
-    }
-    else if (g_pc.faceIndex == 4u) // rt (+Y)
+    if (g_pc.faceIndex == 0u) // bk (+Y)
     {
         forward = float3(0.0f, 1.0f, 0.0f);
         right   = float3(1.0f, 0.0f, 0.0f);
         up      = float3(0.0f, 0.0f, 1.0f);
     }
+    else if (g_pc.faceIndex == 1u) // dn (-Z)
+    {
+        forward = float3(0.0f, 0.0f, -1.0f);
+        right   = float3(0.0f, -1.0f, 0.0f);
+        up      = float3(1.0f, 0.0f, 0.0f);
+    }
+    else if (g_pc.faceIndex == 2u) // ft (-Y)
+    {
+        forward = float3(0.0f, -1.0f, 0.0f);
+        right   = float3(-1.0f, 0.0f, 0.0f);
+        up      = float3(0.0f, 0.0f, 1.0f);
+    }
+    else if (g_pc.faceIndex == 3u) // lf (-X)
+    {
+        forward = float3(-1.0f, 0.0f, 0.0f);
+        right   = float3(0.0f, 1.0f, 0.0f);
+        up      = float3(0.0f, 0.0f, 1.0f);
+    }
+    else if (g_pc.faceIndex == 4u) // rt (+X)
+    {
+        forward = float3(1.0f, 0.0f, 0.0f);
+        right   = float3(0.0f, -1.0f, 0.0f);
+        up      = float3(0.0f, 0.0f, 1.0f);
+    }
     else // up (+Z)
     {
         forward = float3(0.0f, 0.0f, 1.0f);
-        right   = float3(1.0f, 0.0f, 0.0f);
-        up      = float3(0.0f, -1.0f, 0.0f);
+        right   = float3(0.0f, -1.0f, 0.0f);
+        up      = float3(-1.0f, 0.0f, 0.0f);
     }
 
     float3 pos = forward + right * s + up * t;

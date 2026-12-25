@@ -1669,6 +1669,15 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             return result_idx;
         };
 
+        auto is_dynamic_or_physics_prop_class = [](std::string_view cls) noexcept -> bool {
+            return util::equals_ignore_case(cls, "prop_dynamic") ||
+                   util::equals_ignore_case(cls, "prop_dynamic_override") ||
+                   util::equals_ignore_case(cls, "prop_physics") ||
+                   util::equals_ignore_case(cls, "prop_physics_multiplayer") ||
+                   util::equals_ignore_case(cls, "prop_physics_override") ||
+                   util::equals_ignore_case(cls, "prop_physics_respawnable");
+        };
+
         // Preload unique dynamic/NPC models and skeletons in parallel when a ThreadPool is supplied.
         if (ctx.pool != nullptr) {
             std::vector<std::string> unique_dyn_paths;
@@ -1683,8 +1692,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             };
             for (const formats::Entity& ent : bsp.entities.entities) {
                 const std::string_view cls = ent.class_name();
-                const bool is_dyn_prop = util::equals_ignore_case(cls, "prop_dynamic") ||
-                                         util::equals_ignore_case(cls, "prop_dynamic_override");
+                const bool is_dyn_prop = is_dynamic_or_physics_prop_class(cls);
                 const std::string_view fallback_npc_mdl =
                     default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
                 const bool is_npc = !fallback_npc_mdl.empty();
@@ -1764,8 +1772,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
         for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
             const formats::Entity& ent = bsp.entities.entities[ent_idx];
             const std::string_view cls = ent.class_name();
-            const bool is_dyn_prop =
-                util::equals_ignore_case(cls, "prop_dynamic") || util::equals_ignore_case(cls, "prop_dynamic_override");
+            const bool is_dyn_prop = is_dynamic_or_physics_prop_class(cls);
             const std::string_view fallback_npc_mdl = default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
             const bool is_npc = !fallback_npc_mdl.empty();
             if (!is_dyn_prop && !is_npc) continue;
@@ -2215,7 +2222,150 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
         }
     }
 
-    // 7b. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
+    // 7c. Build move_rope / keyframe_rope catenary cables (e.g. crane cables, power lines)
+    {
+        std::unordered_map<std::string, size_t> rope_nodes;
+        for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
+            const formats::Entity& ent = bsp.entities.entities[ent_idx];
+            const std::string_view cls = ent.class_name();
+            if (!util::equals_ignore_case(cls, "move_rope") && !util::equals_ignore_case(cls, "keyframe_rope")) {
+                continue;
+            }
+            const std::string_view tn = ent.target_name();
+            if (!tn.empty()) {
+                rope_nodes.emplace(util::to_lower_ascii(tn), ent_idx);
+            }
+        }
+
+        for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
+            const formats::Entity& ent = bsp.entities.entities[ent_idx];
+            const std::string_view cls = ent.class_name();
+            if (!util::equals_ignore_case(cls, "move_rope") && !util::equals_ignore_case(cls, "keyframe_rope")) {
+                continue;
+            }
+            const auto next_key = ent.find_string("NextKey");
+            if (!next_key || next_key->empty()) continue;
+
+            const auto next_it = rope_nodes.find(util::to_lower_ascii(*next_key));
+            if (next_it == rope_nodes.end() || next_it->second == ent_idx) continue;
+
+            const formats::Entity& end_ent = bsp.entities.entities[next_it->second];
+            const auto finite_float_or = [](const std::optional<float>& v, float fallback) noexcept {
+                return (v && std::isfinite(*v)) ? *v : fallback;
+            };
+            const glm::vec3 p0 = ent.origin();
+            const glm::vec3 p1 = end_ent.origin();
+            if (!std::isfinite(p0.x) || !std::isfinite(p0.y) || !std::isfinite(p0.z) || !std::isfinite(p1.x) ||
+                !std::isfinite(p1.y) || !std::isfinite(p1.z)) {
+                continue;
+            }
+            const glm::vec3 chord = p1 - p0;
+            const float chord_len = glm::length(chord);
+            if (!std::isfinite(chord_len) || chord_len < 0.5f) continue;
+
+            std::string mat_str(ent.find_string("RopeMaterial").value_or("cable/cable"));
+            if (mat_str.empty()) mat_str = "cable/cable";
+            mat_str = util::to_lower_ascii(mat_str);
+            util::normalize_slashes_in_place(mat_str);
+            if (!mat_str.starts_with("materials/")) mat_str.insert(0, "materials/");
+            if (!mat_str.ends_with(".vmt")) mat_str.append(".vmt");
+
+            bool skip_mat = false;
+            const uint32_t mat_idx = ctx.get_or_load_material(mat_str, 0u, skip_mat);
+            if (skip_mat || mat_idx == k_invalid_index) continue;
+
+            const float width = std::clamp(finite_float_or(ent.find_float("Width"), 2.0f), 0.75f, 24.0f);
+            // Enforce a small minimum radius so distant cables remain legible without shimmering away.
+            const float radius = std::max(width * 0.5f, 1.35f);
+            const float slack = std::clamp(finite_float_or(ent.find_float("Slack"), 0.0f), 0.0f, 512.0f);
+            const float sag = std::min(slack * 0.35f, chord_len * 0.25f);
+            const int32_t subdiv = std::clamp(ent.find_int("Subdiv").value_or(2), 0, 16);
+            const uint32_t segs = static_cast<uint32_t>(std::clamp(subdiv + 4, 4, 16));
+            const float tex_scale = std::clamp(finite_float_or(ent.find_float("TextureScale"), 1.0f), 0.1f, 8.0f);
+            constexpr uint32_t k_sides = 4u;
+
+            const glm::vec3 mid = 0.5f * (p0 + p1);
+            const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, mid);
+            const std::array<glm::vec3, 6> ambient_cube = bsp.sample_ambient_cube(mid);
+
+            const uint32_t v_base = static_cast<uint32_t>(scene.prop_vertices.size());
+            const uint32_t i_base = static_cast<uint32_t>(scene.prop_indices.size());
+
+            glm::vec3 b_min(std::numeric_limits<float>::max());
+            glm::vec3 b_max(std::numeric_limits<float>::lowest());
+
+            float accum_len = 0.0f;
+            glm::vec3 prev_pt = p0;
+            for (uint32_t s = 0; s <= segs; ++s) {
+                const float t = static_cast<float>(s) / static_cast<float>(segs);
+                const float drop = 4.0f * t * (1.0f - t) * sag;
+                const glm::vec3 pt = glm::mix(p0, p1, t) - glm::vec3(0.0f, 0.0f, drop);
+                if (s > 0u) accum_len += glm::length(pt - prev_pt);
+                prev_pt = pt;
+
+                // Analytic tangent of parabola p(t) = lerp(p0, p1, t) - (0, 0, 4*sag*t*(1-t))
+                glm::vec3 tang = chord - glm::vec3(0.0f, 0.0f, 4.0f * sag * (1.0f - 2.0f * t));
+                const float tang_len = glm::length(tang);
+                tang = (tang_len > 1e-4f) ? (tang / tang_len) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+                const glm::vec3 ref_axis =
+                    (std::abs(tang.z) < 0.9f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(1.0f, 0.0f, 0.0f);
+                const glm::vec3 side_u = glm::normalize(glm::cross(ref_axis, tang));
+                const glm::vec3 side_v = glm::cross(tang, side_u);
+
+                const float v_coord = (accum_len / 64.0f) * tex_scale;
+                for (uint32_t k = 0; k <= k_sides; ++k) {
+                    const float ang =
+                        (static_cast<float>(k) / static_cast<float>(k_sides)) * 6.28318530718f;
+                    const glm::vec3 nrm = side_u * std::cos(ang) + side_v * std::sin(ang);
+                    const glm::vec3 pos = pt + nrm * radius;
+                    PropVertex pv{};
+                    pv.position = pos;
+                    pv.normal = nrm;
+                    pv.uv = glm::vec2(static_cast<float>(k) / static_cast<float>(k_sides), v_coord);
+                    pv.vertex_color = glm::vec3(0.03f, 0.03f, 0.03f);
+                    b_min = glm::min(b_min, pos);
+                    b_max = glm::max(b_max, pos);
+                    scene.prop_vertices.push_back(pv);
+                }
+            }
+
+            const uint32_t stride = k_sides + 1u;
+            for (uint32_t s = 0; s < segs; ++s) {
+                for (uint32_t k = 0; k < k_sides; ++k) {
+                    const uint32_t i00 = v_base + s * stride + k;
+                    const uint32_t i10 = i00 + 1u;
+                    const uint32_t i01 = i00 + stride;
+                    const uint32_t i11 = i01 + 1u;
+                    // Outward CCW winding: cross(side_v, tang) = +side_u = +nrm.
+                    scene.prop_indices.push_back(i00);
+                    scene.prop_indices.push_back(i11);
+                    scene.prop_indices.push_back(i01);
+                    scene.prop_indices.push_back(i00);
+                    scene.prop_indices.push_back(i10);
+                    scene.prop_indices.push_back(i11);
+                }
+            }
+
+            PropBatch pb{};
+            pb.first_index = i_base;
+            pb.index_count = static_cast<uint32_t>(scene.prop_indices.size()) - i_base;
+            pb.material_index = mat_idx;
+            pb.pass_kind = scene.materials[mat_idx].pass_kind;
+            pb.cluster = vis.cluster;
+            pb.is_3d_skybox = vis.is_3d_skybox;
+            pb.use_vhv = false;
+            pb.is_skinned = false;
+            pb.entity_id = k_invalid_index;
+            pb.bounds_min = b_min;
+            pb.bounds_max = b_max;
+            pb.sort_center = 0.5f * (b_min + b_max);
+            pb.ambient_cube = ambient_cube;
+            scene.prop_batches.push_back(pb);
+        }
+    }
+
+    // 7d. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
     ctx.flush_pending_textures();
 
     // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)

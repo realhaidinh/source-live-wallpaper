@@ -28,6 +28,7 @@ enum class SimEntityKind : uint8_t {
     EnvFogController,
     EnvTonemapController,
     EnvSprite,
+    EnvPhysImpact,
     Light,
     PathTrack,
     FuncBrush,
@@ -37,6 +38,7 @@ enum class SimEntityKind : uint8_t {
     FuncRotating,
     FuncTracktrain,
     PropDynamic,
+    PropPhysics,
     Npc,
     NpcTemplateMaker,
     InfoNpcSpawnDestination,
@@ -177,6 +179,29 @@ struct SpriteComponent {
     int32_t render_mode = 5;
 };
 
+struct PhysImpactComponent {
+    float magnitude = 6.0f;
+    float distance = 256.0f;
+    std::string target_name;
+    int32_t spawn_flags = 0;
+};
+
+struct BuoyancyComponent {
+    glm::vec3 home_pos{ 0.0f };
+    glm::vec3 rest_angles{ 0.0f };
+    glm::vec2 offset_xy{ 0.0f };
+    glm::vec2 vel_xy{ 0.0f };
+    float offset_z = 0.0f;
+    float vel_z = 0.0f;
+    float cur_pitch = 0.0f;
+    float cur_roll = 0.0f;
+    float vel_pitch = 0.0f;
+    float vel_roll = 0.0f;
+    float phase = 0.0f;
+    float bob_amp = 1.6f;
+    float tilt_amp = 4.5f;
+};
+
 struct AnimComponent {
     uint32_t skeleton_index = UINT32_MAX;
     int32_t default_seq = 0;
@@ -258,6 +283,12 @@ struct NpcComponent {
     NpcHullKind hull = NpcHullKind::Ground;
     bool is_template = false;
     bool is_stationary = false; // e.g. npc_combine_camera, npc_turret_floor
+    bool is_helicopter = false;
+    bool heli_use_path_track = false;
+    entt::entity heli_last_track = entt::null;
+    std::string heli_stop_track;
+    float heli_bank_roll = 0.0f;
+    float heli_pitch = 0.0f;
     uint32_t template_entity_id = UINT32_MAX;
     entt::entity owner_maker = entt::null;
     std::string hint_group;

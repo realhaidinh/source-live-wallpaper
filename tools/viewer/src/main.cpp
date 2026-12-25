@@ -1005,6 +1005,21 @@ int main(int argc, char** argv) {
             sim_world.set_skeleton_data(scene_res->skeletons, skel_bindings);
         }
         sim_world.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
+        {
+            std::vector<slw::sim::WaterSurfaceBox> water_boxes;
+            for (const auto& wb : scene_res->batches) {
+                if (!wb.is_water || wb.is_3d_skybox) continue;
+                if (wb.material_index < scene_res->materials.size() &&
+                    scene_res->materials[wb.material_index].is_water_above &&
+                    (wb.bounds_max.z - wb.bounds_min.z) < 8.0f) {
+                    water_boxes.push_back(slw::sim::WaterSurfaceBox{
+                        wb.bounds_min, wb.bounds_max, 0.5f * (wb.bounds_min.z + wb.bounds_max.z) });
+                }
+            }
+            if (!water_boxes.empty()) {
+                sim_world.set_water_surfaces(std::move(water_boxes));
+            }
+        }
 
         const auto basis = slw::math::qangle_to_basis(camera.angles);
         const glm::vec3 stress_center = camera.origin + basis.forward * 280.0f;
@@ -1095,7 +1110,6 @@ int main(int argc, char** argv) {
             atmo.tonemap.auto_exposure_max = snap.tonemap.auto_exposure_max;
             atmo.tonemap.tonemap_rate = snap.tonemap.tonemap_rate;
             atmo.tonemap.bloom_scale = snap.tonemap.bloom_scale;
-            atmo.tonemap.key_value = 0.22f;
             atmo.tonemap.reset_exposure = reset_exposure;
         }
     };

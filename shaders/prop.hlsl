@@ -162,7 +162,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     float3 finalRgb;
     if ((pd.flags & SLW_MAT_UNLIT) != 0u)
     {
-        finalRgb = baseRgb;
+        finalRgb = baseRgb * input.vertexColor;
     }
     else
     {

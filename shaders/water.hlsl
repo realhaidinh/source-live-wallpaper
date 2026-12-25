@@ -113,17 +113,6 @@ float WaterValueNoise(float2 p)
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
-float WaterCausticPattern(float2 p, float t)
-{
-    float2 a = p * 0.085f + float2(t * 0.28f, -t * 0.18f);
-    float2 b = p * 0.110f + float2(-t * 0.22f, t * 0.25f);
-    float n1 = WaterValueNoise(a + float2(sin(b.y * 2.1f), cos(b.x * 1.9f)) * 0.42f);
-    float n2 = WaterValueNoise(b + float2(cos(a.y * 1.7f), sin(a.x * 2.3f)) * 0.42f);
-    float ridge = 1.0f - abs(n1 - n2) * 2.0f;
-    float c = saturate(ridge);
-    return c * c * c * c;
-}
-
 float4 PSMain(VSOutput input) : SV_Target0
 {
     WaterMaterialData wm = g_waterMats[g_pc.waterMatIndex];
@@ -137,9 +126,11 @@ float4 PSMain(VSOutput input) : SV_Target0
     const float  reflectAmount = wm.reflectTintAndReflAmt.w;
     const float  refractAmount = wm.refractAmount;
 
-    // Wrapped double-precision UV offsets eliminate long-session fp32 jitter with zero jump.
-    float2 uv0 = input.uv + wm.uvOffset0AndOffset1.xy;
-    float2 uv1 = input.uv * 1.37f + wm.uvOffset0AndOffset1.zw;
+    // Three-octave normal scrolling breaks up large water quads into crisp HL2-style canal ripples
+    // without visible tiling seams (integer multiplier -2.0f preserves mod-1.0 CPU wrap continuity).
+    float2 uv0 = input.uv * 1.15f + wm.uvOffset0AndOffset1.xy;
+    float2 uv1 = input.uv * 1.85f + wm.uvOffset0AndOffset1.zw;
+    float2 uv2 = input.uv * 2.85f - wm.uvOffset0AndOffset1.zw * 2.0f;
 
     // Phase 3: Prioritize $normalmap with Whiteout normal blending; fallback to $bumpmap (DuDv).
     // Note: all bindless texture indices below are wave-uniform per draw call.
@@ -155,7 +146,11 @@ float4 PSMain(VSOutput input) : SV_Target0
             g_textures[wm.normalTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1),
             isSnorm);
-        tNormal = BlendWhiteout(n0, n1);
+        float3 n2 = DecodeNormalSample(
+            g_textures[wm.normalTexIndex].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv2),
+            isSnorm);
+        tNormal = BlendWhiteout(BlendWhiteout(n0, n1), float3(n2.xy * 0.55f, n2.z));
     }
     else if ((wm.flags & SLW_MAT_HAS_BUMP) != 0u)
     {
@@ -190,8 +185,8 @@ float4 PSMain(VSOutput input) : SV_Target0
     float tanSign = (input.worldTan.w < 0.0f) ? -1.0f : 1.0f;
     float3 tanY = cross(geomN, tanX) * tanSign;
 
-    // Gentle wave amplitude keeps normal reflections realistic and prevents extreme distortion.
-    float2 waveXY = tNormal.xy * 0.45f;
+    // Crisp multi-octave ripple amplitude matching Source Engine canal water reflections.
+    float2 waveXY = tNormal.xy * 0.72f;
     float3 waveN = normalize(geomN + tanX * waveXY.x + tanY * waveXY.y);
 
     bool isSky3D = (g_pc.drawFlags & SLW_MAT_SKY3D) != 0u;
@@ -202,11 +197,12 @@ float4 PSMain(VSOutput input) : SV_Target0
     float ndotv = saturate(dot(waveN, V));
 
     // Phase 1: Physical water Schlick Fresnel (IOR 1.333 -> F0 = 0.0204, explicit 5th power).
+    // Modulate the grazing boost subtly by $reflectamount without clamping grazing reflections below 0.75.
     float oneMinusNdotV = 1.0f - ndotv;
     float f2 = oneMinusNdotV * oneMinusNdotV;
-    float fresnel = 0.0204f + (1.0f - 0.0204f) * (f2 * f2 * oneMinusNdotV);
-    // Deliberate artistic tuning scalar around Source's $reflectamount (default ~0.5..1.0).
-    fresnel = saturate(fresnel * clamp(reflectAmount * 2.0f, 0.25f, 1.5f));
+    float f5 = f2 * f2 * oneMinusNdotV;
+    float reflGain = clamp(reflectAmount * 2.25f, 0.35f, 1.25f);
+    float fresnel = saturate(0.0204f + (1.0f - 0.0204f) * f5 * reflGain);
 
     // Screen-space refraction with Phase 1 depth-based foreground rejection & true submerged fog depth.
     // Simple water mode skips refraction and depth reads, using water fog color + cubemap reflection.
@@ -269,32 +265,14 @@ float4 PSMain(VSOutput input) : SV_Target0
         if (aboveWater && !isSky3D && (g_pc.drawFlags & SLW_MAT_HAS_DEPTH_TEX) != 0u)
         {
             float simT = g_frame.camPosAndTime.w;
-            // Subtle projected underwater caustics on shallow submerged surfaces (fades with depth & distance).
-            float shallowMask = exp(-submergedDepth / 110.0f) * smoothstep(2.0f, 16.0f, submergedDepth);
-            float distFade = saturate(1.0f - dist / 2000.0f);
-            float causticMask = shallowMask * distFade;
-            if (causticMask > 0.01f)
-            {
-                float2 cPos = input.worldPos.xy + waveXY * 14.0f + input.worldPos.z * 0.12f;
-                float cVal = WaterCausticPattern(cPos, simT);
-                float3 sunTint = (g_frame.sunDirAndIntensity.w > 0.0f)
-                    ? g_frame.sunColorAndRoughness.rgb * min(g_frame.sunDirAndIntensity.w, 1.25f)
-                    : float3(0.45f, 0.55f, 0.62f);
-                refractCol += sunTint * (cVal * causticMask * 0.11f);
-            }
-
-            // Dual-scrolled procedural shoreline contact foam broken up by noise so muddy banks blend softly.
-            float foamEdge = (1.0f - smoothstep(0.0f, 20.0f, submergedDepth)) * smoothstep(0.0f, 2.5f, submergedDepth);
-            float shoreFade = saturate(1.0f - dist / 2200.0f);
+            // Very subtle shoreline darkening/softening (HL2 canal water has no bright white foam rings).
+            float foamEdge = (1.0f - smoothstep(0.0f, 6.0f, submergedDepth)) * smoothstep(0.0f, 1.5f, submergedDepth);
+            float shoreFade = saturate(1.0f - dist / 1400.0f);
             if (foamEdge * shoreFade > 0.01f)
             {
-                float f1 = WaterValueNoise(input.worldPos.xy * 0.065f + float2(simT * 0.16f, -simT * 0.11f));
-                float f2 = WaterValueNoise(input.worldPos.xy * 0.140f + float2(-simT * 0.22f, simT * 0.15f));
-                float foamNoise = saturate(f1 * 0.55f + f2 * 0.45f);
-                float crest = smoothstep(0.46f, 0.86f, foamNoise + foamEdge * 0.20f);
-                float foamAmount = foamEdge * crest * shoreFade * 0.26f;
-                float3 foamColor = lerp(fogColor * 2.2f, float3(0.58f, 0.62f, 0.64f), 0.55f);
-                refractCol = lerp(refractCol, foamColor, saturate(foamAmount));
+                float f1 = WaterValueNoise(input.worldPos.xy * 0.09f + float2(simT * 0.14f, -simT * 0.10f));
+                float foamAmount = foamEdge * saturate(f1) * shoreFade * 0.05f;
+                refractCol = lerp(refractCol, fogColor * 1.15f, saturate(foamAmount));
             }
         }
 
@@ -330,7 +308,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             float2 ndc = reflClip.xy / reflClip.w;
             // Vulkan negative-Y viewport: +Y clip maps to v=0 (top), -Y clip maps to v=1 (bottom).
             float2 reflUv = float2(ndc.x * 0.5f + 0.5f, -ndc.y * 0.5f + 0.5f);
-            reflUv += waveXY * 0.032f;
+            // Slightly stronger anisotropic vertical ripple slicing matches HL2's planar water reflections.
+            reflUv += waveXY * float2(0.042f, 0.054f);
 
             float edgeX = min(reflUv.x, 1.0f - reflUv.x);
             float edgeY = min(reflUv.y, 1.0f - reflUv.y);

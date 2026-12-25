@@ -370,6 +370,8 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
         REQUIRE(res.has_value());
         CHECK(res->displacement_count == 91);
         CHECK(res->static_prop_count > 50);
+        // Includes prop_dynamic (15) + prop_physics (31)
+        CHECK(res->dynamic_prop_count >= 40);
         CHECK(res->skybox_3d.has_value());
         CHECK(res->skybox_2d.is_complete());
     }
@@ -1576,4 +1578,75 @@ TEST_CASE("func_smokevolume synthesizes bounded drifting mist billboards offline
         CHECK(sp.drift_amplitude > 0.0f);
         CHECK(sp.base_width > 200.0f);
     }
+}
+
+TEST_CASE("move_rope emits outward CCW catenary tube geometry and sanitizes NaN keyvalues") {
+    TempDirGuard tmp("rope");
+    write_text_file(tmp.path / "materials" / "cable" / "cable.vmt", R"(
+        "Cable"
+        {
+            "$basetexture" "cable/black"
+            "$vertexcolor" "1"
+            "$nocull" "1"
+        }
+    )");
+    slw::vfs::FileSystem vfs;
+    vfs.add_game_loose_dir(tmp.path);
+
+    slw::formats::BspFile bsp{};
+    bsp.version = 20;
+    bsp.using_hdr = true;
+    auto ents = slw::formats::parse_entity_lump(R"(
+{
+"classname" "move_rope"
+"targetname" "r0"
+"NextKey" "r1"
+"origin" "0 0 200"
+"Width" "nan"
+"Slack" "nan"
+"TextureScale" "nan"
+"Subdiv" "2"
+"RopeMaterial" "cable/cable"
+}
+{
+"classname" "keyframe_rope"
+"targetname" "r1"
+"origin" "100 0 200"
+"RopeMaterial" "cable/cable"
+}
+)");
+    REQUIRE(ents.has_value());
+    bsp.entities = std::move(*ents);
+
+    slw::scene::SceneBuildOptions opt{};
+    opt.decode_textures = false;
+    auto scene_res = slw::scene::build_world_scene(bsp, vfs, "rope_test", opt);
+    REQUIRE(scene_res.has_value());
+    REQUIRE(scene_res->prop_batches.size() == 1u);
+    const auto& pb = scene_res->prop_batches[0];
+    REQUIRE(pb.index_count > 0u);
+    CHECK(pb.entity_id == slw::scene::k_invalid_index);
+    CHECK(pb.material_index < scene_res->materials.size());
+    CHECK(!scene_res->materials[pb.material_index].used_fallback);
+
+    // Every emitted vertex must be finite and every triangle must have outward CCW winding.
+    for (const auto& v : scene_res->prop_vertices) {
+        CHECK(std::isfinite(v.position.x));
+        CHECK(std::isfinite(v.position.y));
+        CHECK(std::isfinite(v.position.z));
+        CHECK(std::isfinite(v.normal.x));
+        CHECK(std::isfinite(v.uv.x));
+    }
+    uint32_t outward_count = 0u;
+    for (uint32_t i = pb.first_index; i + 2u < pb.first_index + pb.index_count; i += 3u) {
+        const auto& v0 = scene_res->prop_vertices[scene_res->prop_indices[i + 0u]];
+        const auto& v1 = scene_res->prop_vertices[scene_res->prop_indices[i + 1u]];
+        const auto& v2 = scene_res->prop_vertices[scene_res->prop_indices[i + 2u]];
+        const glm::vec3 face_n = glm::cross(v1.position - v0.position, v2.position - v0.position);
+        const glm::vec3 avg_n = v0.normal + v1.normal + v2.normal;
+        if (glm::dot(face_n, avg_n) > 0.0f) {
+            outward_count += 1u;
+        }
+    }
+    CHECK(outward_count == pb.index_count / 3u);
 }

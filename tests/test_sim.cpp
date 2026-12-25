@@ -889,3 +889,352 @@ TEST_CASE("SimWorld emits warm dynamic point lights for live npc_antlion_grub en
     CHECK(snap.lights[0].curr_intensity > 100.0f);
     CHECK(snap.lights[0].radius > 64.0f);
 }
+
+TEST_CASE("SimWorld tracks prop_physics variants and drives Visibility + body_group") {
+    const std::string ent_text = R"(
+{
+"classname" "prop_physics"
+"targetname" "phys_a"
+"model" "models/props_docks/channelmarker01b.mdl"
+"origin" "10 20 30"
+"SetBodyGroup" "2"
+}
+{
+"classname" "prop_physics_multiplayer"
+"targetname" "phys_b"
+"model" "models/props_junk/wood_crate001a.mdl"
+"origin" "40 50 60"
+}
+{
+"classname" "prop_physics_override"
+"targetname" "phys_c"
+"model" "models/props_canal/boat001a.mdl"
+"origin" "70 80 90"
+}
+{
+"classname" "prop_physics_respawnable"
+"targetname" "phys_d"
+"model" "models/props_junk/garbage_plasticbottle001a.mdl"
+"origin" "100 110 120"
+}
+)";
+    auto list_res = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+    world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    REQUIRE(snap.transforms.size() == 4u);
+
+    const uint32_t id_a = world.find_first_entity_by_target("phys_a");
+    auto find_tr = [&](uint32_t eid) -> const slw::sim::EntityRenderTransform* {
+        for (const auto& t : snap.transforms) {
+            if (t.entity_id == eid) return &t;
+        }
+        return nullptr;
+    };
+    const auto* tr_a = find_tr(id_a);
+    REQUIRE(tr_a != nullptr);
+    CHECK(tr_a->visible);
+    CHECK(tr_a->body_group == 2u);
+
+    world.dispatch_input("phys_a", "Disable");
+    world.dispatch_input("phys_a", "SetBodyGroup", "5");
+    world.step();
+    world.write_snapshot(snap);
+    tr_a = find_tr(id_a);
+    REQUIRE(tr_a != nullptr);
+    CHECK(!tr_a->visible);
+    CHECK(tr_a->body_group == 5u);
+
+    world.dispatch_input("phys_a", "Enable");
+    world.step();
+    world.write_snapshot(snap);
+    tr_a = find_tr(id_a);
+    REQUIRE(tr_a != nullptr);
+    CHECK(tr_a->visible);
+}
+
+TEST_CASE("SimWorld npc_helicopter path_track continuity, stop/resume, SetTrack, banking decay, and self-loop guard") {
+    const std::string ent_text = R"(
+{
+"classname" "path_track"
+"targetname" "pt_1"
+"target" "pt_2"
+"origin" "0 0 200"
+"OnPass" "counter,Add,1,0,-1"
+}
+{
+"classname" "path_track"
+"targetname" "pt_2"
+"target" "pt_3"
+"origin" "1000 0 200"
+"OnPass" "counter,Add,1,0,-1"
+}
+{
+"classname" "path_track"
+"targetname" "pt_3"
+"target" "pt_4"
+"origin" "1000 1000 200"
+"OnPass" "counter,Add,1,0,-1"
+}
+{
+"classname" "path_track"
+"targetname" "pt_4"
+"target" "pt_4"
+"origin" "1000 2000 200"
+"OnPass" "counter,Add,1,0,-1"
+}
+{
+"classname" "math_counter"
+"targetname" "counter"
+"startvalue" "0"
+"min" "0"
+"max" "100"
+}
+{
+"classname" "npc_helicopter"
+"targetname" "heli"
+"target" "pt_1"
+"origin" "-500 0 200"
+"angles" "0 0 0"
+}
+)";
+    auto list_res = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+
+    const entt::entity h_heli = world.find_first_handle_by_target("heli");
+    const entt::entity h_cnt = world.find_first_handle_by_target("counter");
+    REQUIRE((h_heli != entt::null));
+    REQUIRE((h_cnt != entt::null));
+
+    // Move at top speed and stop at pt_2.
+    world.dispatch_input("heli", "FlyToSpecificTrackViaPath", "pt_2");
+    world.dispatch_input("heli", "MoveTopSpeed");
+
+    bool saw_nonzero_vel_at_pt1 = false;
+    bool saw_bank_or_pitch = false;
+    for (int i = 0; i < 120; ++i) {
+        const auto& npc_before = world.registry().get<slw::sim::NpcComponent>(h_heli);
+        const bool was_going_to_pt1 = (npc_before.goal_entity == world.find_first_handle_by_target("pt_1"));
+        world.step();
+        const auto& npc_after = world.registry().get<slw::sim::NpcComponent>(h_heli);
+        if (was_going_to_pt1 && npc_after.goal_entity == world.find_first_handle_by_target("pt_2")) {
+            saw_nonzero_vel_at_pt1 = glm::length(npc_after.velocity) > 100.0f;
+        }
+        if (std::abs(npc_after.heli_pitch) > 1.0f || std::abs(npc_after.heli_bank_roll) > 1.0f) {
+            saw_bank_or_pitch = true;
+        }
+    }
+    CHECK(saw_nonzero_vel_at_pt1);
+    CHECK(saw_bank_or_pitch);
+
+    // Stopped at pt_2: pitch and roll must decay back to 0.
+    const auto& npc_stopped = world.registry().get<slw::sim::NpcComponent>(h_heli);
+    CHECK(npc_stopped.goal_kind == slw::sim::NpcGoalKind::None);
+    CHECK(npc_stopped.heli_stop_track.empty());
+    CHECK(std::abs(npc_stopped.heli_pitch) < 0.5f);
+    CHECK(std::abs(npc_stopped.heli_bank_roll) < 0.5f);
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(h_cnt).value == doctest::Approx(2.0f));
+
+    // Resume via FlyToSpecificTrackViaPath to pt_3 (now continues past stopped pt_2).
+    world.dispatch_input("heli", "FlyToSpecificTrackViaPath", "pt_3");
+    for (int i = 0; i < 60; ++i) {
+        world.step();
+    }
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(h_cnt).value == doctest::Approx(3.0f));
+    CHECK(world.registry().get<slw::sim::NpcComponent>(h_heli).heli_stop_track.empty());
+
+    // SetTrack to self-referencing pt_4 must fire OnPass once and stop (no 20 Hz spam).
+    world.dispatch_input("heli", "SetTrack", "pt_4");
+    for (int i = 0; i < 60; ++i) {
+        world.step();
+    }
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(h_cnt).value == doctest::Approx(4.0f));
+    CHECK(world.registry().get<slw::sim::NpcComponent>(h_heli).goal_kind == slw::sim::NpcGoalKind::None);
+}
+
+TEST_CASE("SimWorld buoyancy and env_physimpact bob floating prop_physics while skipping anchored props") {
+    const std::string ent_text = R"(
+{
+"classname" "prop_physics"
+"targetname" "floating_bottle"
+"model" "models/props_junk/garbage_plasticbottle001a.mdl"
+"origin" "100 100 -480"
+"spawnflags" "256"
+}
+{
+"classname" "prop_physics"
+"targetname" "anchored_post"
+"model" "models/props_docks/channelmarker01b.mdl"
+"origin" "120 100 -475"
+"spawnflags" "137"
+}
+{
+"classname" "env_physimpact"
+"targetname" "impact_test"
+"origin" "100 100 -423"
+"magnitude" "10"
+"distance" "256"
+"directionentityname" "floating_bottle"
+}
+)";
+    auto list_res = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+    world.set_water_surfaces({
+        slw::sim::WaterSurfaceBox{ glm::vec3(0.0f, 0.0f, -480.0f), glm::vec3(500.0f, 500.0f, -480.0f), -480.0f },
+    });
+
+    const entt::entity h_bottle = world.find_first_handle_by_target("floating_bottle");
+    const entt::entity h_post = world.find_first_handle_by_target("anchored_post");
+    REQUIRE((h_bottle != entt::null));
+    REQUIRE((h_post != entt::null));
+
+    CHECK(world.registry().any_of<slw::sim::BuoyancyComponent>(h_bottle));
+    CHECK(!world.registry().any_of<slw::sim::BuoyancyComponent>(h_post));
+
+    // Trigger periodic env_physimpact and advance simulation.
+    world.dispatch_input("impact_test", "Impact");
+    world.step();
+    const auto& bc_after_imp = world.registry().get<slw::sim::BuoyancyComponent>(h_bottle);
+    CHECK((std::abs(bc_after_imp.vel_z) > 0.1f || std::abs(bc_after_imp.offset_z) > 0.01f));
+
+    bool moved_z = false;
+    bool tilted = false;
+    for (int i = 0; i < 40; ++i) {
+        world.step();
+        const auto& lt_b = world.registry().get<slw::ecs::LocalTransform>(h_bottle);
+        if (std::abs(lt_b.origin.z - (-480.0f)) > 0.25f) moved_z = true;
+        if (std::abs(lt_b.angles.x) > 0.5f || std::abs(lt_b.angles.z) > 0.5f) tilted = true;
+    }
+    CHECK(moved_z);
+    CHECK(tilted);
+
+    // Anchored channel marker must stay completely stationary.
+    const auto& lt_p = world.registry().get<slw::ecs::LocalTransform>(h_post);
+    CHECK(lt_p.origin.z == doctest::Approx(-475.0f));
+    CHECK(lt_p.angles.x == doctest::Approx(0.0f));
+    CHECK(lt_p.angles.z == doctest::Approx(0.0f));
+}
+
+TEST_CASE("SimWorld buoyancy and env_physimpact edge cases: dead, wrong target, parented, NaN, large dt, re-set") {
+    const std::string ent_text = R"(
+{
+"classname" "func_physbox"
+"targetname" "anchor_box"
+"origin" "100 100 -470"
+}
+{
+"classname" "prop_physics"
+"targetname" "b_live"
+"model" "models/props_junk/garbage_plasticbottle001a.mdl"
+"origin" "100 100 -480"
+"spawnflags" "256"
+}
+{
+"classname" "prop_physics"
+"targetname" "b_dead"
+"model" "models/props_junk/garbage_plasticbottle002a.mdl"
+"origin" "150 100 -480"
+"spawnflags" "256"
+}
+{
+"classname" "prop_physics"
+"targetname" "b_parented"
+"parentname" "anchor_box"
+"model" "models/props_junk/garbage_plasticbottle003a.mdl"
+"origin" "110 100 -480"
+"spawnflags" "256"
+}
+{
+"classname" "env_physimpact"
+"targetname" "imp_non_buoyant"
+"origin" "100 100 -423"
+"magnitude" "20"
+"distance" "512"
+"directionentityname" "anchor_box"
+}
+{
+"classname" "env_physimpact"
+"targetname" "imp_dead"
+"origin" "150 100 -423"
+"magnitude" "20"
+"distance" "512"
+"directionentityname" "b_dead"
+}
+{
+"classname" "env_physimpact"
+"targetname" "imp_nan"
+"origin" "100 100 -423"
+"magnitude" "nan"
+"distance" "nan"
+"directionentityname" "b_live"
+}
+)";
+    auto list_res = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+    const std::vector<slw::sim::WaterSurfaceBox> water{
+        slw::sim::WaterSurfaceBox{ glm::vec3(0.0f, 0.0f, -480.0f), glm::vec3(500.0f, 500.0f, -480.0f), -480.0f },
+    };
+    world.set_water_surfaces(water);
+
+    const entt::entity h_live = world.find_first_handle_by_target("b_live");
+    const entt::entity h_dead = world.find_first_handle_by_target("b_dead");
+    const entt::entity h_parented = world.find_first_handle_by_target("b_parented");
+    REQUIRE((h_live != entt::null));
+    REQUIRE((h_dead != entt::null));
+    REQUIRE((h_parented != entt::null));
+
+    // Parented prop must never attach BuoyancyComponent.
+    CHECK(!world.registry().any_of<slw::sim::BuoyancyComponent>(h_parented));
+
+    // Explicit target_name pointing to non-buoyant anchor_box must NOT fall back to nearby b_live.
+    const float live_vz_before = world.registry().get<slw::sim::BuoyancyComponent>(h_live).vel_z;
+    world.dispatch_input("imp_non_buoyant", "Impact");
+    world.step(0.0);
+    CHECK(world.registry().get<slw::sim::BuoyancyComponent>(h_live).vel_z == doctest::Approx(live_vz_before));
+
+    // Killed buoyant prop must be ignored by EnvPhysImpact.
+    world.dispatch_input("b_dead", "Kill");
+    world.step(0.0);
+    const float dead_vz_before = world.registry().get<slw::sim::BuoyancyComponent>(h_dead).vel_z;
+    world.dispatch_input("imp_dead", "Impact");
+    world.step(0.0);
+    CHECK(world.registry().get<slw::sim::BuoyancyComponent>(h_dead).vel_z == doctest::Approx(dead_vz_before));
+
+    // NaN magnitude/distance must be sanitized and never poison BuoyancyComponent.
+    world.dispatch_input("imp_nan", "Impact");
+    world.step(0.05);
+    const auto& bc_after_nan = world.registry().get<slw::sim::BuoyancyComponent>(h_live);
+    CHECK(std::isfinite(bc_after_nan.vel_z));
+    CHECK(std::isfinite(bc_after_nan.offset_z));
+    CHECK(std::isfinite(bc_after_nan.cur_pitch));
+    CHECK(std::isfinite(bc_after_nan.cur_roll));
+
+    // Large dt (0.25s and 0.50s) must stay finite and bounded.
+    for (int i = 0; i < 10; ++i) {
+        world.step(i % 2 == 0 ? 0.25 : 0.50);
+    }
+    const auto& bc_after_big_dt = world.registry().get<slw::sim::BuoyancyComponent>(h_live);
+    CHECK(std::isfinite(bc_after_big_dt.offset_z));
+    CHECK(std::abs(bc_after_big_dt.offset_z) <= 10.0f);
+    CHECK(std::abs(bc_after_big_dt.cur_pitch) <= 28.0f);
+    CHECK(std::abs(bc_after_big_dt.cur_roll) <= 28.0f);
+
+    // Repeated set_water_surfaces() must preserve original spawn home_pos (zero drift).
+    const glm::vec3 orig_home = bc_after_big_dt.home_pos;
+    world.set_water_surfaces(water);
+    CHECK(world.registry().get<slw::sim::BuoyancyComponent>(h_live).home_pos == orig_home);
+}

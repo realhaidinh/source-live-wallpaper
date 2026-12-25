@@ -367,6 +367,7 @@ ShaderKind classify_shader_name(std::string_view shader_name) noexcept {
     if (lower == "vertexlitgeneric") return ShaderKind::VertexLitGeneric;
     if (lower == "water") return ShaderKind::Water;
     if (lower == "sky") return ShaderKind::Sky;
+    if (lower == "cable") return ShaderKind::UnlitGeneric;
     if (lower == "sprite") return ShaderKind::Sprite;
     if (lower == "refract" || lower == "refract_dx90" || lower == "refract_dx80") return ShaderKind::Refract;
     if (lower == "eyes" || lower == "eyes_dx9" || lower == "eyes_hdr_dx9") return ShaderKind::Eyes;

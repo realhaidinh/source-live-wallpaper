@@ -302,6 +302,80 @@ bool SimWorld::assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& go
     return true;
 }
 
+bool SimWorld::start_helicopter_track(entt::entity npc_handle, entt::entity track_handle, bool clear_stop) {
+    auto* npc = m_registry.try_get<NpcComponent>(npc_handle);
+    const auto* lt = m_registry.try_get<ecs::LocalTransform>(npc_handle);
+    if (!npc || !lt || !npc->is_helicopter) return false;
+    if (track_handle == entt::null || !m_registry.valid(track_handle) ||
+        !m_registry.try_get<PathTrackComponent>(track_handle)) {
+        return false;
+    }
+    const auto& pt_wt = m_registry.get<ecs::WorldTransform>(track_handle);
+    if (clear_stop) {
+        npc->heli_stop_track.clear();
+    }
+    npc->heli_use_path_track = true;
+    npc->heli_last_track = track_handle;
+    npc->goal_kind = NpcGoalKind::PathCorner;
+    npc->goal_entity = track_handle;
+    npc->waypoints = { pt_wt.pos };
+    npc->waypoint_idx = 0u;
+    npc->has_move_goal = true;
+    npc->move_goal = pt_wt.pos;
+    npc->stuck_timer = 0.0f;
+    npc->last_progress_pos = lt->origin;
+    npc->initial_path_target.clear();
+    return true;
+}
+
+bool SimWorld::advance_helicopter_track(entt::entity npc_handle, NpcComponent& npc, const ecs::EntityId& id) {
+    const entt::entity cur_pt = npc.goal_entity;
+    if (cur_pt == entt::null || !m_registry.valid(cur_pt)) {
+        npc.goal_kind = NpcGoalKind::None;
+        npc.goal_entity = entt::null;
+        npc.heli_use_path_track = false;
+        npc.heli_stop_track.clear();
+        npc.has_move_goal = false;
+        npc.velocity = glm::vec3(0.0f);
+        return false;
+    }
+
+    npc.heli_last_track = cur_pt;
+    if (auto* pt_io = m_registry.try_get<EntityIoComponent>(cur_pt)) {
+        const uint32_t pt_id = m_registry.get<ecs::EntityId>(cur_pt).value;
+        m_io_queue.fire_output_list(m_sim_time, id.value, pt_id, pt_io->outputs, "OnPass");
+    }
+
+    const auto* cur_tag = m_registry.try_get<ecs::NameTag>(cur_pt);
+    const bool hit_stop = !npc.heli_stop_track.empty() && cur_tag &&
+                          util::equals_ignore_case(cur_tag->target_name, npc.heli_stop_track);
+    std::string_view next_target;
+    if (!hit_stop) {
+        if (const auto* io = m_registry.try_get<EntityIoComponent>(cur_pt)) {
+            for (const auto& prop : io->properties) {
+                if (util::equals_ignore_case(prop.key, "target")) {
+                    next_target = prop.value;
+                    break;
+                }
+            }
+        }
+    }
+
+    const entt::entity next_pt = next_target.empty() ? entt::null : find_first_handle_by_target(next_target);
+    if (next_pt != entt::null && next_pt != cur_pt && start_helicopter_track(npc_handle, next_pt, false)) {
+        return true;
+    }
+
+    npc.goal_kind = NpcGoalKind::None;
+    npc.goal_entity = entt::null;
+    npc.heli_use_path_track = false;
+    npc.heli_stop_track.clear();
+    npc.has_move_goal = false;
+    npc.velocity = glm::vec3(0.0f);
+    npc.ambient_timer = std::max(npc.ambient_timer, m_sim_time + 2.0);
+    return false;
+}
+
 entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forced, uint32_t activator_id) {
     (void)activator_id;
     if (maker_handle == entt::null || !m_registry.valid(maker_handle)) return entt::null;
@@ -450,6 +524,12 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
     npc.reserved_hint = entt::null;
     npc.has_move_goal = false;
     npc.waypoints.clear();
+    npc.running = false;
+    npc.heli_use_path_track = false;
+    npc.heli_last_track = entt::null;
+    npc.heli_stop_track.clear();
+    npc.heli_bank_roll = 0.0f;
+    npc.heli_pitch = 0.0f;
     npc.busy_active = false;
     npc.grounded_once = true;
     npc.spawn_origin = spawn_pos;
@@ -1192,42 +1272,51 @@ void SimWorld::run_npc_navigation_system(float fdt) {
             continue;
         }
 
-        // Kick off initial path_corner patrol if configured via entity "target" keyvalue
+        // Kick off initial path_corner / path_track patrol if configured via entity "target" keyvalue
         if (npc.goal_kind == NpcGoalKind::None && !npc.initial_path_target.empty()) {
             const entt::entity pc_h = find_first_handle_by_target(npc.initial_path_target);
-            if (pc_h != entt::null && m_registry.valid(pc_h) && m_registry.try_get<PathCornerComponent>(pc_h)) {
-                const auto& pc_wt = m_registry.get<ecs::WorldTransform>(pc_h);
-                npc.goal_kind = NpcGoalKind::PathCorner;
-                npc.goal_entity = pc_h;
-                assign_npc_move_goal(h, pc_wt.pos, false, false, 0.0f);
+            if (pc_h != entt::null && m_registry.valid(pc_h)) {
+                if (m_registry.try_get<PathCornerComponent>(pc_h)) {
+                    const auto& pc_wt = m_registry.get<ecs::WorldTransform>(pc_h);
+                    npc.goal_kind = NpcGoalKind::PathCorner;
+                    npc.goal_entity = pc_h;
+                    npc.heli_use_path_track = false;
+                    assign_npc_move_goal(h, pc_wt.pos, npc.running, false, 0.0f);
+                } else if (npc.is_helicopter && m_registry.try_get<PathTrackComponent>(pc_h)) {
+                    start_helicopter_track(h, pc_h, false);
+                }
             }
             npc.initial_path_target.clear();
         }
 
-        // Advance path_corner chain upon arrival
+        // Advance path_corner / path_track chain upon arrival
         if (npc.goal_kind == NpcGoalKind::PathCorner && !npc.has_move_goal && m_sim_time >= npc.wait_until) {
             if (npc.goal_entity != entt::null && m_registry.valid(npc.goal_entity)) {
-                const auto* pc = m_registry.try_get<PathCornerComponent>(npc.goal_entity);
-                if (auto* pc_io = m_registry.try_get<EntityIoComponent>(npc.goal_entity)) {
-                    const uint32_t pc_id = m_registry.get<ecs::EntityId>(npc.goal_entity).value;
-                    m_io_queue.fire_output_list(m_sim_time, id.value, pc_id, pc_io->outputs, "OnPass");
-                }
-                if (pc && !pc->next_target.empty()) {
-                    const entt::entity next_pc = find_first_handle_by_target(pc->next_target);
-                    if (next_pc != entt::null && m_registry.valid(next_pc)) {
-                        npc.goal_entity = next_pc;
-                        if (pc->speed > 1.0f) npc.walk_speed = pc->speed;
-                        const auto& next_wt = m_registry.get<ecs::WorldTransform>(next_pc);
-                        assign_npc_move_goal(h, next_wt.pos, npc.running, false, 0.0f);
+                if (npc.heli_use_path_track) {
+                    advance_helicopter_track(h, npc, id);
+                } else {
+                    const auto* pc = m_registry.try_get<PathCornerComponent>(npc.goal_entity);
+                    if (auto* pc_io = m_registry.try_get<EntityIoComponent>(npc.goal_entity)) {
+                        const uint32_t pc_id = m_registry.get<ecs::EntityId>(npc.goal_entity).value;
+                        m_io_queue.fire_output_list(m_sim_time, id.value, pc_id, pc_io->outputs, "OnPass");
+                    }
+                    if (pc && !pc->next_target.empty()) {
+                        const entt::entity next_pc = find_first_handle_by_target(pc->next_target);
+                        if (next_pc != entt::null && m_registry.valid(next_pc)) {
+                            npc.goal_entity = next_pc;
+                            if (pc->speed > 1.0f) npc.walk_speed = pc->speed;
+                            const auto& next_wt = m_registry.get<ecs::WorldTransform>(next_pc);
+                            assign_npc_move_goal(h, next_wt.pos, npc.running, false, 0.0f);
+                        } else {
+                            npc.goal_kind = NpcGoalKind::None;
+                            npc.goal_entity = entt::null;
+                            npc.ambient_timer = std::max(npc.ambient_timer, m_sim_time + 2.0);
+                        }
                     } else {
                         npc.goal_kind = NpcGoalKind::None;
                         npc.goal_entity = entt::null;
                         npc.ambient_timer = std::max(npc.ambient_timer, m_sim_time + 2.0);
                     }
-                } else {
-                    npc.goal_kind = NpcGoalKind::None;
-                    npc.goal_entity = entt::null;
-                    npc.ambient_timer = std::max(npc.ambient_timer, m_sim_time + 2.0);
                 }
             }
         }
@@ -1250,14 +1339,19 @@ void SimWorld::run_npc_navigation_system(float fdt) {
             const glm::vec3 target = npc.waypoints[npc.waypoint_idx];
             glm::vec3 delta = target - lt.origin;
             const float dist = (npc.hull == NpcHullKind::Air) ? glm::length(delta) : std::hypot(delta.x, delta.y);
-            const float arrive_radius = (npc.hull == NpcHullKind::Air) ? 28.0f : 18.0f;
+            const float arrive_radius = npc.is_helicopter ? 128.0f : ((npc.hull == NpcHullKind::Air) ? 28.0f : 18.0f);
 
             if (dist <= arrive_radius) {
                 npc.waypoint_idx += 1u;
                 npc.stuck_timer = 0.0f;
                 npc.last_progress_pos = lt.origin;
                 if (npc.waypoint_idx >= npc.waypoints.size()) {
-                    finish_move_goal(npc);
+                    if (npc.is_helicopter && npc.heli_use_path_track) {
+                        // Advance immediately to next path_track without zeroing velocity on intermediate corners.
+                        advance_helicopter_track(h, npc, id);
+                    } else {
+                        finish_move_goal(npc);
+                    }
                 }
             } else {
                 const float desired_speed = npc.running ? npc.run_speed : npc.walk_speed;
@@ -1298,7 +1392,8 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                 }
 
                 // Smooth velocity blend to avoid sudden direction snaps
-                npc.velocity = glm::mix(npc.velocity, desired_vel, std::clamp(fdt * 8.0f, 0.0f, 1.0f));
+                const float vel_blend = npc.is_helicopter ? 2.8f : 8.0f;
+                npc.velocity = glm::mix(npc.velocity, desired_vel, std::clamp(fdt * vel_blend, 0.0f, 1.0f));
                 const glm::vec3 prev_origin = lt.origin;
                 lt.origin += npc.velocity * fdt;
 
@@ -1335,23 +1430,52 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                     const float horiz_speed = std::hypot(npc.velocity.x, npc.velocity.y);
                     if (horiz_speed > 4.0f) {
                         const float target_yaw = glm::degrees(std::atan2(npc.velocity.y, npc.velocity.x));
-                        lt.angles.y = math::move_yaw_toward(lt.angles.y, target_yaw, 240.0f * fdt);
+                        const float prev_yaw = lt.angles.y;
+                        const float max_yaw_rate = npc.is_helicopter ? 140.0f : 240.0f;
+                        lt.angles.y = math::move_yaw_toward(lt.angles.y, target_yaw, max_yaw_rate * fdt);
+                        if (npc.is_helicopter) {
+                            const float yaw_delta = math::wrap_angle_deg(target_yaw - prev_yaw);
+                            const float target_roll = std::clamp(-yaw_delta * 0.65f, -28.0f, 28.0f);
+                            const float target_pitch = std::clamp(horiz_speed / 850.0f * 14.0f, 0.0f, 16.0f);
+                            npc.heli_bank_roll =
+                                glm::mix(npc.heli_bank_roll, target_roll, std::clamp(fdt * 3.5f, 0.0f, 1.0f));
+                            npc.heli_pitch =
+                                glm::mix(npc.heli_pitch, target_pitch, std::clamp(fdt * 3.5f, 0.0f, 1.0f));
+                            lt.angles.x = npc.heli_pitch;
+                            lt.angles.z = npc.heli_bank_roll;
+                        }
+                        lt.local_quat = qangle_to_quat(lt.angles);
+                    } else if (npc.is_helicopter) {
+                        const float damp = std::clamp(fdt * 3.5f, 0.0f, 1.0f);
+                        npc.heli_bank_roll = glm::mix(npc.heli_bank_roll, 0.0f, damp);
+                        npc.heli_pitch = glm::mix(npc.heli_pitch, 0.0f, damp);
+                        lt.angles.x = npc.heli_pitch;
+                        lt.angles.z = npc.heli_bank_roll;
                         lt.local_quat = qangle_to_quat(lt.angles);
                     }
 
                     // Drive walk/run sequence with speed-matched playback_rate (prevents foot sliding)
                     if (ac) {
-                        const int32_t move_seq = npc.running ? npc.run_seq : npc.walk_seq;
-                        if (move_seq >= 0 && ac->seq != move_seq) {
-                            start_sequence_on_entity(h, *ac, move_seq, false, id.value);
+                        if (npc.is_helicopter) {
+                            // Keep helicopter idle/rotor sequence spinning at native speed
+                            if (npc.idle_seq >= 0 && ac->seq != npc.idle_seq) {
+                                start_sequence_on_entity(h, *ac, npc.idle_seq, false, id.value);
+                            }
+                            ac->playback_rate = 1.0f;
+                        } else {
+                            const int32_t move_seq = npc.running ? npc.run_seq : npc.walk_seq;
+                            if (move_seq >= 0 && ac->seq != move_seq) {
+                                start_sequence_on_entity(h, *ac, move_seq, false, id.value);
+                            }
+                            const float actual_step_dist =
+                                (npc.hull == NpcHullKind::Air)
+                                    ? glm::distance(lt.origin, prev_origin)
+                                    : std::hypot(lt.origin.x - prev_origin.x, lt.origin.y - prev_origin.y);
+                            const float actual_speed = actual_step_dist / fdt;
+                            const float ref_speed =
+                                std::max(1.0f, npc.running ? npc.run_ref_speed : npc.walk_ref_speed);
+                            ac->playback_rate = std::clamp(actual_speed / ref_speed, 0.45f, 1.75f);
                         }
-                        const float actual_step_dist =
-                            (npc.hull == NpcHullKind::Air)
-                                ? glm::distance(lt.origin, prev_origin)
-                                : std::hypot(lt.origin.x - prev_origin.x, lt.origin.y - prev_origin.y);
-                        const float actual_speed = actual_step_dist / fdt;
-                        const float ref_speed = std::max(1.0f, npc.running ? npc.run_ref_speed : npc.walk_ref_speed);
-                        ac->playback_rate = std::clamp(actual_speed / ref_speed, 0.45f, 1.75f);
                     }
 
                     // Stuck detection: guarantee no NPC stays stuck > 10 s (3D distance for Air NPCs)
@@ -1378,6 +1502,14 @@ void SimWorld::run_npc_navigation_system(float fdt) {
             }
         } else {
             npc.velocity = glm::vec3(0.0f);
+            if (npc.is_helicopter) {
+                const float damp = std::clamp(fdt * 3.5f, 0.0f, 1.0f);
+                npc.heli_bank_roll = glm::mix(npc.heli_bank_roll, 0.0f, damp);
+                npc.heli_pitch = glm::mix(npc.heli_pitch, 0.0f, damp);
+                lt.angles.x = npc.heli_pitch;
+                lt.angles.z = npc.heli_bank_roll;
+                lt.local_quat = qangle_to_quat(lt.angles);
+            }
             if (!npc.grounded_once && npc.hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
                 if (auto hit = m_collision_bvh.trace_ground(lt.origin, 28.0f, 128.0f)) {
                     lt.origin.z = hit->z;
@@ -1415,7 +1547,7 @@ void SimWorld::run_npc_navigation_system(float fdt) {
 void SimWorld::run_ambient_fsm_system() {
     auto view = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, NpcComponent>();
     for (auto [h, id, wt, vis, npc] : view.each()) {
-        if (!vis.alive || npc.is_template || npc.is_stationary) continue;
+        if (!vis.alive || npc.is_template || npc.is_stationary || npc.is_helicopter) continue;
         if (npc.jumping || npc.falling) continue;
         if (m_registry.any_of<BirdComponent>(h)) continue;
 

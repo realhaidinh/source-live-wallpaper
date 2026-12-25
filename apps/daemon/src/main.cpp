@@ -876,6 +876,21 @@ struct RenderRuntime {
             sim_world.set_skeleton_data(scene.skeletons, skel_bindings);
         }
         sim_world.set_navigation_data(scene.nav_graph, std::move(loaded.nav_bvh));
+        {
+            std::vector<slw::sim::WaterSurfaceBox> water_boxes;
+            for (const auto& wb : scene.batches) {
+                if (!wb.is_water || wb.is_3d_skybox) continue;
+                if (wb.material_index < scene.materials.size() &&
+                    scene.materials[wb.material_index].is_water_above &&
+                    (wb.bounds_max.z - wb.bounds_min.z) < 8.0f) {
+                    water_boxes.push_back(slw::sim::WaterSurfaceBox{
+                        wb.bounds_min, wb.bounds_max, 0.5f * (wb.bounds_min.z + wb.bounds_max.z) });
+                }
+            }
+            if (!water_boxes.empty()) {
+                sim_world.set_water_surfaces(std::move(water_boxes));
+            }
+        }
         if (!loaded.surface_names.empty()) {
             sim_world.set_surface_names(std::move(loaded.surface_names));
         }
@@ -1432,7 +1447,6 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             atmo.tonemap.auto_exposure_max = snap.tonemap.auto_exposure_max;
             atmo.tonemap.tonemap_rate = snap.tonemap.tonemap_rate;
             atmo.tonemap.bloom_scale = snap.tonemap.bloom_scale;
-            atmo.tonemap.key_value = 0.22f;
         }
         atmo.sprites = rt.dynamic_sprites;
         atmo.has_lights_override = true;
