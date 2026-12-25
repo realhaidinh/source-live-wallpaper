@@ -850,3 +850,42 @@ TEST_CASE("Memory hardening: EntityIoQueue cap and Kill/KillHierarchy cleanup") 
     CHECK(!world.registry().get<slw::ecs::Visibility>(h_fog).alive);
     CHECK(!world.registry().get<slw::ecs::Visibility>(h_tm).alive);
 }
+
+TEST_CASE("SimWorld emits warm dynamic point lights for live npc_antlion_grub entities") {
+    const std::string ent_text = R"(
+{
+"classname" "npc_antlion_grub"
+"targetname" "grub_live"
+"origin" "100 200 50"
+"angles" "0 0 0"
+"spawnflags" "4"
+}
+{
+"classname" "npc_antlion_grub"
+"targetname" "grub_template"
+"origin" "300 400 50"
+"angles" "0 0 0"
+"spawnflags" "2048"
+}
+)";
+    auto list_res = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+    world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+
+    // Only the live grub emits a bioluminescent dynamic point light (template grub skipped)
+    REQUIRE(snap.lights.size() == 1u);
+    CHECK(snap.lights[0].kind == static_cast<uint8_t>(slw::ecs::LightKind::Point));
+    CHECK((snap.lights[0].flags & slw::ecs::k_light_flag_enabled) != 0u);
+    CHECK((snap.lights[0].flags & slw::ecs::k_light_flag_dynamic) != 0u);
+    // Tail-anchored slightly behind (+X forward -> -X tail) and above (+Z) the grub origin
+    CHECK(snap.lights[0].curr_pos.x == doctest::Approx(90.0f));
+    CHECK(snap.lights[0].curr_pos.z == doctest::Approx(60.0f));
+    CHECK(snap.lights[0].curr_intensity > 100.0f);
+    CHECK(snap.lights[0].radius > 64.0f);
+}

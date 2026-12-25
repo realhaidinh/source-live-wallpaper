@@ -473,6 +473,36 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
                 bc.state_end_time = 2.0 + 4.0 * (static_cast<double>(next_random()) / 4294967296.0);
                 m_registry.emplace<BirdComponent>(h, bc);
             }
+            // EP2 npc_antlion_grub emits a warm bioluminescent dynamic point light from its glowing abdomen (C_AntlionGrub dlight)
+            if (!npc.is_template && util::equals_ignore_case(class_name, "npc_antlion_grub")) {
+                const entt::entity light_ent = m_registry.create();
+                const uint32_t light_id = m_next_stress_entity_id++;
+                const math::BasisVectors basis = math::qangle_to_basis(angles);
+                const glm::vec3 light_pos = origin - basis.forward * 10.0f + basis.up * 10.0f;
+                m_registry.emplace<ecs::EntityId>(light_ent, light_id);
+                ecs::WorldTransform lwt{};
+                lwt.prev_pos = light_pos;
+                lwt.pos = light_pos;
+                m_registry.emplace<ecs::WorldTransform>(light_ent, lwt);
+                ecs::Visibility lvis{};
+                lvis.visible = true;
+                lvis.enabled = true;
+                lvis.alive = true;
+                m_registry.emplace<ecs::Visibility>(light_ent, lvis);
+                ecs::LightComponent lc{};
+                lc.kind = ecs::LightKind::Point;
+                lc.linear_color = math::srgb_to_linear(glm::vec3(1.0f, 0.68f, 0.15f));
+                lc.intensity = 1250.0f;
+                lc.radius = 135.0f;
+                lc.constant_attn = 140.0f;
+                lc.linear_attn = 0.0f;
+                lc.quadratic_attn = 1.0f;
+                lc.on = true;
+                lc.flags = ecs::k_light_flag_enabled | ecs::k_light_flag_dynamic;
+                m_registry.emplace<ecs::LightComponent>(light_ent, lc);
+                m_registry.emplace<ecs::LightStyle>(light_ent, ecs::LightStyle{ 0, {}, 1.0f, lc.intensity });
+                m_entity_handles[light_id] = light_ent;
+            }
             break;
         }
         case SimEntityKind::NpcTemplateMaker: {
@@ -2131,7 +2161,8 @@ void SimWorld::run_audio_system() {
     float best_any_dist = std::numeric_limits<float>::infinity();
 
     auto sc_view =
-        m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const SoundscapeComponent>();
+        m_registry
+            .view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const SoundscapeComponent>();
     for (auto [h, id, wt, vis, sc] : sc_view.each()) {
         if (!vis.alive || !vis.enabled) continue;
         const float dist = glm::length(wt.pos - listener_pos);

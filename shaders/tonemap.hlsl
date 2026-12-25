@@ -21,14 +21,24 @@ VSOutput VSMain(uint vertexId : SV_VertexID)
     return o;
 }
 
-float3 AcesFilm(float3 x)
+// Source-faithful neutral-toe HDR highlight rolloff:
+// Preserves exact 1:1 linear values below kShoulderStart (so authored Source fog colors,
+// dark cave shadows, and lightmap hues match HL2/EP2 without ACES shadow toe crushing),
+// then smoothly compresses HDR highlights asymptotically toward 1.0 with natural core desaturation.
+float3 SourceNeutralTonemap(float3 x)
 {
-    const float a = 2.51f;
-    const float b = 0.03f;
-    const float c = 2.43f;
-    const float d = 0.59f;
-    const float e = 0.14f;
-    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+    x = max(x, 0.0f);
+    const float start = 0.65f;
+    const float peak = max(x.r, max(x.g, x.b));
+    if (peak <= start)
+    {
+        return x;
+    }
+    const float d = 1.0f - start;
+    const float newPeak = start + d * (peak - start) / ((peak - start) + d);
+    float3 compressed = x * (newPeak / peak);
+    float desat = saturate((peak - 1.0f) / (peak + 2.5f));
+    return lerp(compressed, float3(newPeak, newPeak, newPeak), desat * 0.65f);
 }
 
 float4 PSMain(VSOutput input) : SV_Target0
@@ -65,8 +75,16 @@ float4 PSMain(VSOutput input) : SV_Target0
         hdr = float3(input.uv.x, input.uv.y, 0.25f);
     }
 
+    float3 exposed = max(hdr, 0.0f) * expMult;
+    if ((g_pc.flags & SLW_TONEMAP_FLAG_BLOOM) != 0u && g_pc.bloomStrength > 0.0f)
+    {
+        float3 bloom = max(g_textures[g_pc.bloomTextureIndex].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv).rgb, 0.0f);
+        exposed += bloom * g_pc.bloomStrength;
+    }
+
     // Swapchain format is B8G8R8A8_SRGB so hardware applies linear->sRGB encoding on write.
-    float3 mapped = AcesFilm(max(hdr, 0.0f) * expMult);
+    float3 mapped = SourceNeutralTonemap(exposed);
     float outAlpha = 1.0f;
     if ((g_pc.flags & SLW_TONEMAP_FLAG_WRITE_LUMA) != 0u)
     {

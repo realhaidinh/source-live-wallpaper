@@ -132,6 +132,70 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
     return accum;
 }
 
+float3 EvalClusterLightSpecular(GpuLightData light, float3 worldPos, float3 N, float3 V, float phongExp)
+{
+    if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) return float3(0.0f, 0.0f, 0.0f);
+
+    float3 L;
+    float atten = 1.0f;
+    if (light.type == SLW_LIGHT_DIRECTIONAL)
+    {
+        L = light.position;
+    }
+    else
+    {
+        float3 toLight = light.position - worldPos;
+        float distSq = max(dot(toLight, toLight), 1.0f);
+        float dist = sqrt(distSq);
+        if (light.radius > 0.0f && dist >= light.radius) return float3(0.0f, 0.0f, 0.0f);
+        L = toLight / dist;
+        atten = ComputeLightAttenuation(dist, distSq, light);
+        if (light.type == SLW_LIGHT_SPOT)
+        {
+            float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
+            float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
+            float coneCos = dot(-L, light.spotDir);
+            atten *= smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+        }
+    }
+
+    float ndotl = saturate(dot(N, L));
+    if (ndotl <= 1e-4f) return float3(0.0f, 0.0f, 0.0f);
+
+    float3 hSum = L + V;
+    float hLen = length(hSum);
+    float3 H = (hLen > 1e-4f) ? (hSum / hLen) : N;
+    float spec = pow(saturate(dot(N, H)), max(phongExp, 1.0f));
+    return light.color * (spec * ndotl * atten);
+}
+
+float3 EvalClusteredPropSpecular(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N, float3 V, float phongExp)
+{
+    if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
+
+    float3 accum = float3(0.0f, 0.0f, 0.0f);
+
+    uint dirOffset = g_frame.lightCountsAndFlags.z;
+    uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
+    for (uint d = 0u; d < dirCount; ++d)
+    {
+        accum += EvalClusterLightSpecular(g_lights[dirOffset + d], worldPos, N, V, phongExp);
+    }
+
+    if (dirOffset > 0u)
+    {
+        uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
+        ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+        uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+        for (uint i = 0u; i < maxCount; ++i)
+        {
+            uint lightIdx = g_clusterIndices[entry.offset + i];
+            accum += EvalClusterLightSpecular(g_lights[lightIdx], worldPos, N, V, phongExp);
+        }
+    }
+    return accum;
+}
+
 float3 EvalClusteredWaterSpecular(
     float2 fragCoordXY,
     float viewDepth,

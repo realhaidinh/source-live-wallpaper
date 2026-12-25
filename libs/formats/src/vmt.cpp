@@ -97,6 +97,12 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     if (auto s = root.find_string("$refracttexture")) {
         mat.refract_texture = normalize_texture_vtf_path(*s);
     }
+    if (auto s = root.find_string("$blendmodulatetexture")) {
+        mat.blend_modulate_texture = normalize_texture_vtf_path(*s);
+    }
+    if (auto s = root.find_string("$phongexponenttexture")) {
+        mat.phong_exponent_texture = normalize_texture_vtf_path(*s);
+    }
 
     mat.alpha_test = root.find_bool("$alphatest").value_or(false);
     mat.alpha_test_reference = std::clamp(root.find_float("$alphatestreference").value_or(0.5f), 0.0f, 1.0f);
@@ -104,20 +110,30 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     mat.additive = root.find_bool("$additive").value_or(false);
     mat.no_cull = root.find_bool("$nocull").value_or(false);
     mat.self_illum = root.find_bool("$selfillum").value_or(false);
-    mat.no_draw = root.find_bool("%compilenodraw").value_or(false) ||
-                  root.find_bool("%compiletrigger").value_or(false) || root.find_bool("%compileskip").value_or(false) ||
-                  root.find_bool("%compilefog").value_or(false) || root.find_bool("%compileclip").value_or(false) ||
-                  root.find_bool("%compilenpcclip").value_or(false) ||
-                  root.find_bool("%compileplayerclip").value_or(false) ||
-                  root.find_bool("%compilehint").value_or(false) || root.find_bool("%compileorigin").value_or(false) ||
-                  root.find_bool("%compileinvisible").value_or(false);
+    mat.self_illum_fresnel = root.find_bool("$selfillumfresnel").value_or(false);
+    mat.no_draw =
+        root.find_bool("%compilenodraw").value_or(false) || root.find_bool("%compiletrigger").value_or(false) ||
+        root.find_bool("%compileskip").value_or(false) || root.find_bool("%compilefog").value_or(false) ||
+        root.find_bool("%compileclip").value_or(false) || root.find_bool("%compilenpcclip").value_or(false) ||
+        root.find_bool("%compileplayerclip").value_or(false) || root.find_bool("%compilehint").value_or(false) ||
+        root.find_bool("%compileorigin").value_or(false) || root.find_bool("%compileinvisible").value_or(false);
     mat.mod2x = root.find_bool("$mod2x").value_or(false);
     mat.no_srgb = root.find_bool("$nosrgb").value_or(false);
     mat.no_fog = root.find_bool("$nofog").value_or(false);
     mat.base_alpha_env_map_mask = root.find_bool("$basealphaenvmapmask").value_or(false);
     mat.normal_map_alpha_env_map_mask = root.find_bool("$normalmapalphaenvmapmask").value_or(false);
     mat.ss_bump = root.find_bool("$ssbump").value_or(false);
+    mat.phong = root.find_bool("$phong").value_or(false);
+    mat.phong_albedo_tint = root.find_bool("$phongalbedotint").value_or(false);
+    mat.rim_light = root.find_bool("$rimlight").value_or(false);
     mat.alpha = std::clamp(root.find_float("$alpha").value_or(1.0f), 0.0f, 1.0f);
+    mat.seamless_scale = std::max(0.0f, root.find_float("$seamless_scale").value_or(0.0f));
+    mat.env_map_contrast = std::clamp(root.find_float("$envmapcontrast").value_or(0.0f), 0.0f, 1.0f);
+    mat.env_map_saturation = std::clamp(root.find_float("$envmapsaturation").value_or(1.0f), 0.0f, 2.0f);
+    mat.phong_exponent = std::clamp(root.find_float("$phongexponent").value_or(5.0f), 0.1f, 256.0f);
+    mat.phong_boost = std::max(0.0f, root.find_float("$phongboost").value_or(1.0f));
+    mat.rim_light_exponent = std::clamp(root.find_float("$rimlightexponent").value_or(4.0f), 0.1f, 64.0f);
+    mat.rim_light_boost = std::max(0.0f, root.find_float("$rimlightboost").value_or(1.0f));
 
     if (auto c = root.find_color_or_vec3("$color")) {
         mat.color = *c;
@@ -126,6 +142,18 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     }
     if (auto et = root.find_color_or_vec3("$envmaptint")) {
         mat.env_map_tint = *et;
+    }
+    if (auto st = root.find_color_or_vec3("$selfillumtint")) {
+        mat.self_illum_tint = *st;
+    }
+    if (auto sf = root.find_color_or_vec3("$selfillumfresnelminmaxexp")) {
+        mat.self_illum_fresnel_minmax_exp = *sf;
+    }
+    if (auto pf = root.find_color_or_vec3("$phongfresnelranges")) {
+        mat.phong_fresnel_ranges = *pf;
+    }
+    if (auto pt = root.find_color_or_vec3("$phongtint")) {
+        mat.phong_tint = *pt;
     }
 
     // Water parameters (M7)

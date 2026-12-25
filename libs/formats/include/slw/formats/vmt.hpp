@@ -49,6 +49,8 @@ struct VmtMaterial {
     std::string env_map_mask;
     std::string detail_texture;
     std::string refract_texture;
+    std::string blend_modulate_texture;
+    std::string phong_exponent_texture;
 
     bool alpha_test = false;
     float alpha_test_reference = 0.5f;
@@ -56,6 +58,7 @@ struct VmtMaterial {
     bool additive = false;
     bool no_cull = false;
     bool self_illum = false;
+    bool self_illum_fresnel = false;
     bool no_draw = false;
     bool mod2x = false;
     bool no_srgb = false;
@@ -63,9 +66,23 @@ struct VmtMaterial {
     bool base_alpha_env_map_mask = false;
     bool normal_map_alpha_env_map_mask = false;
     bool ss_bump = false;
+    bool phong = false;
+    bool phong_albedo_tint = false;
+    bool rim_light = false;
     float alpha = 1.0f;
+    float seamless_scale = 0.0f;
+    float env_map_contrast = 0.0f;
+    float env_map_saturation = 1.0f;
+    float phong_exponent = 5.0f;
+    float phong_boost = 1.0f;
+    float rim_light_exponent = 4.0f;
+    float rim_light_boost = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
     glm::vec3 env_map_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 self_illum_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 self_illum_fresnel_minmax_exp{ 0.0f, 1.0f, 1.0f };
+    glm::vec3 phong_fresnel_ranges{ 0.0f, 0.5f, 1.0f };
+    glm::vec3 phong_tint{ 1.0f, 1.0f, 1.0f };
 
     // Water parameters (M7)
     bool is_water_above = true;

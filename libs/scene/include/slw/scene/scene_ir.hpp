@@ -87,6 +87,7 @@ struct PropBatch {
     uint32_t sub_model_index = 0;
     uint32_t body_part_base = 1;
     uint32_t body_part_model_count = 1;
+    uint32_t env_map_cubemap_idx = k_invalid_index; // Per-prop resolved env_cubemap texture index
     glm::vec3 bounds_min{ 0.0f };
     glm::vec3 bounds_max{ 0.0f };
     glm::vec3 sort_center{ 0.0f };
@@ -116,6 +117,8 @@ struct SceneMaterial {
     uint32_t normal_texture_idx = k_invalid_index;
     uint32_t env_map_cubemap_idx = k_invalid_index;
     uint32_t env_map_mask_idx = k_invalid_index;
+    uint32_t blend_modulate_idx = k_invalid_index;
+    uint32_t phong_exponent_idx = k_invalid_index;
 
     bool alpha_test = false;
     float alpha_test_reference = 0.5f;
@@ -123,16 +126,31 @@ struct SceneMaterial {
     bool additive = false;
     bool no_cull = false;
     bool self_illum = false;
+    bool self_illum_fresnel = false;
     bool mod2x = false;
     bool no_srgb = false;
     bool no_fog = false;
     bool base_alpha_env_map_mask = false;
     bool normal_map_alpha_env_map_mask = false;
     bool ss_bump = false;
+    bool phong = false;
+    bool phong_albedo_tint = false;
+    bool rim_light = false;
     bool wants_nearest_cubemap = false; // True when VMT specified "$envmap" "env_cubemap"
     float alpha = 1.0f;
+    float seamless_scale = 0.0f;
+    float env_map_contrast = 0.0f;
+    float env_map_saturation = 1.0f;
+    float phong_exponent = 5.0f;
+    float phong_boost = 1.0f;
+    float rim_light_exponent = 4.0f;
+    float rim_light_boost = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
     glm::vec3 env_map_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 self_illum_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 self_illum_fresnel_minmax_exp{ 0.0f, 1.0f, 1.0f };
+    glm::vec3 phong_fresnel_ranges{ 0.0f, 0.5f, 1.0f };
+    glm::vec3 phong_tint{ 1.0f, 1.0f, 1.0f };
 
     // Water parameters (M7)
     bool is_water_above = true;
@@ -188,6 +206,11 @@ struct SpriteInstanceMeta {
     bool initial_visible = true;
     bool is_3d_skybox = false;
     int32_t cluster = -1;
+    glm::vec3 drift_dir{ 0.0f, 0.0f, 1.0f };
+    float drift_speed = 0.0f;     // World units / sec oscillatory drift (func_smokevolume)
+    float drift_amplitude = 0.0f; // World units
+    float drift_phase = 0.0f;     // Radians
+    float rotation_speed = 0.0f;  // Degrees / sec billboard spin
 };
 
 struct DynamicEntityMeta {

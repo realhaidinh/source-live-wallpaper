@@ -629,3 +629,66 @@ TEST_CASE("VMT parses $ssbump and %compilefog/%compileclip tool flags (EP2 cave 
     REQUIRE(clip_mat.has_value());
     CHECK(clip_mat->no_draw == true);
 }
+
+TEST_CASE("VMT parses seamless scale, blendmodulate, phong, rimlight, and selfillumfresnel parameters") {
+    constexpr std::string_view k_cave_vmt = R"(
+"WorldVertexTransition"
+{
+    "$basetexture" "nature/rockwall_cave02a"
+    "$basetexture2" "nature/rockwall_antlion01a"
+    "$blendmodulatetexture" "nature/webblendtexture"
+    "$bumpmap" "nature/rockwall_cave_02a_height-ssbump"
+    "$ssbump" "1"
+    "$seamless_scale" ".005"
+    "$envmap" "cubemaps/cubemap_cave01"
+    "$envmaptint" "[ .2 .2 .2 ]"
+    "$envmapcontrast" "0.3"
+    "$envmapsaturation" "0.8"
+}
+)";
+    auto cave = slw::formats::parse_vmt_raw(k_cave_vmt, "materials/nature/blendrockslime02a.vmt");
+    REQUIRE(cave.has_value());
+    CHECK(cave->seamless_scale == doctest::Approx(0.005f));
+    CHECK(cave->blend_modulate_texture == "materials/nature/webblendtexture.vtf");
+    CHECK(cave->env_map_contrast == doctest::Approx(0.3f));
+    CHECK(cave->env_map_saturation == doctest::Approx(0.8f));
+
+    constexpr std::string_view k_grub_vmt = R"(
+"VertexLitGeneric"
+{
+    "$basetexture" "Models/antlion_grub/Antlion_grub"
+    "$bumpmap" "Models/antlion_grub/Antlion_grub_normal"
+    "$selfillum" 1
+    "$selfIllumFresnel" "1"
+    "$selfIllumFresnelMinMaxExp" "[.1 .8 5]"
+    "$selfillumtint" "[1.0 0.9 0.8]"
+    "$phong" "1"
+    "$phongexponenttexture" "Models/antlion_grub/Antlion_grub_exponent"
+    "$phongboost" "2"
+    "$phongfresnelranges" "[.1 .5 1]"
+    "$phongalbedotint" "1"
+    "$rimlight" "1"
+    "$rimlightexponent" "8"
+    "$rimlightboost" "6"
+}
+)";
+    auto grub = slw::formats::parse_vmt_raw(k_grub_vmt, "materials/models/antlion_grub/antlion_grub.vmt");
+    REQUIRE(grub.has_value());
+    CHECK(grub->shader == slw::formats::ShaderKind::VertexLitGeneric);
+    CHECK(grub->self_illum == true);
+    CHECK(grub->self_illum_fresnel == true);
+    CHECK(grub->self_illum_fresnel_minmax_exp.x == doctest::Approx(0.1f));
+    CHECK(grub->self_illum_fresnel_minmax_exp.y == doctest::Approx(0.8f));
+    CHECK(grub->self_illum_fresnel_minmax_exp.z == doctest::Approx(5.0f));
+    CHECK(grub->self_illum_tint.g == doctest::Approx(0.9f));
+    CHECK(grub->phong == true);
+    CHECK(grub->phong_albedo_tint == true);
+    CHECK(grub->phong_exponent_texture == "materials/models/antlion_grub/antlion_grub_exponent.vtf");
+    CHECK(grub->phong_boost == doctest::Approx(2.0f));
+    CHECK(grub->phong_fresnel_ranges.x == doctest::Approx(0.1f));
+    CHECK(grub->phong_fresnel_ranges.y == doctest::Approx(0.5f));
+    CHECK(grub->phong_fresnel_ranges.z == doctest::Approx(1.0f));
+    CHECK(grub->rim_light == true);
+    CHECK(grub->rim_light_exponent == doctest::Approx(8.0f));
+    CHECK(grub->rim_light_boost == doctest::Approx(6.0f));
+}

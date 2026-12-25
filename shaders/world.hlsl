@@ -83,14 +83,61 @@ float4 PSMain(VSOutput input) : SV_Target0
     float2 tex2Scroll = UnpackHalf2(wd.packedTex2Scroll);
     float2 uv1 = input.baseUv + baseScroll * t;
 
-    float4 albedo = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1);
+    float3 geomNormal = normalize(input.worldNormal);
+    bool useSeamless = ((wd.flags & SLW_MAT_SEAMLESS) != 0u) && (wd.seamlessScale > 0.0f);
+    float3 triW = geomNormal * geomNormal;
+    triW /= max(triW.x + triW.y + triW.z, 1e-5f);
+    float2 uvX = float2(input.worldPos.y, -input.worldPos.z) * wd.seamlessScale;
+    float2 uvY = float2(input.worldPos.x, -input.worldPos.z) * wd.seamlessScale;
+    float2 uvZ = float2(input.worldPos.x, -input.worldPos.y) * wd.seamlessScale;
+
+    float4 albedo;
+    if (useSeamless)
+    {
+        float4 ax = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvX);
+        float4 ay = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvY);
+        float4 az = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvZ);
+        albedo = ax * triW.x + ay * triW.y + az * triW.z;
+    }
+    else
+    {
+        albedo = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1);
+    }
 
     if ((wd.flags & SLW_MAT_DISPLACEMENT) != 0u && (wd.flags & SLW_MAT_HAS_BASE2) != 0u)
     {
-        float4 albedo2 = g_textures[NonUniformResourceIndex(wd.baseTex2Index)].Sample(
-            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv);
-        albedo = lerp(albedo, albedo2, saturate(input.blendAlpha));
+        float4 albedo2;
+        if (useSeamless)
+        {
+            float4 a2x = g_textures[NonUniformResourceIndex(wd.baseTex2Index)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvX);
+            float4 a2y = g_textures[NonUniformResourceIndex(wd.baseTex2Index)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvY);
+            float4 a2z = g_textures[NonUniformResourceIndex(wd.baseTex2Index)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvZ);
+            albedo2 = a2x * triW.x + a2y * triW.y + a2z * triW.z;
+        }
+        else
+        {
+            albedo2 = g_textures[NonUniformResourceIndex(wd.baseTex2Index)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv);
+        }
+
+        float blendFactor = saturate(input.blendAlpha);
+        if ((wd.flags & SLW_MAT_BLEND_MODULATE) != 0u)
+        {
+            uint modIdx = (wd.packedEnvTintB_Mod >> 16u) & 0xFFFFu;
+            float4 blendMod = g_textures[NonUniformResourceIndex(modIdx)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.baseUv);
+            float minb = saturate(blendMod.g - blendMod.r);
+            float maxb = max(saturate(blendMod.g + blendMod.r), minb + 1e-4f);
+            blendFactor = smoothstep(minb, maxb, blendFactor);
+        }
+        albedo = lerp(albedo, albedo2, blendFactor);
     }
 
     float3 baseRgb = albedo.rgb * wd.tintAndAlpha.rgb;
@@ -128,13 +175,93 @@ float4 PSMain(VSOutput input) : SV_Target0
         float3 lm;
         float bumpAlpha = 1.0f;
         float3 bumpTangentNormal = float3(0.0f, 0.0f, 1.0f);
+        float3 seamlessWorldNormal = geomNormal;
         bool hasBumpTangentNormal = false;
+        bool hasSeamlessBumpNormal = false;
+
+        // Sample bump texture in draw-uniform control flow when bump is present (supports both RNM and envmap normal perturbation).
+        float4 rawBumpSample = float4(0.5f, 0.5f, 1.0f, 1.0f);
+        if ((wd.flags & SLW_MAT_HAS_BUMP) != 0u)
+        {
+            if (useSeamless)
+            {
+                float4 bx = g_textures[NonUniformResourceIndex(wd.bumpTexIndex)].Sample(
+                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvX);
+                float4 by = g_textures[NonUniformResourceIndex(wd.bumpTexIndex)].Sample(
+                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvY);
+                float4 bz = g_textures[NonUniformResourceIndex(wd.bumpTexIndex)].Sample(
+                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uvZ);
+                rawBumpSample = bx * triW.x + by * triW.y + bz * triW.z;
+                bumpAlpha = rawBumpSample.a;
+
+                float3 tNx, tNy, tNz;
+                if ((wd.flags & SLW_MAT_SSBUMP) != 0u)
+                {
+                    float3 sx = bx.x * kBumpBasis0 + bx.y * kBumpBasis1 + bx.z * kBumpBasis2;
+                    float3 sy = by.x * kBumpBasis0 + by.y * kBumpBasis1 + by.z * kBumpBasis2;
+                    float3 sz = bz.x * kBumpBasis0 + bz.y * kBumpBasis1 + bz.z * kBumpBasis2;
+                    tNx = (length(sx) > 1e-4f) ? normalize(sx) : float3(0.0f, 0.0f, 1.0f);
+                    tNy = (length(sy) > 1e-4f) ? normalize(sy) : float3(0.0f, 0.0f, 1.0f);
+                    tNz = (length(sz) > 1e-4f) ? normalize(sz) : float3(0.0f, 0.0f, 1.0f);
+                }
+                else if ((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+                {
+                    tNx = float3(bx.xy, sqrt(saturate(1.0f - dot(bx.xy, bx.xy))));
+                    tNy = float3(by.xy, sqrt(saturate(1.0f - dot(by.xy, by.xy))));
+                    tNz = float3(bz.xy, sqrt(saturate(1.0f - dot(bz.xy, bz.xy))));
+                }
+                else
+                {
+                    float3 vx = bx.xyz * 2.0f - 1.0f;
+                    float3 vy = by.xyz * 2.0f - 1.0f;
+                    float3 vz = bz.xyz * 2.0f - 1.0f;
+                    tNx = (length(vx) > 1e-4f) ? normalize(vx) : float3(0.0f, 0.0f, 1.0f);
+                    tNy = (length(vy) > 1e-4f) ? normalize(vy) : float3(0.0f, 0.0f, 1.0f);
+                    tNz = (length(vz) > 1e-4f) ? normalize(vz) : float3(0.0f, 0.0f, 1.0f);
+                }
+
+                // UDN triplanar normal blend preserving smooth displacement curvature.
+                float3 nX = float3(geomNormal.x, geomNormal.y + tNx.x, geomNormal.z - tNx.y);
+                float3 nY = float3(geomNormal.x + tNy.x, geomNormal.y, geomNormal.z - tNy.y);
+                float3 nZ = float3(geomNormal.x + tNz.x, geomNormal.y - tNz.y, geomNormal.z);
+                float3 blendedN = nX * triW.x + nY * triW.y + nZ * triW.z;
+                seamlessWorldNormal = (length(blendedN) > 1e-4f) ? normalize(blendedN) : geomNormal;
+                hasSeamlessBumpNormal = true;
+            }
+            else
+            {
+                rawBumpSample = g_textures[NonUniformResourceIndex(wd.bumpTexIndex)].Sample(
+                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1);
+                bumpAlpha = rawBumpSample.a;
+            }
+
+            if ((wd.flags & SLW_MAT_SSBUMP) != 0u)
+            {
+                float3 ssN = rawBumpSample.x * kBumpBasis0 + rawBumpSample.y * kBumpBasis1 + rawBumpSample.z * kBumpBasis2;
+                float ssLen = length(ssN);
+                bumpTangentNormal = (ssLen > 1e-4f) ? (ssN / ssLen) : float3(0.0f, 0.0f, 1.0f);
+                hasBumpTangentNormal = true;
+            }
+            else
+            {
+                float3 nSample;
+                if ((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+                {
+                    float2 xy = rawBumpSample.xy;
+                    nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+                }
+                else
+                {
+                    nSample = rawBumpSample.xyz * 2.0f - 1.0f;
+                }
+                float nLen = length(nSample);
+                bumpTangentNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
+                hasBumpTangentNormal = true;
+            }
+        }
+
         if (input.bumpLmStrideU > 0.0f && (wd.flags & SLW_MAT_HAS_BUMP) != 0u)
         {
-            float4 rawSample = g_textures[NonUniformResourceIndex(wd.bumpTexIndex)].Sample(
-                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1);
-            bumpAlpha = rawSample.a;
-
             float3 lm1 = g_textures[NonUniformResourceIndex(wd.lightmapTexIndex)].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv + float2(input.bumpLmStrideU * 1.0f, 0.0f)).rgb;
             float3 lm2 = g_textures[NonUniformResourceIndex(wd.lightmapTexIndex)].Sample(
@@ -146,33 +273,14 @@ float4 PSMain(VSOutput input) : SV_Target0
             {
                 // Source Engine Self-Shadowed Bump Map ($ssbump 1): RGB directly stores directional
                 // self-shadowed weights for the 3 radiosity normal basis lightmaps (no 2*n - 1 unpack).
-                lm = rawSample.x * lm1 + rawSample.y * lm2 + rawSample.z * lm3;
-                float3 ssN = rawSample.x * kBumpBasis0 + rawSample.y * kBumpBasis1 + rawSample.z * kBumpBasis2;
-                float ssLen = length(ssN);
-                bumpTangentNormal = (ssLen > 1e-4f) ? (ssN / ssLen) : float3(0.0f, 0.0f, 1.0f);
-                hasBumpTangentNormal = true;
+                lm = rawBumpSample.x * lm1 + rawBumpSample.y * lm2 + rawBumpSample.z * lm3;
             }
             else
             {
-                float3 nSample;
-                if ((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
-                {
-                    float2 xy = rawSample.xy;
-                    nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
-                }
-                else
-                {
-                    nSample = rawSample.xyz * 2.0f - 1.0f;
-                }
-                float nLen = length(nSample);
-                float3 tNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
-                bumpTangentNormal = tNormal;
-                hasBumpTangentNormal = true;
-
                 float3 dp = float3(
-                    saturate(dot(tNormal, kBumpBasis0)),
-                    saturate(dot(tNormal, kBumpBasis1)),
-                    saturate(dot(tNormal, kBumpBasis2)));
+                    saturate(dot(bumpTangentNormal, kBumpBasis0)),
+                    saturate(dot(bumpTangentNormal, kBumpBasis1)),
+                    saturate(dot(bumpTangentNormal, kBumpBasis2)));
                 dp *= dp;
                 float dpSum = max(dp.x + dp.y + dp.z, 1e-4f);
                 lm = (lm1 * dp.x + lm2 * dp.y + lm3 * dp.z) / dpSum;
@@ -184,12 +292,27 @@ float4 PSMain(VSOutput input) : SV_Target0
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv).rgb;
         }
 
+        // Compute world-space bumped normal in draw-uniform control flow for dynamic lights and envmap.
+        float3 dp1 = ddx(input.worldPos);
+        float3 dp2 = ddy(input.worldPos);
+        float2 duv1 = ddx(uv1);
+        float2 duv2 = ddy(uv1);
+        float3 shadingNormal = geomNormal;
+        if (hasSeamlessBumpNormal)
+        {
+            shadingNormal = seamlessWorldNormal;
+        }
+        else if (hasBumpTangentNormal)
+        {
+            shadingNormal = PerturbNormalCotangent(geomNormal, dp1, dp2, duv1, duv2, bumpTangentNormal);
+        }
+
 #ifndef SLW_PLANAR_CLIP
         // Clustered forward: layer non-baked dynamic lights cleanly on top of baked BSP lightmaps.
         if ((wd.flags & SLW_MAT_SKY3D) == 0u)
         {
             lm += EvalClusteredWorldDiffuse(
-                input.position.xy, input.viewDepth, input.worldPos, normalize(input.worldNormal));
+                input.position.xy, input.viewDepth, input.worldPos, shadingNormal);
         }
 #endif
 
@@ -205,13 +328,13 @@ float4 PSMain(VSOutput input) : SV_Target0
             finalRgb = litRgb;
         }
 
-        // env_cubemap specular reflection (M7)
+        // env_cubemap specular reflection (Source LightmappedGeneric: direct additive envRgb * envTint * mask)
         if ((wd.flags & SLW_MAT_HAS_ENVMAP) != 0u)
         {
             uint cubeIdx = wd.packedEnvIndices & 0xFFFFu;
             uint maskIdx = (wd.packedEnvIndices >> 16u) & 0xFFFFu;
             float2 envRG = UnpackHalf2(wd.packedEnvTintRG);
-            float envB = UnpackHalf2(wd.packedEnvTintB_Pad).x;
+            float envB = UnpackHalf2(wd.packedEnvTintB_Mod).x;
             float3 envTint = float3(envRG.x, envRG.y, envB);
 
             float mask = 1.0f;
@@ -223,11 +346,6 @@ float4 PSMain(VSOutput input) : SV_Target0
             else if ((wd.flags & SLW_MAT_NORMAL_ALPHA_MASK) != 0u)
             {
                 mask = bumpAlpha;
-                if ((wd.flags & SLW_MAT_HAS_BUMP) != 0u && input.bumpLmStrideU <= 0.0f)
-                {
-                    mask = g_textures[NonUniformResourceIndex(wd.bumpTexIndex)].Sample(
-                        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv1).a;
-                }
             }
             else if ((wd.flags & SLW_MAT_BASE_ALPHA_MASK) != 0u)
             {
@@ -237,21 +355,13 @@ float4 PSMain(VSOutput input) : SV_Target0
             float3 camPos = ((wd.flags & SLW_MAT_SKY3D) != 0u)
                 ? g_frame.skyCamPosAndFlags.xyz
                 : g_frame.camPosAndTime.xyz;
-            float3 viewDir = normalize(input.worldPos - camPos);
-            float3 reflNormal = normalize(input.worldNormal);
-            // Compute screen-space derivatives in draw-uniform control flow before branching on per-vertex bumpLmStrideU.
-            float3 dp1 = ddx(input.worldPos);
-            float3 dp2 = ddy(input.worldPos);
-            float2 duv1 = ddx(uv1);
-            float2 duv2 = ddy(uv1);
-            if (hasBumpTangentNormal)
-            {
-                reflNormal = PerturbNormalCotangent(reflNormal, dp1, dp2, duv1, duv2, bumpTangentNormal);
-            }
-            float3 reflDir = reflect(viewDir, reflNormal);
+            float3 viewVec = input.worldPos - camPos;
+            float viewLen = length(viewVec);
+            float3 viewDir = (viewLen > 1e-4f) ? (viewVec / viewLen) : float3(0.0f, 0.0f, -1.0f);
+            float3 reflDir = reflect(viewDir, shadingNormal);
             float3 envRgb = g_cubemaps[NonUniformResourceIndex(cubeIdx)].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], reflDir).rgb;
-            finalRgb += envRgb * envTint * mask * saturate(dot(lm, float3(0.3f, 0.59f, 0.11f)) * 2.0f + 0.15f);
+            finalRgb += envRgb * envTint * mask;
         }
     }
 

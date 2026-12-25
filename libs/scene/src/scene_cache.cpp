@@ -319,22 +319,39 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_pod(m.normal_texture_idx);
     w.write_pod(m.env_map_cubemap_idx);
     w.write_pod(m.env_map_mask_idx);
+    w.write_pod(m.blend_modulate_idx);
+    w.write_pod(m.phong_exponent_idx);
     w.write_bool(m.alpha_test);
     w.write_pod(m.alpha_test_reference);
     w.write_bool(m.translucent);
     w.write_bool(m.additive);
     w.write_bool(m.no_cull);
     w.write_bool(m.self_illum);
+    w.write_bool(m.self_illum_fresnel);
     w.write_bool(m.mod2x);
     w.write_bool(m.no_srgb);
     w.write_bool(m.no_fog);
     w.write_bool(m.base_alpha_env_map_mask);
     w.write_bool(m.normal_map_alpha_env_map_mask);
     w.write_bool(m.ss_bump);
+    w.write_bool(m.phong);
+    w.write_bool(m.phong_albedo_tint);
+    w.write_bool(m.rim_light);
     w.write_bool(m.wants_nearest_cubemap);
     w.write_pod(m.alpha);
+    w.write_pod(m.seamless_scale);
+    w.write_pod(m.env_map_contrast);
+    w.write_pod(m.env_map_saturation);
+    w.write_pod(m.phong_exponent);
+    w.write_pod(m.phong_boost);
+    w.write_pod(m.rim_light_exponent);
+    w.write_pod(m.rim_light_boost);
     w.write_pod(m.color);
     w.write_pod(m.env_map_tint);
+    w.write_pod(m.self_illum_tint);
+    w.write_pod(m.self_illum_fresnel_minmax_exp);
+    w.write_pod(m.phong_fresnel_ranges);
+    w.write_pod(m.phong_tint);
     w.write_bool(m.is_water_above);
     w.write_bool(m.water_fog_enable);
     w.write_pod(m.water_refract_amount);
@@ -356,17 +373,23 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
     return r.read_string(m.vmt_path) && r.read_pod(m.shader) && r.read_pod(m.pass_kind) &&
            r.read_bool(m.used_fallback) && r.read_pod(m.base_texture_idx) && r.read_pod(m.base_texture2_idx) &&
            r.read_pod(m.bump_texture_idx) && r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
-           r.read_pod(m.env_map_mask_idx) && r.read_bool(m.alpha_test) && r.read_pod(m.alpha_test_reference) &&
-           r.read_bool(m.translucent) && r.read_bool(m.additive) && r.read_bool(m.no_cull) &&
-           r.read_bool(m.self_illum) && r.read_bool(m.mod2x) && r.read_bool(m.no_srgb) && r.read_bool(m.no_fog) &&
-           r.read_bool(m.base_alpha_env_map_mask) && r.read_bool(m.normal_map_alpha_env_map_mask) &&
-           r.read_bool(m.ss_bump) && r.read_bool(m.wants_nearest_cubemap) && r.read_pod(m.alpha) && r.read_pod(m.color) &&
-           r.read_pod(m.env_map_tint) && r.read_bool(m.is_water_above) && r.read_bool(m.water_fog_enable) &&
-           r.read_pod(m.water_refract_amount) && r.read_pod(m.water_reflect_amount) && r.read_pod(m.water_fog_start) &&
-           r.read_pod(m.water_fog_end) && r.read_pod(m.water_fog_color) && r.read_pod(m.water_refract_tint) &&
-           r.read_pod(m.water_reflect_tint) && r.read_pod(m.water_scroll1) && r.read_pod(m.water_scroll2) &&
-           r.read_pod(m.base_tex_scroll) && r.read_pod(m.tex2_scroll) && r.read_pod(m.bump_tex_scroll) &&
-           r.read_pod_vector(m.source_ids);
+           r.read_pod(m.env_map_mask_idx) && r.read_pod(m.blend_modulate_idx) && r.read_pod(m.phong_exponent_idx) &&
+           r.read_bool(m.alpha_test) && r.read_pod(m.alpha_test_reference) && r.read_bool(m.translucent) &&
+           r.read_bool(m.additive) && r.read_bool(m.no_cull) && r.read_bool(m.self_illum) &&
+           r.read_bool(m.self_illum_fresnel) && r.read_bool(m.mod2x) && r.read_bool(m.no_srgb) &&
+           r.read_bool(m.no_fog) && r.read_bool(m.base_alpha_env_map_mask) &&
+           r.read_bool(m.normal_map_alpha_env_map_mask) && r.read_bool(m.ss_bump) && r.read_bool(m.phong) &&
+           r.read_bool(m.phong_albedo_tint) && r.read_bool(m.rim_light) && r.read_bool(m.wants_nearest_cubemap) &&
+           r.read_pod(m.alpha) && r.read_pod(m.seamless_scale) && r.read_pod(m.env_map_contrast) &&
+           r.read_pod(m.env_map_saturation) && r.read_pod(m.phong_exponent) && r.read_pod(m.phong_boost) &&
+           r.read_pod(m.rim_light_exponent) && r.read_pod(m.rim_light_boost) && r.read_pod(m.color) &&
+           r.read_pod(m.env_map_tint) && r.read_pod(m.self_illum_tint) && r.read_pod(m.self_illum_fresnel_minmax_exp) &&
+           r.read_pod(m.phong_fresnel_ranges) && r.read_pod(m.phong_tint) && r.read_bool(m.is_water_above) &&
+           r.read_bool(m.water_fog_enable) && r.read_pod(m.water_refract_amount) &&
+           r.read_pod(m.water_reflect_amount) && r.read_pod(m.water_fog_start) && r.read_pod(m.water_fog_end) &&
+           r.read_pod(m.water_fog_color) && r.read_pod(m.water_refract_tint) && r.read_pod(m.water_reflect_tint) &&
+           r.read_pod(m.water_scroll1) && r.read_pod(m.water_scroll2) && r.read_pod(m.base_tex_scroll) &&
+           r.read_pod(m.tex2_scroll) && r.read_pod(m.bump_tex_scroll) && r.read_pod_vector(m.source_ids);
 }
 
 void write_texture(StreamBinaryWriter& w, const SceneTexture& t) {

@@ -95,6 +95,32 @@ float3 EvalAmbientCube(float3 n, PropLightingEntry entry)
     return max(c, 0.0f);
 }
 
+float3 PerturbNormalCotangent(float3 worldNormal, float3 dp1, float3 dp2, float2 duv1, float2 duv2, float3 tNormal)
+{
+    float3 dp2perp = cross(dp2, worldNormal);
+    float3 dp1perp = cross(worldNormal, dp1);
+    float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float maxLenSq = max(dot(T, T), dot(B, B));
+    if (maxLenSq <= 1e-10f)
+    {
+        return worldNormal;
+    }
+    float invMax = rsqrt(maxLenSq);
+    float3 perturbed = T * (tNormal.x * invMax) + B * (tNormal.y * invMax) + worldNormal * tNormal.z;
+    float pLen = length(perturbed);
+    return (pLen > 1e-4f) ? (perturbed / pLen) : worldNormal;
+}
+
+float EvalSourceFresnel(float ndotv, float3 ranges)
+{
+    float x = 1.0f - saturate(ndotv);
+    float t = x * x;
+    return (t < 0.5f)
+        ? lerp(ranges.x, ranges.y, t * 2.0f)
+        : lerp(ranges.y, ranges.z, (t - 0.5f) * 2.0f);
+}
+
 float4 PSMain(VSOutput input) : SV_Target0
 {
     PropDrawData pd = g_propDraws[input.drawIndex];
@@ -133,16 +159,60 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
     else
     {
+        float3 geomN = normalize(input.worldNormal);
+        float3 n = geomN;
+        float bumpAlpha = 1.0f;
+
+        // Compute screen-space derivatives in draw-uniform control flow for normal mapping.
+        float3 dp1 = ddx(input.worldPos);
+        float3 dp2 = ddy(input.worldPos);
+        float2 duv1 = ddx(input.uv);
+        float2 duv2 = ddy(input.uv);
+
+        if ((pd.flags & SLW_MAT_HAS_BUMP) != 0u)
+        {
+            float4 rawBump = g_textures[NonUniformResourceIndex(pd.bumpTexIndex)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
+            bumpAlpha = rawBump.a;
+            float3 nSample;
+            if ((pd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+            {
+                float2 xy = rawBump.xy;
+                nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+            }
+            else
+            {
+                nSample = rawBump.xyz * 2.0f - 1.0f;
+            }
+            float nLen = length(nSample);
+            float3 tNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
+            n = PerturbNormalCotangent(geomN, dp1, dp2, duv1, duv2, tNormal);
+        }
+
+        PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
+        float3 camPos = ((pd.flags & SLW_MAT_SKY3D) != 0u)
+            ? g_frame.skyCamPosAndFlags.xyz
+            : g_frame.camPosAndTime.xyz;
+        float3 toCam = camPos - input.worldPos;
+        float toCamLen = length(toCam);
+        float3 V = (toCamLen > 1e-4f) ? (toCam / toCamLen) : float3(0.0f, 0.0f, 1.0f);
+
         float3 litRgb;
         if ((pd.flags & SLW_MAT_PROP_VHV) != 0u)
         {
-            // Static prop pre-baked vertex lighting (.vhv) for background06 / background07
-            litRgb = baseRgb * input.vertexColor;
+            // Static prop pre-baked vertex lighting (.vhv) + bumped modulation & dynamic clustered lights.
+            float3 vhvIrradiance = input.vertexColor;
+#ifndef SLW_PLANAR_CLIP
+            if ((pd.flags & SLW_MAT_SKY3D) == 0u)
+            {
+                vhvIrradiance += EvalClusteredWorldDiffuse(
+                    input.position.xy, input.viewDepth, input.worldPos, n);
+            }
+#endif
+            litRgb = baseRgb * vhvIrradiance;
         }
         else
         {
-            float3 n = normalize(input.worldNormal);
-            PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
             float3 irradiance = EvalAmbientCube(n, entry);
 
 #ifdef SLW_PLANAR_CLIP
@@ -172,15 +242,124 @@ float4 PSMain(VSOutput input) : SV_Target0
             litRgb = baseRgb * irradiance;
         }
 
+        finalRgb = litRgb;
+
+        // Source VertexLitGeneric $phong and $rimlight specular lighting
+        if ((pd.extraFlags & (SLW_PROP_PHONG | SLW_PROP_RIMLIGHT)) != 0u)
+        {
+            float phongExp = pd.phongParams.x;
+            float phongBoost = pd.phongParams.y;
+            float rimExp = pd.phongParams.z;
+            float rimBoost = pd.phongParams.w;
+            float phongMask = ((pd.flags & SLW_MAT_HAS_BUMP) != 0u) ? bumpAlpha : 1.0f;
+            float rimMask = 1.0f;
+            float albedoTintMask = 0.0f;
+
+            if ((pd.extraFlags & SLW_PROP_PHONG_EXP_TEX) != 0u)
+            {
+                float4 expTex = g_textures[NonUniformResourceIndex(pd.phongExpTexIndex)].Sample(
+                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv);
+                phongExp = max(expTex.r * 150.0f, 1.0f);
+                albedoTintMask = expTex.g;
+                rimMask = expTex.a;
+            }
+
+            float ndotv = saturate(dot(n, V));
+            float fresnel = EvalSourceFresnel(ndotv, pd.phongFresnelAndSiMin.xyz);
+            float3 specTint = ((pd.extraFlags & SLW_PROP_PHONG_ALBEDO_TINT) != 0u)
+                ? lerp(float3(1.0f, 1.0f, 1.0f), baseRgb, albedoTintMask)
+                : float3(1.0f, 1.0f, 1.0f);
+
+            if ((pd.extraFlags & SLW_PROP_PHONG) != 0u)
+            {
+                float3 specAccum = float3(0.0f, 0.0f, 0.0f);
+#ifndef SLW_PLANAR_CLIP
+                if ((pd.flags & SLW_MAT_SKY3D) == 0u)
+                {
+                    specAccum += EvalClusteredPropSpecular(
+                        input.position.xy, input.viewDepth, input.worldPos, n, V, phongExp);
+                }
+#endif
+                // Extract dominant directional lobe from ambient cube so baked-lit props (e.g. cave hives) still catch Phong highlights.
+                float3 lumaW = float3(0.2126f, 0.7152f, 0.0722f);
+                float3 domVec = float3(
+                    dot(entry.ambientCube[0].rgb - entry.ambientCube[1].rgb, lumaW),
+                    dot(entry.ambientCube[2].rgb - entry.ambientCube[3].rgb, lumaW),
+                    dot(entry.ambientCube[4].rgb - entry.ambientCube[5].rgb, lumaW));
+                float domLen = length(domVec);
+                float3 domDir = (domLen > 1e-4f) ? (domVec / domLen) : float3(0.0f, 0.0f, 1.0f);
+                float3 ambRefl = EvalAmbientCube(reflect(-V, n), entry);
+                float3 hDomSum = domDir + V;
+                float hDomLen = length(hDomSum);
+                float3 Hdom = (hDomLen > 1e-4f) ? (hDomSum / hDomLen) : n;
+                float domSpec = pow(saturate(dot(n, Hdom)), max(phongExp, 1.0f)) * saturate(dot(n, domDir) * 0.5f + 0.5f);
+                specAccum += ambRefl * (domSpec * 0.35f + 0.03f);
+
+                // Match Source VertexLitGeneric Phong energy scaling so specular catches sculpted detail without harsh white clipping.
+                finalRgb += specAccum * specTint * (fresnel * phongBoost * phongMask * 0.45f);
+            }
+
+            if ((pd.extraFlags & SLW_PROP_RIMLIGHT) != 0u)
+            {
+                float rimFactor = pow(1.0f - ndotv, max(rimExp, 0.5f));
+                float3 rimColor = EvalAmbientCube(reflect(-V, n), entry);
+                rimColor = max(rimColor, baseRgb * 0.02f);
+                finalRgb += rimColor * (rimFactor * rimBoost * rimMask * phongMask * 0.10f);
+            }
+        }
+
+        // Source VertexLitGeneric $envmap cubemap reflection (e.g. wet stalactites, metallic props)
+        if ((pd.flags & SLW_MAT_HAS_ENVMAP) != 0u)
+        {
+            uint cubeIdx = pd.packedEnvIndices & 0xFFFFu;
+            uint maskIdx = (pd.packedEnvIndices >> 16u) & 0xFFFFu;
+            float3 envTint = pd.envTintAndSiExp.rgb;
+
+            float mask = 1.0f;
+            if ((pd.flags & SLW_MAT_ENVMAP_MASK) != 0u)
+            {
+                mask = g_textures[NonUniformResourceIndex(maskIdx)].Sample(
+                    g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], input.uv).r;
+            }
+            else if ((pd.flags & SLW_MAT_NORMAL_ALPHA_MASK) != 0u)
+            {
+                mask = bumpAlpha;
+            }
+            else if ((pd.flags & SLW_MAT_BASE_ALPHA_MASK) != 0u)
+            {
+                mask = 1.0f - albedo.a;
+            }
+
+            float3 reflDir = reflect(-V, n);
+            float3 envRgb = g_cubemaps[NonUniformResourceIndex(cubeIdx)].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], reflDir).rgb;
+            finalRgb += envRgb * envTint * mask;
+        }
+
+        // Source VertexLitGeneric $selfillum / $selfIllumFresnel
         if ((pd.flags & SLW_MAT_SELF_ILLUM) != 0u &&
             (pd.flags & SLW_MAT_ALPHA_TEST) == 0u &&
             (pd.flags & SLW_MAT_TRANSLUCENT) == 0u)
         {
-            finalRgb = lerp(litRgb, baseRgb, albedo.a);
-        }
-        else
-        {
-            finalRgb = litRgb;
+            float3 selfIllumRgb = baseRgb * pd.selfIllumTintAndMax.rgb;
+            if ((pd.extraFlags & SLW_PROP_SELFILLUM_FRESNEL) != 0u)
+            {
+                float siMin = pd.phongFresnelAndSiMin.w;
+                float siMax = pd.selfIllumTintAndMax.w;
+                float siExp = max(pd.envTintAndSiExp.w, 0.01f);
+                // Source VertexLitGeneric $selfIllumFresnel: glowing core brightens toward camera-facing center
+                // while fading to translucent edges; modulated by base alpha mask so non-emissive parts stay dark.
+                float ndotvClamped = saturate(dot(geomN, V));
+                float siFresnel = saturate(pow(ndotvClamped, siExp) * (siMax - siMin) + siMin);
+                float coreGlow = pow(ndotvClamped, 1.5f);
+                float siMask = saturate(albedo.a * 1.8f);
+                finalRgb = lerp(finalRgb, selfIllumRgb * 0.9f, siMask * (0.35f + 0.45f * siFresnel));
+                finalRgb += selfIllumRgb * (albedo.a * (0.45f + 1.35f * siFresnel + 0.55f * coreGlow));
+            }
+            else
+            {
+                finalRgb = lerp(finalRgb, selfIllumRgb, albedo.a);
+            }
         }
     }
 

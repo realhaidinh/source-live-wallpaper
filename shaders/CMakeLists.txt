@@ -18,6 +18,32 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME bloom_prefilter_ps
+    DEFINES SLW_BLOOM_PREFILTER=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME bloom_downsample_ps
+    DEFINES SLW_BLOOM_DOWNSAMPLE=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME bloom_upsample_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/post_aa.hlsl"
     STAGE ps
     ENTRY PSMain

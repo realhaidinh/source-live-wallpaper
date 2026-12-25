@@ -277,8 +277,7 @@ struct BuilderContext {
                     auto parsed = formats::parse_vtf(raw_res->data);
                     if (!parsed) {
                         if (!req.is_cubemap) {
-                            out.warn_msg =
-                                "Failed to decode VTF '" + req.vtf_path + "': " + parsed.error().message;
+                            out.warn_msg = "Failed to decode VTF '" + req.vtf_path + "': " + parsed.error().message;
                         }
                         continue;
                     }
@@ -301,15 +300,16 @@ struct BuilderContext {
                 } else {
                     auto hdr = formats::inspect_vtf_header(raw_res->data);
                     if (!hdr) continue;
-                    if (req.is_cubemap && (!hdr->is_cubemap() || hdr->width == 0u || hdr->width != hdr->height ||
-                                           hdr->depth != 1u)) {
+                    if (req.is_cubemap &&
+                        (!hdr->is_cubemap() || hdr->width == 0u || hdr->width != hdr->height || hdr->depth != 1u)) {
                         continue;
                     }
                     st.texture.header = *hdr;
                     if (req.is_cubemap) {
                         st.is_srgb = (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F);
                     } else {
-                        st.is_srgb = req.want_srgb && (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F) &&
+                        st.is_srgb = req.want_srgb &&
+                                     (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F) &&
                                      (hdr->high_res_format != formats::VtfImageFormat::Uv88) &&
                                      (hdr->high_res_format != formats::VtfImageFormat::Ati2N);
                     }
@@ -353,17 +353,23 @@ struct BuilderContext {
                 clear_if_failed(mat.normal_texture_idx);
                 clear_if_failed(mat.env_map_mask_idx);
                 clear_if_failed(mat.env_map_cubemap_idx);
+                clear_if_failed(mat.blend_modulate_idx);
+                clear_if_failed(mat.phong_exponent_idx);
             }
             for (auto& batch : scene.batches) {
                 clear_if_failed(batch.env_map_cubemap_idx);
+            }
+            for (auto& pb : scene.prop_batches) {
+                clear_if_failed(pb.env_map_cubemap_idx);
             }
             for (uint32_t& sky_idx : scene.skybox_2d.face_texture_indices) {
                 clear_if_failed(sky_idx);
             }
         }
 
-        // Populate env_sprite base dimensions from decoded texture headers.
+        // Populate env_sprite base dimensions from decoded texture headers (skip procedural world-sized sprites).
         for (auto& sp : scene.sprites) {
+            if (sp.entity_id == k_invalid_index) continue;
             if (sp.material_index < scene.materials.size()) {
                 const uint32_t base_idx = scene.materials[sp.material_index].base_texture_idx;
                 if (base_idx != k_invalid_index && base_idx < scene.textures.size()) {
@@ -460,15 +466,30 @@ struct BuilderContext {
         sm.additive = vmt.additive;
         sm.no_cull = vmt.no_cull;
         sm.self_illum = vmt.self_illum;
+        sm.self_illum_fresnel = vmt.self_illum_fresnel;
         sm.mod2x = vmt.mod2x;
         sm.no_srgb = vmt.no_srgb;
         sm.no_fog = vmt.no_fog;
         sm.base_alpha_env_map_mask = vmt.base_alpha_env_map_mask;
         sm.normal_map_alpha_env_map_mask = vmt.normal_map_alpha_env_map_mask;
         sm.ss_bump = vmt.ss_bump;
+        sm.phong = vmt.phong;
+        sm.phong_albedo_tint = vmt.phong_albedo_tint;
+        sm.rim_light = vmt.rim_light;
         sm.alpha = vmt.alpha;
+        sm.seamless_scale = vmt.seamless_scale;
+        sm.env_map_contrast = vmt.env_map_contrast;
+        sm.env_map_saturation = vmt.env_map_saturation;
+        sm.phong_exponent = vmt.phong_exponent;
+        sm.phong_boost = vmt.phong_boost;
+        sm.rim_light_exponent = vmt.rim_light_exponent;
+        sm.rim_light_boost = vmt.rim_light_boost;
         sm.color = vmt.color;
         sm.env_map_tint = vmt.env_map_tint;
+        sm.self_illum_tint = vmt.self_illum_tint;
+        sm.self_illum_fresnel_minmax_exp = vmt.self_illum_fresnel_minmax_exp;
+        sm.phong_fresnel_ranges = vmt.phong_fresnel_ranges;
+        sm.phong_tint = vmt.phong_tint;
         sm.is_water_above = vmt.is_water_above;
         sm.water_fog_enable = vmt.water_fog_enable;
         sm.water_refract_amount = vmt.water_refract_amount;
@@ -504,6 +525,8 @@ struct BuilderContext {
         sm.bump_texture_idx = get_or_load_texture(vmt.bump_map, false);
         sm.normal_texture_idx = get_or_load_texture(vmt.normal_map, false);
         sm.env_map_mask_idx = get_or_load_texture(vmt.env_map_mask, false);
+        sm.blend_modulate_idx = get_or_load_texture(vmt.blend_modulate_texture, false);
+        sm.phong_exponent_idx = get_or_load_texture(vmt.phong_exponent_texture, false);
         if (!vmt.env_map.empty()) {
             if (util::equals_ignore_case(vmt.env_map, "env_cubemap")) {
                 sm.wants_nearest_cubemap = true;
@@ -1294,9 +1317,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                                            for (uint32_t i = begin; i < end; ++i) {
                                                const uint32_t prop_idx = vhv_prop_indices[i];
                                                const formats::BspStaticProp& sp = bsp.static_props[prop_idx];
-                                               const std::string vhv_name =
-                                                   (bsp.using_hdr ? "sp_hdr_" : "sp_") +
-                                                   std::to_string(sp.sprp_index) + ".vhv";
+                                               const std::string vhv_name = (bsp.using_hdr ? "sp_hdr_" : "sp_") +
+                                                                            std::to_string(sp.sprp_index) + ".vhv";
                                                if (auto vhv_bytes = vfs.read_file(vhv_name)) {
                                                    auto parsed_vhv = formats::parse_vhv(vhv_bytes->data);
                                                    if (parsed_vhv) {
@@ -1334,8 +1356,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             std::optional<formats::VhvFile> vhv;
             if ((sp.flags & formats::k_static_prop_flag_no_per_vertex_lighting) == 0u) {
                 if (has_preloaded_vhv) {
-                    if (preloaded_vhv[prop_idx].has_value() &&
-                        preloaded_vhv[prop_idx]->checksum == model->checksum) {
+                    if (preloaded_vhv[prop_idx].has_value() && preloaded_vhv[prop_idx]->checksum == model->checksum) {
                         vhv = std::move(preloaded_vhv[prop_idx]);
                         scene.static_prop_vhv_count += 1u;
                     }
@@ -1416,6 +1437,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 pb.bounds_min = b_min;
                 pb.bounds_max = b_max;
                 pb.sort_center = 0.5f * (b_min + b_max);
+                {
+                    const auto& pmat = scene.materials[mat_idx];
+                    if (pmat.env_map_cubemap_idx != k_invalid_index) {
+                        pb.env_map_cubemap_idx = pmat.env_map_cubemap_idx;
+                    } else if (pmat.wants_nearest_cubemap) {
+                        pb.env_map_cubemap_idx = ctx.find_nearest_cubemap(lighting_pos);
+                    }
+                }
                 pb.ambient_cube = ambient_cube;
                 scene.prop_batches.push_back(pb);
             }
@@ -1544,7 +1573,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 const std::string_view cls = ent.class_name();
                 const bool is_dyn_prop = util::equals_ignore_case(cls, "prop_dynamic") ||
                                          util::equals_ignore_case(cls, "prop_dynamic_override");
-                const std::string_view fallback_npc_mdl = default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
+                const std::string_view fallback_npc_mdl =
+                    default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
                 const bool is_npc = !fallback_npc_mdl.empty();
                 if (!is_dyn_prop && !is_npc) continue;
                 const std::string_view ent_mdl = ent.model();
@@ -1577,7 +1607,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                         auto loaded = formats::load_static_model_from_vfs(vfs, path);
                         if (loaded) {
                             preloaded[i].model = std::move(*loaded);
-                            auto skel_res = formats::load_model_skeleton_from_vfs(vfs, path, true, &local_include_cache);
+                            auto skel_res =
+                                formats::load_model_skeleton_from_vfs(vfs, path, true, &local_include_cache);
                             if (skel_res && !skel_res->bones.empty()) {
                                 bool has_anim_data = skel_res->bones.size() > 1u || skel_res->sequences.size() > 1u;
                                 if (!has_anim_data) {
@@ -1810,6 +1841,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     }
                 }
                 pb.sort_center = 0.5f * (pb.bounds_min + pb.bounds_max);
+                {
+                    const auto& pmat = scene.materials[mat_idx];
+                    if (pmat.env_map_cubemap_idx != k_invalid_index) {
+                        pb.env_map_cubemap_idx = pmat.env_map_cubemap_idx;
+                    } else if (pmat.wants_nearest_cubemap) {
+                        pb.env_map_cubemap_idx = ctx.find_nearest_cubemap(origin);
+                    }
+                }
                 pb.ambient_cube = ambient_cube;
                 scene.prop_batches.push_back(pb);
             }
@@ -1903,6 +1942,158 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             sm.cluster = vis.cluster;
             scene.sprites.push_back(sm);
             scene.sprite_count += 1u;
+        }
+
+        // 7a2. Build volumetric mist billboards for func_smokevolume brush entities
+        auto hash_u32 = [](uint32_t x) noexcept -> uint32_t {
+            x ^= x >> 16u;
+            x *= 0x7FEB352Du;
+            x ^= x >> 15u;
+            x *= 0x846CA68Bu;
+            x ^= x >> 16u;
+            return x;
+        };
+        auto hash_unit = [&](uint32_t seed) noexcept -> float {
+            return static_cast<float>(hash_u32(seed) & 0x00FFFFFFu) / 16777216.0f;
+        };
+
+        for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
+            const formats::Entity& ent = bsp.entities.entities[ent_idx];
+            if (!util::equals_ignore_case(ent.class_name(), "func_smokevolume")) continue;
+
+            const std::string_view model_sv = ent.model();
+            if (model_sv.size() < 2u || model_sv.front() != '*') continue;
+            const auto model_num_opt = util::parse_uint32(model_sv.substr(1));
+            if (!model_num_opt || *model_num_opt == 0u || *model_num_opt >= bsp.models.size()) continue;
+
+            std::string mat_str(ent.find_string("material").value_or("particle/particle_smokegrenade"));
+            if (mat_str.empty()) mat_str = "particle/particle_smokegrenade";
+            mat_str = util::to_lower_ascii(mat_str);
+            util::normalize_slashes_in_place(mat_str);
+            if (!mat_str.starts_with("materials/")) mat_str.insert(0, "materials/");
+            if (!mat_str.ends_with(".vmt")) mat_str.append(".vmt");
+
+            bool skip_mat = false;
+            const uint32_t mat_idx = ctx.get_or_load_material(mat_str, 0u, skip_mat);
+            if (skip_mat || mat_idx == k_invalid_index) continue;
+
+            const auto& bm = bsp.models[*model_num_opt];
+            const glm::vec3 ent_origin = ent.origin();
+            const glm::vec3 vol_min = ent_origin + bm.mins;
+            const glm::vec3 vol_max = ent_origin + bm.maxs;
+            const glm::vec3 vol_size = glm::max(vol_max - vol_min, glm::vec3(1.0f));
+            const float vol_cubic = vol_size.x * vol_size.y * vol_size.z;
+            if (!std::isfinite(vol_cubic) || vol_cubic <= 0.0f) continue;
+
+            const float density = std::clamp(ent.find_float("density").value_or(0.2f), 0.01f, 1.0f);
+            float spacing = std::clamp(ent.find_float("ParticleSpacingDistance").value_or(125.0f), 48.0f, 512.0f);
+            const float draw_width = std::clamp(ent.find_float("ParticleDrawWidth").value_or(200.0f), 16.0f, 1024.0f);
+            const float move_speed = std::max(0.0f, ent.find_float("MovementSpeed").value_or(3.0f));
+            const float rot_speed = ent.find_float("RotationSpeed").value_or(3.0f);
+
+            glm::vec3 col1(0.6f, 0.66f, 0.73f);
+            glm::vec3 col2(0.76f, 0.80f, 0.84f);
+            if (auto c1 = ent.find_vec3("Color1")) col1 = glm::clamp((*c1) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+            if (auto c2 = ent.find_vec3("Color2")) col2 = glm::clamp((*c2) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
+
+            // Keep puff count bounded per volume so large or untrusted mist volumes remain lightweight.
+            constexpr uint32_t k_max_puffs_per_volume = 72u;
+            const float min_spacing = std::cbrt(vol_cubic / static_cast<float>(k_max_puffs_per_volume));
+            spacing = std::max(spacing, min_spacing);
+
+            const uint32_t nx =
+                std::clamp(static_cast<uint32_t>(std::round(vol_size.x / spacing)), 1u, k_max_puffs_per_volume);
+            const uint32_t ny =
+                std::clamp(static_cast<uint32_t>(std::round(vol_size.y / spacing)), 1u, k_max_puffs_per_volume);
+            const uint32_t nz =
+                std::clamp(static_cast<uint32_t>(std::round(vol_size.z / spacing)), 1u, k_max_puffs_per_volume);
+            const glm::vec3 cell =
+                vol_size / glm::vec3(static_cast<float>(nx), static_cast<float>(ny), static_cast<float>(nz));
+
+            const float mat_alpha = std::clamp(scene.materials[mat_idx].alpha, 0.05f, 1.0f);
+            const float puff_alpha = std::clamp(density * mat_alpha * 0.42f, 0.01f, 0.22f);
+
+            uint32_t puff_i = 0u;
+            for (uint32_t iz = 0; iz < nz && puff_i < k_max_puffs_per_volume; ++iz) {
+                for (uint32_t iy = 0; iy < ny && puff_i < k_max_puffs_per_volume; ++iy) {
+                    for (uint32_t ix = 0; ix < nx && puff_i < k_max_puffs_per_volume; ++ix) {
+                        const uint32_t seed = static_cast<uint32_t>(ent_idx) * 2654435761u ^ (puff_i++ * 2246822519u);
+                        const glm::vec3 jitter(hash_unit(seed + 1u), hash_unit(seed + 2u), hash_unit(seed + 3u));
+                        const glm::vec3 pos = vol_min + (glm::vec3(static_cast<float>(ix), static_cast<float>(iy),
+                                                                   static_cast<float>(iz)) +
+                                                         glm::mix(glm::vec3(0.15f), glm::vec3(0.85f), jitter)) *
+                                                            cell;
+                        const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, pos);
+                        const float col_t = hash_unit(seed + 4u);
+                        const float size_jitter = 0.85f + 0.35f * hash_unit(seed + 5u);
+
+                        SpriteInstanceMeta sm{};
+                        sm.entity_id = k_invalid_index;
+                        sm.material_index = mat_idx;
+                        sm.origin = pos;
+                        sm.color = glm::mix(col1, col2, col_t);
+                        sm.alpha = puff_alpha;
+                        sm.scale = size_jitter;
+                        sm.hdr_color_scale = 0.45f;
+                        sm.base_width = draw_width * 1.3f;
+                        sm.base_height = draw_width * 1.3f;
+                        sm.render_mode = 2; // Translucent alpha-blended mist
+                        sm.initial_visible = true;
+                        sm.is_3d_skybox = vis.is_3d_skybox;
+                        sm.cluster = vis.cluster;
+                        sm.drift_dir =
+                            glm::normalize(glm::vec3(hash_unit(seed + 6u) - 0.5f, hash_unit(seed + 7u) - 0.5f, 0.7f));
+                        sm.drift_speed = 0.12f + 0.10f * hash_unit(seed + 8u);
+                        sm.drift_amplitude = std::max(8.0f, move_speed * 5.0f);
+                        sm.drift_phase = hash_unit(seed + 9u) * 6.2831853f;
+                        sm.rotation_speed = rot_speed * ((puff_i & 1u) != 0u ? 1.0f : -1.0f);
+                        scene.sprites.push_back(sm);
+                        scene.sprite_count += 1u;
+                    }
+                }
+            }
+        }
+
+        // 7a3. Attach bioluminescent glow sprites to live npc_antlion_grub entities (EP2 CNPC_AntlionGrub::CreateGlow)
+        {
+            uint32_t grub_glow_mat = k_invalid_index;
+            bool grub_glow_tried = false;
+            for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
+                const formats::Entity& ent = bsp.entities.entities[ent_idx];
+                if (!util::equals_ignore_case(ent.class_name(), "npc_antlion_grub")) continue;
+                const int32_t spawn_flags = ent.find_int("spawnflags").value_or(0);
+                if ((spawn_flags & 2048) != 0) continue; // Template NPC
+
+                if (!grub_glow_tried) {
+                    grub_glow_tried = true;
+                    bool skip_mat = false;
+                    grub_glow_mat = ctx.get_or_load_material("materials/sprites/light_glow02_add.vmt", 0u, skip_mat);
+                    if (skip_mat) grub_glow_mat = k_invalid_index;
+                }
+                if (grub_glow_mat == k_invalid_index) break;
+
+                const glm::vec3 origin = ent.origin();
+                const math::BasisVectors basis = math::qangle_to_basis(ent.angles());
+                const glm::vec3 glow_pos = origin + basis.up * 5.0f - basis.forward * 10.0f;
+                const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, glow_pos);
+
+                SpriteInstanceMeta sm{};
+                sm.entity_id = k_invalid_index;
+                sm.material_index = grub_glow_mat;
+                sm.origin = glow_pos;
+                sm.color = glm::vec3(0.95f, 0.98f, 0.68f);
+                sm.alpha = 0.22f;
+                sm.scale = 1.0f;
+                sm.hdr_color_scale = 0.25f;
+                sm.base_width = 84.0f;
+                sm.base_height = 84.0f;
+                sm.render_mode = 5; // Additive glow
+                sm.initial_visible = true;
+                sm.is_3d_skybox = vis.is_3d_skybox;
+                sm.cluster = vis.cluster;
+                scene.sprites.push_back(sm);
+                scene.sprite_count += 1u;
+            }
         }
     }
 

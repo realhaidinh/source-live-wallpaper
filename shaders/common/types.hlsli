@@ -149,13 +149,13 @@ struct WorldDrawData
     uint   bumpTexIndex;
     uint   packedEnvIndices;   // low16 = cubemap bindless idx, high16 = envMapMask bindless idx
     uint   packedEnvTintRG;    // f16x2 (envTint.r, envTint.g)
-    uint   packedEnvTintB_Pad; // low16 = envTint.b
+    uint   packedEnvTintB_Mod; // low16 = f16(envTint.b), high16 = blendModulateTexIndex
     uint   packedBaseScroll;   // f16x2 (baseScroll.x, baseScroll.y)
     uint   packedTex2Scroll;   // f16x2 (tex2Scroll.x, tex2Scroll.y)
-    uint   _pad;
+    float  seamlessScale;      // $seamless_scale (>0 enables triplanar UV projection)
 };
 
-// 64 bytes exact (per-draw payload for Prop multi-draw indirect)
+// 144 bytes exact (per-draw payload for Prop multi-draw indirect)
 struct PropDrawData
 {
     uint   baseTexIndex;
@@ -166,6 +166,14 @@ struct PropDrawData
     float  alphaTestRef;
     float3 modelPos;
     float4 modelQuat;
+    uint   bumpTexIndex;
+    uint   phongExpTexIndex;
+    uint   packedEnvIndices;     // low16 = cubemap bindless idx, high16 = envMapMask bindless idx
+    uint   extraFlags;           // SLW_PROP_*
+    float4 envTintAndSiExp;      // rgb = envMapTint, w = selfIllumFresnelExp
+    float4 phongParams;          // x = phongExponent, y = phongBoost, z = rimExponent, w = rimBoost
+    float4 phongFresnelAndSiMin; // xyz = phongFresnelRanges, w = selfIllumFresnelMin
+    float4 selfIllumTintAndMax;  // rgb = selfIllumTint, w = selfIllumFresnelMax
 };
 
 [[vk::binding(12, 0)]] StructuredBuffer<float4> g_boneMatrices;
@@ -203,9 +211,19 @@ static const uint SLW_MAT_NO_FOG              = 1u << 22u;
 static const uint SLW_MAT_WATER_SIMPLE        = 1u << 23u;
 static const uint SLW_MAT_WATER_NO_SUN_GLINT  = 1u << 24u;
 static const uint SLW_MAT_SSBUMP              = 1u << 25u;
+static const uint SLW_MAT_BLEND_MODULATE      = 1u << 26u;
+static const uint SLW_MAT_SEAMLESS            = 1u << 27u;
+
+// Prop-specific extra flags (PropDrawData.extraFlags)
+static const uint SLW_PROP_PHONG              = 1u << 0u;
+static const uint SLW_PROP_PHONG_EXP_TEX      = 1u << 1u;
+static const uint SLW_PROP_PHONG_ALBEDO_TINT  = 1u << 2u;
+static const uint SLW_PROP_RIMLIGHT           = 1u << 3u;
+static const uint SLW_PROP_SELFILLUM_FRESNEL  = 1u << 4u;
 
 static const uint SLW_TONEMAP_FLAG_SUPERSAMPLE = 1u << 0u;
 static const uint SLW_TONEMAP_FLAG_WRITE_LUMA  = 1u << 1u;
+static const uint SLW_TONEMAP_FLAG_BLOOM       = 1u << 2u;
 
 float2 UnpackHalf2(uint packed)
 {
@@ -283,7 +301,12 @@ float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
         fc = lerp(fc2, fc, d);
     }
 
-    return lerp(color, fc, fogFactor);
+    // Source Engine DX9 perceptual (gamma-space) fog blend:
+    // Matches HL2/EP2 fog density falloff on near/midground dark geometry without washing out
+    // shadows into milky haze, while commuting exactly with linear auto-exposure.
+    float3 cGamma = pow(max(color, 0.0f), 1.0f / 2.2f);
+    float3 fGamma = pow(max(fc, 0.0f), 1.0f / 2.2f);
+    return pow(max(lerp(cGamma, fGamma, fogFactor), 0.0f), 2.2f);
 }
 
 // 64 bytes (view-projection matrix shared across an indirect draw batch)
@@ -336,10 +359,23 @@ struct TonemapPushConstants
 {
     uint   hdrTextureIndex;
     float  exposure;
-    uint   mode;       // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
-    uint   flags;      // SLW_TONEMAP_FLAG_SUPERSAMPLE
-    float2 invSrcSize; // 1.0 / internal HDR target dimensions
-    float2 _pad;
+    uint   mode;              // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
+    uint   flags;             // SLW_TONEMAP_FLAG_*
+    float2 invSrcSize;        // 1.0 / internal HDR target dimensions
+    uint   bloomTextureIndex; // Bindless index of bloom mip 0 when SLW_TONEMAP_FLAG_BLOOM is set
+    float  bloomStrength;     // Final bloom multiplier (already incorporates env_tonemap_controller bloomScale)
+};
+
+// 32 bytes
+struct BloomPushConstants
+{
+    uint   srcTextureIndex;
+    float  exposure;     // Manual exposure multiplier (prefilter)
+    uint   mode;         // 0 = manual, 2 = auto-exposure * exposure (prefilter)
+    float  threshold;    // Soft-knee bright threshold (prefilter)
+    float2 invSrcSize;   // 1.0 / source texture dimensions
+    float  knee;         // Soft-knee width (prefilter) or additive blend weight (upsample)
+    float  filterRadius; // Tent filter radius in source texels (upsample)
 };
 
 // 16 bytes

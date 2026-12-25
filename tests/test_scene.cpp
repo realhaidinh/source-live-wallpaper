@@ -1362,13 +1362,155 @@ TEST_CASE("Optional real EP2 ep2_background02 scene build: VHV, ssbump, toolsfog
         }
     }
 
-    // At least one cave displacement material has $ssbump = true
+    // At least one cave displacement material has $ssbump = true, $seamless_scale > 0, and $blendmodulatetexture
     bool found_ssbump = false;
+    bool found_seamless = false;
+    bool found_blend_mod = false;
+    bool found_prop_envmap = false;
     for (const auto& m : scene_res->materials) {
         if (m.ss_bump) found_ssbump = true;
+        if (m.seamless_scale > 0.0f) found_seamless = true;
+        if (m.blend_modulate_idx != slw::scene::k_invalid_index) found_blend_mod = true;
+    }
+    for (const auto& pb : scene_res->prop_batches) {
+        if (pb.env_map_cubemap_idx != slw::scene::k_invalid_index) found_prop_envmap = true;
     }
     CHECK(found_ssbump);
+    CHECK(found_seamless);
+    CHECK(found_blend_mod);
+    CHECK(found_prop_envmap);
 
-    // Foreground npc_antlion_grub entities are spawned
+    // Foreground npc_antlion_grub entities are spawned, and procedural mist/glow sprites are emitted
     CHECK(scene_res->npc_count >= 3u);
+    CHECK(scene_res->sprites.size() >= 10u);
+}
+
+TEST_CASE("SLWC v8 scene cache preserves extended material, prop cubemap, and sprite drift fields") {
+    TempDirGuard tmp("slwc_v8_ext");
+
+    slw::scene::WorldScene src{};
+    src.map_name = "slwc_v8_test";
+    slw::scene::SceneMaterial sm{};
+    sm.vmt_path = "materials/test/grub.vmt";
+    sm.shader = slw::formats::ShaderKind::VertexLitGeneric;
+    sm.blend_modulate_idx = 2u;
+    sm.phong_exponent_idx = 3u;
+    sm.ss_bump = true;
+    sm.seamless_scale = 0.005f;
+    sm.self_illum = true;
+    sm.self_illum_fresnel = true;
+    sm.self_illum_tint = glm::vec3(1.0f, 0.9f, 0.7f);
+    sm.self_illum_fresnel_minmax_exp = glm::vec3(0.1f, 0.8f, 5.0f);
+    sm.phong = true;
+    sm.phong_albedo_tint = true;
+    sm.phong_exponent = 15.0f;
+    sm.phong_boost = 3.0f;
+    sm.phong_fresnel_ranges = glm::vec3(0.1f, 0.5f, 1.0f);
+    sm.phong_tint = glm::vec3(0.8f, 0.9f, 1.0f);
+    sm.rim_light = true;
+    sm.rim_light_exponent = 8.0f;
+    sm.rim_light_boost = 6.0f;
+    sm.env_map_contrast = 0.25f;
+    sm.env_map_saturation = 0.75f;
+    src.materials.push_back(sm);
+
+    slw::scene::PropBatch pb{};
+    pb.env_map_cubemap_idx = 4u;
+    src.prop_batches.push_back(pb);
+
+    slw::scene::SpriteInstanceMeta sp{};
+    sp.drift_dir = glm::vec3(0.0f, 0.0f, 1.0f);
+    sp.drift_speed = 0.2f;
+    sp.drift_amplitude = 15.0f;
+    sp.drift_phase = 1.25f;
+    sp.rotation_speed = -3.0f;
+    src.sprites.push_back(sp);
+
+    const auto cache_path = tmp.path / "test.slwcache";
+    REQUIRE(slw::scene::save_scene_cache(cache_path, src, 0xCAFEBABE12345678ull).has_value());
+    auto loaded = slw::scene::load_scene_cache(cache_path, 0xCAFEBABE12345678ull);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->materials.size() == 1u);
+    const auto& dm = loaded->materials[0];
+    CHECK(dm.blend_modulate_idx == 2u);
+    CHECK(dm.phong_exponent_idx == 3u);
+    CHECK(dm.seamless_scale == doctest::Approx(0.005f));
+    CHECK(dm.self_illum_fresnel == true);
+    CHECK(dm.self_illum_tint.b == doctest::Approx(0.7f));
+    CHECK(dm.self_illum_fresnel_minmax_exp.z == doctest::Approx(5.0f));
+    CHECK(dm.phong == true);
+    CHECK(dm.phong_albedo_tint == true);
+    CHECK(dm.phong_exponent == doctest::Approx(15.0f));
+    CHECK(dm.phong_boost == doctest::Approx(3.0f));
+    CHECK(dm.rim_light == true);
+    CHECK(dm.rim_light_exponent == doctest::Approx(8.0f));
+    CHECK(dm.rim_light_boost == doctest::Approx(6.0f));
+    CHECK(dm.env_map_contrast == doctest::Approx(0.25f));
+    CHECK(dm.env_map_saturation == doctest::Approx(0.75f));
+    REQUIRE(loaded->prop_batches.size() == 1u);
+    CHECK(loaded->prop_batches[0].env_map_cubemap_idx == 4u);
+    REQUIRE(loaded->sprites.size() == 1u);
+    CHECK(loaded->sprites[0].drift_amplitude == doctest::Approx(15.0f));
+    CHECK(loaded->sprites[0].rotation_speed == doctest::Approx(-3.0f));
+}
+
+TEST_CASE("func_smokevolume synthesizes bounded drifting mist billboards offline") {
+    TempDirGuard tmp("smokevolume_sprites");
+    write_text_file(tmp.path / "materials" / "particle" / "particle_smokegrenade.vmt", R"(
+        "UnlitGeneric"
+        {
+            "$basetexture" "particle/particle_smokegrenade"
+            "$translucent" "1"
+            "$alpha" "0.27"
+        }
+    )");
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_game_loose_dir(tmp.path);
+
+    slw::formats::BspFile bsp{};
+    bsp.version = 20;
+    bsp.models.push_back(slw::formats::BspModel{ glm::vec3(0.0f), glm::vec3(1024.0f), glm::vec3(0.0f), 0, 0, 0 });
+    bsp.models.push_back(
+        slw::formats::BspModel{ glm::vec3(0.0f), glm::vec3(600.0f, 400.0f, 200.0f), glm::vec3(0.0f), 0, 0, 0 });
+
+    auto ents = slw::formats::parse_entity_lump(R"(
+{
+"classname" "worldspawn"
+}
+{
+"classname" "func_smokevolume"
+"model" "*1"
+"origin" "100 200 300"
+"material" "particle/particle_smokegrenade"
+"ParticleSpacingDistance" "125"
+"ParticleDrawWidth" "200"
+"MovementSpeed" "3"
+"RotationSpeed" "4"
+"density" "0.2"
+"Color1" "150 160 170"
+"Color2" "190 200 210"
+}
+)");
+    REQUIRE(ents.has_value());
+    bsp.entities = std::move(*ents);
+
+    slw::scene::SceneBuildOptions opt{};
+    opt.decode_textures = false;
+    auto scene_res = slw::scene::build_world_scene(bsp, vfs, "smoke_test", opt);
+    REQUIRE(scene_res.has_value());
+    CHECK(scene_res->sprites.size() > 0u);
+    CHECK(scene_res->sprites.size() <= 72u);
+    for (const auto& sp : scene_res->sprites) {
+        CHECK(sp.entity_id == slw::scene::k_invalid_index);
+        CHECK(sp.render_mode == 2);
+        CHECK(sp.origin.x >= 100.0f);
+        CHECK(sp.origin.x <= 700.0f);
+        CHECK(sp.origin.y >= 200.0f);
+        CHECK(sp.origin.y <= 600.0f);
+        CHECK(sp.origin.z >= 300.0f);
+        CHECK(sp.origin.z <= 500.0f);
+        CHECK(sp.drift_amplitude > 0.0f);
+        CHECK(sp.base_width > 200.0f);
+    }
 }

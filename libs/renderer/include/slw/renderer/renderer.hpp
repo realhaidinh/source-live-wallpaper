@@ -99,7 +99,7 @@ struct TonemapRenderState {
     float auto_exposure_max = 2.0f;
     float tonemap_rate = 1.0f;
     float bloom_scale = 1.0f;
-    float key_value = 0.18f;
+    float key_value = 0.23f;
     bool reset_exposure = false;
 };
 
