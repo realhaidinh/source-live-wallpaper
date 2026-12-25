@@ -1753,17 +1753,35 @@ TEST_CASE("Audio End-to-End: Real HL2 background01 produces audible NpcSfx audio
     std::vector<float> mix_buf(2400u * 2u, 0.0f); // 50 ms @ 48 kHz
     double max_chunk_rms = 0.0;
     uint32_t npc_events_seen = 0;
+    uint32_t dialogue_events_seen = 0;
+    bool scanner_spawned_visible = false;
     uint64_t last_seq = 0;
 
-    for (int tick = 0; tick < 200; ++tick) { // 10 seconds @ 20 Hz
+    // Identify template entity ID of pathscanner_1_scanner so we can verify its spawned clone is visible
+    uint32_t scanner_tpl_id = UINT32_MAX;
+    for (uint32_t i = 0; i < bsp->entities.entities.size(); ++i) {
+        if (slw::util::equals_ignore_case(bsp->entities.entities[i].target_name(), "pathscanner_1_scanner")) {
+            scanner_tpl_id = i;
+            break;
+        }
+    }
+    REQUIRE(scanner_tpl_id != UINT32_MAX);
+
+    for (int tick = 0; tick < 300; ++tick) { // 15 seconds @ 20 Hz
         world.step(0.05);
         world.write_snapshot(snap);
+        for (const auto& tr : snap.transforms) {
+            if (tr.template_entity_id == scanner_tpl_id && tr.visible) {
+                scanner_spawned_visible = true;
+            }
+        }
         for (const auto& ev : snap.sound_events) {
             if (ev.event_seq > last_seq) {
                 last_seq = ev.event_seq;
-                if (ev.category == slw::sim::AudioCategory::NpcSfx ||
-                    ev.category == slw::sim::AudioCategory::Dialogue) {
+                if (ev.category == slw::sim::AudioCategory::NpcSfx) {
                     ++npc_events_seen;
+                } else if (ev.category == slw::sim::AudioCategory::Dialogue) {
+                    ++dialogue_events_seen;
                 }
             }
         }
@@ -1777,8 +1795,12 @@ TEST_CASE("Audio End-to-End: Real HL2 background01 produces audible NpcSfx audio
         if (rms > max_chunk_rms) max_chunk_rms = rms;
     }
 
-    MESSAGE("background01 pure NpcSfx: events=" << npc_events_seen << " max_chunk_rms=" << max_chunk_rms);
+    MESSAGE("background01 pure NpcSfx/Dialogue: sfx=" << npc_events_seen << " dialogue=" << dialogue_events_seen
+                                                      << " scanner_visible=" << scanner_spawned_visible
+                                                      << " max_chunk_rms=" << max_chunk_rms);
+    CHECK(scanner_spawned_visible);
     CHECK(npc_events_seen >= 5u);
+    CHECK(dialogue_events_seen >= 1u);
     CHECK(max_chunk_rms > 0.005);
 }
 

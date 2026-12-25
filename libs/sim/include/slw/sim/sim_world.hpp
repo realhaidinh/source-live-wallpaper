@@ -245,6 +245,7 @@ private:
     uint64_t m_next_sound_event_seq = 1u;
     uint32_t m_sound_events_this_tick = 0u;
     bool m_alt_foot_toggle = false;
+    double m_next_overwatch_pa_time = 0.0;
 
     uint64_t m_rng_state = k_default_rng_seed; // Deterministic xorshift64* seed
 };

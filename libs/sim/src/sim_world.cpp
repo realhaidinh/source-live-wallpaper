@@ -158,6 +158,7 @@ void SimWorld::clear() {
     m_next_sound_event_seq = 1u;
     m_sound_events_this_tick = 0u;
     m_alt_foot_toggle = false;
+    m_next_overwatch_pa_time = 0.0;
     m_scratch_lower.clear();
     m_scratch_targets.clear();
     m_scratch_ready_makers.clear();
@@ -521,14 +522,14 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             NpcMakerComponent mk{};
             mk.template_name = std::string(src.find_string("TemplateName").value_or(""));
             mk.destination_group = std::string(src.find_string("DestinationGroup").value_or(""));
-            mk.spawn_frequency = std::max(0.0f, src.find_float("SpawnFrequency").value_or(5.0f));
+            mk.spawn_frequency = src.find_float("SpawnFrequency").value_or(5.0f);
             mk.radius = std::max(0.0f, src.find_float("Radius").value_or(0.0f));
             mk.max_npc_count = src.find_int("MaxNPCCount").value_or(1);
             mk.max_live_children = src.find_int("MaxLiveChildren").value_or(5);
             mk.criterion_visibility = src.find_int("CriterionVisibility").value_or(2);
             mk.criterion_distance = src.find_int("CriterionDistance").value_or(2);
             mk.infinite_children = (spawn_flags & 16) != 0 || mk.max_npc_count <= 0;
-            mk.next_spawn_time = (mk.spawn_frequency > 0.0f) ? 0.2 : 0.0;
+            mk.next_spawn_time = (mk.spawn_frequency >= 0.0f) ? 0.2 : 0.0;
             m_registry.emplace<NpcMakerComponent>(h, std::move(mk));
             break;
         }
@@ -1668,7 +1669,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                 }
             } else if (util::equals_ignore_case(ev.input, "SetSpawnFrequency")) {
                 if (auto v = util::parse_float(ev.parameter)) {
-                    mk->spawn_frequency = std::max(0.0f, *v);
+                    mk->spawn_frequency = *v;
                 }
             }
         }
@@ -2200,6 +2201,9 @@ void SimWorld::emit_bird_vocal(entt::entity bird_handle, uint32_t* stimulus_burs
 }
 
 void SimWorld::run_npc_ambient_audio_system() {
+    bool has_metropolice = false;
+    glm::vec3 pa_pos(0.0f);
+
     auto view = m_registry.view<const ecs::EntityId, const ecs::NameTag, const ecs::WorldTransform,
                                 const ecs::Visibility, NpcComponent>();
     for (auto [h, id, names, wt, vis, npc] : view.each()) {
@@ -2243,6 +2247,77 @@ void SimWorld::run_npc_ambient_audio_system() {
                 const double r = static_cast<double>(next_random()) / 4294967296.0;
                 npc.next_ambient_sound_time = m_sim_time + 4.0 + 6.0 * r;
             }
+            continue;
+        }
+
+        if (util::equals_ignore_case(names.class_name, "npc_metropolice")) {
+            if (!has_metropolice) {
+                has_metropolice = true;
+                pa_pos = wt.pos + glm::vec3(0.0f, 0.0f, 220.0f);
+            }
+            if (npc.next_ambient_sound_time <= 0.0) {
+                const double r = static_cast<double>(next_random()) / 4294967296.0;
+                npc.next_ambient_sound_time = m_sim_time + 5.0 + 8.0 * r;
+            } else if (m_sim_time >= npc.next_ambient_sound_time) {
+                constexpr std::string_view k_metro_lines[] = {
+                    "NPC_MetroPolice.Radio.On",       "NPC_MetroPolice.Radio.Off",
+                    "npc_metropolice.warn",           "npc_metropolice.customs.goleft",
+                    "npc_metropolice.customs.goright", "npc_metropolice.hidingspeech",
+                    "npc_metropolice.cupcop.intro",
+                };
+                const std::string_view line = k_metro_lines[next_random() % std::size(k_metro_lines)];
+                SimSoundEvent radio_ev{};
+                radio_ev.entity_id = id.value;
+                radio_ev.category = AudioCategory::Dialogue;
+                radio_ev.pos = wt.pos;
+                radio_ev.volume = 0.65f;
+                radio_ev.pitch = 98.0f + static_cast<float>(next_random() % 5u);
+                radio_ev.soundlevel_db = 80.0f;
+                const size_t sn = std::min(line.size(), radio_ev.sound_name.size() - 1u);
+                std::memcpy(radio_ev.sound_name.data(), line.data(), sn);
+                radio_ev.sound_name[sn] = '\0';
+                (void)emit_sound_event(radio_ev);
+                const double r = static_cast<double>(next_random()) / 4294967296.0;
+                npc.next_ambient_sound_time = m_sim_time + 14.0 + 12.0 * r;
+            }
+        }
+    }
+
+    // Periodic City 17 Overwatch PA broadcasts on maps with Civil Protection presence
+    if (has_metropolice) {
+        if (m_next_overwatch_pa_time <= 0.0) {
+            const double r = static_cast<double>(next_random()) / 4294967296.0;
+            m_next_overwatch_pa_time = m_sim_time + 4.0 + 4.0 * r;
+        } else if (m_sim_time >= m_next_overwatch_pa_time) {
+            // Prefer an explicit jumbotron/PA speaker target if present on the map
+            const entt::entity spk_h = find_first_handle_by_target("speaker_breencast_jumbotron4");
+            if (spk_h != entt::null && m_registry.valid(spk_h)) {
+                if (const auto* swt = m_registry.try_get<ecs::WorldTransform>(spk_h)) {
+                    pa_pos = swt->pos;
+                }
+            }
+            constexpr std::string_view k_overwatch_lines[] = {
+                "sound/npc/overwatch/cityvoice/f_trainstation_assemble_spkr.wav",
+                "sound/npc/overwatch/cityvoice/f_trainstation_inform_spkr.wav",
+                "sound/npc/overwatch/cityvoice/f_trainstation_offworldrelocation_spkr.wav",
+                "sound/npc/overwatch/cityvoice/f_innactionisconspiracy_spkr.wav",
+                "d1_trainstation.city_voice_misscount",
+                "d1_trainstation.overwatch_scare_alyx_1",
+            };
+            const std::string_view pa_line = k_overwatch_lines[next_random() % std::size(k_overwatch_lines)];
+            SimSoundEvent pa_ev{};
+            pa_ev.entity_id = UINT32_MAX;
+            pa_ev.category = AudioCategory::Dialogue;
+            pa_ev.pos = pa_pos;
+            pa_ev.volume = 0.8f;
+            pa_ev.pitch = 100.0f;
+            pa_ev.soundlevel_db = 95.0f;
+            const size_t sn = std::min(pa_line.size(), pa_ev.sound_name.size() - 1u);
+            std::memcpy(pa_ev.sound_name.data(), pa_line.data(), sn);
+            pa_ev.sound_name[sn] = '\0';
+            (void)emit_sound_event(pa_ev);
+            const double r = static_cast<double>(next_random()) / 4294967296.0;
+            m_next_overwatch_pa_time = m_sim_time + 24.0 + 16.0 * r;
         }
     }
 }

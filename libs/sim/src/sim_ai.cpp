@@ -489,8 +489,8 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
         maker->total_spawned += 1;
     }
     maker->live_children += 1;
-    if (maker->spawn_frequency > 0.0f) {
-        maker->next_spawn_time = m_sim_time + maker->spawn_frequency;
+    if (maker->spawn_frequency >= 0.0f) {
+        maker->next_spawn_time = m_sim_time + std::max(0.5f, maker->spawn_frequency);
     }
 
     // Fire OnSpawnNPC with !activator = newly spawned NPC
@@ -513,7 +513,7 @@ void SimWorld::run_npc_maker_system() {
     auto view = m_registry.view<const ecs::Visibility, const NpcMakerComponent>();
     for (auto [h, vis, maker] : view.each()) {
         if (!vis.alive || !vis.enabled) continue;
-        if (maker.spawn_frequency <= 0.0f) continue;
+        if (maker.spawn_frequency < 0.0f) continue;
         if (m_sim_time < maker.next_spawn_time) continue;
         if (maker.max_live_children > 0 && maker.live_children >= maker.max_live_children) continue;
         if (!maker.infinite_children && maker.max_npc_count > 0 && maker.total_spawned >= maker.max_npc_count) {
@@ -1491,6 +1491,8 @@ void SimWorld::run_ambient_fsm_system() {
                 const uint8_t move_mask = want_air ? formats::k_ain_move_fly : formats::k_ain_move_ground;
                 const int32_t start_node = m_nav_graph.find_nearest_node(wt.pos, req_type, 768.0f);
                 if (start_node >= 0) {
+                    const float max_wander_dist = want_air ? 2600.0f : 768.0f;
+                    const float max_wander_d2 = max_wander_dist * max_wander_dist;
                     m_scratch_nav_nodes.clear();
                     const size_t n_count = m_nav_graph.node_count();
                     for (size_t i = 0; i < n_count; ++i) {
@@ -1500,7 +1502,7 @@ void SimWorld::run_ambient_fsm_system() {
                         if (nd.type != req_type) continue;
                         const glm::vec3 d = nd.origin - wt.pos;
                         const float d2 = glm::dot(d, d);
-                        if (d2 >= 128.0f * 128.0f && d2 <= 768.0f * 768.0f) {
+                        if (d2 >= 128.0f * 128.0f && d2 <= max_wander_d2) {
                             m_scratch_nav_nodes.push_back(idx);
                         }
                     }

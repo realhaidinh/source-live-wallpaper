@@ -1455,6 +1455,19 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         predecode_key_or_wave("NPC_CScanner.FlyLoop");
         predecode_key_or_wave("NPC_CScanner.Idle");
         predecode_key_or_wave("NPC_CScanner.TakePhoto");
+        predecode_key_or_wave("NPC_MetroPolice.Radio.On");
+        predecode_key_or_wave("NPC_MetroPolice.Radio.Off");
+        predecode_key_or_wave("npc_metropolice.warn");
+        predecode_key_or_wave("npc_metropolice.customs.goleft");
+        predecode_key_or_wave("npc_metropolice.customs.goright");
+        predecode_key_or_wave("npc_metropolice.hidingspeech");
+        predecode_key_or_wave("npc_metropolice.cupcop.intro");
+        predecode_key_or_wave("d1_trainstation.city_voice_misscount");
+        predecode_key_or_wave("d1_trainstation.overwatch_scare_alyx_1");
+        predecode_key_or_wave("sound/npc/overwatch/cityvoice/f_trainstation_assemble_spkr.wav");
+        predecode_key_or_wave("sound/npc/overwatch/cityvoice/f_trainstation_inform_spkr.wav");
+        predecode_key_or_wave("sound/npc/overwatch/cityvoice/f_trainstation_offworldrelocation_spkr.wav");
+        predecode_key_or_wave("sound/npc/overwatch/cityvoice/f_innactionisconspiracy_spkr.wav");
         for (const auto& extra : extra_sound_keys) {
             if (eff_cancel.load(std::memory_order_relaxed)) break;
             predecode_key_or_wave(extra);
