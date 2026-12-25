@@ -684,4 +684,71 @@ std::vector<SoundscapeEntityInfo> extract_soundscapes(const EntityList& list) {
     return out;
 }
 
+std::vector<ColorCorrectionInfo> extract_color_corrections(const EntityList& list) {
+    std::vector<ColorCorrectionInfo> out;
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& ent = list.entities[i];
+        if (!util::equals_ignore_case(ent.class_name(), "color_correction")) {
+            continue;
+        }
+        ColorCorrectionInfo info{};
+        info.entity_index = static_cast<uint32_t>(i);
+        info.target_name = std::string(ent.target_name());
+        if (auto fn = ent.find_string("filename")) {
+            info.filename = std::string(*fn);
+        }
+        info.origin = ent.origin();
+        info.min_falloff = std::max(0.0f, ent.find_float("minfalloff").value_or(0.0f));
+        info.max_falloff = ent.find_float("maxfalloff").value_or(-1.0f);
+        info.max_weight = std::clamp(ent.find_float("maxweight").value_or(1.0f), 0.0f, 1.0f);
+        info.start_disabled = ent.find_int("startdisabled").value_or(0) != 0;
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
+std::vector<ProjectedTextureInfo> extract_projected_textures(const EntityList& list) {
+    std::vector<ProjectedTextureInfo> out;
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& ent = list.entities[i];
+        if (!util::equals_ignore_case(ent.class_name(), "env_projectedtexture")) {
+            continue;
+        }
+        ProjectedTextureInfo info{};
+        info.entity_index = static_cast<uint32_t>(i);
+        info.target_name = std::string(ent.target_name());
+        info.origin = ent.origin();
+        info.angles = ent.angles();
+        info.light_fov = std::clamp(ent.find_float("lightfov").value_or(90.0f), 10.0f, 160.0f);
+        info.near_z = std::clamp(ent.find_float("nearz").value_or(4.0f), 1.0f, 256.0f);
+        info.far_z = std::clamp(ent.find_float("farz").value_or(750.0f), info.near_z + 16.0f, 4096.0f);
+        if (auto col_str = ent.find_string("lightcolor")) {
+            float vals[4] = { 255.0f, 255.0f, 255.0f, 255.0f };
+            size_t p = 0;
+            for (int k = 0; k < 4; ++k) {
+                while (p < col_str->size() && ((*col_str)[p] == ' ' || (*col_str)[p] == '\t' || (*col_str)[p] == ','))
+                    ++p;
+                if (p >= col_str->size()) break;
+                size_t end = p;
+                while (end < col_str->size() && (*col_str)[end] != ' ' && (*col_str)[end] != '\t' &&
+                       (*col_str)[end] != ',')
+                    ++end;
+                if (auto parsed = util::parse_float(col_str->substr(p, end - p))) vals[k] = *parsed;
+                p = end;
+            }
+            info.linear_color = math::srgb_to_linear(glm::vec3(vals[0], vals[1], vals[2]) / 255.0f);
+            info.intensity = std::max(0.0f, vals[3] / 255.0f);
+        }
+        if (auto tex = ent.find_string("texturename")) {
+            info.texture_name = std::string(*tex);
+        }
+        info.enable_shadows = ent.find_int("enableshadows").value_or(1) != 0;
+        const int32_t sf = ent.find_int("spawnflags").value_or(0);
+        // Source SF_ENVPROJECTEDTEXTURE_STARTON = 1; 'lightworld' only controls world-brush reception.
+        info.starts_on = (sf & 1) != 0;
+        out.push_back(std::move(info));
+    }
+    return out;
+}
+
 } // namespace slw::formats

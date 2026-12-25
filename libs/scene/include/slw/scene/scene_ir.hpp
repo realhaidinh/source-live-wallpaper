@@ -88,6 +88,8 @@ struct PropBatch {
     uint32_t body_part_base = 1;
     uint32_t body_part_model_count = 1;
     uint32_t env_map_cubemap_idx = k_invalid_index; // Per-prop resolved env_cubemap texture index
+    uint32_t env_map_cubemap_idx2 = k_invalid_index; // Secondary env_cubemap for smooth blending
+    float env_map_blend = 0.0f;                      // Blend weight toward env_map_cubemap_idx2 [0..0.5]
     glm::vec3 bounds_min{ 0.0f };
     glm::vec3 bounds_max{ 0.0f };
     glm::vec3 sort_center{ 0.0f };
@@ -119,6 +121,7 @@ struct SceneMaterial {
     uint32_t env_map_mask_idx = k_invalid_index;
     uint32_t blend_modulate_idx = k_invalid_index;
     uint32_t phong_exponent_idx = k_invalid_index;
+    uint32_t detail_texture_idx = k_invalid_index;
 
     bool alpha_test = false;
     float alpha_test_reference = 0.5f;
@@ -136,17 +139,23 @@ struct SceneMaterial {
     bool phong = false;
     bool phong_albedo_tint = false;
     bool rim_light = false;
+    bool half_lambert = false;
+    bool env_map_fresnel = false;
     bool wants_nearest_cubemap = false; // True when VMT specified "$envmap" "env_cubemap"
     float alpha = 1.0f;
     float seamless_scale = 0.0f;
     float env_map_contrast = 0.0f;
     float env_map_saturation = 1.0f;
+    float detail_scale = 4.0f;
+    float detail_blend_factor = 1.0f;
+    int32_t detail_blend_mode = 0;
     float phong_exponent = 5.0f;
     float phong_boost = 1.0f;
     float rim_light_exponent = 4.0f;
     float rim_light_boost = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
     glm::vec3 env_map_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 env_map_fresnel_minmax_exp{ 0.0f, 1.0f, 5.0f };
     glm::vec3 self_illum_tint{ 1.0f, 1.0f, 1.0f };
     glm::vec3 self_illum_fresnel_minmax_exp{ 0.0f, 1.0f, 1.0f };
     glm::vec3 phong_fresnel_ranges{ 0.0f, 0.5f, 1.0f };
@@ -184,6 +193,8 @@ struct DrawBatch {
     bool is_water = false;
     uint32_t entity_id = k_invalid_index;           // k_invalid_index = static world; else index into entities[]
     uint32_t env_map_cubemap_idx = k_invalid_index; // Per-batch resolved env_cubemap texture index (M7)
+    uint32_t env_map_cubemap_idx2 = k_invalid_index; // Secondary env_cubemap for smooth blending
+    float env_map_blend = 0.0f;                      // Blend weight toward env_map_cubemap_idx2 [0..0.5]
     bool is_horizontal_water = false; // True for above-water horizontal planes (planar reflection candidate)
     float water_plane_z = 0.0f;
     float water_approx_area = 0.0f;
@@ -301,6 +312,18 @@ struct SceneLight {
     bool starts_on = true;
 };
 
+struct CubemapProbe {
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 box_min{ 0.0f };
+    glm::vec3 box_max{ 0.0f };
+    uint32_t texture_idx = k_invalid_index;
+};
+
+struct ProjectedTextureScene {
+    formats::ProjectedTextureInfo info;
+    uint32_t cookie_texture_idx = k_invalid_index;
+};
+
 struct WorldScene {
     std::string map_name;
     bool using_hdr = false;
@@ -323,11 +346,16 @@ struct WorldScene {
     std::optional<formats::FogControllerInfo> fog_controller;
     std::optional<formats::ResolvedCamera> initial_camera;
     std::vector<glm::vec3> cubemap_origins;
+    std::vector<CubemapProbe> cubemap_probes;
     std::vector<SpriteInstanceMeta> sprites;
     std::optional<SunLightInfo> sun_light;
     std::vector<SceneLight> static_lights; // From BspWorldLight (flagged k_light_flag_baked_in_lightmap)
     std::vector<SceneLight> dynamic_lights; // Non-baked/toggleable/animated HL2 light entities
+    std::vector<formats::ColorCorrectionInfo> color_corrections;
+    std::vector<uint8_t> color_correction_raw_lut; // Optional VFS-loaded Source 32^3 RGB8 LUT (98304 B)
+    std::vector<ProjectedTextureScene> projected_textures;
     bool has_water = false;
+    bool has_refract = false;
 
     // M6 simulation metadata (consumed by slw::sim::SimWorld)
     formats::EntityList entities;

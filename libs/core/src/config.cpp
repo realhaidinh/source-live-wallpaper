@@ -196,6 +196,31 @@ std::string_view to_toml_string(VolumetricQuality v) noexcept {
     return "off";
 }
 
+Result<ColorGradePreset> parse_color_grade_preset(std::string_view v) {
+    if (util::equals_ignore_case(v, "none")) return ColorGradePreset::None;
+    if (util::equals_ignore_case(v, "warm_cinematic")) return ColorGradePreset::WarmCinematic;
+    if (util::equals_ignore_case(v, "cold_teal")) return ColorGradePreset::ColdTeal;
+    if (util::equals_ignore_case(v, "high_contrast")) return ColorGradePreset::HighContrast;
+    if (util::equals_ignore_case(v, "vintage_film")) return ColorGradePreset::VintageFilm;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.color_grade '{}'", v);
+}
+
+std::string_view to_toml_string(ColorGradePreset v) noexcept {
+    switch (v) {
+    case ColorGradePreset::None:
+        return "none";
+    case ColorGradePreset::WarmCinematic:
+        return "warm_cinematic";
+    case ColorGradePreset::ColdTeal:
+        return "cold_teal";
+    case ColorGradePreset::HighContrast:
+        return "high_contrast";
+    case ColorGradePreset::VintageFilm:
+        return "vintage_film";
+    }
+    return "none";
+}
+
 } // namespace
 
 GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
@@ -469,6 +494,41 @@ Result<Config> parse_config(std::string_view toml_text) {
             }
             cfg.graphics.enable_bloom = *b;
         }
+        if (auto cg = get_str("color_grade"); !cg) {
+            return std::unexpected(cg.error());
+        } else if (*cg) {
+            auto r = parse_color_grade_preset(**cg);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.color_grade = *r;
+        }
+        if (auto lp = get_str("lut_path"); !lp) {
+            return std::unexpected(lp.error());
+        } else if (*lp) {
+            cfg.graphics.lut_path = std::string(**lp);
+        }
+        auto parse_unit_float = [&](std::string_view key, float& out_val) -> VoidResult {
+            const toml::node* n = gfx_tbl->get(key);
+            if (!n) return {};
+            auto v = n->value<double>();
+            if (!v || !std::isfinite(*v) || *v < 0.0 || *v > 1.0) {
+                return make_error(ErrorCode::ConfigError, "Field 'graphics.{}' must be a finite number in [0, 1]",
+                                  key);
+            }
+            out_val = static_cast<float>(*v);
+            return {};
+        };
+        if (auto r = parse_unit_float("lut_strength", cfg.graphics.lut_strength); !r) return std::unexpected(r.error());
+        if (auto r = parse_unit_float("vignette_strength", cfg.graphics.vignette_strength); !r)
+            return std::unexpected(r.error());
+        if (auto r = parse_unit_float("rcas_strength", cfg.graphics.rcas_strength); !r)
+            return std::unexpected(r.error());
+        if (const toml::node* n = gfx_tbl->get("dust_motes")) {
+            auto b = n->value_exact<bool>();
+            if (!b) {
+                return make_error(ErrorCode::ConfigError, "Field 'graphics.dust_motes' must be a boolean");
+            }
+            cfg.graphics.enable_dust_motes = *b;
+        }
     }
 
     return cfg;
@@ -534,6 +594,14 @@ std::string serialize_config(const Config& cfg) {
         gfx_tbl.insert("shadows", to_toml_string(cfg.graphics.shadow_quality));
         gfx_tbl.insert("volumetrics", to_toml_string(cfg.graphics.volumetric_quality));
         gfx_tbl.insert("bloom", cfg.graphics.enable_bloom);
+        gfx_tbl.insert("color_grade", to_toml_string(cfg.graphics.color_grade));
+        if (!cfg.graphics.lut_path.empty()) {
+            gfx_tbl.insert("lut_path", cfg.graphics.lut_path);
+        }
+        gfx_tbl.insert("lut_strength", static_cast<double>(cfg.graphics.lut_strength));
+        gfx_tbl.insert("vignette_strength", static_cast<double>(cfg.graphics.vignette_strength));
+        gfx_tbl.insert("rcas_strength", static_cast<double>(cfg.graphics.rcas_strength));
+        gfx_tbl.insert("dust_motes", cfg.graphics.enable_dust_motes);
         root.insert("graphics", std::move(gfx_tbl));
     }
 

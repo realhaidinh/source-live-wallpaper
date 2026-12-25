@@ -692,3 +692,88 @@ TEST_CASE("VMT parses seamless scale, blendmodulate, phong, rimlight, and selfil
     CHECK(grub->rim_light_exponent == doctest::Approx(8.0f));
     CHECK(grub->rim_light_boost == doctest::Approx(6.0f));
 }
+
+TEST_CASE("VMT parses Refract shader, $detail, $halflambert, and $envmapfresnel parameters") {
+    constexpr std::string_view k_refract_vmt = R"(
+"Refract"
+{
+    "$normalmap" "effects/combine_binocoverlay_normal"
+    "$detail" "detail/metal_detail_01"
+    "$detailscale" "6.5"
+    "$detailblendfactor" "0.75"
+    "$detailblendmode" "2"
+    "$halflambert" "1"
+    "$envmapfresnel" "1"
+    "$envmapfresnelminmaxexp" "[0.15 0.95 4.0]"
+}
+)";
+    auto mat = slw::formats::parse_vmt_raw(k_refract_vmt, "materials/effects/test_refract.vmt");
+    REQUIRE(mat.has_value());
+    CHECK(mat->shader == slw::formats::ShaderKind::Refract);
+    CHECK(mat->detail_texture == "materials/detail/metal_detail_01.vtf");
+    CHECK(mat->detail_scale == doctest::Approx(6.5f));
+    CHECK(mat->detail_blend_factor == doctest::Approx(0.75f));
+    CHECK(mat->detail_blend_mode == 2);
+    CHECK(mat->half_lambert == true);
+    CHECK(mat->env_map_fresnel == true);
+    CHECK(mat->env_map_fresnel_minmax_exp.x == doctest::Approx(0.15f));
+    CHECK(mat->env_map_fresnel_minmax_exp.y == doctest::Approx(0.95f));
+    CHECK(mat->env_map_fresnel_minmax_exp.z == doctest::Approx(4.0f));
+}
+
+TEST_CASE("Entity parser extracts color_correction and env_projectedtexture (respects STARTON spawnflag)") {
+    constexpr std::string_view k_ent_text = R"(
+{
+"classname" "color_correction"
+"targetname" "cc_outdoor"
+"filename" "materials/correction/outdoor.raw"
+"origin" "10 20 30"
+"minfalloff" "100"
+"maxfalloff" "500"
+"maxweight" "0.8"
+"startdisabled" "0"
+}
+{
+"classname" "env_projectedtexture"
+"targetname" "pt_off"
+"origin" "0 0 128"
+"angles" "45 90 0"
+"lightfov" "60"
+"farz" "1024"
+"lightcolor" "255 128 64 200"
+"texturename" "effects/flashlight001"
+"enableshadows" "0"
+"lightworld" "1"
+"spawnflags" "0"
+}
+{
+"classname" "env_projectedtexture"
+"targetname" "pt_on"
+"origin" "0 0 64"
+"spawnflags" "1"
+}
+)";
+    auto list = slw::formats::parse_entity_lump(k_ent_text);
+    REQUIRE(list.has_value());
+
+    const auto ccs = slw::formats::extract_color_corrections(*list);
+    REQUIRE(ccs.size() == 1u);
+    CHECK(ccs[0].target_name == "cc_outdoor");
+    CHECK(ccs[0].filename == "materials/correction/outdoor.raw");
+    CHECK(ccs[0].min_falloff == doctest::Approx(100.0f));
+    CHECK(ccs[0].max_falloff == doctest::Approx(500.0f));
+    CHECK(ccs[0].max_weight == doctest::Approx(0.8f));
+    CHECK(ccs[0].start_disabled == false);
+
+    const auto pts = slw::formats::extract_projected_textures(*list);
+    REQUIRE(pts.size() == 2u);
+    CHECK(pts[0].target_name == "pt_off");
+    CHECK(pts[0].starts_on == false);
+    CHECK(pts[0].enable_shadows == false);
+    CHECK(pts[0].light_fov == doctest::Approx(60.0f));
+    CHECK(pts[0].far_z == doctest::Approx(1024.0f));
+    CHECK(pts[0].texture_name == "effects/flashlight001");
+    CHECK(pts[1].target_name == "pt_on");
+    CHECK(pts[1].starts_on == true);
+    CHECK(pts[1].enable_shadows == true);
+}

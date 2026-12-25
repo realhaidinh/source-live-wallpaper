@@ -94,6 +94,36 @@ VSOutput VSMain(VSInput input)
     return o;
 }
 
+float WaterHash21(float2 p)
+{
+    p = frac(p * float2(123.34f, 456.21f));
+    p += dot(p, p + 45.32f);
+    return frac(p.x * p.y);
+}
+
+float WaterValueNoise(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    f = f * f * (3.0f - 2.0f * f);
+    float a = WaterHash21(i);
+    float b = WaterHash21(i + float2(1.0f, 0.0f));
+    float c = WaterHash21(i + float2(0.0f, 1.0f));
+    float d = WaterHash21(i + float2(1.0f, 1.0f));
+    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+}
+
+float WaterCausticPattern(float2 p, float t)
+{
+    float2 a = p * 0.085f + float2(t * 0.28f, -t * 0.18f);
+    float2 b = p * 0.110f + float2(-t * 0.22f, t * 0.25f);
+    float n1 = WaterValueNoise(a + float2(sin(b.y * 2.1f), cos(b.x * 1.9f)) * 0.42f);
+    float n2 = WaterValueNoise(b + float2(cos(a.y * 1.7f), sin(a.x * 2.3f)) * 0.42f);
+    float ridge = 1.0f - abs(n1 - n2) * 2.0f;
+    float c = saturate(ridge);
+    return c * c * c * c;
+}
+
 float4 PSMain(VSOutput input) : SV_Target0
 {
     WaterMaterialData wm = g_waterMats[g_pc.waterMatIndex];
@@ -235,6 +265,38 @@ float4 PSMain(VSOutput input) : SV_Target0
 
         refractCol = g_textures[g_pc.refractTexIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], refractUv).rgb * refractTint;
+
+        if (aboveWater && !isSky3D && (g_pc.drawFlags & SLW_MAT_HAS_DEPTH_TEX) != 0u)
+        {
+            float simT = g_frame.camPosAndTime.w;
+            // Subtle projected underwater caustics on shallow submerged surfaces (fades with depth & distance).
+            float shallowMask = exp(-submergedDepth / 110.0f) * smoothstep(2.0f, 16.0f, submergedDepth);
+            float distFade = saturate(1.0f - dist / 2000.0f);
+            float causticMask = shallowMask * distFade;
+            if (causticMask > 0.01f)
+            {
+                float2 cPos = input.worldPos.xy + waveXY * 14.0f + input.worldPos.z * 0.12f;
+                float cVal = WaterCausticPattern(cPos, simT);
+                float3 sunTint = (g_frame.sunDirAndIntensity.w > 0.0f)
+                    ? g_frame.sunColorAndRoughness.rgb * min(g_frame.sunDirAndIntensity.w, 1.25f)
+                    : float3(0.45f, 0.55f, 0.62f);
+                refractCol += sunTint * (cVal * causticMask * 0.11f);
+            }
+
+            // Dual-scrolled procedural shoreline contact foam broken up by noise so muddy banks blend softly.
+            float foamEdge = (1.0f - smoothstep(0.0f, 20.0f, submergedDepth)) * smoothstep(0.0f, 2.5f, submergedDepth);
+            float shoreFade = saturate(1.0f - dist / 2200.0f);
+            if (foamEdge * shoreFade > 0.01f)
+            {
+                float f1 = WaterValueNoise(input.worldPos.xy * 0.065f + float2(simT * 0.16f, -simT * 0.11f));
+                float f2 = WaterValueNoise(input.worldPos.xy * 0.140f + float2(-simT * 0.22f, simT * 0.15f));
+                float foamNoise = saturate(f1 * 0.55f + f2 * 0.45f);
+                float crest = smoothstep(0.46f, 0.86f, foamNoise + foamEdge * 0.20f);
+                float foamAmount = foamEdge * crest * shoreFade * 0.26f;
+                float3 foamColor = lerp(fogColor * 2.2f, float3(0.58f, 0.62f, 0.64f), 0.55f);
+                refractCol = lerp(refractCol, foamColor, saturate(foamAmount));
+            }
+        }
 
         if ((wm.flags & SLW_MAT_WATER_FOG) != 0u)
         {

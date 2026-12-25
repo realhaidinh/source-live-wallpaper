@@ -1,5 +1,6 @@
 #include "common/types.hlsli"
 #include "common/clustered.hlsli"
+#include "common/materials.hlsli"
 
 [[vk::push_constant]]
 PropPushConstants g_pc;
@@ -140,6 +141,13 @@ float4 PSMain(VSOutput input) : SV_Target0
     float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
     float outAlpha = albedo.a * pd.tintAndAlpha.a;
 
+    if ((pd.flags & SLW_MAT_HAS_DETAIL) != 0u)
+    {
+        ApplyDetailTexture(
+            baseRgb, pd.detailTexIndex, input.uv,
+            pd.detailScale, pd.detailBlendFactor, pd.detailBlendMode);
+    }
+
     if ((pd.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
 #if defined(SLW_PLANAR_CLIP) || defined(SLW_ALPHA_TEST_DISCARD)
@@ -228,14 +236,23 @@ float4 PSMain(VSOutput input) : SV_Target0
                 // 3D skybox uses lightweight directional sun + ambientCube (no second cluster grid).
                 if (g_frame.sunDirAndIntensity.w > 0.0f)
                 {
-                    irradiance += g_frame.sunColorAndRoughness.rgb *
-                        (g_frame.sunDirAndIntensity.w * saturate(dot(n, normalize(g_frame.sunDirAndIntensity.xyz))));
+                    float ndl = dot(n, normalize(g_frame.sunDirAndIntensity.xyz));
+                    float diff = ((pd.flags & SLW_MAT_HALF_LAMBERT) != 0u)
+                        ? pow(saturate(ndl * 0.5f + 0.5f), 2.0f)
+                        : saturate(ndl);
+                    irradiance += g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * diff);
                 }
             }
             else
             {
                 irradiance += EvalClusteredPropIrradiance(
                     input.position.xy, input.viewDepth, input.worldPos, n);
+                if ((pd.flags & SLW_MAT_HALF_LAMBERT) != 0u)
+                {
+                    // Gentle Valve-style wrap ambient fill for softer character shading.
+                    float3 oppositeAmb = EvalAmbientCube(-n, entry);
+                    irradiance += oppositeAmb * 0.14f;
+                }
             }
 #endif
 
@@ -331,10 +348,24 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
 
             float3 reflDir = reflect(-V, n);
-            float3 envRgb = g_cubemaps[NonUniformResourceIndex(cubeIdx)].Sample(
-                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], reflDir).rgb;
+            float3 envRgb = SampleCubemapBlended(
+                input.worldPos, reflDir, cubeIdx, pd.packedEnvCube2AndBlend);
+            if ((pd.flags & SLW_MAT_ENV_FRESNEL) != 0u)
+            {
+                float ndotv = saturate(dot(n, V));
+                mask *= EvalEnvFresnel(ndotv, pd.packedEnvFresnelRG, pd.envFresnelExp);
+            }
             finalRgb += envRgb * envTint * mask;
         }
+
+#ifndef SLW_PLANAR_CLIP
+        if ((pd.flags & SLW_MAT_REFRACT) != 0u)
+        {
+            float3 refracted = SampleScreenRefract(input.position.xy, -V, n, pd.tintAndAlpha.rgb, 0.35f);
+            finalRgb = lerp(refracted, finalRgb, saturate(outAlpha * 0.5f));
+            outAlpha = 1.0f;
+        }
+#endif
 
         // Source VertexLitGeneric $selfillum / $selfIllumFresnel
         if ((pd.flags & SLW_MAT_SELF_ILLUM) != 0u &&

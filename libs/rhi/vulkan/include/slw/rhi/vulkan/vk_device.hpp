@@ -127,6 +127,7 @@ public:
     void bind_global_lights_buffer(BufferHandle handle);
     void bind_global_cluster_buffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices);
     void bind_global_bone_matrices_buffer(BufferHandle handle);
+    void bind_global_cubemap_probes_buffer(BufferHandle handle);
     void bind_global_draw_data_buffers(BufferHandle world_draws, BufferHandle prop_draws);
     // Updates Set 0 bindings 15..16 (shadow slots SSBO + shadow atlas sampled depth image); caller must ensure GPU is idle.
     void bind_global_shadow_resources(BufferHandle slots_buf, TextureHandle atlas_tex);

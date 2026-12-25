@@ -17,6 +17,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 #include <unordered_map>
 #include <vector>
 
@@ -52,6 +54,10 @@ constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
 constexpr uint32_t k_mat_flag_ss_bump = 1u << 25u;
 constexpr uint32_t k_mat_flag_blend_modulate = 1u << 26u;
 constexpr uint32_t k_mat_flag_seamless = 1u << 27u;
+constexpr uint32_t k_mat_flag_has_detail = 1u << 28u;
+constexpr uint32_t k_mat_flag_env_fresnel = 1u << 29u;
+constexpr uint32_t k_mat_flag_refract = 1u << 30u;
+constexpr uint32_t k_mat_flag_half_lambert = 1u << 31u;
 
 constexpr uint32_t k_prop_flag_phong = 1u << 0u;
 constexpr uint32_t k_prop_flag_phong_exp_tex = 1u << 1u;
@@ -174,6 +180,8 @@ struct RenderWorldBatchComponent {
     uint32_t index_count = 0u;
     uint32_t material_index = 0u;
     uint32_t env_cubemap_bindless = rhi::k_invalid_bindless_index;
+    uint32_t env_cubemap2_bindless = rhi::k_invalid_bindless_index;
+    float env_map_blend = 0.0f;
     scene::RenderPassKind pass_kind = scene::RenderPassKind::Opaque;
     bool is_displacement = false;
     bool is_water = false;
@@ -195,6 +203,8 @@ struct RenderPropBatchComponent {
     uint32_t body_part_base = 1u;
     uint32_t body_part_model_count = 1u;
     uint32_t env_cubemap_bindless = rhi::k_invalid_bindless_index;
+    uint32_t env_cubemap2_bindless = rhi::k_invalid_bindless_index;
+    float env_map_blend = 0.0f;
 };
 
 struct RenderSpriteComponent {
@@ -445,7 +455,15 @@ struct CpuWaterMaterial {
     glm::dvec2 scroll2{ 0.0 };
 };
 
-// 640 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
+// 48 bytes exact (matches CubemapProbeData in shaders/common/types.hlsli)
+struct CubemapProbeGpu {
+    glm::vec4 origin_and_tex_idx{ 0.0f };
+    glm::vec4 box_min{ 0.0f };
+    glm::vec4 box_max{ 0.0f };
+};
+static_assert(sizeof(CubemapProbeGpu) == 48);
+
+// 672 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
 struct FrameGlobalsGpu {
     glm::vec4 cam_pos_and_time{ 0.0f };
     glm::vec4 cam_forward_and_dt{ 0.0f, 0.0f, 0.0f, 0.016f };
@@ -478,10 +496,12 @@ struct FrameGlobalsGpu {
     glm::mat4 prev_view_proj{ 1.0f };
     glm::vec4 screen_godray_params{ 0.0f };
     glm::mat4 inv_view_proj{ 1.0f };
+    glm::uvec4 post_meta{ 0xFFFFFFFFu, 0u, 0u, 0u };
+    glm::vec4 color_grade_params{ 0.0f, 0.0f, 0.25f, 0.0f };
 };
-static_assert(sizeof(FrameGlobalsGpu) == 640);
+static_assert(sizeof(FrameGlobalsGpu) == 672);
 
-// 64 bytes (matches WorldDrawData in shaders/common/types.hlsli)
+// 96 bytes (matches WorldDrawData in shaders/common/types.hlsli)
 struct WorldDrawDataGpu {
     uint32_t base_tex_index = 0;
     uint32_t base_tex2_index = 0;
@@ -496,10 +516,18 @@ struct WorldDrawDataGpu {
     uint32_t packed_base_scroll = 0;
     uint32_t packed_tex2_scroll = 0;
     float seamless_scale = 0.0f;
+    uint32_t detail_tex_index = 0;
+    float detail_scale = 4.0f;
+    float detail_blend_factor = 1.0f;
+    uint32_t detail_blend_mode = 0;
+    uint32_t packed_env_cube2_and_blend = 0xFFFFu;
+    uint32_t packed_env_fresnel_rg = 0;
+    float env_fresnel_exp = 5.0f;
+    float _pad_world = 0.0f;
 };
-static_assert(sizeof(WorldDrawDataGpu) == 64);
+static_assert(sizeof(WorldDrawDataGpu) == 96);
 
-// 144 bytes (matches PropDrawData in shaders/common/types.hlsli)
+// 176 bytes (matches PropDrawData in shaders/common/types.hlsli)
 struct PropDrawDataGpu {
     uint32_t base_tex_index = 0;
     uint32_t flags = 0;
@@ -517,8 +545,36 @@ struct PropDrawDataGpu {
     glm::vec4 phong_params{ 5.0f, 1.0f, 4.0f, 1.0f };
     glm::vec4 phong_fresnel_and_si_min{ 0.0f, 0.5f, 1.0f, 0.0f };
     glm::vec4 self_illum_tint_and_max{ 1.0f, 1.0f, 1.0f, 1.0f };
+    uint32_t detail_tex_index = 0;
+    float detail_scale = 4.0f;
+    float detail_blend_factor = 1.0f;
+    uint32_t detail_blend_mode = 0;
+    uint32_t packed_env_cube2_and_blend = 0xFFFFu;
+    uint32_t packed_env_fresnel_rg = 0;
+    float env_fresnel_exp = 5.0f;
+    float _pad_prop = 0.0f;
 };
-static_assert(sizeof(PropDrawDataGpu) == 144);
+static_assert(sizeof(PropDrawDataGpu) == 176);
+
+struct ProjectedTextureGpu {
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 direction{ 0.0f, 0.0f, -1.0f };
+    glm::vec3 linear_color{ 1.0f };
+    float intensity = 1.0f;
+    float range = 750.0f;
+    float cos_half_inner = 0.85f;
+    float cos_half_outer = 0.707f;
+    uint32_t cookie_bindless = 0xFFFFu;
+    bool enable_shadows = true;
+    bool starts_on = true;
+};
+
+struct DustMotePushConstants {
+    glm::mat4 view_proj{ 1.0f };
+    glm::vec4 cam_right_and_size{ 1.0f, 0.0f, 0.0f, 1.25f };
+    glm::vec4 cam_up_and_alpha{ 0.0f, 0.0f, 1.0f, 0.35f };
+};
+static_assert(sizeof(DustMotePushConstants) == 96);
 
 struct WorldPushConstants {
     glm::mat4 view_proj{ 1.0f };
@@ -594,8 +650,12 @@ struct TonemapPushConstants {
     glm::vec2 inv_src_size{ 0.0f, 0.0f };
     uint32_t bloom_texture_index = 0;
     float bloom_strength = 0.0f;
+    uint32_t lut_texture_index = 0;
+    float lut_size = 0.0f;
+    float lut_strength = 0.0f;
+    float vignette_strength = 0.0f;
 };
-static_assert(sizeof(TonemapPushConstants) == 32);
+static_assert(sizeof(TonemapPushConstants) == 48);
 
 struct BloomPushConstants {
     uint32_t src_texture_index = 0;
@@ -607,6 +667,195 @@ struct BloomPushConstants {
     float filter_radius = 1.0f;
 };
 static_assert(sizeof(BloomPushConstants) == 32);
+
+// Builds a 2D-unwrapped 3D LUT strip ((size * size) x size RGBA8Unorm) from either:
+//  - an external .cube file,
+//  - an external Source .raw 32^3 RGB8 file, or
+//  - a built-in procedural ColorGradePreset (size = 16).
+bool build_lut_strip_rgba8(ColorGradePreset preset, const std::string& external_path,
+                           const std::vector<uint8_t>& vfs_cc_raw, std::vector<uint8_t>& out_rgba8,
+                           uint32_t& out_size) {
+    out_rgba8.clear();
+    out_size = 0u;
+
+    auto pack_entry = [&](uint32_t size, uint32_t r, uint32_t g, uint32_t b, glm::vec3 rgb) {
+        const size_t x = static_cast<size_t>(b) * size + r;
+        const size_t y = g;
+        const size_t stride = static_cast<size_t>(size) * size;
+        const size_t idx = (y * stride + x) * 4u;
+        const float cr = std::isfinite(rgb.r) ? std::clamp(rgb.r, 0.0f, 1.0f) : 0.0f;
+        const float cg = std::isfinite(rgb.g) ? std::clamp(rgb.g, 0.0f, 1.0f) : 0.0f;
+        const float cb = std::isfinite(rgb.b) ? std::clamp(rgb.b, 0.0f, 1.0f) : 0.0f;
+        out_rgba8[idx + 0u] = static_cast<uint8_t>(cr * 255.0f + 0.5f);
+        out_rgba8[idx + 1u] = static_cast<uint8_t>(cg * 255.0f + 0.5f);
+        out_rgba8[idx + 2u] = static_cast<uint8_t>(cb * 255.0f + 0.5f);
+        out_rgba8[idx + 3u] = 255u;
+    };
+
+    auto load_raw_bytes = [&](std::span<const uint8_t> raw) -> bool {
+        constexpr uint32_t k_raw_sz = 32u;
+        constexpr size_t k_raw_bytes = k_raw_sz * k_raw_sz * k_raw_sz * 3u;
+        if (raw.size() != k_raw_bytes) return false;
+        out_size = k_raw_sz;
+        out_rgba8.resize(static_cast<size_t>(k_raw_sz) * k_raw_sz * k_raw_sz * 4u, 255u);
+        for (uint32_t b = 0; b < k_raw_sz; ++b) {
+            for (uint32_t g = 0; g < k_raw_sz; ++g) {
+                for (uint32_t r = 0; r < k_raw_sz; ++r) {
+                    const size_t si = ((static_cast<size_t>(b) * k_raw_sz + g) * k_raw_sz + r) * 3u;
+                    pack_entry(k_raw_sz, r, g, b, glm::vec3(raw[si], raw[si + 1u], raw[si + 2u]) / 255.0f);
+                }
+            }
+        }
+        return true;
+    };
+
+    if (!external_path.empty()) {
+        std::ifstream ifs(external_path, std::ios::binary | std::ios::ate);
+        if (!ifs.is_open()) {
+            log::warn("Unable to open external LUT file '{}'; falling back to preset", external_path);
+        } else {
+            const std::streamoff file_sz = ifs.tellg();
+            ifs.seekg(0, std::ios::beg);
+            const std::string lower = util::to_lower_ascii(external_path);
+            if (lower.ends_with(".raw")) {
+                constexpr size_t k_raw_bytes = 32u * 32u * 32u * 3u;
+                if (file_sz != static_cast<std::streamoff>(k_raw_bytes)) {
+                    log::warn("External .raw LUT '{}' has invalid size {} (expected {}); falling back to preset",
+                              external_path, file_sz, k_raw_bytes);
+                } else {
+                    std::vector<uint8_t> raw(k_raw_bytes);
+                    ifs.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(k_raw_bytes));
+                    if (ifs.gcount() == static_cast<std::streamsize>(k_raw_bytes) && load_raw_bytes(raw)) {
+                        return true;
+                    }
+                    log::warn("Failed reading external .raw LUT '{}'", external_path);
+                }
+            } else {
+                // Parse Adobe .cube 3D LUT with hard caps on lines/entries and exact size validation.
+                constexpr size_t k_max_cube_lines = 500000u;
+                constexpr size_t k_max_cube_entries = 64u * 64u * 64u;
+                std::string line;
+                uint32_t lut_sz = 0u;
+                size_t line_count = 0u;
+                bool parse_ok = true;
+                std::vector<glm::vec3> entries;
+                while (std::getline(ifs, line)) {
+                    if (++line_count > k_max_cube_lines) {
+                        log::warn("External .cube LUT '{}' exceeded max line limit ({})", external_path,
+                                  k_max_cube_lines);
+                        parse_ok = false;
+                        break;
+                    }
+                    const std::string_view sv = util::trim_ascii(line);
+                    if (sv.empty() || sv[0] == '#') continue;
+                    if (util::starts_with_ignore_case(sv, "LUT_3D_SIZE")) {
+                        std::istringstream ls{ std::string(sv.substr(11)) };
+                        uint32_t n = 0u;
+                        ls >> n;
+                        if (n < 2u || n > 64u) {
+                            log::warn("External .cube LUT '{}' has invalid LUT_3D_SIZE {}", external_path, n);
+                            parse_ok = false;
+                            break;
+                        }
+                        lut_sz = n;
+                        entries.reserve(static_cast<size_t>(n) * n * n);
+                        continue;
+                    }
+                    if (sv[0] == '-' || (sv[0] >= '0' && sv[0] <= '9') || sv[0] == '.') {
+                        if (entries.size() >= k_max_cube_entries) {
+                            log::warn("External .cube LUT '{}' exceeded max entry count ({})", external_path,
+                                      k_max_cube_entries);
+                            parse_ok = false;
+                            break;
+                        }
+                        std::istringstream ls{ std::string(sv) };
+                        float r = 0.0f, g = 0.0f, b = 0.0f;
+                        if (!(ls >> r >> g >> b) || !std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+                            log::warn("External .cube LUT '{}' contains invalid/non-finite entry at line {}",
+                                      external_path, line_count);
+                            parse_ok = false;
+                            break;
+                        }
+                        entries.emplace_back(r, g, b);
+                    }
+                }
+                const size_t expected = static_cast<size_t>(lut_sz) * lut_sz * lut_sz;
+                if (parse_ok && lut_sz >= 2u && entries.size() == expected) {
+                    out_size = lut_sz;
+                    out_rgba8.resize(expected * 4u, 255u);
+                    size_t idx = 0u;
+                    for (uint32_t b = 0; b < lut_sz; ++b) {
+                        for (uint32_t g = 0; g < lut_sz; ++g) {
+                            for (uint32_t r = 0; r < lut_sz; ++r) {
+                                pack_entry(lut_sz, r, g, b, entries[idx++]);
+                            }
+                        }
+                    }
+                    return true;
+                }
+                if (parse_ok) {
+                    log::warn("External .cube LUT '{}' entry count mismatch (got {}, expected {})", external_path,
+                              entries.size(), expected);
+                }
+            }
+        }
+    }
+
+    if (preset == ColorGradePreset::None && !vfs_cc_raw.empty()) {
+        if (load_raw_bytes(vfs_cc_raw)) {
+            return true;
+        }
+    }
+
+    if (preset == ColorGradePreset::None) {
+        return false;
+    }
+
+    constexpr uint32_t k_proc_sz = 16u;
+    out_size = k_proc_sz;
+    out_rgba8.resize(static_cast<size_t>(k_proc_sz) * k_proc_sz * k_proc_sz * 4u, 255u);
+    const float inv = 1.0f / static_cast<float>(k_proc_sz - 1u);
+    for (uint32_t b = 0; b < k_proc_sz; ++b) {
+        for (uint32_t g = 0; g < k_proc_sz; ++g) {
+            for (uint32_t r = 0; r < k_proc_sz; ++r) {
+                glm::vec3 c(static_cast<float>(r) * inv, static_cast<float>(g) * inv, static_cast<float>(b) * inv);
+                const float lum = glm::dot(c, glm::vec3(0.2126f, 0.7152f, 0.0722f));
+                switch (preset) {
+                case ColorGradePreset::WarmCinematic: {
+                    const glm::vec3 s_curve = c * c * (3.0f - 2.0f * c);
+                    c = glm::mix(c, s_curve, 0.25f);
+                    c = glm::mix(c * glm::vec3(0.95f, 0.99f, 1.06f), c * glm::vec3(1.08f, 1.01f, 0.90f), lum);
+                    c = glm::mix(glm::vec3(lum), c, 1.08f);
+                    break;
+                }
+                case ColorGradePreset::ColdTeal: {
+                    const glm::vec3 s_curve = c * c * (3.0f - 2.0f * c);
+                    c = glm::mix(c, s_curve, 0.22f);
+                    c = glm::mix(c * glm::vec3(0.88f, 0.98f, 1.08f), c * glm::vec3(1.02f, 1.01f, 0.98f), lum);
+                    c = glm::mix(glm::vec3(lum), c, 0.92f);
+                    break;
+                }
+                case ColorGradePreset::HighContrast: {
+                    const glm::vec3 s_curve = c * c * (3.0f - 2.0f * c);
+                    c = glm::mix(c, s_curve, 0.55f);
+                    c = glm::mix(glm::vec3(lum), c, 1.12f);
+                    break;
+                }
+                case ColorGradePreset::VintageFilm: {
+                    c = c * 0.92f + glm::vec3(0.045f, 0.040f, 0.032f);
+                    c *= glm::vec3(1.06f, 1.01f, 0.92f);
+                    c = glm::mix(glm::vec3(lum), c, 0.85f);
+                    break;
+                }
+                case ColorGradePreset::None:
+                    break;
+                }
+                pack_entry(k_proc_sz, r, g, b, c);
+            }
+        }
+    }
+    return true;
+}
 
 rhi::TextureFormat map_gpu_format(formats::GpuTextureFormat fmt, bool is_srgb) noexcept {
     switch (fmt) {
@@ -641,6 +890,12 @@ struct GpuMaterial {
     uint32_t env_mask_bindless = 0;
     uint32_t blend_modulate_bindless = 0;
     uint32_t phong_exp_bindless = 0;
+    uint32_t detail_tex_bindless = 0;
+    float detail_scale = 4.0f;
+    float detail_blend_factor = 1.0f;
+    uint32_t detail_blend_mode = 0;
+    uint32_t packed_env_fresnel_rg = 0;
+    float env_fresnel_exp = 5.0f;
     uint32_t base_flags = 0;
     uint32_t prop_extra_flags = 0;
     glm::vec4 tint_and_alpha{ 1.0f };
@@ -729,6 +984,8 @@ struct WorldRenderer::Impl {
     std::vector<std::byte> water_1x_ps_spv;
     std::vector<std::byte> sprite_vs_spv;
     std::vector<std::byte> sprite_ps_spv;
+    std::vector<std::byte> dust_motes_vs_spv;
+    std::vector<std::byte> dust_motes_ps_spv;
 
     // Pipelines (handles + cached raw VkPipeline to avoid slot/generation lookup per draw)
     rhi::PipelineHandle skybox_pipe{};
@@ -754,6 +1011,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle water_depth_only_pipe{};
     rhi::PipelineHandle sprite_alpha_pipe{};
     rhi::PipelineHandle sprite_additive_pipe{};
+    rhi::PipelineHandle dust_motes_pipe{};
     rhi::PipelineHandle exposure_pipe{};
     rhi::PipelineHandle cluster_build_pipe{};
     rhi::PipelineHandle cluster_cull_pipe{};
@@ -806,6 +1064,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_water_depth_only_pipe = VK_NULL_HANDLE;
     VkPipeline vk_sprite_alpha_pipe = VK_NULL_HANDLE;
     VkPipeline vk_sprite_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_dust_motes_pipe = VK_NULL_HANDLE;
     VkPipeline vk_exposure_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_build_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_cull_pipe = VK_NULL_HANDLE;
@@ -935,6 +1194,18 @@ struct WorldRenderer::Impl {
     bool refl_color_initialized = false;
     bool refl_depth_initialized = false;
     bool scene_has_water = false;
+    bool scene_has_refract = false;
+    rhi::BufferHandle cubemap_probes_buffer{};
+    rhi::BufferHandle dummy_cubemap_probes_buffer{};
+    uint32_t cubemap_probe_count = 0u;
+    std::vector<ProjectedTextureGpu> projected_textures;
+    rhi::TextureHandle lut_tex{};
+    uint32_t lut_bindless = 0xFFFFFFFFu;
+    float lut_size = 0.0f;
+    ColorGradePreset lut_cached_preset = ColorGradePreset::None;
+    std::string lut_cached_path;
+    std::vector<uint8_t> scene_cc_raw_lut;
+    bool lut_cached_has_vfs_raw = false;
 
     // Active scene GPU resources
     bool has_scene = false;
@@ -1393,6 +1664,17 @@ struct WorldRenderer::Impl {
         dirty_sprites.clear();
         destroy_water_targets();
         scene_has_water = false;
+        scene_has_refract = false;
+        cubemap_probe_count = 0u;
+        projected_textures.clear();
+        scene_cc_raw_lut.clear();
+        if (dummy_cubemap_probes_buffer.is_valid()) {
+            rhi->bind_global_cubemap_probes_buffer(dummy_cubemap_probes_buffer);
+        }
+        if (cubemap_probes_buffer.is_valid()) {
+            rhi->destroy_buffer(cubemap_probes_buffer);
+            cubemap_probes_buffer = {};
+        }
         exposure_needs_reset = true;
         gpu_materials.clear();
         sky_face_bindless.fill(white_fallback_bindless);
@@ -1468,6 +1750,7 @@ struct WorldRenderer::Impl {
         kill(water_depth_only_pipe, vk_water_depth_only_pipe);
         kill(sprite_alpha_pipe, vk_sprite_alpha_pipe);
         kill(sprite_additive_pipe, vk_sprite_additive_pipe);
+        kill(dust_motes_pipe, vk_dust_motes_pipe);
     }
 
     VoidResult rebuild_msaa_pipelines(rhi::SampleCount samples) {
@@ -1729,6 +2012,23 @@ struct WorldRenderer::Impl {
                 return r;
         }
 
+        if (!dust_motes_vs_spv.empty() && !dust_motes_ps_spv.empty()) {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = dust_motes_vs_spv;
+            d.fragment_spirv = dust_motes_ps_spv;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = rhi::CullMode::None;
+            d.depth_test_enable = true;
+            d.depth_write_enable = false;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = rhi::BlendMode::Additive;
+            if (auto r = assign_pipe(dust_motes_pipe, vk_dust_motes_pipe, rhi->create_graphics_pipeline(d)); !r) {
+                return r;
+            }
+        }
+
         active_samples = samples;
         return {};
     }
@@ -1841,7 +2141,7 @@ struct WorldRenderer::Impl {
             destroy_targets();
             return vr;
         }
-        if (scene_has_water) {
+        if (scene_has_water || scene_has_refract) {
             if (auto rr = ensure_water_targets(); !rr) {
                 destroy_targets();
                 return rr;
@@ -1986,6 +2286,17 @@ struct WorldRenderer::Impl {
         wd.packed_base_scroll = mat.packed_base_scroll;
         wd.packed_tex2_scroll = mat.packed_tex2_scroll;
         wd.seamless_scale = mat.seamless_scale;
+        wd.detail_tex_index = mat.detail_tex_bindless;
+        wd.detail_scale = mat.detail_scale;
+        wd.detail_blend_factor = mat.detail_blend_factor;
+        wd.detail_blend_mode = mat.detail_blend_mode;
+        const uint32_t cube2_idx = (batch.env_cubemap2_bindless != rhi::k_invalid_bindless_index)
+                                       ? (batch.env_cubemap2_bindless & 0xFFFFu)
+                                       : 0xFFFFu;
+        wd.packed_env_cube2_and_blend =
+            cube2_idx | (static_cast<uint32_t>(scene::float_to_half(batch.env_map_blend)) << 16u);
+        wd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
+        wd.env_fresnel_exp = mat.env_fresnel_exp;
         return wd;
     }
 
@@ -2031,6 +2342,17 @@ struct WorldRenderer::Impl {
         pd.phong_params = mat.phong_params;
         pd.phong_fresnel_and_si_min = mat.phong_fresnel_and_si_min;
         pd.self_illum_tint_and_max = mat.self_illum_tint_and_max;
+        pd.detail_tex_index = mat.detail_tex_bindless;
+        pd.detail_scale = mat.detail_scale;
+        pd.detail_blend_factor = mat.detail_blend_factor;
+        pd.detail_blend_mode = mat.detail_blend_mode;
+        const uint32_t cube2_idx = (pb.env_cubemap2_bindless != rhi::k_invalid_bindless_index)
+                                       ? (pb.env_cubemap2_bindless & 0xFFFFu)
+                                       : 0xFFFFu;
+        pd.packed_env_cube2_and_blend =
+            cube2_idx | (static_cast<uint32_t>(scene::float_to_half(pb.env_map_blend)) << 16u);
+        pd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
+        pd.env_fresnel_exp = mat.env_fresnel_exp;
         out_pd = pd;
         return true;
     }
@@ -2517,6 +2839,94 @@ struct WorldRenderer::Impl {
         }
     }
 
+    void ensure_lut_texture() {
+        if (!rhi) return;
+        const ColorGradePreset want_preset = graphics.color_grade;
+        const std::string& want_path = graphics.lut_path;
+        const bool has_vfs_raw = !scene_cc_raw_lut.empty();
+        if (lut_cached_preset == want_preset && lut_cached_path == want_path &&
+            lut_cached_has_vfs_raw == has_vfs_raw &&
+            (lut_tex.is_valid() || (want_preset == ColorGradePreset::None && want_path.empty() && !has_vfs_raw))) {
+            return;
+        }
+        if (lut_tex.is_valid()) {
+            rhi->destroy_texture(lut_tex);
+            lut_tex = {};
+            lut_bindless = 0xFFFFFFFFu;
+            lut_size = 0.0f;
+        }
+        lut_cached_preset = want_preset;
+        lut_cached_path = want_path;
+        lut_cached_has_vfs_raw = has_vfs_raw;
+
+        std::vector<uint8_t> rgba8;
+        uint32_t sz = 0u;
+        if (!build_lut_strip_rgba8(want_preset, want_path, scene_cc_raw_lut, rgba8, sz) || sz < 2u) {
+            return;
+        }
+        rhi::TextureDesc td{};
+        td.width = sz * sz;
+        td.height = sz;
+        td.mip_levels = 1u;
+        td.array_layers = 1u;
+        td.format = rhi::TextureFormat::Rgba8Unorm;
+        td.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
+        rhi::TextureSubresourceUpload up{};
+        up.mip_level = 0u;
+        up.array_layer = 0u;
+        up.width = td.width;
+        up.height = td.height;
+        up.data = std::as_bytes(std::span<const uint8_t>(rgba8));
+        if (auto res = rhi->create_texture(td, std::span<const rhi::TextureSubresourceUpload>(&up, 1))) {
+            const uint32_t bidx = rhi->get_bindless_index(*res);
+            if (bidx != rhi::k_invalid_bindless_index) {
+                lut_tex = *res;
+                lut_bindless = bidx;
+                lut_size = static_cast<float>(sz);
+                log::info("Loaded 3D color-grading LUT ({}^3, preset={}, path='{}')", sz,
+                          static_cast<uint32_t>(want_preset), want_path);
+            } else {
+                rhi->destroy_texture(*res);
+            }
+        }
+    }
+
+    void draw_dust_motes(VkCommandBuffer cmd, const glm::mat4& view_proj, const glm::vec3& cam_right,
+                         const glm::vec3& cam_up, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
+                         uint32_t& io_push_bytes) const {
+        if (!graphics.enable_dust_motes || vk_dust_motes_pipe == VK_NULL_HANDLE || !has_scene) {
+            return;
+        }
+        uint32_t mote_count = 0u;
+        switch (graphics.particle_detail) {
+        case QualityLevel::Low:
+            mote_count = 160u;
+            break;
+        case QualityLevel::Medium:
+            mote_count = 320u;
+            break;
+        case QualityLevel::High:
+            mote_count = 640u;
+            break;
+        }
+        if (mote_count == 0u) return;
+
+        const VkPipelineLayout layout = rhi->shared_pipeline_layout();
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_dust_motes_pipe);
+        io_pipe_binds += 1u;
+
+        DustMotePushConstants pc{};
+        pc.view_proj = view_proj;
+        pc.cam_right_and_size = glm::vec4(cam_right, 0.55f);
+        pc.cam_up_and_alpha = glm::vec4(cam_up, 0.16f);
+        vkCmdPushConstants(cmd, layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(pc), &pc);
+        io_push_bytes += static_cast<uint32_t>(sizeof(pc));
+        vkCmdDraw(cmd, 6u, mote_count, 0u, 0u);
+        io_draw_calls += 1u;
+    }
+
     void draw_sprite_list(VkCommandBuffer cmd, std::vector<entt::entity>& sprite_entities, const glm::mat4& view_proj,
                           const glm::vec3& cam_pos, const glm::vec3& cam_right, const glm::vec3& cam_up, float sim_time,
                           uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes) {
@@ -2655,6 +3065,21 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         }
         m_impl->dummy_prop_light_buffer = *d_res;
         rhi.bind_global_storage_buffer(m_impl->dummy_prop_light_buffer);
+
+        CubemapProbeGpu dummy_probe{};
+        const uint32_t invalid_tex = 0xFFFFFFFFu;
+        std::memcpy(&dummy_probe.origin_and_tex_idx.w, &invalid_tex, sizeof(uint32_t));
+        rhi::BufferDesc cp_desc{};
+        cp_desc.size_bytes = sizeof(CubemapProbeGpu);
+        cp_desc.usage = rhi::k_buffer_usage_storage;
+        cp_desc.host_visible = false;
+        auto cp_res = rhi.create_buffer(cp_desc, std::as_bytes(std::span<const CubemapProbeGpu>(&dummy_probe, 1)));
+        if (!cp_res) {
+            shutdown();
+            return std::unexpected(cp_res.error());
+        }
+        m_impl->dummy_cubemap_probes_buffer = *cp_res;
+        rhi.bind_global_cubemap_probes_buffer(m_impl->dummy_cubemap_probes_buffer);
 
         const WaterMaterialGpu dummy_water{};
         rhi::BufferDesc w_desc{};
@@ -2850,6 +3275,8 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto water_1x_ps = rhi::vk::load_spirv_file(shader_dir / "water_1x_ps.spv");
     auto sprite_vs = rhi::vk::load_spirv_file(shader_dir / "sprite_vs.spv");
     auto sprite_ps = rhi::vk::load_spirv_file(shader_dir / "sprite_ps.spv");
+    auto dust_motes_vs = rhi::vk::load_spirv_file(shader_dir / "dust_motes_vs.spv");
+    auto dust_motes_ps = rhi::vk::load_spirv_file(shader_dir / "dust_motes_ps.spv");
     auto exp_cs = rhi::vk::load_spirv_file(shader_dir / "exposure_cs.spv");
     auto cluster_build_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_build_cs.spv");
     auto cluster_cull_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
@@ -2874,10 +3301,10 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
 
     if (!world_vs || !world_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
         !prop_alphatest_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps || !sprite_vs ||
-        !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs || !tone_ps || !post_aa_ps ||
-        !bloom_prefilter_ps || !bloom_downsample_ps || !bloom_upsample_ps || !shadow_world_vs || !shadow_prop_vs ||
-        !shadow_prop_skinned_vs || !shadow_at_world_ps || !shadow_at_prop_ps || !froxel_inject_cs ||
-        !froxel_integrate_cs || !godray_screen_ps || !vol_composite_ps || !vol_composite_1x_ps ||
+        !sprite_ps || !dust_motes_vs || !dust_motes_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs ||
+        !tone_vs || !tone_ps || !post_aa_ps || !bloom_prefilter_ps || !bloom_downsample_ps || !bloom_upsample_ps ||
+        !shadow_world_vs || !shadow_prop_vs || !shadow_prop_skinned_vs || !shadow_at_world_ps || !shadow_at_prop_ps ||
+        !froxel_inject_cs || !froxel_integrate_cs || !godray_screen_ps || !vol_composite_ps || !vol_composite_1x_ps ||
         !contact_shadow_ps || !contact_shadow_1x_ps) {
         shutdown();
         return make_error(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shader_dir.string());
@@ -2897,6 +3324,8 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     m_impl->water_1x_ps_spv = std::move(*water_1x_ps);
     m_impl->sprite_vs_spv = std::move(*sprite_vs);
     m_impl->sprite_ps_spv = std::move(*sprite_ps);
+    m_impl->dust_motes_vs_spv = std::move(*dust_motes_vs);
+    m_impl->dust_motes_ps_spv = std::move(*dust_motes_ps);
     m_impl->shadow_world_vs_spv = std::move(*shadow_world_vs);
     m_impl->shadow_prop_vs_spv = std::move(*shadow_prop_vs);
     m_impl->shadow_prop_skinned_vs_spv = std::move(*shadow_prop_skinned_vs);
@@ -3401,7 +3830,7 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
         }
     }
 
-    if (m_impl->scene_has_water && m_impl->target_width > 0 && m_impl->target_height > 0) {
+    if ((m_impl->scene_has_water || m_impl->scene_has_refract) && m_impl->target_width > 0 && m_impl->target_height > 0) {
         const uint32_t want_rw = (cfg.water_reflection_quality == WaterReflectionQuality::High)
                                      ? m_impl->target_width
                                      : std::max(1u, m_impl->target_width / 2u);
@@ -3417,6 +3846,11 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
                       m_impl->refl_height,
                       cfg.water_reflection_quality == WaterReflectionQuality::High ? "full-res" : "half-res");
         }
+    }
+    if (m_impl->lut_cached_preset != m_impl->graphics.color_grade ||
+        m_impl->lut_cached_path != m_impl->graphics.lut_path) {
+        ensure_idle();
+        m_impl->ensure_lut_texture();
     }
     return {};
 }
@@ -3451,6 +3885,20 @@ void WorldRenderer::shutdown() {
     m_impl->destroy_volumetric_resources();
     m_impl->destroy_targets();
     m_impl->destroy_pipelines();
+    if (m_impl->lut_tex.is_valid()) {
+        m_impl->rhi->destroy_texture(m_impl->lut_tex);
+        m_impl->lut_tex = {};
+        m_impl->lut_bindless = 0xFFFFFFFFu;
+        m_impl->lut_size = 0.0f;
+    }
+    if (m_impl->cubemap_probes_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->cubemap_probes_buffer);
+        m_impl->cubemap_probes_buffer = {};
+    }
+    if (m_impl->dummy_cubemap_probes_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->dummy_cubemap_probes_buffer);
+        m_impl->dummy_cubemap_probes_buffer = {};
+    }
     if (m_impl->shadow_slots_buffer.is_valid()) {
         m_impl->rhi->destroy_buffer(m_impl->shadow_slots_buffer);
         m_impl->shadow_slots_buffer = {};
@@ -3997,6 +4445,27 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         } else {
             gm.phong_exp_bindless = 0u;
         }
+        if (m.detail_texture_idx != scene::k_invalid_index && m.detail_texture_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.detail_texture_idx].is_valid()) {
+            gm.detail_tex_bindless = tex_bindless[m.detail_texture_idx];
+            gm.base_flags |= k_mat_flag_has_detail;
+        } else {
+            gm.detail_tex_bindless = 0u;
+        }
+        gm.detail_scale = m.detail_scale;
+        gm.detail_blend_factor = m.detail_blend_factor;
+        gm.detail_blend_mode = static_cast<uint32_t>(std::max(0, m.detail_blend_mode));
+        if (m.env_map_fresnel) {
+            gm.base_flags |= k_mat_flag_env_fresnel;
+        }
+        gm.packed_env_fresnel_rg = pack_half2(m.env_map_fresnel_minmax_exp.x, m.env_map_fresnel_minmax_exp.y);
+        gm.env_fresnel_exp = m.env_map_fresnel_minmax_exp.z;
+        if (m.half_lambert) {
+            gm.base_flags |= k_mat_flag_half_lambert;
+        }
+        if (m.shader == formats::ShaderKind::Refract) {
+            gm.base_flags |= k_mat_flag_refract;
+        }
         if (m.seamless_scale > 0.0f) {
             gm.base_flags |= k_mat_flag_seamless;
         }
@@ -4207,6 +4676,12 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             m_impl->scene_textures[t_idx].is_valid() && scene.textures[t_idx].is_cubemap) {
             wb.env_cubemap_bindless = tex_bindless[t_idx];
         }
+        const uint32_t t_idx2 = b.env_map_cubemap_idx2;
+        if (t_idx2 != scene::k_invalid_index && t_idx2 < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[t_idx2].is_valid() && scene.textures[t_idx2].is_cubemap) {
+            wb.env_cubemap2_bindless = tex_bindless[t_idx2];
+            wb.env_map_blend = b.env_map_blend;
+        }
         m_impl->render_registry.emplace<RenderWorldBatchComponent>(e, wb);
         m_impl->render_registry.emplace<CullBoundsComponent>(
             e, CullBoundsComponent{ b.bounds_min, b.bounds_max, b.sort_center, b.cluster, b.is_3d_skybox });
@@ -4238,6 +4713,13 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             m_impl->scene_textures[pb.env_map_cubemap_idx].is_valid() &&
             scene.textures[pb.env_map_cubemap_idx].is_cubemap) {
             pc.env_cubemap_bindless = tex_bindless[pb.env_map_cubemap_idx];
+        }
+        if (pb.env_map_cubemap_idx2 != scene::k_invalid_index &&
+            pb.env_map_cubemap_idx2 < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[pb.env_map_cubemap_idx2].is_valid() &&
+            scene.textures[pb.env_map_cubemap_idx2].is_cubemap) {
+            pc.env_cubemap2_bindless = tex_bindless[pb.env_map_cubemap_idx2];
+            pc.env_map_blend = pb.env_map_blend;
         }
         m_impl->render_registry.emplace<RenderPropBatchComponent>(e, pc);
         m_impl->render_registry.emplace<CullBoundsComponent>(
@@ -4321,16 +4803,79 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         }
     }
     m_impl->scene_has_water = scene.has_water;
-    if (m_impl->scene_has_water) {
+    m_impl->scene_has_refract = scene.has_refract;
+    if (m_impl->scene_has_water || m_impl->scene_has_refract) {
         if (auto rr = m_impl->ensure_water_targets(); !rr) {
             fail_cleanup();
             return rr;
         }
     }
+
+    // Upload O(1) parallax-corrected env_cubemap probe lookup table indexed by cubemap bindless slot (Set 0 binding 22).
+    m_impl->cubemap_probe_count = 0u;
+    if (!scene.cubemap_probes.empty()) {
+        std::vector<CubemapProbeGpu> gpu_probes(rhi::vk::k_max_bindless_cubemaps);
+        const uint32_t invalid_tex = 0xFFFFFFFFu;
+        for (auto& gp : gpu_probes) {
+            std::memcpy(&gp.origin_and_tex_idx.w, &invalid_tex, sizeof(uint32_t));
+        }
+        bool any_valid = false;
+        for (const auto& p : scene.cubemap_probes) {
+            if (p.texture_idx == scene::k_invalid_index || p.texture_idx >= tex_bindless.size()) continue;
+            const uint32_t bidx = tex_bindless[p.texture_idx];
+            if (bidx == rhi::k_invalid_bindless_index || bidx >= rhi::vk::k_max_bindless_cubemaps) continue;
+            CubemapProbeGpu& gp = gpu_probes[bidx];
+            gp.origin_and_tex_idx = glm::vec4(p.origin, 0.0f);
+            std::memcpy(&gp.origin_and_tex_idx.w, &bidx, sizeof(uint32_t));
+            gp.box_min = glm::vec4(p.box_min, 0.0f);
+            gp.box_max = glm::vec4(p.box_max, 0.0f);
+            any_valid = true;
+        }
+        if (any_valid) {
+            rhi::BufferDesc pb_desc{};
+            pb_desc.size_bytes = static_cast<uint64_t>(gpu_probes.size()) * sizeof(CubemapProbeGpu);
+            pb_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
+            pb_desc.host_visible = false;
+            const auto span = std::as_bytes(std::span<const CubemapProbeGpu>(gpu_probes));
+            if (auto pr = m_impl->rhi->create_buffer(pb_desc, span)) {
+                m_impl->cubemap_probes_buffer = *pr;
+                m_impl->rhi->bind_global_cubemap_probes_buffer(*pr);
+                m_impl->cubemap_probe_count = static_cast<uint32_t>(gpu_probes.size());
+            } else {
+                log::warn("Failed to create cubemap probes buffer: {}", pr.error().message);
+            }
+        }
+    }
+
+    // Store env_projectedtexture spotlights (clustered forward + bindless cookie).
+    m_impl->projected_textures.clear();
+    m_impl->projected_textures.reserve(scene.projected_textures.size());
+    for (const auto& pt : scene.projected_textures) {
+        ProjectedTextureGpu gpt{};
+        gpt.origin = pt.info.origin;
+        gpt.direction = math::qangle_to_basis(pt.info.angles).forward;
+        gpt.linear_color = pt.info.linear_color;
+        gpt.intensity = pt.info.intensity;
+        gpt.range = pt.info.far_z;
+        const float half_fov_rad = glm::radians(std::clamp(pt.info.light_fov * 0.5f, 5.0f, 80.0f));
+        gpt.cos_half_outer = std::cos(half_fov_rad);
+        gpt.cos_half_inner = std::cos(half_fov_rad * 0.78f);
+        gpt.enable_shadows = pt.info.enable_shadows;
+        gpt.starts_on = pt.info.starts_on;
+        if (pt.cookie_texture_idx != scene::k_invalid_index && pt.cookie_texture_idx < tex_bindless.size() &&
+            tex_bindless[pt.cookie_texture_idx] != rhi::k_invalid_bindless_index) {
+            gpt.cookie_bindless = tex_bindless[pt.cookie_texture_idx] & 0xFFFFu;
+        }
+        m_impl->projected_textures.push_back(gpt);
+    }
+
+    // Copy VFS-loaded Source color_correction 32^3 .raw LUT bytes (if present).
+    m_impl->scene_cc_raw_lut = scene.color_correction_raw_lut;
     m_impl->exposure_needs_reset = true;
     m_impl->froxel_history_reset_pending = true;
     m_impl->has_prev_frame_camera = false;
     m_impl->has_scene = true;
+    m_impl->ensure_lut_texture();
     m_initial_camera = scene.initial_camera;
 
     m_impl->rhi->trim_upload_staging();
@@ -4993,6 +5538,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     auto& dir_lights = m_impl->scratch_dir_lights;
     gpu_lights.clear();
     dir_lights.clear();
+    std::vector<uint32_t> light_cookie_bindless;
     uint32_t non_baked_point_spot_count = 0u;
     if (m_impl->has_scene) {
         auto push_light = [&](const glm::vec3& pos, const glm::vec3& dir, const glm::vec3& linear_color,
@@ -5043,16 +5589,29 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 }
             }
         }
-        auto static_light_view = m_impl->render_registry.view<const RenderLightComponent, const StaticLightTag>();
-        for (auto [ent, rl] : static_light_view.each()) {
-            if (!rl.starts_on || (rl.gpu.flags & ecs::k_light_flag_enabled) == 0u) continue;
-            if (rl.is_directional) {
-                if (dir_lights.size() < k_max_directional_lights) dir_lights.push_back(rl.gpu);
-            } else if (gpu_lights.size() < k_max_gpu_lights) {
-                gpu_lights.push_back(rl.gpu);
+        // Append env_projectedtexture spotlights BEFORE static_light_view to preserve [0 .. nonBakedCount) invariant.
+        light_cookie_bindless.assign(gpu_lights.size(), 0xFFFFu);
+        if (!m_impl->projected_textures.empty()) {
+            for (const auto& pt : m_impl->projected_textures) {
+                if (!pt.starts_on || pt.intensity <= 1e-4f || gpu_lights.size() >= k_max_gpu_lights) continue;
+                GpuLightDataGpu gl{};
+                gl.position = pt.origin;
+                gl.radius = pt.range;
+                gl.color = pt.linear_color * pt.intensity;
+                gl.type = k_light_type_spot;
+                gl.spot_dir = pt.direction;
+                gl.flags = ecs::k_light_flag_enabled | ecs::k_light_flag_dynamic | ecs::k_light_flag_projected_tex;
+                if (pt.enable_shadows) gl.flags |= ecs::k_light_flag_casts_shadow;
+                gl.constant_attn = 0.0f;
+                gl.linear_attn = 0.0f;
+                gl.quadratic_attn = 1.0f;
+                gl.packed_spot_dots = pack_half2(pt.cos_half_inner, pt.cos_half_outer);
+                gpu_lights.push_back(gl);
+                light_cookie_bindless.push_back(pt.cookie_bindless);
+                non_baked_point_spot_count += 1u;
             }
         }
-        // Inject optional per-map override extra_lights as non-baked dynamic lights.
+        // Inject optional per-map override extra_lights as non-baked dynamic lights (before static_light_view).
         if (m_impl->map_override.has_value()) {
             for (const auto& xl : m_impl->map_override->extra_lights) {
                 const uint32_t kind = static_cast<uint32_t>(xl.kind);
@@ -5062,8 +5621,20 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                                                                           : glm::vec3(0.0f, 0.0f, -1.0f);
                 const float stop_dot = std::cos(glm::radians(std::clamp(xl.inner_cone_deg, 0.0f, 89.0f)));
                 const float stop_dot2 = std::cos(glm::radians(std::clamp(xl.outer_cone_deg, 0.0f, 90.0f)));
+                const size_t before = gpu_lights.size();
                 push_light(xl.origin, dir, math::srgb_to_linear(xl.color_srgb), xl.intensity, xl.radius,
                            static_cast<uint8_t>(kind), flags, 0.0f, 0.0f, 1.0f, stop_dot, stop_dot2, true);
+                if (gpu_lights.size() > before) light_cookie_bindless.push_back(0xFFFFu);
+            }
+        }
+        auto static_light_view = m_impl->render_registry.view<const RenderLightComponent, const StaticLightTag>();
+        for (auto [ent, rl] : static_light_view.each()) {
+            if (!rl.starts_on || (rl.gpu.flags & ecs::k_light_flag_enabled) == 0u) continue;
+            if (rl.is_directional) {
+                if (dir_lights.size() < k_max_directional_lights) dir_lights.push_back(rl.gpu);
+            } else if (gpu_lights.size() < k_max_gpu_lights) {
+                gpu_lights.push_back(rl.gpu);
+                light_cookie_bindless.push_back(0xFFFFu);
             }
         }
     }
@@ -5182,8 +5753,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 if (gl.type != k_light_type_spot) continue;
                 if ((gl.flags & ecs::k_light_flag_enabled) == 0u) continue;
                 if ((gl.flags & ecs::k_light_flag_baked_in_lightmap) != 0u) continue;
+                const bool is_proj = (gl.flags & ecs::k_light_flag_projected_tex) != 0u;
                 const bool wants_shadow = (gl.flags & ecs::k_light_flag_casts_shadow) != 0u ||
-                                          (gl.flags & ecs::k_light_flag_dynamic) != 0u;
+                                          (!is_proj && (gl.flags & ecs::k_light_flag_dynamic) != 0u);
                 if (!wants_shadow) continue;
                 const float dist = std::max(glm::length(gl.position - camera.origin), 1.0f);
                 const float luma = glm::dot(gl.color, glm::vec3(0.2126f, 0.7152f, 0.0722f));
@@ -5207,9 +5779,41 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     build_spot_shadow_matrix(gl.position, gl.spot_dir, gl.radius, gl.packed_spot_dots);
                 slot.uv_rect = glm::vec4(static_cast<float>(tx) * tile_uv, static_cast<float>(ty) * tile_uv, tile_uv,
                                          tile_uv);
-                slot.params = glm::vec4(ov_shadow_bias * 1.5f, 1.5f, atlas_inv, 0.0f);
+                uint32_t slot_flags_and_cookie = (0xFFFFu << 16u);
+                if (li < light_cookie_bindless.size()) {
+                    slot_flags_and_cookie = (light_cookie_bindless[li] & 0xFFFFu) << 16u;
+                }
+                float packed_w = 0.0f;
+                std::memcpy(&packed_w, &slot_flags_and_cookie, sizeof(float));
+                slot.params = glm::vec4(ov_shadow_bias * 1.5f, 1.5f, atlas_inv, packed_w);
                 shadow_slots.push_back(slot);
             }
+        }
+    }
+
+    // Allocate non-shadow projection slots (16..31) for env_projectedtexture lights that did not receive
+    // a shadow atlas tile (enableshadows 0, shadows Off, or atlas full) so cookie projection still works.
+    if (m_impl->has_scene && !m_impl->projected_textures.empty()) {
+        for (uint32_t i = 0; i < dir_light_offset; ++i) {
+            auto& gl = gpu_lights[i];
+            if ((gl.flags & ecs::k_light_flag_projected_tex) == 0u) continue;
+            if (ecs::unpack_light_shadow_slot(gl.flags) != ecs::k_invalid_shadow_slot) continue;
+            if (shadow_slots.size() < k_shadow_atlas_capacity) {
+                shadow_slots.resize(k_shadow_atlas_capacity);
+            }
+            if (shadow_slots.size() >= k_max_shadow_slots) break;
+            const uint32_t slot_idx = static_cast<uint32_t>(shadow_slots.size());
+            gl.flags &= ~ecs::k_light_flag_casts_shadow;
+            gl.flags = ecs::pack_light_shadow_slot(gl.flags, slot_idx);
+            ShadowSlotDataGpu slot{};
+            slot.light_view_proj = build_spot_shadow_matrix(gl.position, gl.spot_dir, gl.radius, gl.packed_spot_dots);
+            slot.uv_rect = glm::vec4(0.0f);
+            const uint32_t cookie_bits =
+                ((i < light_cookie_bindless.size() ? light_cookie_bindless[i] : 0xFFFFu) & 0xFFFFu) << 16u;
+            float packed_w = 0.0f;
+            std::memcpy(&packed_w, &cookie_bits, sizeof(float));
+            slot.params = glm::vec4(0.0f, 0.0f, 0.0f, packed_w);
+            shadow_slots.push_back(slot);
         }
     }
 
@@ -5330,6 +5934,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         fg.screen_godray_params =
             glm::vec4(sun_uv.x, sun_uv.y, in_front ? 1.0f : 0.0f, ov_godray_strength * active_sun_intensity);
     }
+    // Only expose hdr_refract_bindless when Pass A will actually resolve & transition hdr_refract this frame.
+    const bool refract_populated_this_frame =
+        has_water_draws && !simple_water && hdr_refract.image != VK_NULL_HANDLE;
+    fg.post_meta = glm::uvec4(
+        refract_populated_this_frame ? m_impl->hdr_refract_bindless : 0xFFFFFFFFu,
+        m_impl->lut_bindless, m_impl->cubemap_probe_count, 0u);
+    fg.color_grade_params =
+        glm::vec4(gfx.lut_strength, gfx.vignette_strength, gfx.rcas_strength, m_impl->lut_size);
     m_impl->prev_world_view_proj = world_view_proj;
     m_impl->prev_cam_origin = camera.origin;
     m_impl->prev_cam_forward = basis.forward;
@@ -5670,7 +6282,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     // -----------------------------------------------------------------------
     // Pass 0: Dynamic Shadow Atlas (Sun CSM + Top-N Local Spot Lights)
     // -----------------------------------------------------------------------
-    if (use_shadow_atlas && !shadow_slots.empty() && m_impl->shadow_slots_buffer.is_valid()) {
+    if (!shadow_slots.empty() && m_impl->shadow_slots_buffer.is_valid()) {
         const VkBuffer sh_buf = rhi->get_vk_buffer(m_impl->shadow_slots_buffer);
         const VkDeviceSize sh_bytes = static_cast<VkDeviceSize>(shadow_slots.size()) * sizeof(ShadowSlotDataGpu);
         if (sh_buf != VK_NULL_HANDLE && sh_bytes > 0) {
@@ -5704,6 +6316,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             dep_post_s.pBufferMemoryBarriers = &post_s;
             vkCmdPipelineBarrier2(cmd, &dep_post_s);
         }
+    }
+
+    if (use_shadow_atlas && !shadow_slots.empty() && m_impl->shadow_slots_buffer.is_valid()) {
 
         // Collect non-sky3d shadow caster commands once per frame (reused across all tiles).
         struct ShadowCasterCmd {
@@ -5789,7 +6404,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         const VkShaderStageFlags k_push_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
-        for (uint32_t s_idx = 0; s_idx < static_cast<uint32_t>(shadow_slots.size()); ++s_idx) {
+        const uint32_t atlas_tile_count =
+            std::min(static_cast<uint32_t>(shadow_slots.size()), k_shadow_atlas_capacity);
+        for (uint32_t s_idx = 0; s_idx < atlas_tile_count; ++s_idx) {
+            if (shadow_slots[s_idx].uv_rect.z <= 0.0f) continue;
             const uint32_t tx = (s_idx % k_shadow_atlas_tiles_x) * tile_size;
             const uint32_t ty = (s_idx / k_shadow_atlas_tiles_x) * tile_size;
             VkViewport svp{};
@@ -6240,6 +6858,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 m_impl->draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up,
                                          frame_time, draw_calls, pipe_binds, push_bytes);
             }
+            if (m_impl->has_scene) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                m_impl->draw_dust_motes(cmd, world_view_proj, cam_right, cam_up, draw_calls, pipe_binds, push_bytes);
+            }
         }
 
         vkCmdEndRendering(cmd);
@@ -6587,6 +7209,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 set_depth_range_viewport(0.0f, world_max_depth);
                 m_impl->draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up,
                                          frame_time, draw_calls, pipe_binds, push_bytes);
+            }
+            if (m_impl->has_scene) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                m_impl->draw_dust_motes(cmd, world_view_proj, cam_right, cam_up, draw_calls, pipe_binds, push_bytes);
             }
             vkCmdEndRendering(cmd);
         }
@@ -7120,6 +7746,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                              ss_y ? (1.0f / static_cast<float>(rh)) : 0.0f };
         tpc.bloom_texture_index = use_bloom ? m_impl->bloom_bindless[0] : 0u;
         tpc.bloom_strength = bloom_strength;
+        tpc.lut_texture_index = m_impl->lut_bindless;
+        tpc.lut_size = m_impl->lut_size;
+        tpc.lut_strength = gfx.lut_strength;
+        tpc.vignette_strength = gfx.vignette_strength;
         vkCmdPushConstants(cmd, layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(tpc), &tpc);
@@ -7191,6 +7821,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                              ss_y ? (1.0f / static_cast<float>(rh)) : 0.0f };
         tpc.bloom_texture_index = use_bloom ? m_impl->bloom_bindless[0] : 0u;
         tpc.bloom_strength = bloom_strength;
+        tpc.lut_texture_index = m_impl->lut_bindless;
+        tpc.lut_size = m_impl->lut_size;
+        tpc.lut_strength = gfx.lut_strength;
+        tpc.vignette_strength = gfx.vignette_strength;
         vkCmdPushConstants(cmd, layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(tpc), &tpc);

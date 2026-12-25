@@ -1010,8 +1010,9 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 19: 1 sampled 3D image (froxel integrated sampled, FS|CS)
     //   binding 20: 1 sampled 3D image (froxel history sampled, CS)
     //   binding 21: 1 sampled 3D image (froxel scatter sampled, CS)
+    //   binding 22: 1 global storage buffer (CubemapProbeData[], FS)
     {
-        constexpr uint32_t k_binding_count = 22u;
+        constexpr uint32_t k_binding_count = 23u;
         VkDescriptorSetLayoutBinding bindings[k_binding_count]{};
         constexpr VkShaderStageFlags k_all_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -1069,12 +1070,12 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[10].binding = 10;
         bindings[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[10].descriptorCount = 1;
-        bindings[10].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[10].stageFlags = k_all_stages;
 
         bindings[11].binding = 11;
         bindings[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[11].descriptorCount = 1;
-        bindings[11].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[11].stageFlags = k_all_stages;
 
         bindings[12].binding = 12;
         bindings[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1099,7 +1100,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[16].binding = 16;
         bindings[16].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         bindings[16].descriptorCount = 1;
-        bindings[16].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[16].stageFlags = k_all_stages;
 
         bindings[17].binding = 17;
         bindings[17].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -1125,6 +1126,11 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[21].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         bindings[21].descriptorCount = 1;
         bindings[21].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bindings[22].binding = 22;
+        bindings[22].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[22].descriptorCount = 1;
+        bindings[22].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
         VkDescriptorBindingFlags bind_flags[k_binding_count]{};
         for (uint32_t i = 1; i < k_binding_count; ++i) {
@@ -1153,7 +1159,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         VkDescriptorPoolSize pool_sizes[5] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
             { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, k_max_bindless_textures + k_max_bindless_cubemaps + 5u },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 11 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12 },
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
             { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 }
         };
@@ -2376,6 +2382,10 @@ void VkDeviceContext::bind_global_cluster_buffers(BufferHandle aabbs, BufferHand
 
 void VkDeviceContext::bind_global_bone_matrices_buffer(BufferHandle handle) {
     bind_global_buffer(12u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, handle);
+}
+
+void VkDeviceContext::bind_global_cubemap_probes_buffer(BufferHandle handle) {
+    bind_global_buffer(22u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, handle);
 }
 
 void VkDeviceContext::bind_global_draw_data_buffers(BufferHandle world_draws, BufferHandle prop_draws) {

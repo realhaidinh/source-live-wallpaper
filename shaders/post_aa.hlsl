@@ -20,10 +20,31 @@ float SampleLuma(float2 uv)
         g_samplers[SLW_SAMPLER_LINEAR_CLAMP], uv, 0.0f).a;
 }
 
+float3 ApplyRcas(float3 aaLinear, float2 finalUv, float2 invSz, float rcasStrength)
+{
+    if (rcasStrength <= 1e-3f)
+    {
+        return aaLinear;
+    }
+    // post_aa_tex is B8G8R8A8_SRGB, so hardware reads return linear; evaluate RCAS in perceptual gamma space.
+    float3 c = sqrt(saturate(aaLinear));
+    float3 n = sqrt(saturate(g_textures[g_pc.hdrTextureIndex].SampleLevel(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], finalUv + float2(0.0f, -invSz.y), 0.0f).rgb));
+    float3 s = sqrt(saturate(g_textures[g_pc.hdrTextureIndex].SampleLevel(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], finalUv + float2(0.0f,  invSz.y), 0.0f).rgb));
+    float3 w = sqrt(saturate(g_textures[g_pc.hdrTextureIndex].SampleLevel(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], finalUv + float2(-invSz.x, 0.0f), 0.0f).rgb));
+    float3 e = sqrt(saturate(g_textures[g_pc.hdrTextureIndex].SampleLevel(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], finalUv + float2( invSz.x, 0.0f), 0.0f).rgb));
+    float3 mn = min(c, min(min(n, s), min(w, e)));
+    float3 mx = max(c, max(max(n, s), max(w, e)));
+    float3 amp = saturate(min(mn, 1.0f - mx) / max(mx, 1e-4f));
+    float3 weight = -sqrt(amp) * (rcasStrength * 0.18f);
+    float3 sharpened = saturate((c + (n + s + w + e) * weight) / max(1.0f + 4.0f * weight, 0.25f));
+    return sharpened * sharpened;
+}
+
 float4 PSMain(VSOutput input) : SV_Target0
 {
     float2 invSz = g_pc.invSrcSize;
     float2 uv = input.uv;
+    float rcasStrength = saturate(g_frame.colorGradeParams.z);
 
     float4 center = g_textures[g_pc.hdrTextureIndex].SampleLevel(
         g_samplers[SLW_SAMPLER_LINEAR_CLAMP], uv, 0.0f);
@@ -37,10 +58,10 @@ float4 PSMain(VSOutput input) : SV_Target0
     float lumaMax = max(lumaC, max(max(lumaD, lumaU), max(lumaL, lumaR)));
     float lumaRange = lumaMax - lumaMin;
 
-    // Leave low-contrast interior texels completely untouched for crisp textures.
+    // Leave low-contrast interior texels untouched by FXAA, while still allowing optional RCAS sharpening.
     if (lumaRange < max(k_edge_threshold_min, lumaMax * k_edge_threshold))
     {
-        return float4(center.rgb, 1.0f);
+        return float4(ApplyRcas(center.rgb, uv, invSz, rcasStrength), 1.0f);
     }
 
     float lumaDL = SampleLuma(uv + float2(-invSz.x,  invSz.y));
@@ -155,5 +176,5 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     float3 aaRgb = g_textures[g_pc.hdrTextureIndex].SampleLevel(
         g_samplers[SLW_SAMPLER_LINEAR_CLAMP], finalUv, 0.0f).rgb;
-    return float4(aaRgb, 1.0f);
+    return float4(ApplyRcas(aaRgb, finalUv, invSz, rcasStrength), 1.0f);
 }

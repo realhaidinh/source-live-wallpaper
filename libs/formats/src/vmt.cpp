@@ -126,10 +126,15 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     mat.phong = root.find_bool("$phong").value_or(false);
     mat.phong_albedo_tint = root.find_bool("$phongalbedotint").value_or(false);
     mat.rim_light = root.find_bool("$rimlight").value_or(false);
+    mat.half_lambert = root.find_bool("$halflambert").value_or(false);
+    mat.env_map_fresnel = root.find_bool("$envmapfresnel").value_or(false);
     mat.alpha = std::clamp(root.find_float("$alpha").value_or(1.0f), 0.0f, 1.0f);
     mat.seamless_scale = std::max(0.0f, root.find_float("$seamless_scale").value_or(0.0f));
     mat.env_map_contrast = std::clamp(root.find_float("$envmapcontrast").value_or(0.0f), 0.0f, 1.0f);
     mat.env_map_saturation = std::clamp(root.find_float("$envmapsaturation").value_or(1.0f), 0.0f, 2.0f);
+    mat.detail_scale = std::max(0.01f, root.find_float("$detailscale").value_or(4.0f));
+    mat.detail_blend_factor = std::clamp(root.find_float("$detailblendfactor").value_or(1.0f), 0.0f, 4.0f);
+    mat.detail_blend_mode = root.find_int("$detailblendmode").value_or(0);
     mat.phong_exponent = std::clamp(root.find_float("$phongexponent").value_or(5.0f), 0.1f, 256.0f);
     mat.phong_boost = std::max(0.0f, root.find_float("$phongboost").value_or(1.0f));
     mat.rim_light_exponent = std::clamp(root.find_float("$rimlightexponent").value_or(4.0f), 0.1f, 64.0f);
@@ -142,6 +147,9 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     }
     if (auto et = root.find_color_or_vec3("$envmaptint")) {
         mat.env_map_tint = *et;
+    }
+    if (auto ef = root.find_color_or_vec3("$envmapfresnelminmaxexp")) {
+        mat.env_map_fresnel_minmax_exp = *ef;
     }
     if (auto st = root.find_color_or_vec3("$selfillumtint")) {
         mat.self_illum_tint = *st;
@@ -301,6 +309,8 @@ std::string_view shader_kind_name(ShaderKind kind) noexcept {
         return "Sky";
     case ShaderKind::Sprite:
         return "Sprite";
+    case ShaderKind::Refract:
+        return "Refract";
     case ShaderKind::Patch:
         return "Patch";
     case ShaderKind::Unknown:
@@ -321,6 +331,7 @@ ShaderKind classify_shader_name(std::string_view shader_name) noexcept {
     if (lower == "water") return ShaderKind::Water;
     if (lower == "sky") return ShaderKind::Sky;
     if (lower == "sprite") return ShaderKind::Sprite;
+    if (lower == "refract" || lower == "refract_dx90" || lower == "refract_dx80") return ShaderKind::Refract;
     if (lower == "patch") return ShaderKind::Patch;
     return ShaderKind::Unknown;
 }

@@ -33,6 +33,7 @@ static const uint SLW_LIGHT_FLAG_ENABLED      = 1u << 0u;
 static const uint SLW_LIGHT_FLAG_BAKED_LM     = 1u << 1u;
 static const uint SLW_LIGHT_FLAG_DYNAMIC      = 1u << 2u;
 static const uint SLW_LIGHT_FLAG_CASTS_SHADOW = 1u << 3u;
+static const uint SLW_LIGHT_FLAG_PROJECTED_TEX = 1u << 4u;
 static const uint SLW_LIGHT_SHADOW_SLOT_SHIFT = 16u;
 static const uint SLW_INVALID_SHADOW_SLOT     = 0xFFu;
 static const uint SLW_MAX_SHADOW_SLOTS        = 32u;
@@ -106,7 +107,15 @@ struct WaterMaterialData
     uint   flags;                 // SLW_MAT_HAS_BUMP | SLW_MAT_BUMP_SNORM | SLW_MAT_HAS_NORMAL | SLW_MAT_WATER_ABOVE | SLW_MAT_WATER_FOG
 };
 
-// 640 bytes (exact 16-byte aligned)
+// 48 bytes exact (parallax-corrected env_cubemap proxy box)
+struct CubemapProbeData
+{
+    float4 originAndTexIdx; // xyz = world origin, w = asfloat(cubemapBindlessIdx)
+    float4 boxMin;          // xyz = proxy box min
+    float4 boxMax;          // xyz = proxy box max
+};
+
+// 672 bytes (exact 16-byte aligned)
 struct FrameGlobalsData
 {
     float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
@@ -140,6 +149,8 @@ struct FrameGlobalsData
     float4x4 prevViewProj;         // Previous frame viewProj for temporal froxel reprojection
     float4   screenGodrayParams;   // xy = sunScreenUV, z = sunInFront01, w = intensity
     float4x4 invViewProj;          // Current frame inverse viewProj for froxel world reconstruction
+    uint4    postMeta;             // x = refractColorTexIdx, y = lutTexIdx, z = cubemapProbeCount, w = flags
+    float4   colorGradeParams;     // x = lutStrength, y = vignetteStrength, z = rcasStrength, w = lutSize
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[4];
@@ -170,7 +181,7 @@ struct FrameGlobalsData
 [[vk::binding(10, 0)]] StructuredBuffer<ClusterGridEntry> g_clusterGrid;
 [[vk::binding(11, 0)]] StructuredBuffer<uint> g_clusterIndices;
 #endif
-// 64 bytes exact (per-draw payload for World multi-draw indirect)
+// 96 bytes exact (per-draw payload for World multi-draw indirect)
 struct WorldDrawData
 {
     uint   baseTexIndex;
@@ -186,9 +197,17 @@ struct WorldDrawData
     uint   packedBaseScroll;   // f16x2 (baseScroll.x, baseScroll.y)
     uint   packedTex2Scroll;   // f16x2 (tex2Scroll.x, tex2Scroll.y)
     float  seamlessScale;      // $seamless_scale (>0 enables triplanar UV projection)
+    uint   detailTexIndex;
+    float  detailScale;
+    float  detailBlendFactor;
+    uint   detailBlendMode;
+    uint   packedEnvCube2AndBlend; // low16 = cubemap2 bindless idx, high16 = f16(blendWeight)
+    uint   packedEnvFresnelRG;     // f16x2 (fresnelMin, fresnelMax)
+    float  envFresnelExp;
+    float  _padWorld;
 };
 
-// 144 bytes exact (per-draw payload for Prop multi-draw indirect)
+// 176 bytes exact (per-draw payload for Prop multi-draw indirect)
 struct PropDrawData
 {
     uint   baseTexIndex;
@@ -207,6 +226,14 @@ struct PropDrawData
     float4 phongParams;          // x = phongExponent, y = phongBoost, z = rimExponent, w = rimBoost
     float4 phongFresnelAndSiMin; // xyz = phongFresnelRanges, w = selfIllumFresnelMin
     float4 selfIllumTintAndMax;  // rgb = selfIllumTint, w = selfIllumFresnelMax
+    uint   detailTexIndex;
+    float  detailScale;
+    float  detailBlendFactor;
+    uint   detailBlendMode;
+    uint   packedEnvCube2AndBlend; // low16 = cubemap2 bindless idx, high16 = f16(blendWeight)
+    uint   packedEnvFresnelRG;     // f16x2 (fresnelMin, fresnelMax)
+    float  envFresnelExp;
+    float  _padProp;
 };
 
 [[vk::binding(12, 0)]] StructuredBuffer<float4> g_boneMatrices;
@@ -219,6 +246,7 @@ struct PropDrawData
 [[vk::binding(19, 0)]] Texture3D<float4> g_froxelIntegratedSampled;
 [[vk::binding(20, 0)]] Texture3D<float4> g_froxelHistorySampled;
 [[vk::binding(21, 0)]] Texture3D<float4> g_froxelScatterSampled;
+[[vk::binding(22, 0)]] StructuredBuffer<CubemapProbeData> g_cubemapProbes;
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
@@ -254,6 +282,10 @@ static const uint SLW_MAT_WATER_NO_SUN_GLINT  = 1u << 24u;
 static const uint SLW_MAT_SSBUMP              = 1u << 25u;
 static const uint SLW_MAT_BLEND_MODULATE      = 1u << 26u;
 static const uint SLW_MAT_SEAMLESS            = 1u << 27u;
+static const uint SLW_MAT_HAS_DETAIL          = 1u << 28u;
+static const uint SLW_MAT_ENV_FRESNEL         = 1u << 29u;
+static const uint SLW_MAT_REFRACT             = 1u << 30u;
+static const uint SLW_MAT_HALF_LAMBERT        = 1u << 31u;
 
 // Prop-specific extra flags (PropDrawData.extraFlags)
 static const uint SLW_PROP_PHONG              = 1u << 0u;
@@ -395,7 +427,7 @@ struct SkyPushConstants
     float vScale;   // 2.0 for half-height (2:1) side skybox textures, 1.0 otherwise
 };
 
-// 32 bytes
+// 48 bytes
 struct TonemapPushConstants
 {
     uint   hdrTextureIndex;
@@ -405,6 +437,18 @@ struct TonemapPushConstants
     float2 invSrcSize;        // 1.0 / internal HDR target dimensions
     uint   bloomTextureIndex; // Bindless index of bloom mip 0 when SLW_TONEMAP_FLAG_BLOOM is set
     float  bloomStrength;     // Final bloom multiplier (already incorporates env_tonemap_controller bloomScale)
+    uint   lutTextureIndex;   // Bindless index of 2D-unwrapped 3D LUT strip (size*size x size)
+    float  lutSize;           // 0 = disabled, e.g. 32.0
+    float  lutStrength;       // Blend factor [0, 1]
+    float  vignetteStrength;  // Subtle edge vignette [0, 1]
+};
+
+// 96 bytes (dust mote billboard instanced pass)
+struct DustMotePushConstants
+{
+    float4x4 viewProj;
+    float4   camRightAndSize; // xyz = camera right, w = base radius (world units)
+    float4   camUpAndAlpha;   // xyz = camera up, w = global opacity
 };
 
 // 32 bytes

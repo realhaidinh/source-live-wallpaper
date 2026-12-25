@@ -23,6 +23,7 @@ enum class ShaderKind : uint8_t {
     Water,
     Sky,
     Sprite,
+    Refract,
     Patch,   // Only seen in raw unresolved parse_vmt_raw()
     Unknown, // Falls back to LightmappedGeneric rendering in M3 (Spec v3.1 Section 6.3)
 };
@@ -69,16 +70,22 @@ struct VmtMaterial {
     bool phong = false;
     bool phong_albedo_tint = false;
     bool rim_light = false;
+    bool half_lambert = false;
+    bool env_map_fresnel = false;
     float alpha = 1.0f;
     float seamless_scale = 0.0f;
     float env_map_contrast = 0.0f;
     float env_map_saturation = 1.0f;
+    float detail_scale = 4.0f;
+    float detail_blend_factor = 1.0f;
+    int32_t detail_blend_mode = 0;
     float phong_exponent = 5.0f;
     float phong_boost = 1.0f;
     float rim_light_exponent = 4.0f;
     float rim_light_boost = 1.0f;
     glm::vec3 color{ 1.0f, 1.0f, 1.0f };
     glm::vec3 env_map_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 env_map_fresnel_minmax_exp{ 0.0f, 1.0f, 5.0f };
     glm::vec3 self_illum_tint{ 1.0f, 1.0f, 1.0f };
     glm::vec3 self_illum_fresnel_minmax_exp{ 0.0f, 1.0f, 1.0f };
     glm::vec3 phong_fresnel_ranges{ 0.0f, 0.5f, 1.0f };

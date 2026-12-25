@@ -186,6 +186,22 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/dust_motes.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME dust_motes_vs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/dust_motes.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME dust_motes_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/exposure.hlsl"
     STAGE cs
     ENTRY CSMain

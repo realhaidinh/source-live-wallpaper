@@ -187,4 +187,33 @@ struct SoundscapeEntityInfo {
 // and drops cyclic or dangling proxies with a warning.
 [[nodiscard]] std::vector<SoundscapeEntityInfo> extract_soundscapes(const EntityList& list);
 
+struct ColorCorrectionInfo {
+    uint32_t entity_index = 0;
+    std::string target_name;
+    std::string filename; // Source .raw LUT path (if specified)
+    glm::vec3 origin{ 0.0f };
+    float min_falloff = 0.0f;
+    float max_falloff = -1.0f; // < 0 = global
+    float max_weight = 1.0f;
+    bool start_disabled = false;
+};
+
+struct ProjectedTextureInfo {
+    uint32_t entity_index = 0;
+    std::string target_name;
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 angles{ 0.0f };
+    float light_fov = 90.0f;
+    float near_z = 4.0f;
+    float far_z = 750.0f;
+    glm::vec3 linear_color{ 1.0f };
+    float intensity = 1.0f;
+    std::string texture_name;
+    bool enable_shadows = true;
+    bool starts_on = true;
+};
+
+[[nodiscard]] std::vector<ColorCorrectionInfo> extract_color_corrections(const EntityList& list);
+[[nodiscard]] std::vector<ProjectedTextureInfo> extract_projected_textures(const EntityList& list);
+
 } // namespace slw::formats

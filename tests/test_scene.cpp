@@ -1454,6 +1454,69 @@ TEST_CASE("SLWC v8 scene cache preserves extended material, prop cubemap, and sp
     CHECK(loaded->sprites[0].rotation_speed == doctest::Approx(-3.0f));
 }
 
+TEST_CASE("SLWC v9 scene cache preserves detail, fresnel, halflambert, probes, color_correction, and projected_textures") {
+    TempDirGuard tmp("slwc_v9_ext");
+
+    slw::scene::WorldScene src{};
+    src.map_name = "slwc_v9_test";
+    src.has_refract = true;
+
+    slw::scene::SceneMaterial sm{};
+    sm.vmt_path = "materials/test/refract.vmt";
+    sm.shader = slw::formats::ShaderKind::Refract;
+    sm.detail_texture_idx = 7u;
+    sm.detail_scale = 5.5f;
+    sm.detail_blend_factor = 0.6f;
+    sm.detail_blend_mode = 3;
+    sm.half_lambert = true;
+    sm.env_map_fresnel = true;
+    sm.env_map_fresnel_minmax_exp = glm::vec3(0.2f, 0.9f, 4.5f);
+    src.materials.push_back(sm);
+
+    slw::scene::CubemapProbe probe{};
+    probe.origin = glm::vec3(1.0f, 2.0f, 3.0f);
+    probe.box_min = glm::vec3(-100.0f);
+    probe.box_max = glm::vec3(100.0f);
+    probe.texture_idx = 9u;
+    src.cubemap_probes.push_back(probe);
+
+    slw::formats::ColorCorrectionInfo cc{};
+    cc.target_name = "cc1";
+    cc.filename = "materials/correction/test.raw";
+    cc.max_weight = 0.7f;
+    src.color_corrections.push_back(cc);
+    src.color_correction_raw_lut.assign(32u * 32u * 32u * 3u, 128u);
+
+    slw::scene::ProjectedTextureScene pt{};
+    pt.info.target_name = "pt1";
+    pt.info.light_fov = 55.0f;
+    pt.info.starts_on = true;
+    pt.cookie_texture_idx = 11u;
+    src.projected_textures.push_back(pt);
+
+    const auto cache_path = tmp.path / "test_v9.slwcache";
+    REQUIRE(slw::scene::save_scene_cache(cache_path, src, 0xDEADBEEF12345678ull).has_value());
+    auto loaded = slw::scene::load_scene_cache(cache_path, 0xDEADBEEF12345678ull);
+    REQUIRE(loaded.has_value());
+    CHECK(loaded->has_refract == true);
+    REQUIRE(loaded->materials.size() == 1u);
+    CHECK(loaded->materials[0].detail_texture_idx == 7u);
+    CHECK(loaded->materials[0].detail_scale == doctest::Approx(5.5f));
+    CHECK(loaded->materials[0].detail_blend_factor == doctest::Approx(0.6f));
+    CHECK(loaded->materials[0].detail_blend_mode == 3);
+    CHECK(loaded->materials[0].half_lambert == true);
+    CHECK(loaded->materials[0].env_map_fresnel == true);
+    CHECK(loaded->materials[0].env_map_fresnel_minmax_exp.z == doctest::Approx(4.5f));
+    REQUIRE(loaded->cubemap_probes.size() == 1u);
+    CHECK(loaded->cubemap_probes[0].texture_idx == 9u);
+    REQUIRE(loaded->color_corrections.size() == 1u);
+    CHECK(loaded->color_corrections[0].target_name == "cc1");
+    CHECK(loaded->color_correction_raw_lut.size() == 32u * 32u * 32u * 3u);
+    REQUIRE(loaded->projected_textures.size() == 1u);
+    CHECK(loaded->projected_textures[0].cookie_texture_idx == 11u);
+    CHECK(loaded->projected_textures[0].info.light_fov == doctest::Approx(55.0f));
+}
+
 TEST_CASE("func_smokevolume synthesizes bounded drifting mist billboards offline") {
     TempDirGuard tmp("smokevolume_sprites");
     write_text_file(tmp.path / "materials" / "particle" / "particle_smokegrenade.vmt", R"(

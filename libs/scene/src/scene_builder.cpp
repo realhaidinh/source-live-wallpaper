@@ -355,12 +355,18 @@ struct BuilderContext {
                 clear_if_failed(mat.env_map_cubemap_idx);
                 clear_if_failed(mat.blend_modulate_idx);
                 clear_if_failed(mat.phong_exponent_idx);
+                clear_if_failed(mat.detail_texture_idx);
             }
             for (auto& batch : scene.batches) {
                 clear_if_failed(batch.env_map_cubemap_idx);
+                clear_if_failed(batch.env_map_cubemap_idx2);
             }
             for (auto& pb : scene.prop_batches) {
                 clear_if_failed(pb.env_map_cubemap_idx);
+                clear_if_failed(pb.env_map_cubemap_idx2);
+            }
+            for (auto& pt : scene.projected_textures) {
+                clear_if_failed(pt.cookie_texture_idx);
             }
             for (uint32_t& sky_idx : scene.skybox_2d.face_texture_indices) {
                 clear_if_failed(sky_idx);
@@ -383,8 +389,33 @@ struct BuilderContext {
         pending_textures.clear();
     }
 
-    uint32_t find_nearest_cubemap(const glm::vec3& pos) {
-        if (scene.cubemap_origins.empty()) return k_invalid_index;
+    void record_cubemap_probe(const glm::vec3& origin, uint32_t tex_idx) {
+        if (tex_idx == k_invalid_index) return;
+        for (const auto& p : scene.cubemap_probes) {
+            if (p.texture_idx == tex_idx) return;
+        }
+        // Estimate a conservative room-sized proxy AABB from nearest neighboring env_cubemap spacing.
+        float nearest_dist = 1024.0f;
+        for (const auto& other : scene.cubemap_origins) {
+            const float d = glm::length(other - origin);
+            if (d > 16.0f && d < nearest_dist) {
+                nearest_dist = d;
+            }
+        }
+        const float half_ext = std::clamp(nearest_dist * 0.75f, 160.0f, 1024.0f);
+        CubemapProbe probe{};
+        probe.origin = origin;
+        probe.box_min = origin - glm::vec3(half_ext, half_ext, half_ext * 0.55f);
+        probe.box_max = origin + glm::vec3(half_ext, half_ext, half_ext * 0.55f);
+        probe.texture_idx = tex_idx;
+        scene.cubemap_probes.push_back(probe);
+    }
+
+    void find_nearest_two_cubemaps(const glm::vec3& pos, uint32_t& out_idx1, uint32_t& out_idx2, float& out_blend) {
+        out_idx1 = k_invalid_index;
+        out_idx2 = k_invalid_index;
+        out_blend = 0.0f;
+        if (scene.cubemap_origins.empty()) return;
         std::string map_base = scene.map_name;
         if (auto slash = map_base.find_last_of("/\\"); slash != std::string::npos) {
             map_base = map_base.substr(slash + 1);
@@ -392,7 +423,7 @@ struct BuilderContext {
         map_base = util::to_lower_ascii(map_base);
         if (map_base.ends_with(".bsp")) map_base.resize(map_base.size() - 4);
 
-        // Sort closest candidates first (check up to 4 nearest until an existing VTF is found).
+        // Sort closest candidates first (check up to 4 nearest until existing VTFs are found).
         std::vector<std::pair<float, size_t>> cands;
         cands.reserve(scene.cubemap_origins.size());
         for (size_t i = 0; i < scene.cubemap_origins.size(); ++i) {
@@ -401,6 +432,8 @@ struct BuilderContext {
         }
         const size_t check_n = std::min<size_t>(4u, cands.size());
         std::partial_sort(cands.begin(), cands.begin() + static_cast<ptrdiff_t>(check_n), cands.end());
+        float d1 = 0.0f;
+        float d2 = 0.0f;
         for (size_t k = 0; k < check_n; ++k) {
             const glm::vec3& o = scene.cubemap_origins[cands[k].second];
             const int ix = static_cast<int>(std::lround(o.x));
@@ -409,9 +442,30 @@ struct BuilderContext {
             const std::string env_name =
                 "maps/" + map_base + "/c" + std::to_string(ix) + "_" + std::to_string(iy) + "_" + std::to_string(iz);
             const uint32_t idx = get_or_load_cubemap(env_name);
-            if (idx != k_invalid_index) return idx;
+            if (idx == k_invalid_index) continue;
+            record_cubemap_probe(o, idx);
+            if (out_idx1 == k_invalid_index) {
+                out_idx1 = idx;
+                d1 = std::sqrt(std::max(cands[k].first, 0.0f));
+            } else if (idx != out_idx1) {
+                out_idx2 = idx;
+                d2 = std::sqrt(std::max(cands[k].first, 0.0f));
+                break;
+            }
         }
-        return k_invalid_index;
+        if (out_idx1 != k_invalid_index && out_idx2 != k_invalid_index && (d1 + d2) > 1e-3f) {
+            // Smoothly blend near the midpoint between two cubemaps (0 when close to primary, up to 0.5 at midpoint).
+            const float ratio = d1 / (d1 + d2);
+            out_blend = std::clamp((ratio - 0.25f) * 2.0f, 0.0f, 0.5f);
+        }
+    }
+
+    uint32_t find_nearest_cubemap(const glm::vec3& pos) {
+        uint32_t i1 = k_invalid_index;
+        uint32_t i2 = k_invalid_index;
+        float b = 0.0f;
+        find_nearest_two_cubemaps(pos, i1, i2, b);
+        return i1;
     }
 
     uint32_t get_or_load_material(std::string_view raw_mat_name, uint32_t tex_info_flags, bool& out_skip_face) {
@@ -476,16 +530,22 @@ struct BuilderContext {
         sm.phong = vmt.phong;
         sm.phong_albedo_tint = vmt.phong_albedo_tint;
         sm.rim_light = vmt.rim_light;
+        sm.half_lambert = vmt.half_lambert;
+        sm.env_map_fresnel = vmt.env_map_fresnel;
         sm.alpha = vmt.alpha;
         sm.seamless_scale = vmt.seamless_scale;
         sm.env_map_contrast = vmt.env_map_contrast;
         sm.env_map_saturation = vmt.env_map_saturation;
+        sm.detail_scale = vmt.detail_scale;
+        sm.detail_blend_factor = vmt.detail_blend_factor;
+        sm.detail_blend_mode = vmt.detail_blend_mode;
         sm.phong_exponent = vmt.phong_exponent;
         sm.phong_boost = vmt.phong_boost;
         sm.rim_light_exponent = vmt.rim_light_exponent;
         sm.rim_light_boost = vmt.rim_light_boost;
         sm.color = vmt.color;
         sm.env_map_tint = vmt.env_map_tint;
+        sm.env_map_fresnel_minmax_exp = vmt.env_map_fresnel_minmax_exp;
         sm.self_illum_tint = vmt.self_illum_tint;
         sm.self_illum_fresnel_minmax_exp = vmt.self_illum_fresnel_minmax_exp;
         sm.phong_fresnel_ranges = vmt.phong_fresnel_ranges;
@@ -508,6 +568,7 @@ struct BuilderContext {
 
         const bool is_translucent = vmt.translucent || vmt.additive || vmt.alpha < 0.999f ||
                                     vmt.shader == formats::ShaderKind::Water ||
+                                    vmt.shader == formats::ShaderKind::Refract ||
                                     (tex_info_flags & formats::k_surf_trans) != 0u;
 
         if (is_translucent) {
@@ -527,6 +588,8 @@ struct BuilderContext {
         sm.env_map_mask_idx = get_or_load_texture(vmt.env_map_mask, false);
         sm.blend_modulate_idx = get_or_load_texture(vmt.blend_modulate_texture, false);
         sm.phong_exponent_idx = get_or_load_texture(vmt.phong_exponent_texture, false);
+        // Load $detail linear so Mod2x neutral 0.5 stays 0.5 without sRGB darkening.
+        sm.detail_texture_idx = get_or_load_texture(vmt.detail_texture, false);
         if (!vmt.env_map.empty()) {
             if (util::equals_ignore_case(vmt.env_map, "env_cubemap")) {
                 sm.wants_nearest_cubemap = true;
@@ -962,6 +1025,22 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
     scene.skybox_3d = formats::extract_sky_camera(bsp.entities);
     scene.fog_controller = formats::extract_fog_controller(bsp.entities);
     scene.cubemap_origins = formats::extract_env_cubemaps(bsp.entities);
+    scene.color_corrections = formats::extract_color_corrections(bsp.entities);
+    for (const auto& cc : scene.color_corrections) {
+        if (cc.start_disabled || cc.filename.empty()) continue;
+        if (auto norm = vfs::normalize_virtual_path(cc.filename)) {
+            if (auto bytes = vfs.read_file(*norm)) {
+                constexpr size_t k_source_cc_raw_bytes = 32u * 32u * 32u * 3u;
+                if (bytes->data.size() == k_source_cc_raw_bytes) {
+                    scene.color_correction_raw_lut.resize(k_source_cc_raw_bytes);
+                    std::memcpy(scene.color_correction_raw_lut.data(), bytes->data.data(), k_source_cc_raw_bytes);
+                    break;
+                }
+                log::warn("color_correction LUT '{}' has unexpected size {} (expected {})", *norm, bytes->data.size(),
+                          k_source_cc_raw_bytes);
+            }
+        }
+    }
     scene.entities = bsp.entities;
 
     // Copy BSP visibility tree data for runtime CPU PVS culling
@@ -1131,11 +1210,15 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
         }
         if (key.material_index < scene.materials.size()) {
             const auto& mat = scene.materials[key.material_index];
+            if (mat.shader == formats::ShaderKind::Refract) {
+                scene.has_refract = true;
+            }
             if (mat.env_map_cubemap_idx != k_invalid_index) {
                 batch.env_map_cubemap_idx = mat.env_map_cubemap_idx;
             } else if (batch.is_water || mat.wants_nearest_cubemap) {
                 const glm::vec3 center = 0.5f * (acc.bounds_min + acc.bounds_max);
-                batch.env_map_cubemap_idx = ctx.find_nearest_cubemap(center);
+                ctx.find_nearest_two_cubemaps(center, batch.env_map_cubemap_idx, batch.env_map_cubemap_idx2,
+                                              batch.env_map_blend);
             }
         }
         batch.entity_id = key.entity_id;
@@ -1250,6 +1333,19 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             dl.flags = (ml.starts_on ? ecs::k_light_flag_enabled : 0u) | ecs::k_light_flag_dynamic;
             scene.dynamic_lights.push_back(std::move(dl));
         }
+    }
+
+    // 4b. Extract env_projectedtexture spotlights (clustered forward + bindless cookie)
+    for (const auto& pt_info : formats::extract_projected_textures(bsp.entities)) {
+        ProjectedTextureScene pt{};
+        pt.info = pt_info;
+        if (!pt_info.texture_name.empty()) {
+            const std::string vtf_path = formats::normalize_texture_vtf_path(pt_info.texture_name);
+            if (!vtf_path.empty()) {
+                pt.cookie_texture_idx = ctx.get_or_load_texture(vtf_path, true);
+            }
+        }
+        scene.projected_textures.push_back(std::move(pt));
     }
 
     // 5. Build M5 static props (sprp v6, .mdl/.vvd/.dx90.vtx, Ambient Cubes + .vhv; lights via clustered forward)
@@ -1439,10 +1535,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 pb.sort_center = 0.5f * (b_min + b_max);
                 {
                     const auto& pmat = scene.materials[mat_idx];
+                    if (pmat.shader == formats::ShaderKind::Refract) {
+                        scene.has_refract = true;
+                    }
                     if (pmat.env_map_cubemap_idx != k_invalid_index) {
                         pb.env_map_cubemap_idx = pmat.env_map_cubemap_idx;
                     } else if (pmat.wants_nearest_cubemap) {
-                        pb.env_map_cubemap_idx = ctx.find_nearest_cubemap(lighting_pos);
+                        ctx.find_nearest_two_cubemaps(lighting_pos, pb.env_map_cubemap_idx, pb.env_map_cubemap_idx2,
+                                                      pb.env_map_blend);
                     }
                 }
                 pb.ambient_cube = ambient_cube;
@@ -1843,10 +1943,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 pb.sort_center = 0.5f * (pb.bounds_min + pb.bounds_max);
                 {
                     const auto& pmat = scene.materials[mat_idx];
+                    if (pmat.shader == formats::ShaderKind::Refract) {
+                        scene.has_refract = true;
+                    }
                     if (pmat.env_map_cubemap_idx != k_invalid_index) {
                         pb.env_map_cubemap_idx = pmat.env_map_cubemap_idx;
                     } else if (pmat.wants_nearest_cubemap) {
-                        pb.env_map_cubemap_idx = ctx.find_nearest_cubemap(origin);
+                        ctx.find_nearest_two_cubemaps(origin, pb.env_map_cubemap_idx, pb.env_map_cubemap_idx2,
+                                                      pb.env_map_blend);
                     }
                 }
                 pb.ambient_cube = ambient_cube;

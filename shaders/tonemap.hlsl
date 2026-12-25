@@ -41,6 +41,43 @@ float3 SourceNeutralTonemap(float3 x)
     return lerp(compressed, float3(newPeak, newPeak, newPeak), desat * 0.65f);
 }
 
+// Trilinear lookup in a 2D-unwrapped 3D LUT strip of size (lutSize * lutSize) x lutSize.
+float3 SampleColorLut(float3 srgbCol, uint texIdx, float lutSize)
+{
+    float3 c = saturate(srgbCol);
+    float maxSlice = lutSize - 1.0f;
+    float blue = c.b * maxSlice;
+    float b0 = floor(blue);
+    float b1 = min(b0 + 1.0f, maxSlice);
+    float bf = blue - b0;
+
+    float invW = 1.0f / (lutSize * lutSize);
+    float invH = 1.0f / lutSize;
+    float u0 = (b0 * lutSize + c.r * maxSlice + 0.5f) * invW;
+    float u1 = (b1 * lutSize + c.r * maxSlice + 0.5f) * invW;
+    float v = (c.g * maxSlice + 0.5f) * invH;
+
+    float3 s0 = g_textures[texIdx].SampleLevel(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], float2(u0, v), 0.0f).rgb;
+    float3 s1 = g_textures[texIdx].SampleLevel(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], float2(u1, v), 0.0f).rgb;
+    return lerp(s0, s1, bf);
+}
+
+float3 LinearToSrgbExact(float3 c)
+{
+    c = saturate(c);
+    float3 lo = c * 12.92f;
+    float3 hi = 1.055f * pow(max(c, 0.0f), 1.0f / 2.4f) - 0.055f;
+    return select(c <= 0.0031308f, lo, hi);
+}
+
+float3 SrgbToLinearExact(float3 c)
+{
+    c = saturate(c);
+    float3 lo = c / 12.92f;
+    float3 hi = pow(max((c + 0.055f) / 1.055f, 0.0f), 2.4f);
+    return select(c <= 0.04045f, lo, hi);
+}
+
 float4 PSMain(VSOutput input) : SV_Target0
 {
     float3 hdr;
@@ -85,6 +122,23 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     // Swapchain format is B8G8R8A8_SRGB so hardware applies linear->sRGB encoding on write.
     float3 mapped = SourceNeutralTonemap(exposed);
+
+    // Optional 3D LUT color grading (applied in sRGB domain to match .cube and Source color_correction LUTs).
+    if (g_pc.lutSize >= 2.0f && g_pc.lutStrength > 1e-4f)
+    {
+        float3 srgb = LinearToSrgbExact(mapped);
+        float3 graded = SampleColorLut(srgb, g_pc.lutTextureIndex, g_pc.lutSize);
+        mapped = lerp(mapped, SrgbToLinearExact(graded), saturate(g_pc.lutStrength));
+    }
+
+    // Subtle optional radial vignette.
+    if (g_pc.vignetteStrength > 1e-4f)
+    {
+        float2 d = input.uv - float2(0.5f, 0.5f);
+        float vig = saturate(1.0f - dot(d, d) * g_pc.vignetteStrength * 2.2f);
+        mapped *= vig;
+    }
+
     float outAlpha = 1.0f;
     if ((g_pc.flags & SLW_TONEMAP_FLAG_WRITE_LUMA) != 0u)
     {

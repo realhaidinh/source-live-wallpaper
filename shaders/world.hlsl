@@ -1,5 +1,6 @@
 #include "common/types.hlsli"
 #include "common/clustered.hlsli"
+#include "common/materials.hlsli"
 
 [[vk::push_constant]]
 WorldPushConstants g_pc;
@@ -142,6 +143,13 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     float3 baseRgb = albedo.rgb * wd.tintAndAlpha.rgb;
     float outAlpha = albedo.a * wd.tintAndAlpha.a;
+
+    if ((wd.flags & SLW_MAT_HAS_DETAIL) != 0u)
+    {
+        ApplyDetailTexture(
+            baseRgb, wd.detailTexIndex, uv1,
+            wd.detailScale, wd.detailBlendFactor, wd.detailBlendMode);
+    }
 
     if ((wd.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
@@ -328,7 +336,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             finalRgb = litRgb;
         }
 
-        // env_cubemap specular reflection (Source LightmappedGeneric: direct additive envRgb * envTint * mask)
+        // env_cubemap specular reflection (parallax-corrected + 2-probe blend + optional $envmapfresnel)
         if ((wd.flags & SLW_MAT_HAS_ENVMAP) != 0u)
         {
             uint cubeIdx = wd.packedEnvIndices & 0xFFFFu;
@@ -359,10 +367,27 @@ float4 PSMain(VSOutput input) : SV_Target0
             float viewLen = length(viewVec);
             float3 viewDir = (viewLen > 1e-4f) ? (viewVec / viewLen) : float3(0.0f, 0.0f, -1.0f);
             float3 reflDir = reflect(viewDir, shadingNormal);
-            float3 envRgb = g_cubemaps[NonUniformResourceIndex(cubeIdx)].Sample(
-                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], reflDir).rgb;
+            float3 envRgb = SampleCubemapBlended(
+                input.worldPos, reflDir, cubeIdx, wd.packedEnvCube2AndBlend);
+            if ((wd.flags & SLW_MAT_ENV_FRESNEL) != 0u)
+            {
+                float ndotv = saturate(dot(shadingNormal, -viewDir));
+                mask *= EvalEnvFresnel(ndotv, wd.packedEnvFresnelRG, wd.envFresnelExp);
+            }
             finalRgb += envRgb * envTint * mask;
         }
+
+#ifndef SLW_PLANAR_CLIP
+        if ((wd.flags & SLW_MAT_REFRACT) != 0u)
+        {
+            float3 viewVec = input.worldPos - g_frame.camPosAndTime.xyz;
+            float viewLen = length(viewVec);
+            float3 viewDir = (viewLen > 1e-4f) ? (viewVec / viewLen) : float3(0.0f, 0.0f, -1.0f);
+            float3 refracted = SampleScreenRefract(input.position.xy, viewDir, shadingNormal, wd.tintAndAlpha.rgb, 0.35f);
+            finalRgb = lerp(refracted, finalRgb, saturate(outAlpha * 0.5f));
+            outAlpha = 1.0f;
+        }
+#endif
     }
 
     finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, wd.flags);

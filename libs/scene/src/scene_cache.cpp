@@ -321,6 +321,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_pod(m.env_map_mask_idx);
     w.write_pod(m.blend_modulate_idx);
     w.write_pod(m.phong_exponent_idx);
+    w.write_pod(m.detail_texture_idx);
     w.write_bool(m.alpha_test);
     w.write_pod(m.alpha_test_reference);
     w.write_bool(m.translucent);
@@ -337,17 +338,23 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_bool(m.phong);
     w.write_bool(m.phong_albedo_tint);
     w.write_bool(m.rim_light);
+    w.write_bool(m.half_lambert);
+    w.write_bool(m.env_map_fresnel);
     w.write_bool(m.wants_nearest_cubemap);
     w.write_pod(m.alpha);
     w.write_pod(m.seamless_scale);
     w.write_pod(m.env_map_contrast);
     w.write_pod(m.env_map_saturation);
+    w.write_pod(m.detail_scale);
+    w.write_pod(m.detail_blend_factor);
+    w.write_pod(m.detail_blend_mode);
     w.write_pod(m.phong_exponent);
     w.write_pod(m.phong_boost);
     w.write_pod(m.rim_light_exponent);
     w.write_pod(m.rim_light_boost);
     w.write_pod(m.color);
     w.write_pod(m.env_map_tint);
+    w.write_pod(m.env_map_fresnel_minmax_exp);
     w.write_pod(m.self_illum_tint);
     w.write_pod(m.self_illum_fresnel_minmax_exp);
     w.write_pod(m.phong_fresnel_ranges);
@@ -374,16 +381,19 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
            r.read_bool(m.used_fallback) && r.read_pod(m.base_texture_idx) && r.read_pod(m.base_texture2_idx) &&
            r.read_pod(m.bump_texture_idx) && r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
            r.read_pod(m.env_map_mask_idx) && r.read_pod(m.blend_modulate_idx) && r.read_pod(m.phong_exponent_idx) &&
+           r.read_pod(m.detail_texture_idx) &&
            r.read_bool(m.alpha_test) && r.read_pod(m.alpha_test_reference) && r.read_bool(m.translucent) &&
            r.read_bool(m.additive) && r.read_bool(m.no_cull) && r.read_bool(m.self_illum) &&
            r.read_bool(m.self_illum_fresnel) && r.read_bool(m.mod2x) && r.read_bool(m.no_srgb) &&
            r.read_bool(m.no_fog) && r.read_bool(m.base_alpha_env_map_mask) &&
            r.read_bool(m.normal_map_alpha_env_map_mask) && r.read_bool(m.ss_bump) && r.read_bool(m.phong) &&
-           r.read_bool(m.phong_albedo_tint) && r.read_bool(m.rim_light) && r.read_bool(m.wants_nearest_cubemap) &&
+           r.read_bool(m.phong_albedo_tint) && r.read_bool(m.rim_light) && r.read_bool(m.half_lambert) &&
+           r.read_bool(m.env_map_fresnel) && r.read_bool(m.wants_nearest_cubemap) &&
            r.read_pod(m.alpha) && r.read_pod(m.seamless_scale) && r.read_pod(m.env_map_contrast) &&
-           r.read_pod(m.env_map_saturation) && r.read_pod(m.phong_exponent) && r.read_pod(m.phong_boost) &&
+           r.read_pod(m.env_map_saturation) && r.read_pod(m.detail_scale) && r.read_pod(m.detail_blend_factor) &&
+           r.read_pod(m.detail_blend_mode) && r.read_pod(m.phong_exponent) && r.read_pod(m.phong_boost) &&
            r.read_pod(m.rim_light_exponent) && r.read_pod(m.rim_light_boost) && r.read_pod(m.color) &&
-           r.read_pod(m.env_map_tint) && r.read_pod(m.self_illum_tint) && r.read_pod(m.self_illum_fresnel_minmax_exp) &&
+           r.read_pod(m.env_map_tint) && r.read_pod(m.env_map_fresnel_minmax_exp) && r.read_pod(m.self_illum_tint) && r.read_pod(m.self_illum_fresnel_minmax_exp) &&
            r.read_pod(m.phong_fresnel_ranges) && r.read_pod(m.phong_tint) && r.read_bool(m.is_water_above) &&
            r.read_bool(m.water_fog_enable) && r.read_pod(m.water_refract_amount) &&
            r.read_pod(m.water_reflect_amount) && r.read_pod(m.water_fog_start) && r.read_pod(m.water_fog_end) &&
@@ -812,6 +822,7 @@ VoidResult save_scene_cache(const std::filesystem::path& cache_path, const World
         w.write_optional_pod(scene.fog_controller);
         w.write_optional_pod(scene.initial_camera);
         w.write_pod_vector(scene.cubemap_origins);
+        w.write_pod_vector(scene.cubemap_probes);
         w.write_pod_vector(scene.sprites);
         w.write_optional_pod(scene.sun_light);
 
@@ -825,7 +836,40 @@ VoidResult save_scene_cache(const std::filesystem::path& cache_path, const World
         for (const auto& l : scene.dynamic_lights)
             write_scene_light(w, l);
 
+        const uint32_t cc_count = static_cast<uint32_t>(scene.color_corrections.size());
+        w.write_pod(cc_count);
+        for (const auto& cc : scene.color_corrections) {
+            w.write_pod(cc.entity_index);
+            w.write_string(cc.target_name);
+            w.write_string(cc.filename);
+            w.write_pod(cc.origin);
+            w.write_pod(cc.min_falloff);
+            w.write_pod(cc.max_falloff);
+            w.write_pod(cc.max_weight);
+            w.write_bool(cc.start_disabled);
+        }
+
+        const uint32_t pt_count = static_cast<uint32_t>(scene.projected_textures.size());
+        w.write_pod(pt_count);
+        for (const auto& pt : scene.projected_textures) {
+            w.write_pod(pt.info.entity_index);
+            w.write_string(pt.info.target_name);
+            w.write_pod(pt.info.origin);
+            w.write_pod(pt.info.angles);
+            w.write_pod(pt.info.light_fov);
+            w.write_pod(pt.info.near_z);
+            w.write_pod(pt.info.far_z);
+            w.write_pod(pt.info.linear_color);
+            w.write_pod(pt.info.intensity);
+            w.write_string(pt.info.texture_name);
+            w.write_bool(pt.info.enable_shadows);
+            w.write_bool(pt.info.starts_on);
+            w.write_pod(pt.cookie_texture_idx);
+        }
+
         w.write_bool(scene.has_water);
+        w.write_bool(scene.has_refract);
+        w.write_pod_vector(scene.color_correction_raw_lut);
 
         write_entity_list(w, scene.entities);
         w.write_pod_vector(scene.dynamic_entities);
@@ -1034,8 +1078,8 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     if (!r.read_string(scene.skybox_2d.sky_name) || !r.read_pod(scene.skybox_2d.face_texture_indices) ||
         !r.read_bool(scene.skybox_2d.is_hdr) || !r.read_optional_pod(scene.skybox_3d) ||
         !r.read_optional_pod(scene.fog_controller) || !r.read_optional_pod(scene.initial_camera) ||
-        !r.read_pod_vector(scene.cubemap_origins) || !r.read_pod_vector(scene.sprites) ||
-        !r.read_optional_pod(scene.sun_light)) {
+        !r.read_pod_vector(scene.cubemap_origins) || !r.read_pod_vector(scene.cubemap_probes, 4096u) ||
+        !r.read_pod_vector(scene.sprites) || !r.read_optional_pod(scene.sun_light)) {
         return make_error(ErrorCode::InvalidFormat, "Corrupt atmosphere/skybox section in cache");
     }
 
@@ -1061,7 +1105,37 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
         }
     }
 
-    if (!r.read_bool(scene.has_water) || !read_entity_list(r, scene.entities) ||
+    uint32_t cc_count = 0;
+    if (!r.read_pod(cc_count) || cc_count > 1024u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid color_correction count in cache");
+    }
+    scene.color_corrections.resize(cc_count);
+    for (auto& cc : scene.color_corrections) {
+        if (!r.read_pod(cc.entity_index) || !r.read_string(cc.target_name) || !r.read_string(cc.filename) ||
+            !r.read_pod(cc.origin) || !r.read_pod(cc.min_falloff) || !r.read_pod(cc.max_falloff) ||
+            !r.read_pod(cc.max_weight) || !r.read_bool(cc.start_disabled)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt color_correction in cache");
+        }
+    }
+
+    uint32_t pt_count = 0;
+    if (!r.read_pod(pt_count) || pt_count > 1024u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid projected_texture count in cache");
+    }
+    scene.projected_textures.resize(pt_count);
+    for (auto& pt : scene.projected_textures) {
+        if (!r.read_pod(pt.info.entity_index) || !r.read_string(pt.info.target_name) || !r.read_pod(pt.info.origin) ||
+            !r.read_pod(pt.info.angles) || !r.read_pod(pt.info.light_fov) || !r.read_pod(pt.info.near_z) ||
+            !r.read_pod(pt.info.far_z) || !r.read_pod(pt.info.linear_color) || !r.read_pod(pt.info.intensity) ||
+            !r.read_string(pt.info.texture_name) || !r.read_bool(pt.info.enable_shadows) ||
+            !r.read_bool(pt.info.starts_on) || !r.read_pod(pt.cookie_texture_idx)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt projected_texture in cache");
+        }
+    }
+
+    if (!r.read_bool(scene.has_water) || !r.read_bool(scene.has_refract) ||
+        !r.read_pod_vector(scene.color_correction_raw_lut, 32u * 32u * 32u * 3u) ||
+        !read_entity_list(r, scene.entities) ||
         !r.read_pod_vector(scene.dynamic_entities) || !r.read_pod(scene.nav_graph.version) ||
         !r.read_pod(scene.nav_graph.map_version) ||
         !r.read_pod_vector(scene.nav_graph.nodes, formats::k_max_ain_nodes) ||

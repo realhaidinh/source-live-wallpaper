@@ -73,6 +73,14 @@ enum class VolumetricQuality : uint8_t {
     Froxel = 2,
 };
 
+enum class ColorGradePreset : uint8_t {
+    None = 0,
+    WarmCinematic = 1,
+    ColdTeal = 2,
+    HighContrast = 3,
+    VintageFilm = 4,
+};
+
 struct GraphicsConfig {
     ResolutionTarget resolution = ResolutionTarget::Native;
     AntiAliasingMode anti_aliasing = AntiAliasingMode::Msaa4x;
@@ -85,6 +93,12 @@ struct GraphicsConfig {
     ShadowQuality shadow_quality = ShadowQuality::Off;
     VolumetricQuality volumetric_quality = VolumetricQuality::Off;
     bool enable_bloom = false;
+    ColorGradePreset color_grade = ColorGradePreset::None;
+    std::string lut_path; // Optional external .cube or Source .raw 3D LUT file
+    float lut_strength = 0.8f;
+    float vignette_strength = 0.0f;
+    float rcas_strength = 0.25f;
+    bool enable_dust_motes = true;
 
     bool operator==(const GraphicsConfig&) const noexcept = default;
 };
