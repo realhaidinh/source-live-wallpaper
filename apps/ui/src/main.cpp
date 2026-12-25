@@ -198,6 +198,7 @@ struct UiAppState {
     float cam_origin[3]{ 0.0f, 0.0f, 0.0f };
     float cam_angles[3]{ 0.0f, 0.0f, 0.0f };
     float cam_fov = 75.0f;
+    slw::GraphicsConfig edit_graphics{};
 
     std::string status_text = "Connecting to slw-daemon...";
     bool status_is_error = false;
@@ -230,6 +231,31 @@ struct UiAppState {
             cam_angles[2] = config.camera_override->angles.z;
             cam_fov = config.camera_override->fov;
         }
+        edit_graphics = config.graphics;
+    }
+
+    std::pair<uint32_t, uint32_t> active_monitor_dimensions() const noexcept {
+        if (monitor_selector == "span" || monitor_selector == "all") {
+            const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (vw > 0 && vh > 0) return { static_cast<uint32_t>(vw), static_cast<uint32_t>(vh) };
+        }
+        if (!monitor_selector.empty() && monitor_selector != "primary") {
+            for (const auto& m : monitors) {
+                if (m.device_name == monitor_selector && m.width > 0 && m.height > 0) {
+                    return { m.width, m.height };
+                }
+            }
+        }
+        for (const auto& m : monitors) {
+            if (m.is_primary && m.width > 0 && m.height > 0) {
+                return { m.width, m.height };
+            }
+        }
+        const int sw = GetSystemMetrics(SM_CXSCREEN);
+        const int sh = GetSystemMetrics(SM_CYSCREEN);
+        if (sw > 0 && sh > 0) return { static_cast<uint32_t>(sw), static_cast<uint32_t>(sh) };
+        return { 1920u, 1080u };
     }
 
     bool refresh_all() {
@@ -368,35 +394,89 @@ struct UiAppState {
         const auto p = slw::ipc::serialize_set_camera_mode(cp);
         handle_ack_response(client.send_request(slw::ipc::MsgType::SetCameraMode, p));
     }
+
+    void send_apply_graphics() {
+        slw::ipc::SetGraphicsPayload gp{};
+        gp.graphics = edit_graphics;
+        gp.persist = true;
+        const auto p = slw::ipc::serialize_set_graphics(gp);
+        const auto resp = client.send_request(slw::ipc::MsgType::SetGraphics, p);
+        if (resp && resp->msg_type == slw::ipc::MsgType::Ack) {
+            config.graphics = edit_graphics;
+        }
+        handle_ack_response(resp);
+        poll_telemetry();
+    }
 };
 
-void apply_dark_theme() {
+// Classic Half-Life 2 / Source Engine VGUI2 Options dialog styling (SourceScheme.res palette)
+void apply_vgui2_theme() {
     ImGui::StyleColorsDark();
     ImGuiStyle& style = ImGui::GetStyle();
     style.WindowRounding = 0.0f;
-    style.FrameRounding = 4.0f;
-    style.GrabRounding = 4.0f;
-    style.TabRounding = 4.0f;
+    style.ChildRounding = 0.0f;
+    style.FrameRounding = 0.0f;
+    style.PopupRounding = 0.0f;
+    style.ScrollbarRounding = 0.0f;
+    style.GrabRounding = 0.0f;
+    style.TabRounding = 0.0f;
+
+    style.WindowBorderSize = 1.0f;
+    style.ChildBorderSize = 1.0f;
+    style.PopupBorderSize = 1.0f;
+    style.FrameBorderSize = 1.0f;
+    style.TabBorderSize = 1.0f;
+    style.TabBarBorderSize = 1.0f;
+    style.TabBarOverlineSize = 2.0f;
+
     style.WindowPadding = ImVec2(14.0f, 12.0f);
-    style.FramePadding = ImVec2(8.0f, 5.0f);
+    style.FramePadding = ImVec2(8.0f, 4.0f);
     style.ItemSpacing = ImVec2(8.0f, 7.0f);
+    style.CellPadding = ImVec2(8.0f, 5.0f);
 
     ImVec4* c = style.Colors;
-    c[ImGuiCol_WindowBg] = ImVec4(0.09f, 0.10f, 0.12f, 1.00f);
-    c[ImGuiCol_ChildBg] = ImVec4(0.12f, 0.13f, 0.16f, 1.00f);
-    c[ImGuiCol_FrameBg] = ImVec4(0.16f, 0.18f, 0.22f, 1.00f);
-    c[ImGuiCol_FrameBgHovered] = ImVec4(0.22f, 0.25f, 0.30f, 1.00f);
-    c[ImGuiCol_FrameBgActive] = ImVec4(0.26f, 0.30f, 0.36f, 1.00f);
-    c[ImGuiCol_Button] = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
-    c[ImGuiCol_ButtonHovered] = ImVec4(0.26f, 0.50f, 0.82f, 1.00f);
-    c[ImGuiCol_ButtonActive] = ImVec4(0.16f, 0.36f, 0.64f, 1.00f);
-    c[ImGuiCol_Header] = ImVec4(0.20f, 0.42f, 0.72f, 0.65f);
-    c[ImGuiCol_HeaderHovered] = ImVec4(0.24f, 0.48f, 0.80f, 0.80f);
-    c[ImGuiCol_HeaderActive] = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
-    c[ImGuiCol_Tab] = ImVec4(0.14f, 0.16f, 0.20f, 1.00f);
-    c[ImGuiCol_TabHovered] = ImVec4(0.24f, 0.48f, 0.80f, 0.85f);
-    c[ImGuiCol_TabSelected] = ImVec4(0.20f, 0.42f, 0.72f, 1.00f);
+    c[ImGuiCol_Text] = ImVec4(0.847f, 0.871f, 0.827f, 1.00f);         // #D8DED3 VGUI2 sage off-white
+    c[ImGuiCol_TextDisabled] = ImVec4(0.541f, 0.580f, 0.514f, 1.00f); // #8A9483
+    c[ImGuiCol_WindowBg] = ImVec4(0.275f, 0.306f, 0.251f, 1.00f);     // #464E40 olive-charcoal dialog chrome
+    c[ImGuiCol_ChildBg] = ImVec4(0.220f, 0.247f, 0.200f, 1.00f);      // #383F33 inset panel surface
+    c[ImGuiCol_PopupBg] = ImVec4(0.196f, 0.220f, 0.176f, 1.00f);      // #32382D dropdown menu
+    c[ImGuiCol_Border] = ImVec4(0.455f, 0.494f, 0.424f, 0.90f);       // #747E6C crisp 1px bevel edge
+    c[ImGuiCol_BorderShadow] = ImVec4(0.106f, 0.122f, 0.094f, 0.90f); // #1B1F18
+    c[ImGuiCol_FrameBg] = ImVec4(0.149f, 0.169f, 0.133f, 1.00f);      // #262B22 recessed input/combo well
+    c[ImGuiCol_FrameBgHovered] = ImVec4(0.192f, 0.220f, 0.173f, 1.00f);
+    c[ImGuiCol_FrameBgActive] = ImVec4(0.239f, 0.275f, 0.216f, 1.00f);
+    c[ImGuiCol_TitleBg] = ImVec4(0.200f, 0.224f, 0.184f, 1.00f);
+    c[ImGuiCol_TitleBgActive] = ImVec4(0.247f, 0.278f, 0.224f, 1.00f);
+    c[ImGuiCol_MenuBarBg] = ImVec4(0.220f, 0.247f, 0.200f, 1.00f);
+    c[ImGuiCol_ScrollbarBg] = ImVec4(0.157f, 0.176f, 0.141f, 1.00f);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(0.345f, 0.388f, 0.314f, 1.00f);
+    c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.431f, 0.482f, 0.392f, 1.00f);
+    c[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.769f, 0.710f, 0.314f, 1.00f);
+    c[ImGuiCol_CheckMark] = ImVec4(0.769f, 0.710f, 0.314f, 1.00f);        // #C4B550 HL2 gold
+    c[ImGuiCol_SliderGrab] = ImVec4(0.769f, 0.710f, 0.314f, 1.00f);       // #C4B550
+    c[ImGuiCol_SliderGrabActive] = ImVec4(0.839f, 0.773f, 0.369f, 1.00f); // #D6C55E
+    c[ImGuiCol_Button] = ImVec4(0.302f, 0.341f, 0.271f, 1.00f);           // #4D5745 VGUI2 button
+    c[ImGuiCol_ButtonHovered] = ImVec4(0.376f, 0.424f, 0.337f, 1.00f);
+    c[ImGuiCol_ButtonActive] = ImVec4(0.247f, 0.282f, 0.220f, 1.00f);
+    c[ImGuiCol_Header] = ImVec4(0.365f, 0.412f, 0.302f, 0.85f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(0.553f, 0.514f, 0.247f, 0.90f); // HL2 amber-olive hover
+    c[ImGuiCol_HeaderActive] = ImVec4(0.659f, 0.604f, 0.271f, 1.00f);  // HL2 gold selection
+    c[ImGuiCol_Separator] = ImVec4(0.412f, 0.451f, 0.380f, 0.90f);
+    c[ImGuiCol_SeparatorHovered] = ImVec4(0.769f, 0.710f, 0.314f, 0.85f);
+    c[ImGuiCol_SeparatorActive] = ImVec4(0.839f, 0.773f, 0.369f, 1.00f);
+    c[ImGuiCol_Tab] = ImVec4(0.227f, 0.255f, 0.208f, 1.00f);                 // recessed inactive tab
+    c[ImGuiCol_TabHovered] = ImVec4(0.353f, 0.396f, 0.314f, 1.00f);
+    c[ImGuiCol_TabSelected] = ImVec4(0.275f, 0.306f, 0.251f, 1.00f);         // raised active tab
+    c[ImGuiCol_TabSelectedOverline] = ImVec4(0.769f, 0.710f, 0.314f, 1.00f); // gold top accent
+    c[ImGuiCol_TableHeaderBg] = ImVec4(0.196f, 0.220f, 0.176f, 1.00f);
+    c[ImGuiCol_TableBorderStrong] = ImVec4(0.380f, 0.420f, 0.349f, 1.00f);
+    c[ImGuiCol_TableBorderLight] = ImVec4(0.310f, 0.345f, 0.282f, 0.75f);
+    c[ImGuiCol_TableRowBg] = ImVec4(0.165f, 0.188f, 0.149f, 1.00f);
+    c[ImGuiCol_TableRowBgAlt] = ImVec4(0.192f, 0.216f, 0.173f, 1.00f);
 }
+
+constexpr ImVec4 k_vgui_gold = ImVec4(0.839f, 0.773f, 0.369f, 1.00f);
+constexpr ImVec4 k_vgui_muted = ImVec4(0.678f, 0.718f, 0.647f, 1.00f);
 
 void draw_ui(UiAppState& app) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -480,7 +560,7 @@ void draw_ui(UiAppState& app) {
                         if (!ml.starts_with("background")) continue;
                         if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
                         if (!any_bg) {
-                            ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "HL2 Background Maps");
+                            ImGui::TextColored(k_vgui_gold, "HL2 Background Maps");
                             any_bg = true;
                         }
                         const bool is_selected = (app.selected_map == m);
@@ -496,7 +576,7 @@ void draw_ui(UiAppState& app) {
                     if (any_bg) {
                         ImGui::Spacing();
                         ImGui::Separator();
-                        ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "All Maps");
+                        ImGui::TextColored(k_vgui_gold, "All Maps");
                     }
                     for (size_t i = 0; i < app.maps.size(); ++i) {
                         const auto& m = app.maps[i];
@@ -600,7 +680,202 @@ void draw_ui(UiAppState& app) {
                 ImGui::EndTabItem();
             }
 
-            // --- Tab 3: Camera ---
+            // --- Tab 3: Graphics (Source Engine VGUI2 Video Advanced layout) ---
+            if (ImGui::BeginTabItem("Graphics")) {
+                ImGui::Spacing();
+                const auto [mon_w, mon_h] = app.active_monitor_dimensions();
+                const slw::QualityPreset cur_preset = slw::detect_graphics_preset(app.edit_graphics);
+                const bool has_unsaved = (app.edit_graphics != app.config.graphics);
+
+                static constexpr const char* k_preset_names[] = { "Low", "Medium", "High", "Custom" };
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Quality Preset");
+                ImGui::SameLine(180.0f);
+                ImGui::SetNextItemWidth(220.0f);
+                if (ImGui::BeginCombo("##QualityPreset", k_preset_names[static_cast<size_t>(cur_preset)])) {
+                    for (int i = 0; i < 3; ++i) {
+                        const auto p = static_cast<slw::QualityPreset>(i);
+                        if (ImGui::Selectable(k_preset_names[i], cur_preset == p)) {
+                            app.edit_graphics = slw::graphics_preset_config(p);
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                if (has_unsaved) {
+                    ImGui::SameLine();
+                    ImGui::TextColored(k_vgui_gold, "* Unsaved changes");
+                }
+
+                ImGui::Spacing();
+
+                // Group 1: Display & Filtering
+                ImGui::TextColored(k_vgui_gold, "DISPLAY & FILTERING");
+                ImGui::BeginChild("VguiDisplayGroup", ImVec2(0, 126.0f), ImGuiChildFlags_Borders);
+                if (ImGui::BeginTable("VguiDisplayTable", 2, ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 210.0f);
+                    ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
+
+                    // Resolution
+                    const std::string native_label = std::format("Native ({} x {})", mon_w, mon_h);
+                    const char* res_labels[5] = {
+                        native_label.c_str(),
+                        "1440p (2560 x 1440)",
+                        "1080p (1920 x 1080)",
+                        "900p (1600 x 900)",
+                        "720p (1280 x 720)",
+                    };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Resolution");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##Resolution",
+                                          res_labels[static_cast<size_t>(app.edit_graphics.resolution)])) {
+                        for (int i = 0; i < 5; ++i) {
+                            const auto val = static_cast<slw::ResolutionTarget>(i);
+                            if (ImGui::Selectable(res_labels[i], app.edit_graphics.resolution == val)) {
+                                app.edit_graphics.resolution = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    // Anti-Aliasing
+                    static constexpr const char* k_aa_labels[] = { "None", "2x MSAA", "4x MSAA" };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Antialiasing mode");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##AntiAliasing",
+                                          k_aa_labels[static_cast<size_t>(app.edit_graphics.anti_aliasing)])) {
+                        for (int i = 0; i < 3; ++i) {
+                            const auto val = static_cast<slw::AntiAliasingMode>(i);
+                            if (ImGui::Selectable(k_aa_labels[i], app.edit_graphics.anti_aliasing == val)) {
+                                app.edit_graphics.anti_aliasing = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    // Texture Filtering
+                    static constexpr const char* k_filter_labels[] = {
+                        "Bilinear", "Trilinear", "Anisotropic 4x", "Anisotropic 8x", "Anisotropic 16x",
+                    };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Filtering mode");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##TextureFilter",
+                                          k_filter_labels[static_cast<size_t>(app.edit_graphics.texture_filtering)])) {
+                        for (int i = 0; i < 5; ++i) {
+                            const auto val = static_cast<slw::TextureFilterMode>(i);
+                            if (ImGui::Selectable(k_filter_labels[i], app.edit_graphics.texture_filtering == val)) {
+                                app.edit_graphics.texture_filtering = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    ImGui::EndTable();
+                }
+                ImGui::EndChild();
+
+                ImGui::Spacing();
+
+                // Group 2: Detail Levels
+                ImGui::TextColored(k_vgui_gold, "DETAIL LEVELS");
+                ImGui::BeginChild("VguiDetailGroup", ImVec2(0, 160.0f), ImGuiChildFlags_Borders);
+                if (ImGui::BeginTable("VguiDetailTable", 2, ImGuiTableFlags_SizingStretchProp)) {
+                    ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 210.0f);
+                    ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
+
+                    static constexpr const char* k_lvl_labels[] = { "Low", "Medium", "High" };
+                    auto draw_level_row = [&](const char* label, const char* id, slw::QualityLevel& field) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ImGui::AlignTextToFramePadding();
+                        ImGui::TextUnformatted(label);
+                        ImGui::TableSetColumnIndex(1);
+                        ImGui::SetNextItemWidth(-1.0f);
+                        if (ImGui::BeginCombo(id, k_lvl_labels[static_cast<size_t>(field)])) {
+                            for (int i = 0; i < 3; ++i) {
+                                const auto val = static_cast<slw::QualityLevel>(i);
+                                if (ImGui::Selectable(k_lvl_labels[i], field == val)) {
+                                    field = val;
+                                }
+                            }
+                            ImGui::EndCombo();
+                        }
+                    };
+
+                    draw_level_row("Model detail", "##ModelDetail", app.edit_graphics.model_detail);
+                    draw_level_row("Lighting detail", "##LightingDetail", app.edit_graphics.lighting_detail);
+
+                    static constexpr const char* k_water_labels[] = {
+                        "Simple reflections",
+                        "Reflect world",
+                        "Reflect all",
+                    };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Water detail");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##WaterDetail",
+                                          k_water_labels[static_cast<size_t>(app.edit_graphics.water_detail)])) {
+                        for (int i = 0; i < 3; ++i) {
+                            const auto val = static_cast<slw::WaterDetail>(i);
+                            if (ImGui::Selectable(k_water_labels[i], app.edit_graphics.water_detail == val)) {
+                                app.edit_graphics.water_detail = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    draw_level_row("Particle / effect detail", "##ParticleDetail", app.edit_graphics.particle_detail);
+                    ImGui::EndTable();
+                }
+                ImGui::EndChild();
+
+                ImGui::Spacing();
+
+                // Live internal render target readout
+                const auto [rw, rh] =
+                    slw::resolve_internal_resolution(mon_w, mon_h, app.edit_graphics.resolution);
+                const char* scale_mode = (rw > mon_w || rh > mon_h)
+                                             ? "Supersampling"
+                                             : ((rw != mon_w || rh != mon_h) ? "Stretched" : "Native 1:1");
+                ImGui::TextColored(k_vgui_muted, "Render Target: %u x %u   ->   Display: %u x %u   (%s)", rw, rh,
+                                   mon_w, mon_h, scale_mode);
+
+                ImGui::Spacing();
+                ImGui::Separator();
+                ImGui::Spacing();
+
+                // Classic Source VGUI2 bottom-right action strip
+                const float btn_strip_w = 130.0f + 8.0f + 110.0f;
+                const float avail_w = ImGui::GetContentRegionAvail().x;
+                if (avail_w > btn_strip_w) {
+                    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail_w - btn_strip_w));
+                }
+                if (ImGui::Button("Use Defaults", ImVec2(130.0f, 28.0f))) {
+                    app.edit_graphics = slw::graphics_preset_config(slw::QualityPreset::High);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Apply", ImVec2(110.0f, 28.0f))) {
+                    app.send_apply_graphics();
+                }
+
+                ImGui::EndTabItem();
+            }
+
+            // --- Tab 4: Camera ---
             if (ImGui::BeginTabItem("Camera")) {
                 ImGui::Spacing();
                 int cam_mode = app.use_camera_override ? 1 : 0;
@@ -679,7 +954,7 @@ void draw_ui(UiAppState& app) {
     if (app.status_is_error) {
         ImGui::TextColored(ImVec4(0.95f, 0.42f, 0.38f, 1.0f), "%s", app.status_text.c_str());
     } else {
-        ImGui::TextColored(ImVec4(0.72f, 0.82f, 0.92f, 1.0f), "%s", app.status_text.c_str());
+        ImGui::TextColored(k_vgui_muted, "%s", app.status_text.c_str());
     }
 
     ImGui::End();
@@ -713,8 +988,8 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
     wc.lpszClassName = k_ui_window_class;
     RegisterClassExW(&wc);
 
-    HWND hwnd = CreateWindowExW(0, k_ui_window_class, L"Source Live Wallpaper — Settings", WS_OVERLAPPEDWINDOW,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 760, 560, nullptr, nullptr, h_instance, nullptr);
+    HWND hwnd = CreateWindowExW(0, k_ui_window_class, L"Source Live Wallpaper — Options", WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 780, 600, nullptr, nullptr, h_instance, nullptr);
 
     if (!hwnd) {
         UnregisterClassW(k_ui_window_class, h_instance);
@@ -744,7 +1019,7 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr; // Keep portable directory clean; no imgui.ini clutter.
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
-    apply_dark_theme();
+    apply_vgui2_theme();
 
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_dx.device, g_dx.context);
@@ -792,7 +1067,7 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
         draw_ui(app);
 
         ImGui::Render();
-        const float clear_color[4] = { 0.09f, 0.10f, 0.12f, 1.0f };
+        const float clear_color[4] = { 0.275f, 0.306f, 0.251f, 1.0f };
         g_dx.context->OMSetRenderTargets(1, &g_dx.rtv, nullptr);
         g_dx.context->ClearRenderTargetView(g_dx.rtv, clear_color);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
