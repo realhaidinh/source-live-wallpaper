@@ -2403,19 +2403,98 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->vertex_buffer = *vb_res;
     }
 
+    // 1b. Merge static coplanar water batches at GPU upload time (zero SLWC disk-cache changes).
+    std::vector<scene::DrawBatch> merged_batches;
+    std::vector<uint32_t> merged_indices_storage;
+    std::span<const scene::DrawBatch> upload_batches = scene.batches;
+    std::span<const uint32_t> upload_indices = scene.indices;
+    uint32_t merged_water_before = 0u;
+    uint32_t merged_water_after = 0u;
+    if (scene.has_water && !scene.batches.empty() && !scene.indices.empty()) {
+        struct WaterMergeKey {
+            uint32_t material_index = 0u;
+            uint32_t env_cubemap_idx = scene::k_invalid_index;
+            int32_t plane_z_q4 = 0;
+            bool is_3d_skybox = false;
+            bool is_horizontal_water = false;
+
+            bool operator==(const WaterMergeKey&) const noexcept = default;
+        };
+        struct WaterMergeKeyHash {
+            size_t operator()(const WaterMergeKey& k) const noexcept {
+                size_t h = util::fnv1a_32_update(util::k_fnv1a_32_basis, k.material_index);
+                h = util::fnv1a_32_update(static_cast<uint32_t>(h), k.env_cubemap_idx);
+                h = util::fnv1a_32_update(static_cast<uint32_t>(h), static_cast<uint32_t>(k.plane_z_q4));
+                h = util::fnv1a_32_update(static_cast<uint32_t>(h),
+                                          (k.is_3d_skybox ? 1u : 0u) | (k.is_horizontal_water ? 2u : 0u));
+                return h;
+            }
+        };
+
+        std::unordered_map<WaterMergeKey, std::vector<size_t>, WaterMergeKeyHash> water_groups;
+        merged_batches.reserve(scene.batches.size());
+        for (size_t i = 0; i < scene.batches.size(); ++i) {
+            const auto& b = scene.batches[i];
+            if (b.is_water && b.entity_id == scene::k_invalid_index && b.index_count > 0u &&
+                static_cast<uint64_t>(b.first_index) + b.index_count <= scene.indices.size()) {
+                WaterMergeKey key{};
+                key.material_index = b.material_index;
+                key.env_cubemap_idx = b.env_map_cubemap_idx;
+                key.plane_z_q4 = static_cast<int32_t>(std::lround(b.water_plane_z * 4.0f));
+                key.is_3d_skybox = b.is_3d_skybox;
+                key.is_horizontal_water = b.is_horizontal_water;
+                water_groups[key].push_back(i);
+                merged_water_before += 1u;
+            } else {
+                merged_batches.push_back(b);
+            }
+        }
+
+        if (!water_groups.empty()) {
+            merged_indices_storage.assign(scene.indices.begin(), scene.indices.end());
+            for (const auto& [key, indices_list] : water_groups) {
+                if (indices_list.size() == 1u) {
+                    merged_batches.push_back(scene.batches[indices_list[0]]);
+                    merged_water_after += 1u;
+                    continue;
+                }
+                scene::DrawBatch mb = scene.batches[indices_list[0]];
+                mb.first_index = static_cast<uint32_t>(merged_indices_storage.size());
+                mb.index_count = 0u;
+                mb.cluster = -1; // Merged coplanar sheet spans multiple BSP clusters; frustum cull handles visibility.
+                mb.water_approx_area = 0.0f;
+                for (size_t bi : indices_list) {
+                    const auto& src = scene.batches[bi];
+                    merged_indices_storage.insert(merged_indices_storage.end(),
+                                                  scene.indices.begin() + src.first_index,
+                                                  scene.indices.begin() + src.first_index + src.index_count);
+                    mb.index_count += src.index_count;
+                    mb.bounds_min = glm::min(mb.bounds_min, src.bounds_min);
+                    mb.bounds_max = glm::max(mb.bounds_max, src.bounds_max);
+                    mb.water_approx_area += src.water_approx_area;
+                }
+                mb.sort_center = 0.5f * (mb.bounds_min + mb.bounds_max);
+                merged_batches.push_back(mb);
+                merged_water_after += 1u;
+            }
+            upload_batches = merged_batches;
+            upload_indices = merged_indices_storage;
+        }
+    }
+
     // 2. Upload index buffer
-    if (!scene.indices.empty()) {
+    if (!upload_indices.empty()) {
         rhi::BufferDesc ib_desc{};
-        ib_desc.size_bytes = static_cast<uint64_t>(scene.indices.size()) * sizeof(uint32_t);
+        ib_desc.size_bytes = static_cast<uint64_t>(upload_indices.size()) * sizeof(uint32_t);
         ib_desc.usage = rhi::k_buffer_usage_index;
         ib_desc.host_visible = false;
-        auto ib_res = m_impl->rhi->create_buffer(ib_desc, std::as_bytes(std::span<const uint32_t>(scene.indices)));
+        auto ib_res = m_impl->rhi->create_buffer(ib_desc, std::as_bytes(upload_indices));
         if (!ib_res) {
             fail_cleanup();
             return std::unexpected(ib_res.error());
         }
         m_impl->index_buffer = *ib_res;
-        m_impl->index_count = static_cast<uint32_t>(scene.indices.size());
+        m_impl->index_count = static_cast<uint32_t>(upload_indices.size());
     }
 
     // 2b. Upload static prop vertex/index buffers and lighting storage buffer (Set 0, binding 2)
@@ -2841,7 +2920,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->dynamic_entity_map[de.entity_id] = state_ent;
     }
 
-    for (const scene::DrawBatch& b : scene.batches) {
+    for (const scene::DrawBatch& b : upload_batches) {
         const entt::entity e = m_impl->render_registry.create();
         RenderWorldBatchComponent wb{};
         wb.first_index = b.first_index;
@@ -2972,15 +3051,15 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     m_initial_camera = scene.initial_camera;
 
     m_impl->rhi->trim_upload_staging();
-    m_stats.total_batches = static_cast<uint32_t>(scene.batches.size() + scene.prop_batches.size());
+    m_stats.total_batches = static_cast<uint32_t>(upload_batches.size() + scene.prop_batches.size());
     m_stats.uploaded_textures = uploaded_count;
     m_stats.uploaded_cubemaps = uploaded_cubemaps;
-    log::info("Uploaded scene '{}' to GPU: {} textures, {} cubemaps, {} sprites, {} water batches, {} materials, {} "
-              "world batches, {} prop batches ({} vhv, {} bumped faces), lightmap={}x{}",
+    log::info("Uploaded scene '{}' to GPU: {} textures, {} cubemaps, {} sprites, {} water batches ({} merged -> {}), "
+              "{} materials, {} world batches, {} prop batches ({} vhv, {} bumped faces), lightmap={}x{}",
               scene.map_name, uploaded_count, uploaded_cubemaps, scene.sprites.size(), scene.water_batch_count,
-              m_impl->gpu_materials.size(), scene.batches.size(), scene.prop_batches.size(),
-              scene.static_prop_vhv_count, scene.bumped_lightmap_face_count, scene.lightmap_atlas.width,
-              scene.lightmap_atlas.height);
+              merged_water_before, merged_water_after, m_impl->gpu_materials.size(), upload_batches.size(),
+              scene.prop_batches.size(), scene.static_prop_vhv_count, scene.bumped_lightmap_face_count,
+              scene.lightmap_atlas.width, scene.lightmap_atlas.height);
     return {};
 }
 
@@ -4472,12 +4551,110 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 (can_sample_depth ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0));
         m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
 
+        // Compute conservative screen-space scissor bounds for Pass B1/B2/B3 (tile-aligned to 16x16).
+        // When a pass performs an MSAA resolve into hdr_resolve, keep renderArea full-screen so
+        // untouched upper-screen pixels are still resolved from Pass A; scissor restricts shading/writes.
+        auto compute_pass_b_rect = [&]() -> VkRect2D {
+            const VkRect2D full_rect{ { 0, 0 }, { rw, rh } };
+            float min_x = static_cast<float>(rw);
+            float min_y = static_cast<float>(rh);
+            float max_x = 0.0f;
+            float max_y = 0.0f;
+            bool overflow_near = false;
+
+            auto expand_aabb = [&](const glm::vec3& bmin, const glm::vec3& bmax, const glm::mat4& vp, float z_near_w) {
+                if (overflow_near) return;
+                const glm::vec3 corners[8] = {
+                    { bmin.x, bmin.y, bmin.z }, { bmax.x, bmin.y, bmin.z },
+                    { bmin.x, bmax.y, bmin.z }, { bmax.x, bmax.y, bmin.z },
+                    { bmin.x, bmin.y, bmax.z }, { bmax.x, bmin.y, bmax.z },
+                    { bmin.x, bmax.y, bmax.z }, { bmax.x, bmax.y, bmax.z },
+                };
+                for (const auto& c : corners) {
+                    const glm::vec4 clip = vp * glm::vec4(c, 1.0f);
+                    if (clip.w <= z_near_w + 1e-3f) {
+                        overflow_near = true;
+                        return;
+                    }
+                    const float ndc_x = clip.x / clip.w;
+                    const float ndc_y = clip.y / clip.w;
+                    // Vulkan negative-height viewport: +Y clip maps to y=0 (top).
+                    const float px = (ndc_x * 0.5f + 0.5f) * static_cast<float>(rw);
+                    const float py = (-ndc_y * 0.5f + 0.5f) * static_cast<float>(rh);
+                    min_x = std::min(min_x, px);
+                    min_y = std::min(min_y, py);
+                    max_x = std::max(max_x, px);
+                    max_y = std::max(max_y, py);
+                }
+            };
+
+            auto expand_ent = [&](entt::entity e, const glm::mat4& vp, float z_near_w) {
+                const auto& cb = m_impl->render_registry.get<CullBoundsComponent>(e);
+                glm::vec3 bmin = cb.bounds_min;
+                glm::vec3 bmax = cb.bounds_max;
+                if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(e);
+                    link && link->state_entity != entt::null) {
+                    math::transform_aabb(m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity)
+                                             .active_model,
+                                         cb.bounds_min, cb.bounds_max, bmin, bmax);
+                }
+                expand_aabb(bmin, bmax, vp, z_near_w);
+            };
+
+            auto expand_sprites = [&](const std::vector<entt::entity>& list, const glm::mat4& vp, float z_near_w) {
+                for (entt::entity e : list) {
+                    const auto& sc = m_impl->render_registry.get<RenderSpriteComponent>(e);
+                    const float rad = 0.5f * std::max(sc.base_width, sc.base_height) * sc.active_scale;
+                    expand_aabb(sc.active_pos - glm::vec3(rad), sc.active_pos + glm::vec3(rad), vp, z_near_w);
+                }
+            };
+
+            for (entt::entity e : world_water)
+                expand_ent(e, world_view_proj, camera.z_near);
+            for (entt::entity e : vis.world_translucent)
+                expand_ent(e, world_view_proj, camera.z_near);
+            for (entt::entity e : world_prop_translucent)
+                expand_ent(e, world_view_proj, camera.z_near);
+            expand_sprites(world_sprites, world_view_proj, camera.z_near);
+            if (has_sky3d_draws) {
+                for (entt::entity e : sky3d_water)
+                    expand_ent(e, sky3d_view_proj, 1.0f);
+                for (entt::entity e : vis.sky3d_translucent)
+                    expand_ent(e, sky3d_view_proj, 1.0f);
+                for (entt::entity e : sky3d_prop_translucent)
+                    expand_ent(e, sky3d_view_proj, 1.0f);
+                expand_sprites(sky3d_sprites, sky3d_view_proj, 1.0f);
+            }
+
+            if (overflow_near || max_x <= min_x || max_y <= min_y) {
+                return full_rect;
+            }
+            const int32_t x0 = std::clamp(static_cast<int32_t>(std::floor((min_x - 4.0f) / 16.0f)) * 16, 0,
+                                          static_cast<int32_t>(rw));
+            const int32_t y0 = std::clamp(static_cast<int32_t>(std::floor((min_y - 4.0f) / 16.0f)) * 16, 0,
+                                          static_cast<int32_t>(rh));
+            const int32_t x1 = std::clamp(static_cast<int32_t>(std::ceil((max_x + 4.0f) / 16.0f)) * 16, x0,
+                                          static_cast<int32_t>(rw));
+            const int32_t y1 = std::clamp(static_cast<int32_t>(std::ceil((max_y + 4.0f) / 16.0f)) * 16, y0,
+                                          static_cast<int32_t>(rh));
+            const uint32_t w = static_cast<uint32_t>(std::max(0, x1 - x0));
+            const uint32_t h = static_cast<uint32_t>(std::max(0, y1 - y0));
+            if (w == 0u || h == 0u ||
+                (static_cast<uint64_t>(w) * h * 100ull) > (static_cast<uint64_t>(rw) * rh * 85ull)) {
+                return full_rect;
+            }
+            return VkRect2D{ { x0, y0 }, { w, h } };
+        };
+        const VkRect2D pass_b_sc = compute_pass_b_rect();
+        const VkRect2D full_sc{ { 0, 0 }, { rw, rh } };
+
         // Pass B1: Water surface shading
         {
+            const bool b1_resolves = (use_msaa && !has_post_water_draws);
             VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
             color_att.imageView = active_color_view;
             color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            if (use_msaa && !has_post_water_draws) {
+            if (b1_resolves) {
                 color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
                 color_att.resolveImageView = hdr_resolve.view;
                 color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -4495,15 +4672,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             depth_att.storeOp = VK_ATTACHMENT_STORE_OP_NONE;
 
             VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-            ri.renderArea = { { 0, 0 }, { rw, rh } };
+            ri.renderArea = b1_resolves ? full_sc : pass_b_sc;
             ri.layerCount = 1;
             ri.colorAttachmentCount = 1;
             ri.pColorAttachments = &color_att;
             ri.pDepthAttachment = &depth_att;
 
             vkCmdBeginRendering(cmd, &ri);
-            VkRect2D sc{ { 0, 0 }, { rw, rh } };
-            vkCmdSetScissor(cmd, 0, 1, &sc);
+            vkCmdSetScissor(cmd, 0, 1, &pass_b_sc);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
             if (has_sky3d_draws && !sky3d_water.empty()) {
@@ -4541,14 +4717,13 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 d_stamp.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
 
                 VkRenderingInfo d_ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-                d_ri.renderArea = { { 0, 0 }, { rw, rh } };
+                d_ri.renderArea = pass_b_sc;
                 d_ri.layerCount = 1;
                 d_ri.colorAttachmentCount = 0;
                 d_ri.pDepthAttachment = &d_stamp;
 
                 vkCmdBeginRendering(cmd, &d_ri);
-                VkRect2D sc{ { 0, 0 }, { rw, rh } };
-                vkCmdSetScissor(cmd, 0, 1, &sc);
+                vkCmdSetScissor(cmd, 0, 1, &pass_b_sc);
                 if (has_sky3d_draws && !sky3d_water.empty()) {
                     set_depth_range_viewport(0.900f, 0.999f);
                     m_impl->draw_water_list(cmd, sky3d_water, vb, ib, sky3d_view_proj, sky_ref, 0u, 0u, false, false,
@@ -4597,15 +4772,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             depth_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
 
             VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-            ri.renderArea = { { 0, 0 }, { rw, rh } };
+            ri.renderArea = use_msaa ? full_sc : pass_b_sc;
             ri.layerCount = 1;
             ri.colorAttachmentCount = 1;
             ri.pColorAttachments = &color_att;
             ri.pDepthAttachment = &depth_att;
 
             vkCmdBeginRendering(cmd, &ri);
-            VkRect2D sc{ { 0, 0 }, { rw, rh } };
-            vkCmdSetScissor(cmd, 0, 1, &sc);
+            vkCmdSetScissor(cmd, 0, 1, &pass_b_sc);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
             if (has_sky3d_draws && (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty())) {
