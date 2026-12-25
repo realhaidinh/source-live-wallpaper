@@ -523,13 +523,6 @@ Result<Config> parse_config(std::string_view toml_text) {
             return std::unexpected(r.error());
         if (auto r = parse_unit_float("rcas_strength", cfg.graphics.rcas_strength); !r)
             return std::unexpected(r.error());
-        if (const toml::node* n = gfx_tbl->get("dust_motes")) {
-            auto b = n->value_exact<bool>();
-            if (!b) {
-                return make_error(ErrorCode::ConfigError, "Field 'graphics.dust_motes' must be a boolean");
-            }
-            cfg.graphics.enable_dust_motes = *b;
-        }
     }
 
     return cfg;
@@ -602,7 +595,6 @@ std::string serialize_config(const Config& cfg) {
         gfx_tbl.insert("lut_strength", static_cast<double>(cfg.graphics.lut_strength));
         gfx_tbl.insert("vignette_strength", static_cast<double>(cfg.graphics.vignette_strength));
         gfx_tbl.insert("rcas_strength", static_cast<double>(cfg.graphics.rcas_strength));
-        gfx_tbl.insert("dust_motes", cfg.graphics.enable_dust_motes);
         root.insert("graphics", std::move(gfx_tbl));
     }
 

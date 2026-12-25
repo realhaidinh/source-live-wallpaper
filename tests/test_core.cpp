@@ -657,14 +657,13 @@ TEST_CASE("GraphicsConfig shadows, volumetrics, and bloom defaults, round-trip, 
     CHECK(!slw::is_valid_graphics_config(bad_enum));
 }
 
-TEST_CASE("GraphicsConfig color grading, RCAS, vignette, and dust motes round-trip and validation") {
+TEST_CASE("GraphicsConfig color grading, RCAS, and vignette round-trip and validation") {
     slw::Config cfg{};
     cfg.graphics.color_grade = slw::ColorGradePreset::ColdTeal;
     cfg.graphics.lut_path = "C:/luts/test.cube";
     cfg.graphics.lut_strength = 0.65f;
     cfg.graphics.vignette_strength = 0.2f;
     cfg.graphics.rcas_strength = 0.4f;
-    cfg.graphics.enable_dust_motes = false;
 
     const std::string text = slw::serialize_config(cfg);
     auto reparsed = slw::parse_config(text);
@@ -674,7 +673,6 @@ TEST_CASE("GraphicsConfig color grading, RCAS, vignette, and dust motes round-tr
     CHECK(reparsed->graphics.lut_strength == doctest::Approx(0.65f));
     CHECK(reparsed->graphics.vignette_strength == doctest::Approx(0.2f));
     CHECK(reparsed->graphics.rcas_strength == doctest::Approx(0.4f));
-    CHECK(reparsed->graphics.enable_dust_motes == false);
 
     const std::string_view bad_configs[] = {
         "[graphics]\ncolor_grade = \"neon\"\n",
@@ -682,7 +680,6 @@ TEST_CASE("GraphicsConfig color grading, RCAS, vignette, and dust motes round-tr
         "[graphics]\nlut_strength = 1.5\n",
         "[graphics]\nvignette_strength = -0.1\n",
         "[graphics]\nrcas_strength = nan\n",
-        "[graphics]\ndust_motes = \"yes\"\n",
     };
     for (const auto bad_toml : bad_configs) {
         auto r = slw::parse_config(bad_toml);

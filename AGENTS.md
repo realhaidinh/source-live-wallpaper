@@ -32,7 +32,7 @@ libs/
   rhi/           interface/ (handles/types) + vulkan/ (Vulkan 1.3 dynamic rendering, Sync2, bindless Set 0)
   renderer/      WorldRenderer (pure EnTT RenderRegistry, clustered forward 16x9x24, water, GPU skinning)
   host/win32/    IDesktopHost (Classic WorkerW & Raised Progman), TrayWatcher, AutoPauseWatcher
-shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, skybox, water, sprite, dust_motes, shadow, contact_shadow, froxel_*, godray_screen, volumetric_composite, cluster_*, exposure, bloom, tonemap, post_aa; common/materials.hlsli)
+shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, skybox, water, sprite, shadow, contact_shadow, froxel_*, godray_screen, volumetric_composite, cluster_*, exposure, bloom, tonemap, post_aa; common/materials.hlsli)
 tools/
   mapdump/       CLI BSP/VMT/VTF inspection tool
   mdldump/       CLI MDL/.ani/$includemodel skeleton & math verification tool

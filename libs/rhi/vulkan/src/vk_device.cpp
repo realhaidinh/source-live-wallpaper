@@ -1105,12 +1105,12 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[10].binding = 10;
         bindings[10].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[10].descriptorCount = 1;
-        bindings[10].stageFlags = k_all_stages;
+        bindings[10].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[11].binding = 11;
         bindings[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[11].descriptorCount = 1;
-        bindings[11].stageFlags = k_all_stages;
+        bindings[11].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[12].binding = 12;
         bindings[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1135,7 +1135,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[16].binding = 16;
         bindings[16].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         bindings[16].descriptorCount = 1;
-        bindings[16].stageFlags = k_all_stages;
+        bindings[16].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[17].binding = 17;
         bindings[17].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;

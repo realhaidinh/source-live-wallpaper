@@ -569,13 +569,6 @@ struct ProjectedTextureGpu {
     bool starts_on = true;
 };
 
-struct DustMotePushConstants {
-    glm::mat4 view_proj{ 1.0f };
-    glm::vec4 cam_right_and_size{ 1.0f, 0.0f, 0.0f, 1.25f };
-    glm::vec4 cam_up_and_alpha{ 0.0f, 0.0f, 1.0f, 0.35f };
-};
-static_assert(sizeof(DustMotePushConstants) == 96);
-
 struct WorldPushConstants {
     glm::mat4 view_proj{ 1.0f };
 };
@@ -984,8 +977,6 @@ struct WorldRenderer::Impl {
     std::vector<std::byte> water_1x_ps_spv;
     std::vector<std::byte> sprite_vs_spv;
     std::vector<std::byte> sprite_ps_spv;
-    std::vector<std::byte> dust_motes_vs_spv;
-    std::vector<std::byte> dust_motes_ps_spv;
 
     // Pipelines (handles + cached raw VkPipeline to avoid slot/generation lookup per draw)
     rhi::PipelineHandle skybox_pipe{};
@@ -1011,7 +1002,6 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle water_depth_only_pipe{};
     rhi::PipelineHandle sprite_alpha_pipe{};
     rhi::PipelineHandle sprite_additive_pipe{};
-    rhi::PipelineHandle dust_motes_pipe{};
     rhi::PipelineHandle exposure_pipe{};
     rhi::PipelineHandle cluster_build_pipe{};
     rhi::PipelineHandle cluster_cull_pipe{};
@@ -1064,7 +1054,6 @@ struct WorldRenderer::Impl {
     VkPipeline vk_water_depth_only_pipe = VK_NULL_HANDLE;
     VkPipeline vk_sprite_alpha_pipe = VK_NULL_HANDLE;
     VkPipeline vk_sprite_additive_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_dust_motes_pipe = VK_NULL_HANDLE;
     VkPipeline vk_exposure_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_build_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_cull_pipe = VK_NULL_HANDLE;
@@ -1750,7 +1739,6 @@ struct WorldRenderer::Impl {
         kill(water_depth_only_pipe, vk_water_depth_only_pipe);
         kill(sprite_alpha_pipe, vk_sprite_alpha_pipe);
         kill(sprite_additive_pipe, vk_sprite_additive_pipe);
-        kill(dust_motes_pipe, vk_dust_motes_pipe);
     }
 
     VoidResult rebuild_msaa_pipelines(rhi::SampleCount samples) {
@@ -2010,23 +1998,6 @@ struct WorldRenderer::Impl {
                                      make_sprite_pipe(rhi::BlendMode::Additive));
                 !r)
                 return r;
-        }
-
-        if (!dust_motes_vs_spv.empty() && !dust_motes_ps_spv.empty()) {
-            rhi::GraphicsPipelineDesc d{};
-            d.vertex_spirv = dust_motes_vs_spv;
-            d.fragment_spirv = dust_motes_ps_spv;
-            d.color_format = hdr_format;
-            d.depth_format = rhi::TextureFormat::D32Float;
-            d.samples = samples;
-            d.cull_mode = rhi::CullMode::None;
-            d.depth_test_enable = true;
-            d.depth_write_enable = false;
-            d.depth_compare = rhi::DepthCompare::LessEqual;
-            d.blend_mode = rhi::BlendMode::Additive;
-            if (auto r = assign_pipe(dust_motes_pipe, vk_dust_motes_pipe, rhi->create_graphics_pipeline(d)); !r) {
-                return r;
-            }
         }
 
         active_samples = samples;
@@ -2891,42 +2862,6 @@ struct WorldRenderer::Impl {
         }
     }
 
-    void draw_dust_motes(VkCommandBuffer cmd, const glm::mat4& view_proj, const glm::vec3& cam_right,
-                         const glm::vec3& cam_up, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
-                         uint32_t& io_push_bytes) const {
-        if (!graphics.enable_dust_motes || vk_dust_motes_pipe == VK_NULL_HANDLE || !has_scene) {
-            return;
-        }
-        uint32_t mote_count = 0u;
-        switch (graphics.particle_detail) {
-        case QualityLevel::Low:
-            mote_count = 160u;
-            break;
-        case QualityLevel::Medium:
-            mote_count = 320u;
-            break;
-        case QualityLevel::High:
-            mote_count = 640u;
-            break;
-        }
-        if (mote_count == 0u) return;
-
-        const VkPipelineLayout layout = rhi->shared_pipeline_layout();
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_dust_motes_pipe);
-        io_pipe_binds += 1u;
-
-        DustMotePushConstants pc{};
-        pc.view_proj = view_proj;
-        pc.cam_right_and_size = glm::vec4(cam_right, 0.55f);
-        pc.cam_up_and_alpha = glm::vec4(cam_up, 0.16f);
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(pc), &pc);
-        io_push_bytes += static_cast<uint32_t>(sizeof(pc));
-        vkCmdDraw(cmd, 6u, mote_count, 0u, 0u);
-        io_draw_calls += 1u;
-    }
-
     void draw_sprite_list(VkCommandBuffer cmd, std::vector<entt::entity>& sprite_entities, const glm::mat4& view_proj,
                           const glm::vec3& cam_pos, const glm::vec3& cam_right, const glm::vec3& cam_up, float sim_time,
                           uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes) {
@@ -3275,8 +3210,6 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto water_1x_ps = rhi::vk::load_spirv_file(shader_dir / "water_1x_ps.spv");
     auto sprite_vs = rhi::vk::load_spirv_file(shader_dir / "sprite_vs.spv");
     auto sprite_ps = rhi::vk::load_spirv_file(shader_dir / "sprite_ps.spv");
-    auto dust_motes_vs = rhi::vk::load_spirv_file(shader_dir / "dust_motes_vs.spv");
-    auto dust_motes_ps = rhi::vk::load_spirv_file(shader_dir / "dust_motes_ps.spv");
     auto exp_cs = rhi::vk::load_spirv_file(shader_dir / "exposure_cs.spv");
     auto cluster_build_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_build_cs.spv");
     auto cluster_cull_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
@@ -3301,7 +3234,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
 
     if (!world_vs || !world_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
         !prop_alphatest_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps || !sprite_vs ||
-        !sprite_ps || !dust_motes_vs || !dust_motes_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs ||
+        !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs ||
         !tone_vs || !tone_ps || !post_aa_ps || !bloom_prefilter_ps || !bloom_downsample_ps || !bloom_upsample_ps ||
         !shadow_world_vs || !shadow_prop_vs || !shadow_prop_skinned_vs || !shadow_at_world_ps || !shadow_at_prop_ps ||
         !froxel_inject_cs || !froxel_integrate_cs || !godray_screen_ps || !vol_composite_ps || !vol_composite_1x_ps ||
@@ -3324,8 +3257,6 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     m_impl->water_1x_ps_spv = std::move(*water_1x_ps);
     m_impl->sprite_vs_spv = std::move(*sprite_vs);
     m_impl->sprite_ps_spv = std::move(*sprite_ps);
-    m_impl->dust_motes_vs_spv = std::move(*dust_motes_vs);
-    m_impl->dust_motes_ps_spv = std::move(*dust_motes_ps);
     m_impl->shadow_world_vs_spv = std::move(*shadow_world_vs);
     m_impl->shadow_prop_vs_spv = std::move(*shadow_prop_vs);
     m_impl->shadow_prop_skinned_vs_spv = std::move(*shadow_prop_skinned_vs);
@@ -6858,10 +6789,6 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 m_impl->draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up,
                                          frame_time, draw_calls, pipe_binds, push_bytes);
             }
-            if (m_impl->has_scene) {
-                set_depth_range_viewport(0.0f, world_max_depth);
-                m_impl->draw_dust_motes(cmd, world_view_proj, cam_right, cam_up, draw_calls, pipe_binds, push_bytes);
-            }
         }
 
         vkCmdEndRendering(cmd);
@@ -7209,10 +7136,6 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 set_depth_range_viewport(0.0f, world_max_depth);
                 m_impl->draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up,
                                          frame_time, draw_calls, pipe_binds, push_bytes);
-            }
-            if (m_impl->has_scene) {
-                set_depth_range_viewport(0.0f, world_max_depth);
-                m_impl->draw_dust_motes(cmd, world_view_proj, cam_right, cam_up, draw_calls, pipe_binds, push_bytes);
             }
             vkCmdEndRendering(cmd);
         }

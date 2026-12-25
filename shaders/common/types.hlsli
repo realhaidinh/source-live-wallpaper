@@ -443,14 +443,6 @@ struct TonemapPushConstants
     float  vignetteStrength;  // Subtle edge vignette [0, 1]
 };
 
-// 96 bytes (dust mote billboard instanced pass)
-struct DustMotePushConstants
-{
-    float4x4 viewProj;
-    float4   camRightAndSize; // xyz = camera right, w = base radius (world units)
-    float4   camUpAndAlpha;   // xyz = camera up, w = global opacity
-};
-
 // 32 bytes
 struct BloomPushConstants
 {

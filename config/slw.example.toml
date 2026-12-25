@@ -87,5 +87,3 @@ lut_strength = 0.8
 vignette_strength = 0.0
 # Perceptual RCAS sharpening strength in [0.0, 1.0] (applies when anti_aliasing = "edge_aa")
 rcas_strength = 0.25
-# Enable sunlit / dynamic-light-tinted floating dust mote particles
-dust_motes = true

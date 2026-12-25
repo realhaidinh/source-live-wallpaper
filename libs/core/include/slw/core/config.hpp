@@ -98,7 +98,6 @@ struct GraphicsConfig {
     float lut_strength = 0.8f;
     float vignette_strength = 0.0f;
     float rcas_strength = 0.25f;
-    bool enable_dust_motes = true;
 
     bool operator==(const GraphicsConfig&) const noexcept = default;
 };
