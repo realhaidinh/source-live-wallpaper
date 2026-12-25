@@ -108,6 +108,47 @@ float SampleSunCsmShadow(float3 worldPos, float3 N, float viewDepth)
     return SampleShadowSlotPcf(slotOffset + c, worldPos, N);
 }
 
+// Fast 1-tap shadow lookup with zero surface normal offset (for air/froxel volumetric scattering).
+float SampleShadowSlot1TapAir(uint slotIdx, float3 worldPos)
+{
+    if (slotIdx >= SLW_MAX_SHADOW_SLOTS || slotIdx == SLW_INVALID_SHADOW_SLOT)
+    {
+        return 1.0f;
+    }
+    ShadowSlotData slot = g_shadowSlots[slotIdx];
+    float4 lp = mul(slot.lightViewProj, float4(worldPos, 1.0f));
+    if (lp.w <= 1e-5f)
+    {
+        return 1.0f;
+    }
+    float3 ndc = lp.xyz / lp.w;
+    if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f)
+    {
+        return 1.0f;
+    }
+    float2 localUv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    float2 atlasUv = slot.uvRect.xy + localUv * slot.uvRect.zw;
+    float texelSize = slot.params.z;
+    float2 uvMin = slot.uvRect.xy + float2(texelSize, texelSize);
+    float2 uvMax = slot.uvRect.xy + slot.uvRect.zw - float2(texelSize, texelSize);
+    float cmpZ = saturate(ndc.z - slot.params.x);
+    return g_shadowAtlas.SampleCmpLevelZero(g_shadowSamplers[SLW_SAMPLER_SHADOW_COMPARE], clamp(atlasUv, uvMin, uvMax), cmpZ);
+}
+
+float SampleSunCsmShadow1TapAir(float3 worldPos, float viewDepth)
+{
+    uint cascadeCount = g_frame.shadowAndVolMeta.x;
+    if (cascadeCount == 0u || viewDepth > g_frame.csmSplits.w)
+    {
+        return 1.0f;
+    }
+    uint slotOffset = g_frame.shadowAndVolMeta.y;
+    uint c = 0u;
+    if (cascadeCount > 1u && viewDepth > g_frame.csmSplits.x) c = 1u;
+    if (cascadeCount > 2u && viewDepth > g_frame.csmSplits.y) c = 2u;
+    return SampleShadowSlot1TapAir(slotOffset + c, worldPos);
+}
+
 float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
 {
     if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) return float3(0.0f, 0.0f, 0.0f);

@@ -294,6 +294,23 @@ slw_add_hlsl_shader(
     DEFINES SLW_WATER_DEPTH_1X=1
 )
 
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/contact_shadow.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME contact_shadow_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/contact_shadow.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME contact_shadow_1x_ps
+    DEFINES SLW_WATER_DEPTH_1X=1
+)
+
 get_target_property(ALL_SPV slw_shaders SLW_COMPILED_SHADERS)
 add_custom_target(slw_shaders_build DEPENDS ${ALL_SPV})
 add_dependencies(slw_shaders slw_shaders_build)

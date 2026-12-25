@@ -73,6 +73,7 @@ enum class BlendMode : uint8_t {
     Opaque = 0,
     AlphaBlend,
     Additive,
+    PremultVolumetric, // dst = src.rgb * 1 + dst.rgb * src.a (in-scatter + Beer-Lambert transmittance)
 };
 
 enum class DepthCompare : uint8_t {

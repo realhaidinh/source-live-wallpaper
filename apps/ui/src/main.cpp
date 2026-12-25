@@ -965,6 +965,9 @@ void draw_ui(UiAppState& app) {
                         }
                         ImGui::EndCombo();
                     }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Froxel 3D volumetrics pair best with Dynamic or High shadows.");
+                    }
 
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);

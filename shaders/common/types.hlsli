@@ -37,6 +37,19 @@ static const uint SLW_LIGHT_SHADOW_SLOT_SHIFT = 16u;
 static const uint SLW_INVALID_SHADOW_SLOT     = 0xFFu;
 static const uint SLW_MAX_SHADOW_SLOTS        = 32u;
 static const uint SLW_SHADOW_FLAG_DYNAMIC_ONLY = 1u << 0u;
+static const uint SLW_FROXEL_X                = 160u;
+static const uint SLW_FROXEL_Y                = 90u;
+static const uint SLW_FROXEL_Z                = 64u;
+
+float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)
+{
+    return zNear * pow(max(zFar / max(zNear, 1e-3f), 1.001f), saturate(zNorm));
+}
+
+float SlwFroxelDepthToSlice(float viewDepth, float zNear, float zFar)
+{
+    return saturate(log(max(viewDepth, zNear) / max(zNear, 1e-3f)) / max(log(zFar / max(zNear, 1e-3f)), 1e-4f));
+}
 
 // 96 bytes exact (matches ShadowSlotDataGpu in world_renderer.cpp)
 struct ShadowSlotData
@@ -429,6 +442,22 @@ struct ClusterBuildPushConstants
 struct ShadowPushConstants
 {
     float4x4 lightViewProj;
+};
+
+// 80 bytes (screen-space contact shadow push constant)
+struct ContactShadowPushConstants
+{
+    float4x4 viewProj;
+    float4   params; // x = maxDist (world units), y = thickness, z = strength, w = asfloat(depthTexIdx)
+};
+
+// 16 bytes (froxel volumetric composite push constant)
+struct VolumetricCompositePushConstants
+{
+    uint depthTexIndex;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
 };
 
 // 80 bytes

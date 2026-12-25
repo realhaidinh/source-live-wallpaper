@@ -2071,6 +2071,14 @@ Result<PipelineHandle> VkDeviceContext::create_graphics_pipeline(const GraphicsP
         cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         cb_att.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (desc.blend_mode == BlendMode::PremultVolumetric) {
+        cb_att.blendEnable = VK_TRUE;
+        cb_att.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cb_att.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        cb_att.colorBlendOp = VK_BLEND_OP_ADD;
+        cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cb_att.alphaBlendOp = VK_BLEND_OP_ADD;
     }
 
     VkPipelineColorBlendStateCreateInfo cb{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
