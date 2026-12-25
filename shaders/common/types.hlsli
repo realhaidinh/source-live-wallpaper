@@ -119,7 +119,9 @@ struct FrameGlobalsData
 [[vk::binding(5, 0)]] StructuredBuffer<float> g_exposure;
 #endif
 [[vk::binding(6, 0)]] StructuredBuffer<WaterMaterialData> g_waterMats;
+#ifndef SLW_WATER_DEPTH_1X
 [[vk::binding(7, 0)]] Texture2DMS<float> g_depthMsaa;
+#endif
 [[vk::binding(8, 0)]] StructuredBuffer<GpuLightData> g_lights;
 #ifdef SLW_CLUSTER_BUILD_WRITE
 [[vk::binding(9, 0)]] RWStructuredBuffer<ClusterAabb> g_clusterAabbsRW;
@@ -161,8 +163,12 @@ static const uint SLW_MAT_WATER_ABOVE       = 1u << 17u;
 static const uint SLW_MAT_WATER_FOG         = 1u << 18u;
 static const uint SLW_MAT_HAS_NORMAL        = 1u << 19u;
 static const uint SLW_MAT_HAS_DEPTH_TEX     = 1u << 20u;
-static const uint SLW_MAT_NORMAL_SNORM      = 1u << 21u;
-static const uint SLW_MAT_NO_FOG            = 1u << 22u;
+static const uint SLW_MAT_NORMAL_SNORM        = 1u << 21u;
+static const uint SLW_MAT_NO_FOG              = 1u << 22u;
+static const uint SLW_MAT_WATER_SIMPLE        = 1u << 23u;
+static const uint SLW_MAT_WATER_NO_SUN_GLINT  = 1u << 24u;
+
+static const uint SLW_TONEMAP_FLAG_SUPERSAMPLE = 1u << 0u;
 
 float2 UnpackHalf2(uint packed)
 {
@@ -267,8 +273,8 @@ struct WaterPushConstants
     float4   modelQuat;       // bytes 80..95: full fp32 unit quaternion
     uint     cubemapIndex;    // bytes 96..99: per-batch cubemap slot in g_cubemaps[]
     uint     refractTexIndex; // bytes 100..103: 1x opaque scene color slot in g_textures[]
-    uint     _pad;            // bytes 104..107: reserved (depth read via g_depthMsaa binding 7)
-    uint     drawFlags;       // bytes 108..111: SLW_MAT_HAS_ENVMAP | SLW_MAT_SKY3D | SLW_MAT_HAS_DEPTH_TEX
+    uint     depthTexIndex;   // bytes 104..107: 1x depth bindless slot (SLW_WATER_DEPTH_1X)
+    uint     drawFlags;       // bytes 108..111: SLW_MAT_HAS_ENVMAP | SLW_MAT_SKY3D | SLW_MAT_HAS_DEPTH_TEX | SLW_MAT_WATER_*
 };
 
 // 128 bytes (exact Vulkan minimum guaranteed push constant budget)
@@ -291,13 +297,15 @@ struct SkyPushConstants
     float vScale;   // 2.0 for half-height (2:1) side skybox textures, 1.0 otherwise
 };
 
-// 16 bytes
+// 32 bytes
 struct TonemapPushConstants
 {
-    uint hdrTextureIndex;
-    float exposure;
-    uint mode; // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
-    float _pad1;
+    uint   hdrTextureIndex;
+    float  exposure;
+    uint   mode;       // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
+    uint   flags;      // SLW_TONEMAP_FLAG_SUPERSAMPLE
+    float2 invSrcSize; // 1.0 / internal HDR target dimensions
+    float2 _pad;
 };
 
 // 16 bytes

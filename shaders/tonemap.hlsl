@@ -37,8 +37,24 @@ float4 PSMain(VSOutput input) : SV_Target0
     float expMult = g_pc.exposure;
     if (g_pc.mode == 0u || g_pc.mode == 2u)
     {
-        hdr = g_textures[g_pc.hdrTextureIndex].Sample(
-            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv).rgb;
+        if ((g_pc.flags & SLW_TONEMAP_FLAG_SUPERSAMPLE) != 0u)
+        {
+            float2 d = g_pc.invSrcSize * 0.5f;
+            float3 s0 = g_textures[g_pc.hdrTextureIndex].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv + float2(-d.x, -d.y)).rgb;
+            float3 s1 = g_textures[g_pc.hdrTextureIndex].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv + float2( d.x, -d.y)).rgb;
+            float3 s2 = g_textures[g_pc.hdrTextureIndex].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv + float2(-d.x,  d.y)).rgb;
+            float3 s3 = g_textures[g_pc.hdrTextureIndex].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv + float2( d.x,  d.y)).rgb;
+            hdr = (s0 + s1 + s2 + s3) * 0.25f;
+        }
+        else
+        {
+            hdr = g_textures[g_pc.hdrTextureIndex].Sample(
+                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.uv).rgb;
+        }
         if (g_pc.mode == 2u)
         {
             expMult *= clamp(g_exposure[0], 0.05f, 16.0f);

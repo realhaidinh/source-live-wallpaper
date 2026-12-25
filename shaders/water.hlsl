@@ -179,57 +179,74 @@ float4 PSMain(VSOutput input) : SV_Target0
     fresnel = saturate(fresnel * clamp(reflectAmount * 2.0f, 0.25f, 1.5f));
 
     // Screen-space refraction with Phase 1 depth-based foreground rejection & true submerged fog depth.
-    float2 screenSize = max(g_frame.viewportAndSkyScale.xy, float2(1.0f, 1.0f));
-    float2 screenUv = input.position.xy / screenSize;
-    float refractScale = clamp(refractAmount, 0.0f, 2.5f) * 0.02f;
-    float2 refractUv = clamp(screenUv + waveXY * refractScale, float2(0.001f, 0.001f), float2(0.999f, 0.999f));
-
-    float submergedDepth = dist * (isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f);
-    if ((g_pc.drawFlags & SLW_MAT_HAS_DEPTH_TEX) != 0u && !isSky3D)
+    // Simple water mode skips refraction and depth reads, using water fog color + cubemap reflection.
+    float3 refractCol;
+    if ((g_pc.drawFlags & SLW_MAT_WATER_SIMPLE) != 0u)
     {
-        float zNear = g_frame.worldZRange.x;
-        float zFar  = g_frame.worldZRange.y;
-        float worldMaxDepth = max(g_frame.worldZRange.z, 1e-3f);
+        refractCol = fogColor * refractTint;
+    }
+    else
+    {
+        float2 screenSize = max(g_frame.viewportAndSkyScale.xy, float2(1.0f, 1.0f));
+        float2 screenUv = input.position.xy / screenSize;
+        float refractScale = clamp(refractAmount, 0.0f, 2.5f) * 0.02f;
+        float2 refractUv = clamp(screenUv + waveXY * refractScale, float2(0.001f, 0.001f), float2(0.999f, 0.999f));
 
-        float waterNdcZ = saturate(input.position.z / worldMaxDepth);
-        float waterLinZ = LinearizeDepthZO(waterNdcZ, zNear, zFar);
-
-        int2 maxPx = int2(screenSize) - int2(1, 1);
-        int2 refractPx = clamp(int2(refractUv * screenSize), int2(0, 0), maxPx);
-        int2 centerPx = clamp(int2(input.position.xy), int2(0, 0), maxPx);
-
-        // Read 4x MSAA depth directly in DEPTH_READ_ONLY_OPTIMAL (sample 0):
-        // avoids VK_RESOLVE_MODE_SAMPLE_ZERO_BIT (~1.5 ms on AMD RDNA3) and only touches water pixels.
-        float sampleRawD = g_depthMsaa.Load(refractPx, 0);
-        float sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
-
-        if (sampleLinZ < waterLinZ - 0.5f)
+        float submergedDepth = dist * (isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f);
+        if ((g_pc.drawFlags & SLW_MAT_HAS_DEPTH_TEX) != 0u && !isSky3D)
         {
-            // Distorted tap hit foreground geometry in front of the water (piling/pier/prop): reject distortion.
-            refractUv = screenUv;
-            sampleRawD = g_depthMsaa.Load(centerPx, 0);
-            sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
+            float zNear = g_frame.worldZRange.x;
+            float zFar  = g_frame.worldZRange.y;
+            float worldMaxDepth = max(g_frame.worldZRange.z, 1e-3f);
+
+            float waterNdcZ = saturate(input.position.z / worldMaxDepth);
+            float waterLinZ = LinearizeDepthZO(waterNdcZ, zNear, zFar);
+
+            int2 maxPx = int2(screenSize) - int2(1, 1);
+            int2 refractPx = clamp(int2(refractUv * screenSize), int2(0, 0), maxPx);
+            int2 centerPx = clamp(int2(input.position.xy), int2(0, 0), maxPx);
+
+#ifdef SLW_WATER_DEPTH_1X
+            float sampleRawD = g_textures[g_pc.depthTexIndex].Load(int3(refractPx, 0)).r;
+#else
+            // Read MSAA depth directly in DEPTH_READ_ONLY_OPTIMAL (sample 0):
+            // avoids VK_RESOLVE_MODE_SAMPLE_ZERO_BIT (~1.5 ms on AMD RDNA3) and only touches water pixels.
+            float sampleRawD = g_depthMsaa.Load(refractPx, 0);
+#endif
+            float sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
+
+            if (sampleLinZ < waterLinZ - 0.5f)
+            {
+                // Distorted tap hit foreground geometry in front of the water (piling/pier/prop): reject distortion.
+                refractUv = screenUv;
+#ifdef SLW_WATER_DEPTH_1X
+                sampleRawD = g_textures[g_pc.depthTexIndex].Load(int3(centerPx, 0)).r;
+#else
+                sampleRawD = g_depthMsaa.Load(centerPx, 0);
+#endif
+                sampleLinZ = LinearizeDepthZO(saturate(sampleRawD / worldMaxDepth), zNear, zFar);
+            }
+
+            // Clamp against sky/far-plane so deep ocean reads as full fog depth rather than infinity.
+            submergedDepth = (sampleRawD >= worldMaxDepth - 1e-4f)
+                ? max(fogEnd, 512.0f)
+                : max(0.0f, sampleLinZ - waterLinZ);
         }
 
-        // Clamp against sky/far-plane so deep ocean reads as full fog depth rather than infinity.
-        submergedDepth = (sampleRawD >= worldMaxDepth - 1e-4f)
-            ? max(fogEnd, 512.0f)
-            : max(0.0f, sampleLinZ - waterLinZ);
-    }
+        refractCol = g_textures[g_pc.refractTexIndex].Sample(
+            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], refractUv).rgb * refractTint;
 
-    float3 refractCol = g_textures[g_pc.refractTexIndex].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_CLAMP], refractUv).rgb * refractTint;
-
-    if ((wm.flags & SLW_MAT_WATER_FOG) != 0u)
-    {
-        float denom = max(fogEnd - fogStart, 1.0f);
-        float fogDist = aboveWater ? submergedDepth : (input.viewDepth * (isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f));
-        float distPastStart = max(fogDist - fogStart, 0.0f);
-        float linearFog = saturate(distPastStart / denom);
-        // Smooth Beer-Lambert absorption starting strictly after fogStart (no premature fogging or kink).
-        float absorbFog = 1.0f - exp(-distPastStart / max(denom * 0.75f, 32.0f));
-        float waterFogFactor = saturate(max(linearFog, absorbFog));
-        refractCol = lerp(refractCol, fogColor, waterFogFactor);
+        if ((wm.flags & SLW_MAT_WATER_FOG) != 0u)
+        {
+            float denom = max(fogEnd - fogStart, 1.0f);
+            float fogDist = aboveWater ? submergedDepth : (input.viewDepth * (isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f));
+            float distPastStart = max(fogDist - fogStart, 0.0f);
+            float linearFog = saturate(distPastStart / denom);
+            // Smooth Beer-Lambert absorption starting strictly after fogStart (no premature fogging or kink).
+            float absorbFog = 1.0f - exp(-distPastStart / max(denom * 0.75f, 32.0f));
+            float waterFogFactor = saturate(max(linearFog, absorbFog));
+            refractCol = lerp(refractCol, fogColor, waterFogFactor);
+        }
     }
 
     // Cubemap fallback reflection
@@ -272,7 +289,8 @@ float4 PSMain(VSOutput input) : SV_Target0
         : refractCol;
 
     // Phase 3: Optional Cook-Torrance GGX sun specular lobe scaled by physical Fresnel.
-    if (aboveWater && !isSky3D && g_frame.sunDirAndIntensity.w > 0.0f)
+    if (aboveWater && !isSky3D && (g_pc.drawFlags & SLW_MAT_WATER_NO_SUN_GLINT) == 0u &&
+        g_frame.sunDirAndIntensity.w > 0.0f)
     {
         float3 sunDir = normalize(g_frame.sunDirAndIntensity.xyz);
         float roughness = clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);

@@ -37,6 +37,15 @@ slw_add_hlsl_shader(
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
     STAGE ps
     ENTRY PSMain
+    OUT_NAME world_alphatest_ps
+    DEFINES SLW_ALPHA_TEST_DISCARD=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
     OUT_NAME world_refl_ps
     DEFINES SLW_PLANAR_CLIP=1
 )
@@ -64,6 +73,15 @@ slw_add_hlsl_shader(
     STAGE ps
     ENTRY PSMain
     OUT_NAME prop_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_alphatest_ps
+    DEFINES SLW_ALPHA_TEST_DISCARD=1
 )
 
 slw_add_hlsl_shader(
@@ -105,6 +123,15 @@ slw_add_hlsl_shader(
     STAGE ps
     ENTRY PSMain
     OUT_NAME water_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/water.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME water_1x_ps
+    DEFINES SLW_WATER_DEPTH_1X=1
 )
 
 slw_add_hlsl_shader(

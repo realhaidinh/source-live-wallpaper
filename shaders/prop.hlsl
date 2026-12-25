@@ -110,7 +110,7 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     if ((g_pc.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
-#ifdef SLW_PLANAR_CLIP
+#if defined(SLW_PLANAR_CLIP) || defined(SLW_ALPHA_TEST_DISCARD)
         if (outAlpha < g_pc.alphaTestRef)
         {
             discard;

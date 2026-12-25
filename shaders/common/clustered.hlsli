@@ -118,13 +118,16 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
     }
 
     // Clustered point & spot lights (both baked BspWorldLights and dynamic/stress lights).
-    uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
-    ClusterGridEntry entry = g_clusterGrid[clusterIdx];
-    uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
-    for (uint i = 0u; i < maxCount; ++i)
+    if (dirOffset > 0u)
     {
-        uint lightIdx = g_clusterIndices[entry.offset + i];
-        accum += EvalClusterLightDiffuse(g_lights[lightIdx], worldPos, N);
+        uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
+        ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+        uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+        for (uint i = 0u; i < maxCount; ++i)
+        {
+            uint lightIdx = g_clusterIndices[entry.offset + i];
+            accum += EvalClusterLightDiffuse(g_lights[lightIdx], worldPos, N);
+        }
     }
     return accum;
 }

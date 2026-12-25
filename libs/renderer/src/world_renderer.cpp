@@ -46,6 +46,9 @@ constexpr uint32_t k_mat_flag_has_normal = 1u << 19u;
 constexpr uint32_t k_mat_flag_has_depth_tex = 1u << 20u;
 constexpr uint32_t k_mat_flag_normal_snorm = 1u << 21u;
 constexpr uint32_t k_mat_flag_no_fog = 1u << 22u;
+constexpr uint32_t k_mat_flag_water_simple = 1u << 23u;
+constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
+constexpr uint32_t k_tonemap_flag_supersample = 1u << 0u;
 
 constexpr uint32_t k_max_water_materials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
 constexpr uint32_t k_max_bone_matrices = 8192u; // 8192 * 48 B = 384 KiB (uploaded in <= 64 KiB chunks)
@@ -296,7 +299,7 @@ struct WaterPushConstants {
     glm::vec4 model_quat{ 0.0f, 0.0f, 0.0f, 1.0f };
     uint32_t cubemap_index = 0;
     uint32_t refract_tex_index = 0;
-    uint32_t _pad = 0;
+    uint32_t depth_tex_index = 0;
     uint32_t draw_flags = 0;
 };
 static_assert(sizeof(WaterPushConstants) == 112);
@@ -361,9 +364,11 @@ struct TonemapPushConstants {
     uint32_t hdr_texture_index = 0;
     float exposure = 1.0f;
     uint32_t mode = 0;
-    float _pad1 = 0.0f;
+    uint32_t flags = 0;
+    glm::vec2 inv_src_size{ 0.0f, 0.0f };
+    glm::vec2 _pad{ 0.0f, 0.0f };
 };
-static_assert(sizeof(TonemapPushConstants) == 16);
+static_assert(sizeof(TonemapPushConstants) == 32);
 
 rhi::TextureFormat map_gpu_format(formats::GpuTextureFormat fmt, bool is_srgb) noexcept {
     switch (fmt) {
@@ -1323,7 +1328,7 @@ struct WorldRenderer::Impl {
             pc.model_quat = model_quat;
             pc.cubemap_index = env_cube_idx;
             pc.refract_tex_index = refract_tex_bindless;
-            pc._pad = 0u;
+            pc.depth_tex_index = 0u;
             pc.draw_flags = draw_flags;
 
             vkCmdPushConstants(cmd, layout,
