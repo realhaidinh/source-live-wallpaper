@@ -186,6 +186,36 @@ TEST_CASE("ThreadPool stress test (TSan target)") {
     CHECK(bg_sum.load() == k_jobs);
 }
 
+TEST_CASE("ThreadPool stack JobCounter lifetime stress test") {
+    slw::ThreadPool pool(4);
+    std::atomic<uint64_t> total{ 0 };
+
+    // Repeatedly allocate JobCounter on a nested stack frame and immediately clobber that stack
+    // region after wait() / parallel_for() returns. Triggers the decrement/notify UAF reliably
+    // if JobCounter::decrement() notifies or unlocks after the waiter observes completion.
+    auto run_nested_high = [&](uint32_t chunks) {
+        pool.parallel_for(chunks, 1u, slw::JobPriority::High, [&](uint32_t begin, uint32_t end) {
+            total.fetch_add(end - begin, std::memory_order_relaxed);
+        });
+    };
+    auto clobber_stack = [](volatile uint64_t seed) {
+        volatile uint64_t buf[64];
+        for (size_t i = 0; i < 64; ++i) {
+            buf[i] = seed ^ 0x8000000200000000ULL;
+        }
+        return buf[seed & 63u];
+    };
+
+    constexpr uint32_t k_iters = 5'000;
+    uint64_t sink = 0;
+    for (uint32_t i = 0; i < k_iters; ++i) {
+        run_nested_high(4u);
+        sink += clobber_stack(i);
+    }
+    CHECK(total.load() == static_cast<uint64_t>(k_iters) * 4u);
+    CHECK(sink != 0u);
+}
+
 TEST_CASE("Config serialization and atomic SaveConfigFile round-trip (M8)") {
     slw::Config orig{};
     orig.game_dir = std::filesystem::path("E:/SteamLibrary/steamapps/common/Half-Life 2/hl2");

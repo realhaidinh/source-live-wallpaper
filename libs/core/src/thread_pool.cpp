@@ -69,18 +69,21 @@ void ThreadPool::wait(JobCounter& counter, JobPriority counter_priority) {
     // Spec v3.1 Section 8.1 invariant: workers must never block waiting on counters.
     assert(!t_is_worker_thread && "ThreadPool::wait() must never be called from inside a worker job!");
 
-    while (!counter.is_complete()) {
-        if (counter_priority == JobPriority::High) {
-            Job help_job{};
-            if (try_pop_high_job(help_job)) {
-                execute_job(help_job);
-                continue;
+    if (counter_priority == JobPriority::High) {
+        for (;;) {
+            if (counter.is_complete()) {
+                return;
             }
+            Job help_job{};
+            if (!try_pop_high_job(help_job)) {
+                break;
+            }
+            execute_job(help_job);
         }
-
-        std::unique_lock lock(counter.mutex);
-        counter.cv.wait(lock, [&counter] { return counter.is_complete(); });
     }
+
+    std::unique_lock lock(counter.mutex);
+    counter.cv.wait(lock, [&counter] { return counter.remaining == 0; });
 }
 
 void ThreadPool::worker_loop(std::stop_token stop_token) {

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <atomic>
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -16,20 +16,26 @@ enum class JobPriority : uint8_t {
 };
 
 struct JobCounter {
-    std::atomic<uint32_t> remaining{ 0 };
-    std::mutex mutex;
+    uint32_t remaining = 0;
+    mutable std::mutex mutex;
     std::condition_variable cv;
 
-    void increment(uint32_t delta = 1) noexcept { remaining.fetch_add(delta, std::memory_order_relaxed); }
+    void increment(uint32_t delta = 1) noexcept {
+        std::scoped_lock lock(mutex);
+        remaining += delta;
+    }
 
     void decrement() noexcept {
-        if (remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            std::scoped_lock lock(mutex);
+        std::scoped_lock lock(mutex);
+        if (--remaining == 0) {
             cv.notify_all();
         }
     }
 
-    [[nodiscard]] bool is_complete() const noexcept { return remaining.load(std::memory_order_acquire) == 0; }
+    [[nodiscard]] bool is_complete() const noexcept {
+        std::scoped_lock lock(mutex);
+        return remaining == 0;
+    }
 };
 
 struct Job {
@@ -74,13 +80,19 @@ public:
         }
 
         struct ChunkCtx {
-            Fn* fn;
-            uint32_t begin;
-            uint32_t end;
+            Fn* fn = nullptr;
+            uint32_t begin = 0;
+            uint32_t end = 0;
         };
 
-        std::vector<ChunkCtx> contexts;
-        contexts.reserve(chunk_count);
+        constexpr uint32_t k_inline_chunks = 32u;
+        std::array<ChunkCtx, k_inline_chunks> inline_contexts{};
+        std::vector<ChunkCtx> heap_contexts;
+        ChunkCtx* contexts = inline_contexts.data();
+        if (chunk_count > k_inline_chunks) {
+            heap_contexts.resize(chunk_count);
+            contexts = heap_contexts.data();
+        }
 
         JobCounter counter;
         counter.increment(chunk_count);
@@ -88,16 +100,16 @@ public:
         for (uint32_t i = 0; i < chunk_count; ++i) {
             const uint32_t begin = i * effective_grain;
             const uint32_t end = (begin + effective_grain < count) ? (begin + effective_grain) : count;
-            contexts.push_back(ChunkCtx{ &fn, begin, end });
+            contexts[i] = ChunkCtx{ &fn, begin, end };
         }
 
-        for (auto& ctx : contexts) {
+        for (uint32_t i = 0; i < chunk_count; ++i) {
             Job job{};
             job.fn = [](void* raw) {
                 auto* c = static_cast<ChunkCtx*>(raw);
                 (*c->fn)(c->begin, c->end);
             };
-            job.data = &ctx;
+            job.data = &contexts[i];
             job.counter = &counter;
             submit(job, priority);
         }
