@@ -567,6 +567,61 @@ struct AudioEngine::Impl {
         return 1.0f;
     }
 
+    struct RetiredAcoustics {
+        std::unique_ptr<SteamAudioAcoustics> acoustics;
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+        std::array<IPLBinauralEffect, k_max_binaural_slots> binaural_effects{};
+        IPLAudioBuffer ipl_mono_buf{};
+        IPLAudioBuffer ipl_stereo_buf{};
+        bool ipl_buffers_allocated = false;
+#endif
+    };
+
+    // Detaches Steam Audio DSP objects + acoustics under mutex without invoking phonon.dll while m_worker may be active.
+    RetiredAcoustics detach_acoustics_locked() noexcept {
+        RetiredAcoustics ret{};
+        ret.acoustics = std::move(active_acoustics);
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+        ret.binaural_effects = binaural_effects;
+        binaural_effects.fill(nullptr);
+        binaural_owner_ids.fill(0u);
+        binaural_slot_count = 0u;
+        ret.ipl_mono_buf = ipl_mono_buf;
+        ret.ipl_stereo_buf = ipl_stereo_buf;
+        ret.ipl_buffers_allocated = ipl_buffers_allocated;
+        ipl_mono_buf = {};
+        ipl_stereo_buf = {};
+        ipl_buffers_allocated = false;
+#endif
+        return ret;
+    }
+
+    // Stops m_worker BEFORE releasing IPLBinauralEffect / IPLAudioBuffer / IPLContext (must run off-lock).
+    void destroy_retired_acoustics(RetiredAcoustics& ret) noexcept {
+        if (ret.acoustics) {
+            ret.acoustics->stop_worker();
+        }
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+        if (steam_audio_api.is_loaded()) {
+            for (auto& eff : ret.binaural_effects) {
+                if (eff) {
+                    steam_audio_api.binaural_effect_release(&eff);
+                    eff = nullptr;
+                }
+            }
+            if (ret.ipl_buffers_allocated && ret.acoustics && ret.acoustics->context()) {
+                steam_audio_api.audio_buffer_free(ret.acoustics->context(), &ret.ipl_mono_buf);
+                steam_audio_api.audio_buffer_free(ret.acoustics->context(), &ret.ipl_stereo_buf);
+                ret.ipl_buffers_allocated = false;
+            }
+        }
+#endif
+        if (ret.acoustics) {
+            ret.acoustics->shutdown();
+            ret.acoustics.reset();
+        }
+    }
+
     void release_ipl_dsp_locked() noexcept {
 #ifdef SLW_HAS_STEAM_AUDIO_HEADERS
         if (steam_audio_api.is_loaded()) {
@@ -1314,11 +1369,10 @@ void AudioEngine::shutdown() {
         m_impl->device_open = false;
     }
     std::vector<std::unique_ptr<StreamState>> trash;
-    std::unique_ptr<SteamAudioAcoustics> old_acoustics;
+    Impl::RetiredAcoustics retired{};
     {
         std::lock_guard lock(m_impl->mutex);
-        m_impl->release_ipl_dsp_locked();
-        old_acoustics = std::move(m_impl->active_acoustics);
+        retired = m_impl->detach_acoustics_locked();
         m_impl->unload_map_locked(trash);
         m_impl->asset_cache.clear();
         m_impl->missing_keys.clear();
@@ -1327,10 +1381,7 @@ void AudioEngine::shutdown() {
         m_impl->active_soundscape_entity = -1;
         m_impl->initialized = false;
     }
-    if (old_acoustics) {
-        old_acoustics->shutdown();
-        old_acoustics.reset();
-    }
+    m_impl->destroy_retired_acoustics(retired);
     m_impl->steam_audio_api.unload();
     m_impl->drain_retired_streams(trash);
 }
@@ -1609,7 +1660,7 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
                     }
                 }
                 if (!eff_cancel.load(std::memory_order_relaxed)) {
-                    ac->start_worker();
+                    // Worker starts in commit_prepared_map_audio() after init_ipl_dsp_locked() finishes.
                     out->acoustics = std::move(ac);
                 }
             }
@@ -1623,12 +1674,11 @@ void AudioEngine::commit_prepared_map_audio(PreparedMapAudioPtr prepared) {
     if (!prepared) return;
 
     std::vector<std::unique_ptr<StreamState>> trash;
-    std::unique_ptr<SteamAudioAcoustics> old_acoustics;
+    Impl::RetiredAcoustics retired{};
     {
         std::lock_guard lock(m_impl->mutex);
         const bool mount_changed = (prepared->game_mount_key != m_impl->game_mount_key);
-        m_impl->release_ipl_dsp_locked();
-        old_acoustics = std::move(m_impl->active_acoustics);
+        retired = m_impl->detach_acoustics_locked();
         m_impl->unload_map_locked(trash);
 
         if (mount_changed) {
@@ -1669,11 +1719,12 @@ void AudioEngine::commit_prepared_map_audio(PreparedMapAudioPtr prepared) {
         m_impl->soundscape_meta = std::move(prepared->soundscape_meta);
         m_impl->active_acoustics = std::move(prepared->acoustics);
         m_impl->init_ipl_dsp_locked();
+        if (m_impl->active_acoustics) {
+            m_impl->active_acoustics->start_worker();
+        }
         m_impl->evict_lru_unpinned_locked();
     }
-    if (old_acoustics) {
-        old_acoustics->shutdown();
-    }
+    m_impl->destroy_retired_acoustics(retired);
     m_impl->drain_retired_streams(trash);
 }
 
@@ -1690,16 +1741,13 @@ VoidResult AudioEngine::load_map_audio(const vfs::FileSystem& vfs, const formats
 void AudioEngine::unload_map() {
     m_impl->prep_cancel.store(true, std::memory_order_release);
     std::vector<std::unique_ptr<StreamState>> trash;
-    std::unique_ptr<SteamAudioAcoustics> old_acoustics;
+    Impl::RetiredAcoustics retired{};
     {
         std::lock_guard lock(m_impl->mutex);
-        m_impl->release_ipl_dsp_locked();
-        old_acoustics = std::move(m_impl->active_acoustics);
+        retired = m_impl->detach_acoustics_locked();
         m_impl->unload_map_locked(trash);
     }
-    if (old_acoustics) {
-        old_acoustics->shutdown();
-    }
+    m_impl->destroy_retired_acoustics(retired);
     m_impl->drain_retired_streams(trash);
 }
 

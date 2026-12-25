@@ -436,23 +436,23 @@ struct SkyPushConstants
     float vScale;   // 2.0 for half-height (2:1) side skybox textures, 1.0 otherwise
 };
 
-// 120 bytes (<= 128 byte budget; full-res tonemap + bloom + fused full-res contact shadow & froxel volumetric + 3D LUT)
+// 72 bytes (<= 128 byte budget; full-res tonemap + bloom + fused full-res contact shadow & froxel volumetric + 3D LUT)
 struct TonemapPushConstants
 {
-    uint     hdrTextureIndex;
-    float    exposure;
-    uint     mode;              // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
-    uint     flags;             // SLW_TONEMAP_FLAG_* (bit 3 = contact shadow, bit 4 = froxel vol)
-    float2   invSrcSize;        // 1.0 / internal HDR target dimensions
-    uint     bloomTextureIndex; // Bindless index of bloom mip 0 when SLW_TONEMAP_FLAG_BLOOM is set
-    float    bloomStrength;     // Final bloom multiplier (already incorporates env_tonemap_controller bloomScale)
-    uint     lutTextureIndex;   // Bindless index of 2D-unwrapped 3D LUT strip (size*size x size)
-    float    lutSize;           // 0 = disabled, e.g. 32.0
-    float    lutStrength;       // Blend factor [0, 1]
-    float    vignetteStrength;  // Subtle edge vignette [0, 1]
-    uint     depthTexIndex;     // 1x depth bindless index (0 when MSAA; uses g_depthMsaa)
-    uint     _padTone;
-    float4x4 worldViewProj;     // Current frame viewProj for fused full-res clip-space contact shadow raymarch
+    uint   hdrTextureIndex;
+    float  exposure;
+    uint   mode;              // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
+    uint   flags;             // SLW_TONEMAP_FLAG_* (bit 3 = contact shadow, bit 4 = froxel vol, bit 5 = 1x linear depth)
+    float2 invSrcSize;        // 1.0 / internal HDR target dimensions
+    uint   bloomTextureIndex; // Bindless index of bloom mip 0 when SLW_TONEMAP_FLAG_BLOOM is set
+    float  bloomStrength;     // Final bloom multiplier (already incorporates env_tonemap_controller bloomScale)
+    uint   lutTextureIndex;   // Bindless index of 2D-unwrapped 3D LUT strip (size*size x size)
+    float  lutSize;           // 0 = disabled, e.g. 32.0
+    float  lutStrength;       // Blend factor [0, 1]
+    float  vignetteStrength;  // Subtle edge vignette [0, 1]
+    uint   depthTexIndex;     // 1x linear depth (or 1x raw depth) bindless index (0 when MSAA fallback)
+    uint   _padTone;
+    float4 sunClipDelta;      // Precomputed worldViewProj * float4(sunDir * 56.0, 0.0) for 0-matmul contact shadows
 };
 
 // 48 bytes

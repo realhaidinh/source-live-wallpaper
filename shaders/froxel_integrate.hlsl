@@ -43,7 +43,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
         float4 s = g_froxelScatterSampled[curSlot].Load(int4(int(id.x), int(id.y), int(z), 0));
         float3 sliceScatter = max(s.rgb, 0.0f);
-        float sigmaT = max(s.a, 0.0f);
+        float sigmaT = max(g_frame.volumetricParams.x, 0.0f);
 
         float sliceTrans = exp(-sigmaT * stepLen);
         float3 stepIntegral = (sigmaT > 1e-6f)

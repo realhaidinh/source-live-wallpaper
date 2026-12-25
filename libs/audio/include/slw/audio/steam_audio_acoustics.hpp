@@ -167,7 +167,13 @@ private:
     IPLHRTF m_hrtf = nullptr;
     IPLSimulator m_simulator = nullptr;
     std::array<IPLSource, k_max_acoustic_sources> m_sim_sources{};
+    uint32_t m_active_sim_source_count = 0u;
     IPLSource m_reverb_source = nullptr;
+    IPLint32 m_max_num_rays = 1024;
+    IPLint32 m_max_occlusion_samples = 16;
+    IPLint32 m_max_order = 1;
+    float m_max_duration = 1.0f;
+    bool m_pathing_enabled = false;
 #endif
 
     mutable std::mutex m_input_mutex;

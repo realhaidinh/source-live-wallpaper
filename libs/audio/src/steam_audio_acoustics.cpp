@@ -328,11 +328,17 @@ VoidResult SteamAudioAcoustics::init(const SteamAudioApi* api, const AcousticsIn
         (is_high ? IPL_SIMULATIONFLAGS_PATHING : 0));
     sim_settings.sceneType = scene_settings.type;
     sim_settings.reflectionType = IPL_REFLECTIONEFFECTTYPE_PARAMETRIC;
-    sim_settings.maxNumOcclusionSamples = is_high ? 64 : 16;
-    sim_settings.maxNumRays = is_high ? 4096 : 1024;
+    m_max_occlusion_samples = is_high ? 64 : 16;
+    m_max_num_rays = is_high ? 4096 : 1024;
+    m_max_duration = is_high ? 2.0f : 1.0f;
+    m_max_order = is_high ? 2 : 1;
+    m_pathing_enabled = is_high;
+
+    sim_settings.maxNumOcclusionSamples = m_max_occlusion_samples;
+    sim_settings.maxNumRays = m_max_num_rays;
     sim_settings.numDiffuseSamples = 32;
-    sim_settings.maxDuration = is_high ? 2.0f : 1.0f;
-    sim_settings.maxOrder = is_high ? 2 : 1;
+    sim_settings.maxDuration = m_max_duration;
+    sim_settings.maxOrder = m_max_order;
     sim_settings.maxNumSources = static_cast<IPLint32>(k_max_acoustic_sources + 1u);
     sim_settings.numThreads = is_high ? 2 : 1;
     sim_settings.numVisSamples = is_high ? 16 : 0;
@@ -345,14 +351,17 @@ VoidResult SteamAudioAcoustics::init(const SteamAudioApi* api, const AcousticsIn
     }
     m_api->simulator_set_scene(m_simulator, m_scene);
 
+    // Voice sources only run direct (+ optional pathing); reflections run exclusively on m_reverb_source.
+    // Sources are added dynamically in worker_loop() so inactive slots never enter Steam Audio with zeroed inputs.
     IPLSourceSettings src_settings{};
-    src_settings.flags = sim_settings.flags;
+    src_settings.flags = static_cast<IPLSimulationFlags>(
+        IPL_SIMULATIONFLAGS_DIRECT | (is_high ? IPL_SIMULATIONFLAGS_PATHING : 0));
+    m_active_sim_source_count = 0u;
     for (uint32_t i = 0; i < k_max_acoustic_sources; ++i) {
         if (m_api->source_create(m_simulator, &src_settings, &m_sim_sources[i]) != IPL_STATUS_SUCCESS) {
             shutdown();
             return make_error(ErrorCode::Internal, "iplSourceCreate failed");
         }
-        m_api->source_add(m_sim_sources[i], m_simulator);
     }
 
     IPLSourceSettings rev_settings{};
@@ -653,7 +662,8 @@ float SteamAudioAcoustics::evaluate_direct_occlusion_sync(const glm::vec3& liste
     (void)source_pos_source;
     return 1.0f;
 #else
-    if (!m_initialized || !m_api || !m_simulator || !m_sim_sources[0]) {
+    // Caller invariant: must not run concurrently with worker_loop() (unsynchronized m_simulator / m_active_sim_source_count).
+    if (!m_initialized || !m_api || !m_simulator || !m_sim_sources[0] || m_worker.joinable()) {
         return 1.0f;
     }
 
@@ -673,6 +683,10 @@ float SteamAudioAcoustics::evaluate_direct_occlusion_sync(const glm::vec3& liste
     in.numTransmissionRays = 4;
     in.airAbsorptionModel.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
 
+    if (m_active_sim_source_count == 0u) {
+        m_api->source_add(m_sim_sources[0], m_simulator);
+        m_active_sim_source_count = 1u;
+    }
     m_api->source_set_inputs(m_sim_sources[0], IPL_SIMULATIONFLAGS_DIRECT, &in);
     m_api->simulator_commit(m_simulator);
     m_api->simulator_run_direct(m_simulator);
@@ -737,16 +751,17 @@ void SteamAudioAcoustics::worker_loop(std::stop_token st) {
         if (cur_q == AcousticsQuality::Off) continue;
         const bool is_high = (cur_q == AcousticsQuality::High);
         const auto refl_interval = is_high ? std::chrono::milliseconds(75) : std::chrono::milliseconds(150);
-        const bool has_probes = (is_high && m_probe_batch != nullptr && m_probe_count.load(std::memory_order_relaxed) > 0u);
+        const bool has_probes =
+            (is_high && m_pathing_enabled && m_probe_batch != nullptr && m_probe_count.load(std::memory_order_relaxed) > 0u);
         const auto now = Clock::now();
         const bool run_refl = (now - last_refl >= refl_interval);
 
         IPLSimulationSharedInputs shared{};
         shared.listener = make_ipl_coords(input.listener_pos, input.listener_forward, input.listener_up);
-        shared.numRays = is_high ? 4096 : 1024;
+        shared.numRays = std::min(is_high ? 4096 : 1024, m_max_num_rays);
         shared.numBounces = is_high ? 8 : 4;
-        shared.duration = is_high ? 2.0f : 1.0f;
-        shared.order = is_high ? 2 : 1;
+        shared.duration = std::min(is_high ? 2.0f : 1.0f, m_max_duration);
+        shared.order = std::min(is_high ? 2 : 1, m_max_order);
         shared.irradianceMinDistance = 1.0f;
 
         IPLSimulationFlags active_flags = IPL_SIMULATIONFLAGS_DIRECT;
@@ -755,6 +770,15 @@ void SteamAudioAcoustics::worker_loop(std::stop_token st) {
         m_api->simulator_set_shared_inputs(m_simulator, active_flags, &shared);
 
         const uint32_t count = std::min(input.source_count, k_max_acoustic_sources);
+        while (m_active_sim_source_count < count) {
+            m_api->source_add(m_sim_sources[m_active_sim_source_count], m_simulator);
+            ++m_active_sim_source_count;
+        }
+        while (m_active_sim_source_count > count) {
+            --m_active_sim_source_count;
+            m_api->source_remove(m_sim_sources[m_active_sim_source_count], m_simulator);
+        }
+
         for (uint32_t i = 0; i < count; ++i) {
             IPLSimulationInputs sin{};
             sin.flags = static_cast<IPLSimulationFlags>(IPL_SIMULATIONFLAGS_DIRECT |
@@ -765,7 +789,7 @@ void SteamAudioAcoustics::worker_loop(std::stop_token st) {
             sin.source = make_ipl_coords(input.sources[i].pos_source, { 1, 0, 0 }, { 0, 0, 1 });
             sin.occlusionType = IPL_OCCLUSIONTYPE_VOLUMETRIC;
             sin.occlusionRadius = is_high ? 0.5f : 0.35f;
-            sin.numOcclusionSamples = is_high ? 64 : 16;
+            sin.numOcclusionSamples = std::min(is_high ? 64 : 16, m_max_occlusion_samples);
             sin.numTransmissionRays = 4;
             sin.airAbsorptionModel.type = IPL_AIRABSORPTIONTYPE_DEFAULT;
             if (has_probes) {
@@ -855,19 +879,24 @@ void SteamAudioAcoustics::shutdown() {
             m_api->source_release(&m_reverb_source);
             m_reverb_source = nullptr;
         }
-        for (auto& s : m_sim_sources) {
+        for (uint32_t i = 0; i < k_max_acoustic_sources; ++i) {
+            auto& s = m_sim_sources[i];
             if (s) {
-                if (m_simulator) m_api->source_remove(s, m_simulator);
+                if (m_simulator && i < m_active_sim_source_count) {
+                    m_api->source_remove(s, m_simulator);
+                }
                 m_api->source_release(&s);
                 s = nullptr;
             }
         }
+        m_active_sim_source_count = 0u;
         if (m_probe_batch) {
             if (m_simulator) m_api->simulator_remove_probe_batch(m_simulator, m_probe_batch);
             m_api->probe_batch_release(&m_probe_batch);
             m_probe_batch = nullptr;
         }
         if (m_simulator) {
+            m_api->simulator_commit(m_simulator);
             m_api->simulator_release(&m_simulator);
             m_simulator = nullptr;
         }

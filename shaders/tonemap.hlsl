@@ -80,6 +80,7 @@ float3 SrgbToLinearExact(float3 c)
 
 static const uint SLW_TONEMAP_FLAG_CONTACT_SHADOW = 1u << 3u;
 static const uint SLW_TONEMAP_FLAG_FROXEL_VOL     = 1u << 4u;
+static const uint SLW_TONEMAP_FLAG_LINEAR_DEPTH   = 1u << 5u;
 
 float ToneIgn(float2 p)
 {
@@ -91,21 +92,26 @@ float ToneLinearizeDepth(float ndcZ, float zNear, float zFar)
     return (zNear * zFar) / max(zFar - ndcZ * (zFar - zNear), 1e-4f);
 }
 
-float ToneLoadRawDepth(int2 px)
+float ToneLoadLinearDepth(int2 px, bool isLinearTex, float worldMaxDepth, float invWorldMax, float zNear, float zFar)
 {
-#ifndef SLW_WATER_DEPTH_1X
-    return g_depthMsaa.Load(px, 0);
-#else
-    if (g_pc.depthTexIndex != 0u)
+    if (isLinearTex)
     {
         return g_textures[g_pc.depthTexIndex].Load(int3(px, 0)).r;
     }
-    return 1.0f;
+#ifndef SLW_WATER_DEPTH_1X
+    float rawD = g_depthMsaa.Load(px, 0);
+#else
+    float rawD = (g_pc.depthTexIndex != 0u)
+        ? g_textures[g_pc.depthTexIndex].Load(int3(px, 0)).r
+        : 1.0f;
 #endif
+    return (rawD >= worldMaxDepth - 1e-4f)
+        ? zFar
+        : ToneLinearizeDepth(saturate(rawD * invWorldMax), zNear, zFar);
 }
 
-float EvalFusedContactShadow(int2 px, float2 uv, float2 vpSize, int2 maxPx, float worldNdcZ, float viewDepth,
-                             float worldMaxDepth, float zNear, float zFar)
+float EvalFusedContactShadow(int2 px, float2 uv, float2 vpSize, int2 maxPx, float viewDepth,
+                             bool isLinearTex, float worldMaxDepth, float invWorldMax, float zNear, float zFar)
 {
     bool skip = (g_frame.sunDirAndIntensity.w <= 1e-4f) || (viewDepth >= 2560.0f);
     if (WaveActiveAllTrue(skip)) return 0.0f;
@@ -113,10 +119,12 @@ float EvalFusedContactShadow(int2 px, float2 uv, float2 vpSize, int2 maxPx, floa
 
     float distFade = 1.0f - smoothstep(1024.0f, 2560.0f, viewDepth);
     float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-    float4 wpH = mul(g_frame.invViewProj, float4(ndc, worldNdcZ, 1.0f));
-    if (abs(wpH.w) <= 1e-5f) return 0.0f;
-    float3 worldPos = wpH.xyz / wpH.w;
-    float3 sunDir = normalize(g_frame.sunDirAndIntensity.xyz);
+
+    // Direct clipStart reconstruction from (ndc, viewDepth) under perspectiveRH_ZO (eliminates 3 mat4 multiplies/px):
+    // clip.z = worldNdcZ * viewDepth = (viewDepth - zNear) * (zFar / (zFar - zNear))
+    float clipZ = (viewDepth - zNear) * (zFar / max(zFar - zNear, 1e-4f));
+    float4 clipStart = float4(ndc.x * viewDepth, ndc.y * viewDepth, clipZ, viewDepth);
+    float4 clipDelta = g_pc.sunClipDelta;
 
     static const int kSteps = 12;
     const float maxDist = 56.0f;
@@ -125,11 +133,6 @@ float EvalFusedContactShadow(int2 px, float2 uv, float2 vpSize, int2 maxPx, floa
     const float invSteps = 1.0f / float(kSteps);
     float startFrac = (6.0f + ToneIgn(float2(px)) * (maxDist * invSteps) * 0.5f) / maxDist;
     float bias = max(2.0f, viewDepth * 0.005f);
-
-    float4 clipStart = mul(g_pc.worldViewProj, float4(worldPos, 1.0f));
-    float4 clipEnd   = mul(g_pc.worldViewProj, float4(worldPos + sunDir * maxDist, 1.0f));
-    float4 clipDelta = clipEnd - clipStart;
-    float invWorldMax = 1.0f / max(worldMaxDepth, 1e-3f);
 
     float occlusion = 0.0f;
     [unroll]
@@ -150,10 +153,9 @@ float EvalFusedContactShadow(int2 px, float2 uv, float2 vpSize, int2 maxPx, floa
 
         float2 rUv = float2(rNdc.x * 0.5f + 0.5f, 0.5f - rNdc.y * 0.5f);
         int2 rPx = clamp(int2(rUv * vpSize), int2(0, 0), maxPx);
-        float sampleRaw = ToneLoadRawDepth(rPx);
-        if (sampleRaw >= worldMaxDepth - 1e-4f) continue;
+        float sceneLinear = ToneLoadLinearDepth(rPx, isLinearTex, worldMaxDepth, invWorldMax, zNear, zFar);
+        if (sceneLinear >= zFar - 0.5f) continue;
 
-        float sceneLinear = ToneLinearizeDepth(saturate(sampleRaw * invWorldMax), zNear, zFar);
         float depthDiff = clip.w - sceneLinear;
         if (depthDiff > bias && depthDiff < thickness)
         {
@@ -210,18 +212,18 @@ float4 PSMain(VSOutput input) : SV_Target0
         int2 px = clamp(int2(input.uv * vpSize), int2(0, 0), maxPx);
 
         float worldMaxDepth = (g_frame.worldZRange.z > 0.01f) ? g_frame.worldZRange.z : 1.0f;
+        float invWorldMax = 1.0f / max(worldMaxDepth, 1e-3f);
         float zNear = max(g_frame.clusterZParams.x, 1.0f);
         float zFarFull = max(g_frame.clusterZParams.y, zNear + 1.0f);
+        bool isLinearTex = ((g_pc.flags & SLW_TONEMAP_FLAG_LINEAR_DEPTH) != 0u) && (g_pc.depthTexIndex != 0u);
 
-        float rawDepth = ToneLoadRawDepth(px);
-        bool isSkyOrSky3D = (rawDepth >= worldMaxDepth - 1e-4f);
-        float worldNdcZ = saturate(rawDepth / max(worldMaxDepth, 1e-3f));
-        float viewDepth = isSkyOrSky3D ? zFarFull : ToneLinearizeDepth(worldNdcZ, zNear, zFarFull);
+        float viewDepth = ToneLoadLinearDepth(px, isLinearTex, worldMaxDepth, invWorldMax, zNear, zFarFull);
+        bool isSkyOrSky3D = (viewDepth >= zFarFull - 0.5f);
 
         if (wantContact && !isSkyOrSky3D)
         {
-            float csDarken = EvalFusedContactShadow(px, input.uv, vpSize, maxPx, worldNdcZ, viewDepth,
-                                                    worldMaxDepth, zNear, zFarFull);
+            float csDarken = EvalFusedContactShadow(px, input.uv, vpSize, maxPx, viewDepth,
+                                                    isLinearTex, worldMaxDepth, invWorldMax, zNear, zFarFull);
             hdr *= (1.0f - csDarken);
         }
 

@@ -20,6 +20,7 @@ namespace slw::audio {
 
 namespace {
 
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
 void* open_shared_lib(const std::filesystem::path& path) noexcept {
 #ifdef _WIN32
     return reinterpret_cast<void*>(::LoadLibraryW(path.c_str()));
@@ -54,6 +55,7 @@ std::filesystem::path get_executable_dir() {
     return std::filesystem::path(buf).parent_path();
 }
 #endif
+#endif // SLW_HAS_STEAM_AUDIO_HEADERS
 
 } // namespace
 
@@ -62,10 +64,9 @@ SteamAudioApi::~SteamAudioApi() {
 }
 
 void SteamAudioApi::unload() noexcept {
-    if (m_module) {
-        close_shared_lib(m_module);
-        m_module = nullptr;
-    }
+    // Keep phonon.dll pinned for the lifetime of the process: Intel Embree inside Steam Audio
+    // maintains process-global worker/TLS state that is unsafe across FreeLibrary + reload cycles.
+    m_module = nullptr;
 #ifdef SLW_HAS_STEAM_AUDIO_HEADERS
     context_create = nullptr;
     context_release = nullptr;

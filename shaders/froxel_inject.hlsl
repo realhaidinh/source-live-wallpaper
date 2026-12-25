@@ -18,7 +18,7 @@ float HenyeyGreenstein(float cosTheta, float g)
 // Fused single-pass froxel injection + temporal reprojection + exact Beer-Lambert integration.
 // Eliminates 7.4 MB/frame DRAM round-trip, 1 compute barrier, 63x redundant per-column ray math,
 // and all occluded Z-slice thread launches with 100% identical visual output.
-[numthreads(8, 8, 1)]
+[numthreads(8, 4, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= SLW_FROXEL_X || id.y >= SLW_FROXEL_Y)
@@ -34,6 +34,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     bool enableStaticLights = ((g_frame.shadowAndVolMeta.w & 4u) != 0u);
     uint curSlot = (g_frame.shadowAndVolMeta.w >> 3u) & 1u;
     uint histSlot = curSlot ^ 1u;
+    bool staticCam = ((g_frame.shadowAndVolMeta.w & 16u) != 0u);
     bool hasSunCsm = (g_frame.shadowAndVolMeta.x > 0u);
 
     float zNear = max(g_frame.clusterZParams.x, 1.0f);
@@ -159,35 +160,46 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         }
 
         float3 curScatter = min(max(scatter * density, 0.0f), float3(16.0f, 16.0f, 16.0f));
-        float4 result = float4(curScatter, density);
+        float3 resultRgb = curScatter;
 
         if (!resetHistory)
         {
-            float unjitDepth = 0.5f * (sliceStart + zEnd);
-            float4 prevClip = prevClipOrigin + prevClipDir * unjitDepth;
-            if (prevClip.w > zNear && prevClip.w < zFar)
+            if (staticCam)
             {
-                float2 prevNdc = prevClip.xy / prevClip.w;
-                float2 prevUv = float2(prevNdc.x * 0.5f + 0.5f, 0.5f - prevNdc.y * 0.5f);
-                float prevZNorm = SlwFroxelDepthToSlice(prevClip.w, zNear, zFar);
-                if (all(prevUv >= 0.0f) && all(prevUv <= 1.0f) && prevZNorm >= 0.0f && prevZNorm <= 1.0f)
+                // 1-tap exact texel load on stationary camera (8x fewer TMU taps + zero trilinear blur drift).
+                float3 histRgb = g_froxelScatterSampled[histSlot].Load(
+                    int4(int(id.x), int(id.y), int(z), 0)).rgb;
+                float3 maxHist = max(curScatter * 4.0f, float3(0.05f, 0.05f, 0.05f));
+                histRgb = clamp(histRgb, 0.0f, maxHist);
+                resultRgb = lerp(resultRgb, histRgb, 0.72f);
+            }
+            else
+            {
+                float unjitDepth = 0.5f * (sliceStart + zEnd);
+                float4 prevClip = prevClipOrigin + prevClipDir * unjitDepth;
+                if (prevClip.w > zNear && prevClip.w < zFar)
                 {
-                    float4 hist = g_froxelScatterSampled[histSlot].SampleLevel(
-                        g_samplers[SLW_SAMPLER_LINEAR_CLAMP], float3(prevUv, prevZNorm), 0.0f);
-                    float3 maxHist = max(curScatter * 4.0f, float3(0.05f, 0.05f, 0.05f));
-                    hist.rgb = clamp(hist.rgb, 0.0f, maxHist);
-                    hist.a = max(hist.a, 0.0f);
-                    result = lerp(result, hist, 0.72f);
+                    float2 prevNdc = prevClip.xy / prevClip.w;
+                    float2 prevUv = float2(prevNdc.x * 0.5f + 0.5f, 0.5f - prevNdc.y * 0.5f);
+                    float prevZNorm = SlwFroxelDepthToSlice(prevClip.w, zNear, zFar);
+                    if (all(prevUv >= 0.0f) && all(prevUv <= 1.0f) && prevZNorm >= 0.0f && prevZNorm <= 1.0f)
+                    {
+                        float3 histRgb = g_froxelScatterSampled[histSlot].SampleLevel(
+                            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], float3(prevUv, prevZNorm), 0.0f).rgb;
+                        float3 maxHist = max(curScatter * 4.0f, float3(0.05f, 0.05f, 0.05f));
+                        histRgb = clamp(histRgb, 0.0f, maxHist);
+                        resultRgb = lerp(resultRgb, histRgb, 0.72f);
+                    }
                 }
             }
         }
 
         uint3 coord = uint3(id.x, id.y, z);
-        g_froxelScatterRW[curSlot][coord] = result;
+        g_froxelScatterRW[curSlot][coord] = float4(resultRgb, 1.0f);
 
-        // Exact Beer-Lambert integration in registers (zero DRAM round-trip).
-        float3 sliceScatter = max(result.rgb, 0.0f);
-        float sigmaT = max(result.a, 0.0f);
+        // Exact Beer-Lambert integration in registers (B10G11R11F-compatible; density is frame-uniform).
+        float3 sliceScatter = max(resultRgb, 0.0f);
+        float sigmaT = density;
         float sliceTrans = exp(-sigmaT * stepLen);
         float3 stepIntegral = (sigmaT > 1e-6f)
             ? (sliceScatter * ((1.0f - sliceTrans) / sigmaT))
