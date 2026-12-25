@@ -1,6 +1,8 @@
 #include <doctest/doctest.h>
 
 #include "slw/audio/audio_engine.hpp"
+#include "slw/audio/steam_audio_acoustics.hpp"
+#include "slw/audio/steam_audio_loader.hpp"
 #include "slw/core/binary_reader.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/formats/ani.hpp"
@@ -1780,4 +1782,128 @@ TEST_CASE("Audio Sim: Bird click reaction vocalization cooldown and flock burst 
         if (ev.event_seq > after_first) ++new_vocals;
     }
     CHECK(new_vocals == 0u);
+}
+
+TEST_CASE("Audio SteamAudio: coordinate conversion, material presets, and missing DLL fallback") {
+    // 1. Coordinate conversion: Source (+X fwd, +Y left, +Z up) -> Steam Audio (-Z fwd, -X left, +Y up), det == +1
+    const auto fwd = slw::audio::to_ipl_dir(glm::vec3(1.0f, 0.0f, 0.0f));
+    const auto left = slw::audio::to_ipl_dir(glm::vec3(0.0f, 1.0f, 0.0f));
+    const auto up = slw::audio::to_ipl_dir(glm::vec3(0.0f, 0.0f, 1.0f));
+    CHECK(fwd.x == doctest::Approx(0.0f));
+    CHECK(fwd.y == doctest::Approx(0.0f));
+    CHECK(fwd.z == doctest::Approx(-1.0f));
+    CHECK(left.x == doctest::Approx(-1.0f));
+    CHECK(up.y == doctest::Approx(1.0f));
+
+    // det([fwd, left, up]) in Steam Audio coords must equal +1 (right-handed preserved)
+    const glm::mat3 m(glm::vec3(fwd.x, fwd.y, fwd.z), glm::vec3(left.x, left.y, left.z), glm::vec3(up.x, up.y, up.z));
+    CHECK(glm::determinant(m) == doctest::Approx(1.0f));
+
+    const auto p_m = slw::audio::to_ipl_pos(glm::vec3(100.0f, 0.0f, 0.0f));
+    CHECK(p_m.z == doctest::Approx(-2.54f));
+
+    // 2. Material presets valid in [0, 1]
+    const auto concrete = slw::audio::acoustic_material_for_preset(slw::formats::AcousticMaterialPreset::Concrete);
+    const auto glass = slw::audio::acoustic_material_for_preset(slw::formats::AcousticMaterialPreset::Glass);
+    const auto carpet = slw::audio::acoustic_material_for_preset(slw::formats::AcousticMaterialPreset::Carpet);
+    CHECK(concrete.absorption[0] < carpet.absorption[2]);
+    CHECK(glass.transmission[1] > concrete.transmission[1]);
+
+    // 3. Dynamic loader gracefully fails on nonexistent path
+    slw::audio::SteamAudioApi bad_api;
+    auto bad_res = bad_api.load(std::filesystem::path("nonexistent_dir_xyz/phonon_missing.dll"));
+    CHECK(!bad_res.has_value());
+    CHECK(!bad_api.is_loaded());
+}
+
+TEST_CASE("Audio SteamAudio: Embree backend, wall occlusion, default fallback, and probe cache round-trip") {
+    slw::audio::SteamAudioApi api;
+    auto load_res = api.load();
+    if (!load_res.has_value()) {
+        MESSAGE("Skipping Steam Audio runtime test (phonon.dll not present: " << load_res.error().message << ")");
+        return;
+    }
+    REQUIRE(api.is_loaded());
+
+    // Build synthetic 10m x 10m x 4m room in Source units (1m ~ 39.37 units -> +-200 units)
+    // with an interior concrete dividing wall at X = 0 blocking (-100, 0, 50) from (+100, 0, 50)
+    slw::audio::AcousticMeshData mesh{};
+    mesh.materials.push_back(slw::audio::acoustic_material_for_preset(slw::formats::AcousticMaterialPreset::Concrete));
+    auto add_quad = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c, glm::vec3 d) {
+        const uint32_t base = static_cast<uint32_t>(mesh.vertices_source.size());
+        mesh.vertices_source.push_back(a);
+        mesh.vertices_source.push_back(b);
+        mesh.vertices_source.push_back(c);
+        mesh.vertices_source.push_back(d);
+        mesh.indices.push_back(base + 0);
+        mesh.indices.push_back(base + 1);
+        mesh.indices.push_back(base + 2);
+        mesh.indices.push_back(base + 0);
+        mesh.indices.push_back(base + 2);
+        mesh.indices.push_back(base + 3);
+        mesh.material_indices.push_back(0);
+        mesh.material_indices.push_back(0);
+    };
+    // Floor & ceiling
+    add_quad({ -200, -200, 0 }, { 200, -200, 0 }, { 200, 200, 0 }, { -200, 200, 0 });
+    add_quad({ -200, -200, 160 }, { -200, 200, 160 }, { 200, 200, 160 }, { 200, -200, 160 });
+    // Dividing wall at X = 0
+    add_quad({ 0, -200, 0 }, { 0, 200, 0 }, { 0, 200, 160 }, { 0, -200, 160 });
+    mesh.geometry_hash = 0x123456789ABCDEF0ull;
+
+    // 1. Embree backend active + occlusion check + probe bake & disk cache round-trip
+    const auto cache_dir = std::filesystem::temp_directory_path() / "slw_test_acoustics_cache";
+    std::error_code ec;
+    std::filesystem::remove_all(cache_dir, ec);
+
+    {
+        slw::audio::SteamAudioAcoustics ac;
+        slw::audio::AcousticsInitParams init_p{};
+        init_p.sample_rate = 48000u;
+        init_p.frame_size = 512u;
+        init_p.quality = slw::AcousticsQuality::High;
+        init_p.cache_dir = cache_dir;
+        init_p.map_stem = "test_box";
+        init_p.map_revision = 1;
+        REQUIRE(ac.init(&api, init_p).has_value());
+        CHECK(ac.embree_active());
+        REQUIRE(ac.set_static_mesh(mesh).has_value());
+
+        // Evaluate direct occlusion: blocked across X=0 wall vs clear on same side
+        const float occ_blocked = ac.evaluate_direct_occlusion_sync({ -100, 0, 50 }, { 100, 0, 50 });
+        const float occ_clear = ac.evaluate_direct_occlusion_sync({ -100, 0, 50 }, { -50, 0, 50 });
+        CHECK(occ_clear > 0.9f);
+        CHECK(occ_blocked < occ_clear);
+        CHECK(occ_blocked < 0.2f);
+
+        // Bake probes + save to cache
+        std::atomic<bool> cancel{ false };
+        auto bake_res = ac.load_or_bake_probes(mesh, cancel);
+        REQUIRE(bake_res.has_value());
+        CHECK(ac.probe_count() > 0u);
+        ac.shutdown();
+    }
+
+    // 2. Second init reloads probes from disk cache + force_default_raytracer fallback works
+    {
+        slw::audio::SteamAudioAcoustics ac;
+        slw::audio::AcousticsInitParams init_p{};
+        init_p.sample_rate = 48000u;
+        init_p.frame_size = 512u;
+        init_p.quality = slw::AcousticsQuality::High;
+        init_p.cache_dir = cache_dir;
+        init_p.map_stem = "test_box";
+        init_p.map_revision = 1;
+        init_p.force_default_raytracer = true;
+        REQUIRE(ac.init(&api, init_p).has_value());
+        CHECK(!ac.embree_active());
+        REQUIRE(ac.set_static_mesh(mesh).has_value());
+        std::atomic<bool> cancel{ false };
+        REQUIRE(ac.load_or_bake_probes(mesh, cancel).has_value());
+        CHECK(ac.probe_count() > 0u);
+        CHECK(ac.loaded_probes_from_cache());
+        ac.shutdown();
+    }
+
+    std::filesystem::remove_all(cache_dir, ec);
 }

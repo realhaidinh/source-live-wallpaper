@@ -98,6 +98,43 @@ if(NOT TARGET slw_miniaudio_headers)
     )
 endif()
 
+set(SLW_STEAM_AUDIO_DLL_PATH "")
+if(SLW_ENABLE_STEAM_AUDIO)
+    FetchContent_Declare(
+        steamaudio
+        URL            https://github.com/ValveSoftware/steam-audio/releases/download/v4.8.1/steamaudio_4.8.1.zip
+        URL_HASH       SHA256=4a0aa5ec1176f38f0b0993a37c2259d9e86f27e22d5e24f83ec4c3cb9a1d5449
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(steamaudio)
+
+    if(NOT TARGET slw_steamaudio_headers)
+        add_library(slw_steamaudio_headers INTERFACE)
+        target_include_directories(slw_steamaudio_headers SYSTEM INTERFACE
+            "${steamaudio_SOURCE_DIR}/include"
+        )
+        target_compile_definitions(slw_steamaudio_headers INTERFACE SLW_HAS_STEAM_AUDIO_HEADERS=1)
+    endif()
+    if(WIN32 AND EXISTS "${steamaudio_SOURCE_DIR}/lib/windows-x64/phonon.dll")
+        set(SLW_STEAM_AUDIO_DLL_PATH "${steamaudio_SOURCE_DIR}/lib/windows-x64/phonon.dll")
+    endif()
+else()
+    if(NOT TARGET slw_steamaudio_headers)
+        add_library(slw_steamaudio_headers INTERFACE)
+    endif()
+endif()
+
+function(slw_stage_steam_audio_dll target_name)
+    if(WIN32 AND SLW_STEAM_AUDIO_DLL_PATH AND EXISTS "${SLW_STEAM_AUDIO_DLL_PATH}")
+        add_custom_command(TARGET ${target_name} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${SLW_STEAM_AUDIO_DLL_PATH}"
+                "$<TARGET_FILE_DIR:${target_name}>/phonon.dll"
+            COMMENT "Staging Steam Audio phonon.dll next to ${target_name}"
+        )
+    endif()
+endfunction()
+
 if(NOT TARGET LZ4::lz4)
     add_library(slw_lz4 STATIC
         "${lz4_SOURCE_DIR}/lib/lz4.c"

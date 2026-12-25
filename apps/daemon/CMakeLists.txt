@@ -28,3 +28,4 @@ target_link_libraries(slw-daemon
         psapi
 )
 slw_reuse_pch(slw-daemon slw_rhi_vulkan)
+slw_stage_steam_audio_dll(slw-daemon)

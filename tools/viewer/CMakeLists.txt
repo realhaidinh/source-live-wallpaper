@@ -23,3 +23,4 @@ target_link_libraries(slw-viewer
         user32
 )
 slw_reuse_pch(slw-viewer slw_rhi_vulkan)
+slw_stage_steam_audio_dll(slw-viewer)

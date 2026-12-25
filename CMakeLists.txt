@@ -20,6 +20,7 @@ option(SLW_ENABLE_TSAN "Enable ThreadSanitizer (mutually exclusive with ASan)" O
 option(SLW_ENABLE_FUZZ "Build libFuzzer parser targets (Clang)" OFF)
 option(SLW_USE_PCH "Use precompiled headers to accelerate C++ builds" ON)
 option(SLW_USE_CCACHE "Use ccache compiler launcher if available" ON)
+option(SLW_ENABLE_STEAM_AUDIO "Fetch Steam Audio C SDK headers and stage phonon.dll for dynamic loading" ON)
 
 if(SLW_USE_CCACHE AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
     find_program(SLW_CCACHE_EXECUTABLE
@@ -89,6 +90,7 @@ if(SLW_BUILD_RUNTIME)
             "-DDAEMON_EXE=$<TARGET_FILE:slw-daemon>"
             "-DUI_EXE=$<TARGET_FILE:slw-ui>"
             "-DSHADER_DIR=${SLW_SHADER_OUTPUT_DIR}"
+            "-DSTEAM_AUDIO_DLL=${SLW_STEAM_AUDIO_DLL_PATH}"
             "-DEXAMPLE_TOML=${CMAKE_SOURCE_DIR}/config/slw.example.toml"
             "-DREADME_FILE=${CMAKE_SOURCE_DIR}/README.md"
             "-DOUT_DIR=${SLW_PORTABLE_DIR}"

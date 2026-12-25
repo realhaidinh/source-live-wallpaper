@@ -1,6 +1,8 @@
 add_library(slw_audio STATIC
     src/miniaudio_impl.c
     src/audio_engine.cpp
+    src/steam_audio_loader.cpp
+    src/steam_audio_acoustics.cpp
 )
 
 set_source_files_properties(src/miniaudio_impl.c PROPERTIES
@@ -18,6 +20,7 @@ target_link_libraries(slw_audio
         slw_vfs
         slw_formats
         slw_sim
+        slw_steamaudio_headers
     PRIVATE
         slw_compiler_options
         slw_no_exceptions

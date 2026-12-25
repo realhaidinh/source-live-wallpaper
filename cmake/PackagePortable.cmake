@@ -13,6 +13,10 @@ file(MAKE_DIRECTORY "${OUT_DIR}/shaders")
 file(COPY "${DAEMON_EXE}" DESTINATION "${OUT_DIR}")
 file(COPY "${UI_EXE}" DESTINATION "${OUT_DIR}")
 
+if(DEFINED STEAM_AUDIO_DLL AND EXISTS "${STEAM_AUDIO_DLL}")
+    file(COPY "${STEAM_AUDIO_DLL}" DESTINATION "${OUT_DIR}")
+endif()
+
 file(GLOB _spv_files "${SHADER_DIR}/*.spv")
 if(NOT _spv_files)
     message(FATAL_ERROR "No compiled .spv shaders found in ${SHADER_DIR}")

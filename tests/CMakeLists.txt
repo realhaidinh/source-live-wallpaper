@@ -48,3 +48,4 @@ if(SLW_USE_PCH)
 endif()
 
 add_test(NAME slw_tests COMMAND slw_tests)
+slw_stage_steam_audio_dll(slw_tests)
