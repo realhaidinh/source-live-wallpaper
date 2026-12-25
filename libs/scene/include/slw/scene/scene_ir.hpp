@@ -90,6 +90,13 @@ struct PropBatch {
     uint32_t env_map_cubemap_idx = k_invalid_index; // Per-prop resolved env_cubemap texture index
     uint32_t env_map_cubemap_idx2 = k_invalid_index; // Secondary env_cubemap for smooth blending
     float env_map_blend = 0.0f;                      // Blend weight toward env_map_cubemap_idx2 [0..0.5]
+    int32_t eye_bone_index = -1;                     // Bone index for eyeball or mouth shading (-1 = unboned)
+    bool has_eyeball_meta = false;                   // True when mesh.eyeball_index resolved to a valid ModelEyeball
+    glm::vec3 eye_origin_local{ 0.0f };              // Eyeball center in model bind-pose space
+    glm::vec3 eye_up_local{ 0.0f, 0.0f, 1.0f };      // Eyeball up axis in model bind-pose space
+    glm::vec3 eye_forward_local{ 0.0f, -1.0f, 0.0f }; // Eyeball or mouth forward axis in model bind-pose space
+    float eye_radius = 0.5f;
+    float eye_iris_scale = 1.0f;
     glm::vec3 bounds_min{ 0.0f };
     glm::vec3 bounds_max{ 0.0f };
     glm::vec3 sort_center{ 0.0f };
@@ -122,6 +129,9 @@ struct SceneMaterial {
     uint32_t blend_modulate_idx = k_invalid_index;
     uint32_t phong_exponent_idx = k_invalid_index;
     uint32_t detail_texture_idx = k_invalid_index;
+    uint32_t iris_texture_idx = k_invalid_index;
+    uint32_t cornea_texture_idx = k_invalid_index;
+    uint32_t ambient_occl_texture_idx = k_invalid_index;
 
     bool alpha_test = false;
     float alpha_test_reference = 0.5f;
@@ -160,6 +170,15 @@ struct SceneMaterial {
     glm::vec3 self_illum_fresnel_minmax_exp{ 0.0f, 1.0f, 1.0f };
     glm::vec3 phong_fresnel_ranges{ 0.0f, 0.5f, 1.0f };
     glm::vec3 phong_tint{ 1.0f, 1.0f, 1.0f };
+
+    // Eyes / EyeRefract parameters
+    glm::vec3 ambient_occl_color{ 0.33f, 0.33f, 0.33f };
+    float eyeball_radius = 0.5f;
+    float dilation = 0.5f;
+    float parallax_strength = 0.25f;
+    float cornea_bump_strength = 1.0f;
+    bool raytrace_sphere = true;
+    bool sphere_texkill = true;
 
     // Water parameters (M7)
     bool is_water_above = true;

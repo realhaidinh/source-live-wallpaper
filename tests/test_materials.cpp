@@ -2,8 +2,11 @@
 
 #include "slw/formats/bsp.hpp"
 #include "slw/formats/keyvalues.hpp"
+#include "slw/formats/mdl.hpp"
 #include "slw/formats/vmt.hpp"
 #include "slw/formats/vtf.hpp"
+#include "slw/scene/scene_cache.hpp"
+#include "slw/scene/scene_ir.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
 
@@ -776,4 +779,393 @@ TEST_CASE("Entity parser extracts color_correction and env_projectedtexture (res
     CHECK(pts[1].target_name == "pt_on");
     CHECK(pts[1].starts_on == true);
     CHECK(pts[1].enable_shadows == true);
+}
+
+TEST_CASE("VMT parses Eyes, EyeRefract, and Teeth shader parameters") {
+    constexpr std::string_view k_eyes_vmt = R"(
+"eyes"
+{
+    "$basetexture" "models/Alyx/eyeball_l"
+    "$iris" "models/alyx/pupil_l"
+    "$halflambert" 1
+}
+)";
+    auto eyes = slw::formats::parse_vmt_raw(k_eyes_vmt, "materials/models/alyx/eyeball_l.vmt");
+    REQUIRE(eyes.has_value());
+    CHECK(eyes->shader == slw::formats::ShaderKind::Eyes);
+    CHECK(!eyes->used_fallback);
+    CHECK(eyes->base_texture == "materials/models/alyx/eyeball_l.vtf");
+    CHECK(eyes->iris_texture == "materials/models/alyx/pupil_l.vtf");
+    CHECK(eyes->half_lambert == true);
+
+    constexpr std::string_view k_eye_refract_vmt = R"(
+"EyeRefract"
+{
+    "$Iris" "models/vortigaunt/new_vort_eye"
+    "$AmbientOcclTexture" "Engine/eye-extra"
+    "$Envmap" "Engine/eye-reflection-cubemap-"
+    "$CorneaTexture" "Engine/eye-cornea"
+    "$EyeballRadius" "3.25"
+    "$AmbientOcclColor" "[0.3 0.3 0.3]"
+    "$Dilation" ".75"
+    "$ParallaxStrength" ".4"
+    "$CorneaBumpStrength" "0.75"
+    "$halflambert" "1"
+    "$RaytraceSphere" "1"
+    "$SphereTexkillCombo" "0"
+    "Eyes_dx8"
+    {
+        "$basetexture" "models/vortigaunt/eyeball"
+    }
+}
+)";
+    auto er = slw::formats::parse_vmt_raw(k_eye_refract_vmt, "materials/models/vortigaunt/vort_eye.vmt");
+    REQUIRE(er.has_value());
+    CHECK(er->shader == slw::formats::ShaderKind::EyeRefract);
+    CHECK(!er->used_fallback);
+    CHECK(er->iris_texture == "materials/models/vortigaunt/new_vort_eye.vtf");
+    CHECK(er->cornea_texture == "materials/engine/eye-cornea.vtf");
+    CHECK(er->ambient_occl_texture == "materials/engine/eye-extra.vtf");
+    CHECK(er->env_map == "Engine/eye-reflection-cubemap-");
+    CHECK(er->eyeball_radius == doctest::Approx(3.25f));
+    CHECK(er->ambient_occl_color.r == doctest::Approx(0.3f));
+    CHECK(er->dilation == doctest::Approx(0.75f));
+    CHECK(er->parallax_strength == doctest::Approx(0.4f));
+    CHECK(er->cornea_bump_strength == doctest::Approx(0.75f));
+    CHECK(er->raytrace_sphere == true);
+    CHECK(er->sphere_texkill == false);
+    CHECK(er->base_texture.empty()); // DX8 fallback block must be ignored
+
+    constexpr std::string_view k_teeth_vmt = R"(
+"Teeth"
+{
+    "$basetexture" "models/alyx/fmouth"
+    "$bumpmap" "models/alyx/alyx_teeth_normal"
+    "$phongexponent" "100"
+    "$halflambert" 1
+}
+)";
+    auto teeth = slw::formats::parse_vmt_raw(k_teeth_vmt, "materials/models/alyx/fmouth.vmt");
+    REQUIRE(teeth.has_value());
+    CHECK(teeth->shader == slw::formats::ShaderKind::Teeth);
+    CHECK(!teeth->used_fallback);
+    CHECK(teeth->base_texture == "materials/models/alyx/fmouth.vtf");
+    CHECK(teeth->bump_map == "materials/models/alyx/alyx_teeth_normal.vtf");
+    CHECK(teeth->phong_exponent == doctest::Approx(100.0f));
+    CHECK(teeth->half_lambert == true);
+}
+
+TEST_CASE("Optional real HL2 MDL eyeball and mouth metadata parsing") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+
+    // G-Man: 2 eyeballs, 1 mouth, 2 eyeball meshes
+    if (auto gman = slw::formats::load_static_model_from_vfs(vfs, "models/gman.mdl")) {
+        REQUIRE(gman->eyeballs.size() == 2u);
+        REQUIRE(gman->mouths.size() == 1u);
+        CHECK(gman->eyeballs[0].bone >= 0);
+        CHECK(gman->eyeballs[0].radius == doctest::Approx(0.5f));
+        CHECK(gman->eyeballs[0].iris_scale == doctest::Approx(1.5873f).epsilon(0.01));
+        CHECK(gman->eyeballs[0].forward_model.y == doctest::Approx(-1.0f).epsilon(0.05));
+        CHECK(gman->eyeballs[0].up_model.z == doctest::Approx(1.0f).epsilon(0.05));
+        CHECK(gman->eyeballs[0].org_model.z > 55.0f);
+        CHECK(gman->mouths[0].bone >= 0);
+        int eyeball_mesh_count = 0;
+        for (const auto& m : gman->meshes) {
+            if (m.eyeball_index >= 0) eyeball_mesh_count += 1;
+        }
+        CHECK(eyeball_mesh_count == 2);
+    }
+
+    // Dr. Breen (MDL v44): forward_model must be oriented outward (not inverted)
+    if (auto breen = slw::formats::load_static_model_from_vfs(vfs, "models/breen.mdl")) {
+        REQUIRE(breen->eyeballs.size() == 2u);
+        CHECK(breen->eyeballs[0].forward_model.y < -0.5f);
+        CHECK(breen->eyeballs[1].forward_model.y < -0.5f);
+        CHECK(breen->mouths.size() == 1u);
+    }
+
+    // Vortigaunt: 4 EyeRefract eyeballs
+    if (auto vort = slw::formats::load_static_model_from_vfs(vfs, "models/vortigaunt.mdl")) {
+        REQUIRE(vort->eyeballs.size() == 4u);
+        CHECK(vort->eyeballs[0].radius == doctest::Approx(3.3f).epsilon(0.05));
+        int eyeball_mesh_count = 0;
+        for (const auto& m : vort->meshes) {
+            if (m.eyeball_index >= 0) eyeball_mesh_count += 1;
+        }
+        CHECK(eyeball_mesh_count == 4);
+    }
+}
+
+TEST_CASE("Synthetic EyeRefract/Teeth VMT Patch, NaN sanitization, MDL poseToBone inverse, and scene_cache v10 round-trip") {
+    // 1. Patch override on EyeRefract + NaN sanitization
+    TempDirGuard tmp("eye_patch_cache");
+    write_text_file(tmp.path / "materials" / "eye_base.vmt", R"(
+        "EyeRefract"
+        {
+            "$iris" "models/test/iris_base"
+            "$eyeballradius" "1.0"
+            "$dilation" "0.5"
+        }
+    )");
+    write_text_file(tmp.path / "materials" / "eye_patched.vmt", R"(
+        "Patch"
+        {
+            "include" "materials/eye_base.vmt"
+            "replace"
+            {
+                "$dilation" "0.8"
+            }
+            "insert"
+            {
+                "$corneatexture" "engine/eye-cornea"
+                "$parallaxstrength" "0.35"
+            }
+        }
+    )");
+    slw::vfs::FileSystem vfs;
+    vfs.add_game_loose_dir(tmp.path);
+    auto patched = slw::formats::load_and_resolve_vmt(vfs, "eye_patched");
+    REQUIRE(patched.has_value());
+    CHECK(patched->shader == slw::formats::ShaderKind::EyeRefract);
+    CHECK(patched->was_patched);
+    CHECK(patched->iris_texture == "materials/models/test/iris_base.vtf");
+    CHECK(patched->cornea_texture == "materials/engine/eye-cornea.vtf");
+    CHECK(patched->dilation == doctest::Approx(0.8f));
+    CHECK(patched->parallax_strength == doctest::Approx(0.35f));
+
+    auto nan_vmt = slw::formats::parse_vmt_raw(R"(
+        "EyeRefract"
+        {
+            "$eyeballradius" "nan"
+            "$dilation" "inf"
+            "$parallaxstrength" "-nan"
+            "$corneabumpstrength" "nan"
+            "$ambientocclcolor" "[nan 0.5 inf]"
+        }
+    )");
+    REQUIRE(nan_vmt.has_value());
+    CHECK(nan_vmt->eyeball_radius == doctest::Approx(0.5f));
+    CHECK(nan_vmt->dilation == doctest::Approx(0.5f));
+    CHECK(nan_vmt->parallax_strength == doctest::Approx(0.25f));
+    CHECK(nan_vmt->cornea_bump_strength == doctest::Approx(1.0f));
+    CHECK(nan_vmt->ambient_occl_color.r == doctest::Approx(0.33f));
+    CHECK(nan_vmt->ambient_occl_color.g == doctest::Approx(0.33f));
+    CHECK(nan_vmt->ambient_occl_color.b == doctest::Approx(0.33f));
+
+    // 2. Synthetic MDL+VVD+VTX eyeball/mouth builder (non-trivial 90-deg Z-rotated translated bone)
+    auto build_synth_eye_mdl = [](int32_t version, int32_t mat_param, bool flip_raw_fwd, bool corrupt_offsets) {
+        auto write_pod = [](std::vector<std::byte>& buf, size_t off, const auto& val) {
+            REQUIRE(off + sizeof(val) <= buf.size());
+            std::memcpy(buf.data() + off, &val, sizeof(val));
+        };
+
+        // MDL layout: header(312) + bone(216) + tex(64) + bp(16) + model(148) + mesh(116) + mouth(20) + eyeball(172) + str(32)
+        constexpr size_t k_bone_off = 320;
+        constexpr size_t k_tex_off = k_bone_off + 216;
+        constexpr size_t k_bp_off = k_tex_off + 64;
+        constexpr size_t k_model_off = k_bp_off + 16;
+        constexpr size_t k_mesh_off = k_model_off + 148;
+        constexpr size_t k_mouth_off = k_mesh_off + 116;
+        constexpr size_t k_eye_off = k_mouth_off + 20;
+        constexpr size_t k_str_off = k_eye_off + 172;
+        std::vector<std::byte> mdl(k_str_off + 32, std::byte{ 0 });
+        std::memcpy(mdl.data(), "IDST", 4);
+        write_pod(mdl, 4, version);
+        write_pod(mdl, 8, int32_t{ 1234 }); // checksum
+        write_pod(mdl, 156, int32_t{ 1 });  // num_bones
+        write_pod(mdl, 160, static_cast<int32_t>(k_bone_off));
+        write_pod(mdl, 204, int32_t{ 1 });  // num_textures
+        write_pod(mdl, 208, static_cast<int32_t>(k_tex_off));
+        write_pod(mdl, 232, int32_t{ 1 });  // num_body_parts
+        write_pod(mdl, 236, static_cast<int32_t>(k_bp_off));
+        write_pod(mdl, 292, int32_t{ 1 });  // num_mouths
+        write_pod(mdl, 296, corrupt_offsets ? int32_t{ 999999 } : static_cast<int32_t>(k_mouth_off));
+
+        // Bone 0: world = Rz(+90 deg) * p + (10, 20, 30) => poseToBone = Rz(-90) * (p - (10,20,30))
+        // row0 = (0, 1, 0, -20), row1 = (-1, 0, 0, 10), row2 = (0, 0, 1, -30)
+        const float p2b[12] = { 0.0f, 1.0f, 0.0f, -20.0f, -1.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f, 1.0f, -30.0f };
+        for (size_t i = 0; i < 12; ++i) write_pod(mdl, k_bone_off + 96 + i * 4, p2b[i]);
+
+        // Bodypart 0 -> Model 0
+        write_pod(mdl, k_bp_off + 4, int32_t{ 1 });
+        write_pod(mdl, k_bp_off + 8, int32_t{ 1 });
+        write_pod(mdl, k_bp_off + 12, static_cast<int32_t>(k_model_off - k_bp_off));
+        write_pod(mdl, k_model_off + 72, int32_t{ 1 }); // num_meshes
+        write_pod(mdl, k_model_off + 76, static_cast<int32_t>(k_mesh_off - k_model_off));
+        write_pod(mdl, k_model_off + 100, int32_t{ 1 }); // num_eyeballs
+        write_pod(mdl, k_model_off + 104,
+                  corrupt_offsets ? int32_t{ 999999 } : static_cast<int32_t>(k_eye_off - k_model_off));
+
+        // Mesh 0 (materialtype=1 eyeball, materialparam=mat_param)
+        write_pod(mdl, k_mesh_off + 0, int32_t{ 0 });
+        write_pod(mdl, k_mesh_off + 12, int32_t{ 0 });
+        write_pod(mdl, k_mesh_off + 24, int32_t{ 1 });
+        write_pod(mdl, k_mesh_off + 28, mat_param);
+
+        // Mouth 0: bone=0, fwd_bone=(0,1,0) -> model_fwd=(-1,0,0)
+        write_pod(mdl, k_mouth_off + 0, int32_t{ 0 });
+        write_pod(mdl, k_mouth_off + 4, 0.0f);
+        write_pod(mdl, k_mouth_off + 8, 1.0f);
+        write_pod(mdl, k_mouth_off + 12, 0.0f);
+        write_pod(mdl, k_mouth_off + 16, int32_t{ 5 });
+
+        // Eyeball 0: bone=0, p_model=(12, 17, 35) => p_bone = poseToBone * (12,17,35) = (-3, -2, 5)
+        // up_bone=(0,0,1) -> model_up=(0,0,1); fwd_bone=(1,0,0) -> model_fwd=(0,-1,0) (or negated if flip_raw_fwd)
+        write_pod(mdl, k_eye_off + 4, int32_t{ 0 });
+        write_pod(mdl, k_eye_off + 8, -3.0f);
+        write_pod(mdl, k_eye_off + 12, -2.0f);
+        write_pod(mdl, k_eye_off + 16, 5.0f);
+        write_pod(mdl, k_eye_off + 24, 0.75f);
+        write_pod(mdl, k_eye_off + 28, 0.0f);
+        write_pod(mdl, k_eye_off + 32, 0.0f);
+        write_pod(mdl, k_eye_off + 36, 1.0f);
+        const float raw_fx = flip_raw_fwd ? -1.0f : 1.0f;
+        write_pod(mdl, k_eye_off + 40, raw_fx);
+        write_pod(mdl, k_eye_off + 44, 0.0f);
+        write_pod(mdl, k_eye_off + 48, 0.0f);
+        write_pod(mdl, k_eye_off + 60, 1.5f);
+
+        // VVD with 3 vertices whose normals face (0, -1, 0)
+        std::vector<std::byte> vvd(64 + 3 * 48, std::byte{ 0 });
+        std::memcpy(vvd.data(), "IDSV", 4);
+        write_pod(vvd, 4, int32_t{ 4 });
+        write_pod(vvd, 8, int32_t{ 1234 });
+        write_pod(vvd, 16, int32_t{ 3 });
+        write_pod(vvd, 56, int32_t{ 64 });
+        const float pos[3][3] = { { 11.0f, 16.0f, 35.0f }, { 13.0f, 16.0f, 35.0f }, { 12.0f, 16.0f, 36.0f } };
+        for (size_t i = 0; i < 3; ++i) {
+            const size_t vo = 64 + i * 48;
+            write_pod(vvd, vo + 16, pos[i][0]);
+            write_pod(vvd, vo + 20, pos[i][1]);
+            write_pod(vvd, vo + 24, pos[i][2]);
+            write_pod(vvd, vo + 28, 0.0f);
+            write_pod(vvd, vo + 32, -1.0f);
+            write_pod(vvd, vo + 36, 0.0f);
+        }
+
+        // VTX v7 minimal single trilist
+        constexpr size_t k_vtx_bp = 36;
+        constexpr size_t k_vtx_m = k_vtx_bp + 8;
+        constexpr size_t k_vtx_l = k_vtx_m + 8;
+        constexpr size_t k_vtx_me = k_vtx_l + 12;
+        constexpr size_t k_vtx_sg = k_vtx_me + 9;
+        constexpr size_t k_vtx_st = k_vtx_sg + 25;
+        constexpr size_t k_vtx_v = k_vtx_st + 27;
+        constexpr size_t k_vtx_i = k_vtx_v + 27;
+        std::vector<std::byte> vtx(k_vtx_i + 6, std::byte{ 0 });
+        write_pod(vtx, 0, int32_t{ 7 });
+        write_pod(vtx, 16, int32_t{ 1234 });
+        write_pod(vtx, 28, int32_t{ 1 });
+        write_pod(vtx, 32, static_cast<int32_t>(k_vtx_bp));
+        write_pod(vtx, k_vtx_bp + 0, int32_t{ 1 });
+        write_pod(vtx, k_vtx_bp + 4, static_cast<int32_t>(k_vtx_m - k_vtx_bp));
+        write_pod(vtx, k_vtx_m + 0, int32_t{ 1 });
+        write_pod(vtx, k_vtx_m + 4, static_cast<int32_t>(k_vtx_l - k_vtx_m));
+        write_pod(vtx, k_vtx_l + 0, int32_t{ 1 });
+        write_pod(vtx, k_vtx_l + 4, static_cast<int32_t>(k_vtx_me - k_vtx_l));
+        write_pod(vtx, k_vtx_me + 0, int32_t{ 1 });
+        write_pod(vtx, k_vtx_me + 4, static_cast<int32_t>(k_vtx_sg - k_vtx_me));
+        write_pod(vtx, k_vtx_sg + 0, int32_t{ 3 });
+        write_pod(vtx, k_vtx_sg + 4, static_cast<int32_t>(k_vtx_v - k_vtx_sg));
+        write_pod(vtx, k_vtx_sg + 8, int32_t{ 3 });
+        write_pod(vtx, k_vtx_sg + 12, static_cast<int32_t>(k_vtx_i - k_vtx_sg));
+        write_pod(vtx, k_vtx_sg + 16, int32_t{ 1 });
+        write_pod(vtx, k_vtx_sg + 20, static_cast<int32_t>(k_vtx_st - k_vtx_sg));
+        write_pod(vtx, k_vtx_st + 0, int32_t{ 3 });
+        vtx[k_vtx_st + 18] = std::byte{ 0x01 }; // STRIP_IS_TRILIST
+        for (uint16_t k = 0; k < 3; ++k) {
+            write_pod(vtx, k_vtx_v + static_cast<size_t>(k) * 9 + 4, k);
+            write_pod(vtx, k_vtx_i + static_cast<size_t>(k) * 2, k);
+        }
+
+        return slw::formats::parse_static_model("models/synth.mdl", mdl, vvd, vtx);
+    };
+
+    // v44 negated forward (raw=(1,0,0) -> model=(0,+1,0)) flips to match outward normal (0, -1, 0)
+    auto m_v44 = build_synth_eye_mdl(44, 0, false, false);
+    REQUIRE(m_v44.has_value());
+    REQUIRE(m_v44->eyeballs.size() == 1u);
+    REQUIRE(m_v44->mouths.size() == 1u);
+    REQUIRE(m_v44->meshes.size() == 1u);
+    CHECK(m_v44->meshes[0].eyeball_index == 0);
+    CHECK(m_v44->eyeballs[0].org_model.x == doctest::Approx(12.0f));
+    CHECK(m_v44->eyeballs[0].org_model.y == doctest::Approx(17.0f));
+    CHECK(m_v44->eyeballs[0].org_model.z == doctest::Approx(35.0f));
+    CHECK(m_v44->eyeballs[0].forward_model.y == doctest::Approx(-1.0f));
+    CHECK(m_v44->eyeballs[0].up_model.z == doctest::Approx(1.0f));
+    CHECK(m_v44->mouths[0].forward_model.x == doctest::Approx(-1.0f));
+
+    // v48 does NOT flip raw forward (raw=(1,0,0) -> model=(0,+1,0) stays +1)
+    auto m_v48 = build_synth_eye_mdl(48, 0, false, false);
+    REQUIRE(m_v48.has_value());
+    CHECK(m_v48->eyeballs[0].forward_model.y == doctest::Approx(1.0f));
+
+    // Out-of-range mat_param leaves eyeball_index = -1; corrupt offsets safely ignored
+    auto m_bad_param = build_synth_eye_mdl(48, 99, false, false);
+    REQUIRE(m_bad_param.has_value());
+    CHECK(m_bad_param->meshes[0].eyeball_index == -1);
+    auto m_corrupt = build_synth_eye_mdl(48, 0, false, true);
+    REQUIRE(m_corrupt.has_value());
+    CHECK(m_corrupt->eyeballs.empty());
+    CHECK(m_corrupt->mouths.empty());
+
+    // 3. scene_cache v10 round-trip for new SceneMaterial & PropBatch fields
+    slw::scene::WorldScene src{};
+    src.map_name = "synth_eye_cache";
+    src.lightmap_atlas.width = 4;
+    src.lightmap_atlas.height = 4;
+    slw::scene::SceneMaterial sm{};
+    sm.vmt_path = "materials/test/eye.vmt";
+    sm.shader = slw::formats::ShaderKind::EyeRefract;
+    sm.iris_texture_idx = 3u;
+    sm.cornea_texture_idx = 4u;
+    sm.ambient_occl_texture_idx = 5u;
+    sm.ambient_occl_color = glm::vec3(0.25f, 0.35f, 0.45f);
+    sm.eyeball_radius = 2.5f;
+    sm.dilation = 0.72f;
+    sm.parallax_strength = 0.41f;
+    sm.cornea_bump_strength = 0.85f;
+    sm.raytrace_sphere = true;
+    sm.sphere_texkill = false;
+    src.materials.push_back(sm);
+
+    slw::scene::PropBatch pb{};
+    pb.has_eyeball_meta = true;
+    pb.eye_bone_index = 6;
+    pb.eye_origin_local = glm::vec3(1.0f, -2.0f, 3.0f);
+    pb.eye_up_local = glm::vec3(0.0f, 0.0f, 1.0f);
+    pb.eye_forward_local = glm::vec3(0.0f, -1.0f, 0.0f);
+    pb.eye_radius = 2.5f;
+    pb.eye_iris_scale = 1.4f;
+    src.prop_batches.push_back(pb);
+
+    const auto cache_file = tmp.path / "synth_eye.slwcache";
+    REQUIRE(slw::scene::save_scene_cache(cache_file, src, 0xCAFEBABEull).has_value());
+    auto loaded = slw::scene::load_scene_cache(cache_file, 0xCAFEBABEull);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->materials.size() == 1u);
+    REQUIRE(loaded->prop_batches.size() == 1u);
+    const auto& lm = loaded->materials[0];
+    CHECK(lm.shader == slw::formats::ShaderKind::EyeRefract);
+    CHECK(lm.iris_texture_idx == 3u);
+    CHECK(lm.cornea_texture_idx == 4u);
+    CHECK(lm.ambient_occl_texture_idx == 5u);
+    CHECK(lm.ambient_occl_color.g == doctest::Approx(0.35f));
+    CHECK(lm.eyeball_radius == doctest::Approx(2.5f));
+    CHECK(lm.dilation == doctest::Approx(0.72f));
+    CHECK(lm.parallax_strength == doctest::Approx(0.41f));
+    CHECK(lm.cornea_bump_strength == doctest::Approx(0.85f));
+    CHECK(lm.raytrace_sphere == true);
+    CHECK(lm.sphere_texkill == false);
+    const auto& lp = loaded->prop_batches[0];
+    CHECK(lp.has_eyeball_meta == true);
+    CHECK(lp.eye_bone_index == 6);
+    CHECK(lp.eye_origin_local.y == doctest::Approx(-2.0f));
+    CHECK(lp.eye_forward_local.y == doctest::Approx(-1.0f));
+    CHECK(lp.eye_radius == doctest::Approx(2.5f));
+    CHECK(lp.eye_iris_scale == doctest::Approx(1.4f));
 }

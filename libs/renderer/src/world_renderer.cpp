@@ -64,6 +64,14 @@ constexpr uint32_t k_prop_flag_phong_exp_tex = 1u << 1u;
 constexpr uint32_t k_prop_flag_phong_albedo_tint = 1u << 2u;
 constexpr uint32_t k_prop_flag_rim_light = 1u << 3u;
 constexpr uint32_t k_prop_flag_self_illum_fresnel = 1u << 4u;
+constexpr uint32_t k_prop_flag_shader_teeth = 1u << 5u;
+constexpr uint32_t k_prop_flag_shader_eyes = 1u << 6u;
+constexpr uint32_t k_prop_flag_shader_eye_refract = 1u << 7u;
+constexpr uint32_t k_prop_flag_eye_has_cornea = 1u << 8u;
+constexpr uint32_t k_prop_flag_eye_has_ao = 1u << 9u;
+constexpr uint32_t k_prop_flag_eye_sphere_kill = 1u << 10u;
+constexpr uint32_t k_prop_flag_eye_raytrace = 1u << 11u;
+constexpr uint32_t k_prop_flag_is_skinned = 1u << 12u;
 constexpr uint32_t k_tonemap_flag_supersample = 1u << 0u;
 constexpr uint32_t k_tonemap_flag_write_luma = 1u << 1u;
 constexpr uint32_t k_tonemap_flag_bloom = 1u << 2u;
@@ -208,6 +216,13 @@ struct RenderPropBatchComponent {
     uint32_t env_cubemap_bindless = rhi::k_invalid_bindless_index;
     uint32_t env_cubemap2_bindless = rhi::k_invalid_bindless_index;
     float env_map_blend = 0.0f;
+    int32_t eye_bone_index = -1;
+    bool has_eyeball_meta = false;
+    glm::vec3 eye_origin_local{ 0.0f };
+    glm::vec3 eye_up_local{ 0.0f, 0.0f, 1.0f };
+    glm::vec3 eye_forward_local{ 0.0f, -1.0f, 0.0f };
+    float eye_radius = 0.5f;
+    float eye_iris_scale = 1.0f;
 };
 
 struct RenderSpriteComponent {
@@ -902,6 +917,14 @@ struct GpuMaterial {
     uint32_t blend_modulate_bindless = 0;
     uint32_t phong_exp_bindless = 0;
     uint32_t detail_tex_bindless = 0;
+    uint32_t iris_tex_bindless = 0;
+    uint32_t cornea_tex_bindless = 0;
+    uint32_t ambient_occl_tex_bindless = 0;
+    bool has_iris_tex = false;
+    glm::vec3 ambient_occl_color{ 0.33f, 0.33f, 0.33f };
+    float dilation = 0.5f;
+    float parallax_strength = 0.25f;
+    float cornea_bump_strength = 1.0f;
     float detail_scale = 4.0f;
     float detail_blend_factor = 1.0f;
     uint32_t detail_blend_mode = 0;
@@ -989,6 +1012,9 @@ struct WorldRenderer::Impl {
     std::vector<std::byte> prop_skinned_vs_spv;
     std::vector<std::byte> prop_ps_spv;
     std::vector<std::byte> prop_alphatest_ps_spv;
+    std::vector<std::byte> teeth_ps_spv;
+    std::vector<std::byte> eyes_ps_spv;
+    std::vector<std::byte> eye_refract_ps_spv;
     std::vector<std::byte> sky_vs_spv;
     std::vector<std::byte> sky_ps_spv;
     std::vector<std::byte> water_vs_spv;
@@ -1018,6 +1044,18 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle skinned_prop_alpha_test_no_cull_pipe{};
     rhi::PipelineHandle skinned_prop_translucent_pipe{};
     rhi::PipelineHandle skinned_prop_additive_pipe{};
+    rhi::PipelineHandle teeth_opaque_pipe{};
+    rhi::PipelineHandle teeth_opaque_no_cull_pipe{};
+    rhi::PipelineHandle teeth_skinned_opaque_pipe{};
+    rhi::PipelineHandle teeth_skinned_opaque_no_cull_pipe{};
+    rhi::PipelineHandle eyes_opaque_pipe{};
+    rhi::PipelineHandle eyes_opaque_no_cull_pipe{};
+    rhi::PipelineHandle eyes_skinned_opaque_pipe{};
+    rhi::PipelineHandle eyes_skinned_opaque_no_cull_pipe{};
+    rhi::PipelineHandle eye_refract_opaque_pipe{};
+    rhi::PipelineHandle eye_refract_opaque_no_cull_pipe{};
+    rhi::PipelineHandle eye_refract_skinned_opaque_pipe{};
+    rhi::PipelineHandle eye_refract_skinned_opaque_no_cull_pipe{};
     rhi::PipelineHandle water_pipe{};
     rhi::PipelineHandle water_depth_only_pipe{};
     rhi::PipelineHandle sprite_alpha_pipe{};
@@ -1040,6 +1078,18 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle refl_prop_no_cull_pipe{};
     rhi::PipelineHandle refl_skinned_prop_cull_back_pipe{};
     rhi::PipelineHandle refl_skinned_prop_no_cull_pipe{};
+    rhi::PipelineHandle refl_teeth_pipe{};
+    rhi::PipelineHandle refl_teeth_no_cull_pipe{};
+    rhi::PipelineHandle refl_teeth_skinned_pipe{};
+    rhi::PipelineHandle refl_teeth_skinned_no_cull_pipe{};
+    rhi::PipelineHandle refl_eyes_pipe{};
+    rhi::PipelineHandle refl_eyes_no_cull_pipe{};
+    rhi::PipelineHandle refl_eyes_skinned_pipe{};
+    rhi::PipelineHandle refl_eyes_skinned_no_cull_pipe{};
+    rhi::PipelineHandle refl_eye_refract_pipe{};
+    rhi::PipelineHandle refl_eye_refract_no_cull_pipe{};
+    rhi::PipelineHandle refl_eye_refract_skinned_pipe{};
+    rhi::PipelineHandle refl_eye_refract_skinned_no_cull_pipe{};
     rhi::PipelineHandle refl_skybox_pipe{};
     rhi::PipelineHandle shadow_world_pipe{};
     rhi::PipelineHandle shadow_world_at_pipe{};
@@ -1078,6 +1128,18 @@ struct WorldRenderer::Impl {
     VkPipeline vk_skinned_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_translucent_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_teeth_opaque_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_teeth_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_teeth_skinned_opaque_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_teeth_skinned_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eyes_opaque_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eyes_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eyes_skinned_opaque_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eyes_skinned_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eye_refract_opaque_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eye_refract_opaque_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eye_refract_skinned_opaque_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_eye_refract_skinned_opaque_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_water_pipe = VK_NULL_HANDLE;
     VkPipeline vk_water_depth_only_pipe = VK_NULL_HANDLE;
     VkPipeline vk_sprite_alpha_pipe = VK_NULL_HANDLE;
@@ -1100,6 +1162,18 @@ struct WorldRenderer::Impl {
     VkPipeline vk_refl_prop_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_skinned_prop_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_skinned_prop_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_teeth_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_teeth_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_teeth_skinned_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_teeth_skinned_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eyes_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eyes_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eyes_skinned_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eyes_skinned_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eye_refract_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eye_refract_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eye_refract_skinned_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_refl_eye_refract_skinned_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_skybox_pipe = VK_NULL_HANDLE;
     VkPipeline vk_shadow_world_pipe = VK_NULL_HANDLE;
     VkPipeline vk_shadow_world_at_pipe = VK_NULL_HANDLE;
@@ -1802,6 +1876,18 @@ struct WorldRenderer::Impl {
         kill(skinned_prop_alpha_test_no_cull_pipe, vk_skinned_prop_alpha_test_no_cull_pipe);
         kill(skinned_prop_translucent_pipe, vk_skinned_prop_translucent_pipe);
         kill(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe);
+        kill(teeth_opaque_pipe, vk_teeth_opaque_pipe);
+        kill(teeth_opaque_no_cull_pipe, vk_teeth_opaque_no_cull_pipe);
+        kill(teeth_skinned_opaque_pipe, vk_teeth_skinned_opaque_pipe);
+        kill(teeth_skinned_opaque_no_cull_pipe, vk_teeth_skinned_opaque_no_cull_pipe);
+        kill(eyes_opaque_pipe, vk_eyes_opaque_pipe);
+        kill(eyes_opaque_no_cull_pipe, vk_eyes_opaque_no_cull_pipe);
+        kill(eyes_skinned_opaque_pipe, vk_eyes_skinned_opaque_pipe);
+        kill(eyes_skinned_opaque_no_cull_pipe, vk_eyes_skinned_opaque_no_cull_pipe);
+        kill(eye_refract_opaque_pipe, vk_eye_refract_opaque_pipe);
+        kill(eye_refract_opaque_no_cull_pipe, vk_eye_refract_opaque_no_cull_pipe);
+        kill(eye_refract_skinned_opaque_pipe, vk_eye_refract_skinned_opaque_pipe);
+        kill(eye_refract_skinned_opaque_no_cull_pipe, vk_eye_refract_skinned_opaque_no_cull_pipe);
         kill(water_pipe, vk_water_pipe);
         kill(water_depth_only_pipe, vk_water_depth_only_pipe);
         kill(sprite_alpha_pipe, vk_sprite_alpha_pipe);
@@ -2010,6 +2096,73 @@ struct WorldRenderer::Impl {
             return r;
         if (auto r = assign_pipe(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe,
                                  make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+            !r)
+            return r;
+
+        auto make_special_prop_pipe = [&](const std::vector<std::byte>& frag_spv, bool skinned,
+                                          rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = skinned ? prop_skinned_vs_spv : prop_vs_spv;
+            d.fragment_spirv = frag_spv;
+            d.vertex_bindings = skinned ? skinned_prop_bindings : prop_bindings;
+            d.vertex_attributes = skinned ? skinned_prop_attrs : prop_attrs;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = cull;
+            d.front_face_ccw = true;
+            d.depth_test_enable = true;
+            d.depth_write_enable = true;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = rhi::BlendMode::Opaque;
+            return rhi->create_graphics_pipeline(d);
+        };
+        if (auto r = assign_pipe(teeth_opaque_pipe, vk_teeth_opaque_pipe,
+                                 make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::Back));
+            !r)
+            return r;
+        if (auto r = assign_pipe(teeth_opaque_no_cull_pipe, vk_teeth_opaque_no_cull_pipe,
+                                 make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::None));
+            !r)
+            return r;
+        if (auto r = assign_pipe(teeth_skinned_opaque_pipe, vk_teeth_skinned_opaque_pipe,
+                                 make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::Back));
+            !r)
+            return r;
+        if (auto r = assign_pipe(teeth_skinned_opaque_no_cull_pipe, vk_teeth_skinned_opaque_no_cull_pipe,
+                                 make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::None));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eyes_opaque_pipe, vk_eyes_opaque_pipe,
+                                 make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::Back));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eyes_opaque_no_cull_pipe, vk_eyes_opaque_no_cull_pipe,
+                                 make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::None));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eyes_skinned_opaque_pipe, vk_eyes_skinned_opaque_pipe,
+                                 make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::Back));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eyes_skinned_opaque_no_cull_pipe, vk_eyes_skinned_opaque_no_cull_pipe,
+                                 make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::None));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eye_refract_opaque_pipe, vk_eye_refract_opaque_pipe,
+                                 make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::Back));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eye_refract_opaque_no_cull_pipe, vk_eye_refract_opaque_no_cull_pipe,
+                                 make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::None));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eye_refract_skinned_opaque_pipe, vk_eye_refract_skinned_opaque_pipe,
+                                 make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::Back));
+            !r)
+            return r;
+        if (auto r = assign_pipe(eye_refract_skinned_opaque_no_cull_pipe, vk_eye_refract_skinned_opaque_no_cull_pipe,
+                                 make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::None));
             !r)
             return r;
 
@@ -2264,6 +2417,18 @@ struct WorldRenderer::Impl {
         kill(refl_prop_no_cull_pipe, vk_refl_prop_no_cull_pipe);
         kill(refl_skinned_prop_cull_back_pipe, vk_refl_skinned_prop_cull_back_pipe);
         kill(refl_skinned_prop_no_cull_pipe, vk_refl_skinned_prop_no_cull_pipe);
+        kill(refl_teeth_pipe, vk_refl_teeth_pipe);
+        kill(refl_teeth_no_cull_pipe, vk_refl_teeth_no_cull_pipe);
+        kill(refl_teeth_skinned_pipe, vk_refl_teeth_skinned_pipe);
+        kill(refl_teeth_skinned_no_cull_pipe, vk_refl_teeth_skinned_no_cull_pipe);
+        kill(refl_eyes_pipe, vk_refl_eyes_pipe);
+        kill(refl_eyes_no_cull_pipe, vk_refl_eyes_no_cull_pipe);
+        kill(refl_eyes_skinned_pipe, vk_refl_eyes_skinned_pipe);
+        kill(refl_eyes_skinned_no_cull_pipe, vk_refl_eyes_skinned_no_cull_pipe);
+        kill(refl_eye_refract_pipe, vk_refl_eye_refract_pipe);
+        kill(refl_eye_refract_no_cull_pipe, vk_refl_eye_refract_no_cull_pipe);
+        kill(refl_eye_refract_skinned_pipe, vk_refl_eye_refract_skinned_pipe);
+        kill(refl_eye_refract_skinned_no_cull_pipe, vk_refl_eye_refract_skinned_no_cull_pipe);
         kill(refl_skybox_pipe, vk_refl_skybox_pipe);
         kill(shadow_world_pipe, vk_shadow_world_pipe);
         kill(shadow_world_at_pipe, vk_shadow_world_at_pipe);
@@ -2394,6 +2559,7 @@ struct WorldRenderer::Impl {
                               const GpuMaterial& mat, const CameraParams& camera,
                               PropDrawDataGpu& out_pd) const noexcept {
         PropDrawDataGpu pd{};
+        uint32_t max_bones = 0u;
         if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
             link && link->state_entity != entt::null) {
             const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
@@ -2402,11 +2568,15 @@ struct WorldRenderer::Impl {
             if (pb.is_skinned) {
                 if (st.active_bone_offset == UINT32_MAX) return false; // Palette overflow guard
                 pd.bone_offset = st.active_bone_offset;
+                if (st.skeleton_index < skeletons.size()) {
+                    max_bones = static_cast<uint32_t>(skeletons[st.skeleton_index].bones.size());
+                }
             }
         }
         pd.base_tex_index = mat.base_tex_bindless;
         pd.flags = mat.base_flags;
         pd.extra_flags = mat.prop_extra_flags;
+        if (pb.is_skinned) pd.extra_flags |= k_prop_flag_is_skinned;
         if (cb.is_3d_skybox) pd.flags |= k_mat_flag_sky3d;
         if (camera.debug_no_lightmap) {
             pd.flags |= k_mat_flag_unlit;
@@ -2425,17 +2595,7 @@ struct WorldRenderer::Impl {
         pd.light_entry_index = pb.light_entry_index;
         pd.tint_and_alpha = mat.tint_and_alpha;
         pd.alpha_test_ref = mat.alpha_test_ref;
-        pd.bump_tex_index = mat.bump_tex_bindless;
-        pd.phong_exp_tex_index = mat.phong_exp_bindless;
         pd.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
-        pd.env_tint_and_si_exp = glm::vec4(mat.env_map_tint, mat.self_illum_fresnel_exp);
-        pd.phong_params = mat.phong_params;
-        pd.phong_fresnel_and_si_min = mat.phong_fresnel_and_si_min;
-        pd.self_illum_tint_and_max = mat.self_illum_tint_and_max;
-        pd.detail_tex_index = mat.detail_tex_bindless;
-        pd.detail_scale = mat.detail_scale;
-        pd.detail_blend_factor = mat.detail_blend_factor;
-        pd.detail_blend_mode = mat.detail_blend_mode;
         const uint32_t cube2_idx = (pb.env_cubemap2_bindless != rhi::k_invalid_bindless_index)
                                        ? (pb.env_cubemap2_bindless & 0xFFFFu)
                                        : 0xFFFFu;
@@ -2443,6 +2603,42 @@ struct WorldRenderer::Impl {
             cube2_idx | (static_cast<uint32_t>(scene::float_to_half(pb.env_map_blend)) << 16u);
         pd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
         pd.env_fresnel_exp = mat.env_fresnel_exp;
+
+        const bool valid_eye_bone =
+            pb.is_skinned && pb.eye_bone_index >= 0 && static_cast<uint32_t>(pb.eye_bone_index) < max_bones;
+        const bool is_eye_mat =
+            (mat.prop_extra_flags & (k_prop_flag_shader_eyes | k_prop_flag_shader_eye_refract)) != 0u;
+        const bool is_teeth_mat = (mat.prop_extra_flags & k_prop_flag_shader_teeth) != 0u;
+        if (is_eye_mat && pb.has_eyeball_meta && pb.pass_kind == scene::RenderPassKind::Opaque) {
+            pd.bump_tex_index = mat.iris_tex_bindless;
+            pd.phong_exp_tex_index = mat.cornea_tex_bindless;
+            pd.detail_tex_index = mat.ambient_occl_tex_bindless;
+            pd.phong_params = glm::vec4(pb.eye_origin_local, pb.eye_radius);
+            pd.phong_fresnel_and_si_min = glm::vec4(pb.eye_up_local, pb.eye_iris_scale);
+            pd.self_illum_tint_and_max = glm::vec4(pb.eye_forward_local, 0.0f);
+            pd.env_tint_and_si_exp = glm::vec4(mat.ambient_occl_color, mat.dilation);
+            pd.detail_scale = mat.parallax_strength;
+            pd.detail_blend_factor = mat.cornea_bump_strength;
+            pd.detail_blend_mode = valid_eye_bone ? static_cast<uint32_t>(pb.eye_bone_index) : 0xFFFFFFFFu;
+        } else if (is_teeth_mat && pb.pass_kind == scene::RenderPassKind::Opaque) {
+            // Default mouth openness (0.65) keeps parted teeth naturally shaded until facial flexes are driven.
+            pd.bump_tex_index = mat.bump_tex_bindless;
+            pd.phong_params = glm::vec4(mat.phong_params.x, mat.phong_params.y, 0.65f, 0.0f);
+            pd.phong_fresnel_and_si_min = glm::vec4(pb.eye_forward_local, 0.0f);
+            pd.detail_blend_mode = valid_eye_bone ? static_cast<uint32_t>(pb.eye_bone_index) : 0xFFFFFFFFu;
+        } else {
+            pd.extra_flags &= ~(k_prop_flag_shader_eyes | k_prop_flag_shader_eye_refract | k_prop_flag_shader_teeth);
+            pd.bump_tex_index = mat.bump_tex_bindless;
+            pd.phong_exp_tex_index = mat.phong_exp_bindless;
+            pd.env_tint_and_si_exp = glm::vec4(mat.env_map_tint, mat.self_illum_fresnel_exp);
+            pd.phong_params = mat.phong_params;
+            pd.phong_fresnel_and_si_min = mat.phong_fresnel_and_si_min;
+            pd.self_illum_tint_and_max = mat.self_illum_tint_and_max;
+            pd.detail_tex_index = mat.detail_tex_bindless;
+            pd.detail_scale = mat.detail_scale;
+            pd.detail_blend_factor = mat.detail_blend_factor;
+            pd.detail_blend_mode = mat.detail_blend_mode;
+        }
         out_pd = pd;
         return true;
     }
@@ -2650,7 +2846,49 @@ struct WorldRenderer::Impl {
 
             const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
             VkPipeline desired_pipe = VK_NULL_HANDLE;
-            if (pb.is_skinned) {
+            const bool is_teeth = (mat.prop_extra_flags & k_prop_flag_shader_teeth) != 0u;
+            const bool is_eyes = pb.has_eyeball_meta && (mat.prop_extra_flags & k_prop_flag_shader_eyes) != 0u;
+            const bool is_eye_refract =
+                pb.has_eyeball_meta && (mat.prop_extra_flags & k_prop_flag_shader_eye_refract) != 0u;
+            if (pass_kind == scene::RenderPassKind::Opaque && (is_teeth || is_eyes || is_eye_refract)) {
+                if (use_refl_pipes) {
+                    if (is_eye_refract) {
+                        desired_pipe =
+                            pb.is_skinned
+                                ? (force_no_cull ? vk_refl_eye_refract_skinned_no_cull_pipe
+                                                 : vk_refl_eye_refract_skinned_pipe)
+                                : (force_no_cull ? vk_refl_eye_refract_no_cull_pipe : vk_refl_eye_refract_pipe);
+                    } else if (is_eyes) {
+                        desired_pipe = pb.is_skinned
+                                           ? (force_no_cull ? vk_refl_eyes_skinned_no_cull_pipe
+                                                            : vk_refl_eyes_skinned_pipe)
+                                           : (force_no_cull ? vk_refl_eyes_no_cull_pipe : vk_refl_eyes_pipe);
+                    } else {
+                        desired_pipe = pb.is_skinned
+                                           ? (force_no_cull ? vk_refl_teeth_skinned_no_cull_pipe
+                                                            : vk_refl_teeth_skinned_pipe)
+                                           : (force_no_cull ? vk_refl_teeth_no_cull_pipe : vk_refl_teeth_pipe);
+                    }
+                } else {
+                    if (is_eye_refract) {
+                        desired_pipe =
+                            pb.is_skinned
+                                ? (force_no_cull ? vk_eye_refract_skinned_opaque_no_cull_pipe
+                                                 : vk_eye_refract_skinned_opaque_pipe)
+                                : (force_no_cull ? vk_eye_refract_opaque_no_cull_pipe : vk_eye_refract_opaque_pipe);
+                    } else if (is_eyes) {
+                        desired_pipe = pb.is_skinned
+                                           ? (force_no_cull ? vk_eyes_skinned_opaque_no_cull_pipe
+                                                            : vk_eyes_skinned_opaque_pipe)
+                                           : (force_no_cull ? vk_eyes_opaque_no_cull_pipe : vk_eyes_opaque_pipe);
+                    } else {
+                        desired_pipe = pb.is_skinned
+                                           ? (force_no_cull ? vk_teeth_skinned_opaque_no_cull_pipe
+                                                            : vk_teeth_skinned_opaque_pipe)
+                                           : (force_no_cull ? vk_teeth_opaque_no_cull_pipe : vk_teeth_opaque_pipe);
+                    }
+                }
+            } else if (pb.is_skinned) {
                 if (use_refl_pipes) {
                     desired_pipe =
                         force_no_cull ? vk_refl_skinned_prop_no_cull_pipe : vk_refl_skinned_prop_cull_back_pipe;
@@ -3341,6 +3579,9 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
     auto prop_ps = rhi::vk::load_spirv_file(shader_dir / "prop_ps.spv");
     auto prop_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "prop_alphatest_ps.spv");
+    auto teeth_ps = rhi::vk::load_spirv_file(shader_dir / "teeth_ps.spv");
+    auto eyes_ps = rhi::vk::load_spirv_file(shader_dir / "eyes_ps.spv");
+    auto eye_refract_ps = rhi::vk::load_spirv_file(shader_dir / "eyerefract_ps.spv");
     auto sky_vs = rhi::vk::load_spirv_file(shader_dir / "skybox_vs.spv");
     auto sky_ps = rhi::vk::load_spirv_file(shader_dir / "skybox_ps.spv");
     auto water_vs = rhi::vk::load_spirv_file(shader_dir / "water_vs.spv");
@@ -3378,7 +3619,8 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto depth_froxel_max_1x_cs = rhi::vk::load_spirv_file(shader_dir / "depth_froxel_max_1x_cs.spv");
 
     if (!world_vs || !world_ps || !world_simple_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
-        !prop_alphatest_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps || !sprite_vs ||
+        !prop_alphatest_ps || !teeth_ps || !eyes_ps || !eye_refract_ps || !sky_vs || !sky_ps || !water_vs || !water_ps ||
+        !water_1x_ps || !sprite_vs ||
         !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs ||
         !tone_vs || !tone_ps || !tone_1x_ps || !post_aa_ps || !bloom_prefilter_ps || !bloom_downsample_ps ||
         !bloom_upsample_ps || !bloom_prefilter_cs || !bloom_downsample_cs || !bloom_upsample_cs ||
@@ -3398,6 +3640,9 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     m_impl->prop_skinned_vs_spv = std::move(*prop_skinned_vs);
     m_impl->prop_ps_spv = std::move(*prop_ps);
     m_impl->prop_alphatest_ps_spv = std::move(*prop_alphatest_ps);
+    m_impl->teeth_ps_spv = std::move(*teeth_ps);
+    m_impl->eyes_ps_spv = std::move(*eyes_ps);
+    m_impl->eye_refract_ps_spv = std::move(*eye_refract_ps);
     m_impl->sky_vs_spv = std::move(*sky_vs);
     m_impl->sky_ps_spv = std::move(*sky_ps);
     m_impl->water_vs_spv = std::move(*water_vs);
@@ -3488,7 +3733,10 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     if (rhi.supports_demote_to_helper_invocation()) {
         auto world_refl_ps = rhi::vk::load_spirv_file(shader_dir / "world_refl_ps.spv");
         auto prop_refl_ps = rhi::vk::load_spirv_file(shader_dir / "prop_refl_ps.spv");
-        if (!world_refl_ps || !prop_refl_ps) {
+        auto teeth_refl_ps = rhi::vk::load_spirv_file(shader_dir / "teeth_refl_ps.spv");
+        auto eyes_refl_ps = rhi::vk::load_spirv_file(shader_dir / "eyes_refl_ps.spv");
+        auto eye_refract_refl_ps = rhi::vk::load_spirv_file(shader_dir / "eyerefract_refl_ps.spv");
+        if (!world_refl_ps || !prop_refl_ps || !teeth_refl_ps || !eyes_refl_ps || !eye_refract_refl_ps) {
             shutdown();
             return make_error(ErrorCode::IoError, "Missing compiled reflection SPIR-V shaders in '{}'",
                               shader_dir.string());
@@ -3579,6 +3827,100 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         }
         if (auto r = assign_pipe(m_impl->refl_skinned_prop_no_cull_pipe, m_impl->vk_refl_skinned_prop_no_cull_pipe,
                                  make_refl_skinned_prop_pipe(rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+
+        auto make_refl_special_prop_pipe = [&](const std::vector<std::byte>& frag_spv, bool skinned,
+                                               rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = skinned ? m_impl->prop_skinned_vs_spv : m_impl->prop_vs_spv;
+            d.fragment_spirv = frag_spv;
+            d.vertex_bindings = skinned ? skinned_prop_bindings : prop_bindings;
+            d.vertex_attributes = skinned ? skinned_prop_attrs : prop_attrs;
+            d.color_format = m_impl->hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = rhi::SampleCount::Count1;
+            d.cull_mode = cull;
+            d.front_face_ccw = false;
+            d.depth_test_enable = true;
+            d.depth_write_enable = true;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = rhi::BlendMode::Opaque;
+            d.alpha_to_coverage = false;
+            return rhi.create_graphics_pipeline(d);
+        };
+        if (auto r = assign_pipe(m_impl->refl_teeth_pipe, m_impl->vk_refl_teeth_pipe,
+                                 make_refl_special_prop_pipe(*teeth_refl_ps, false, rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_teeth_no_cull_pipe, m_impl->vk_refl_teeth_no_cull_pipe,
+                                 make_refl_special_prop_pipe(*teeth_refl_ps, false, rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_teeth_skinned_pipe, m_impl->vk_refl_teeth_skinned_pipe,
+                                 make_refl_special_prop_pipe(*teeth_refl_ps, true, rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_teeth_skinned_no_cull_pipe, m_impl->vk_refl_teeth_skinned_no_cull_pipe,
+                                 make_refl_special_prop_pipe(*teeth_refl_ps, true, rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_eyes_pipe, m_impl->vk_refl_eyes_pipe,
+                                 make_refl_special_prop_pipe(*eyes_refl_ps, false, rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_eyes_no_cull_pipe, m_impl->vk_refl_eyes_no_cull_pipe,
+                                 make_refl_special_prop_pipe(*eyes_refl_ps, false, rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_eyes_skinned_pipe, m_impl->vk_refl_eyes_skinned_pipe,
+                                 make_refl_special_prop_pipe(*eyes_refl_ps, true, rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_eyes_skinned_no_cull_pipe, m_impl->vk_refl_eyes_skinned_no_cull_pipe,
+                                 make_refl_special_prop_pipe(*eyes_refl_ps, true, rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_eye_refract_pipe, m_impl->vk_refl_eye_refract_pipe,
+                                 make_refl_special_prop_pipe(*eye_refract_refl_ps, false, rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_eye_refract_no_cull_pipe, m_impl->vk_refl_eye_refract_no_cull_pipe,
+                                 make_refl_special_prop_pipe(*eye_refract_refl_ps, false, rhi::CullMode::None));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r = assign_pipe(m_impl->refl_eye_refract_skinned_pipe, m_impl->vk_refl_eye_refract_skinned_pipe,
+                                 make_refl_special_prop_pipe(*eye_refract_refl_ps, true, rhi::CullMode::Back));
+            !r) {
+            shutdown();
+            return r;
+        }
+        if (auto r =
+                assign_pipe(m_impl->refl_eye_refract_skinned_no_cull_pipe,
+                            m_impl->vk_refl_eye_refract_skinned_no_cull_pipe,
+                            make_refl_special_prop_pipe(*eye_refract_refl_ps, true, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
@@ -4508,7 +4850,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
                                   m_impl->scene_textures[m.base_texture_idx].is_valid();
         gm.has_base_tex = has_base_tex;
         gm.base_tex_bindless = has_base_tex ? tex_bindless[m.base_texture_idx] : m_impl->white_fallback_bindless;
-        if (!has_base_tex && m.shader != formats::ShaderKind::Water) {
+        if (!has_base_tex && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
             log::info("Material without baseTexture: '{}' (shader={})", m.vmt_path,
                       formats::shader_kind_name(m.shader));
         }
@@ -4606,6 +4948,40 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         if (m.phong_albedo_tint) gm.prop_extra_flags |= k_prop_flag_phong_albedo_tint;
         if (m.rim_light) gm.prop_extra_flags |= k_prop_flag_rim_light;
         if (m.self_illum_fresnel) gm.prop_extra_flags |= k_prop_flag_self_illum_fresnel;
+
+        if (m.iris_texture_idx != scene::k_invalid_index && m.iris_texture_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.iris_texture_idx].is_valid()) {
+            gm.iris_tex_bindless = tex_bindless[m.iris_texture_idx];
+            gm.has_iris_tex = true;
+        } else {
+            gm.iris_tex_bindless = gm.base_tex_bindless;
+        }
+        if (m.cornea_texture_idx != scene::k_invalid_index && m.cornea_texture_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.cornea_texture_idx].is_valid()) {
+            gm.cornea_tex_bindless = tex_bindless[m.cornea_texture_idx];
+            gm.prop_extra_flags |= k_prop_flag_eye_has_cornea;
+        }
+        if (m.ambient_occl_texture_idx != scene::k_invalid_index &&
+            m.ambient_occl_texture_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.ambient_occl_texture_idx].is_valid()) {
+            gm.ambient_occl_tex_bindless = tex_bindless[m.ambient_occl_texture_idx];
+            gm.prop_extra_flags |= k_prop_flag_eye_has_ao;
+        }
+        gm.ambient_occl_color = m.ambient_occl_color;
+        gm.dilation = m.dilation;
+        gm.parallax_strength = m.parallax_strength;
+        gm.cornea_bump_strength = m.cornea_bump_strength;
+        if (m.pass_kind == scene::RenderPassKind::Opaque) {
+            if (m.shader == formats::ShaderKind::Teeth) {
+                gm.prop_extra_flags |= k_prop_flag_shader_teeth;
+            } else if (m.shader == formats::ShaderKind::EyeRefract && gm.has_iris_tex) {
+                gm.prop_extra_flags |= k_prop_flag_shader_eye_refract;
+                if (m.raytrace_sphere) gm.prop_extra_flags |= k_prop_flag_eye_raytrace;
+                if (m.sphere_texkill) gm.prop_extra_flags |= k_prop_flag_eye_sphere_kill;
+            } else if (m.shader == formats::ShaderKind::Eyes && gm.has_iris_tex) {
+                gm.prop_extra_flags |= k_prop_flag_shader_eyes;
+            }
+        }
         if (m.normal_map_alpha_env_map_mask) gm.base_flags |= k_mat_flag_normal_alpha_mask;
         if (m.base_alpha_env_map_mask) gm.base_flags |= k_mat_flag_base_alpha_mask;
 
@@ -4641,7 +5017,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         }
 
         gm.tint_and_alpha = glm::vec4(m.color, m.alpha);
-        if (!has_base_tex && m.shader != formats::ShaderKind::Water) {
+        if (!has_base_tex && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
             // Dynamic render targets (e.g. _rt_Camera / dev_combinemonitor) have no VTF on disk.
             gm.tint_and_alpha = glm::vec4(0.06f, 0.09f, 0.11f, m.alpha);
         }
@@ -4841,6 +5217,13 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         pc.sub_model_index = pb.sub_model_index;
         pc.body_part_base = pb.body_part_base;
         pc.body_part_model_count = pb.body_part_model_count;
+        pc.eye_bone_index = pb.eye_bone_index;
+        pc.has_eyeball_meta = pb.has_eyeball_meta;
+        pc.eye_origin_local = pb.eye_origin_local;
+        pc.eye_up_local = pb.eye_up_local;
+        pc.eye_forward_local = pb.eye_forward_local;
+        pc.eye_radius = pb.eye_radius;
+        pc.eye_iris_scale = pb.eye_iris_scale;
         if (pb.env_map_cubemap_idx != scene::k_invalid_index &&
             pb.env_map_cubemap_idx < m_impl->scene_textures.size() &&
             m_impl->scene_textures[pb.env_map_cubemap_idx].is_valid() &&

@@ -681,22 +681,30 @@ int main(int argc, char** argv) {
                                                  glm::vec3(1.0f, 0.98f, 0.95f), 0.9f };
 
         std::unordered_map<std::string, uint32_t> tex_cache;
-        auto load_tex = [&](const std::string& raw_path) -> uint32_t {
+        auto load_tex = [&](const std::string& raw_path, bool want_srgb = true, bool is_cubemap = false) -> uint32_t {
             const std::string norm = slw::formats::normalize_texture_vtf_path(raw_path);
             if (norm.empty()) return slw::scene::k_invalid_index;
-            if (auto it = tex_cache.find(norm); it != tex_cache.end()) return it->second;
+            const std::string key = (is_cubemap ? "C:" : (want_srgb ? "S:" : "L:")) + norm;
+            if (auto it = tex_cache.find(key); it != tex_cache.end()) return it->second;
             auto vtf_file = vfs.read_file(norm);
             if (!vtf_file) return slw::scene::k_invalid_index;
             auto vtf_res = slw::formats::parse_vtf(vtf_file->data);
             if (!vtf_res) return slw::scene::k_invalid_index;
+            if (is_cubemap && (!vtf_res->header.is_cubemap() || vtf_res->slices.empty() ||
+                               vtf_res->header.width != vtf_res->header.height)) {
+                return slw::scene::k_invalid_index;
+            }
             slw::scene::SceneTexture st{};
             st.vtf_path = norm;
-            st.is_srgb = !vtf_res->is_hdr_linear;
+            st.is_cubemap = is_cubemap;
+            st.is_srgb = want_srgb && !vtf_res->is_hdr_linear &&
+                         vtf_res->gpu_format != slw::formats::GpuTextureFormat::Rg8Snorm &&
+                         vtf_res->gpu_format != slw::formats::GpuTextureFormat::Bc5;
             st.decoded = true;
             st.texture = std::move(*vtf_res);
             const uint32_t idx = static_cast<uint32_t>(sc.textures.size());
             sc.textures.push_back(std::move(st));
-            tex_cache.emplace(norm, idx);
+            tex_cache.emplace(key, idx);
             return idx;
         };
 
@@ -714,12 +722,32 @@ int main(int argc, char** argv) {
             sm.shader = slw::formats::ShaderKind::VertexLitGeneric;
             if (!vmt_path.empty()) {
                 if (auto vmt_res = slw::formats::load_and_resolve_vmt(vfs, vmt_path)) {
-                    sm.base_texture_idx = load_tex(vmt_res->base_texture);
+                    const bool want_srgb = !vmt_res->no_srgb;
+                    sm.shader = vmt_res->shader;
+                    sm.base_texture_idx = load_tex(vmt_res->base_texture, want_srgb);
+                    sm.bump_texture_idx = load_tex(vmt_res->bump_map, false);
+                    sm.iris_texture_idx = load_tex(vmt_res->iris_texture, want_srgb);
+                    sm.cornea_texture_idx = load_tex(vmt_res->cornea_texture, false);
+                    sm.ambient_occl_texture_idx = load_tex(vmt_res->ambient_occl_texture, false);
+                    if (!vmt_res->env_map.empty() && !slw::util::equals_ignore_case(vmt_res->env_map, "env_cubemap")) {
+                        sm.env_map_cubemap_idx = load_tex(vmt_res->env_map, false, true);
+                    }
                     sm.alpha_test = vmt_res->alpha_test;
                     sm.alpha_test_reference = vmt_res->alpha_test_reference;
                     sm.translucent = vmt_res->translucent;
                     sm.no_cull = vmt_res->no_cull;
                     sm.self_illum = vmt_res->self_illum;
+                    sm.half_lambert = vmt_res->half_lambert;
+                    sm.phong = vmt_res->phong;
+                    sm.phong_exponent = vmt_res->phong_exponent;
+                    sm.phong_boost = vmt_res->phong_boost;
+                    sm.ambient_occl_color = vmt_res->ambient_occl_color;
+                    sm.eyeball_radius = vmt_res->eyeball_radius;
+                    sm.dilation = vmt_res->dilation;
+                    sm.parallax_strength = vmt_res->parallax_strength;
+                    sm.cornea_bump_strength = vmt_res->cornea_bump_strength;
+                    sm.raytrace_sphere = vmt_res->raytrace_sphere;
+                    sm.sphere_texkill = vmt_res->sphere_texkill;
                     sm.color = vmt_res->color;
                     sm.alpha = vmt_res->alpha;
                     if (sm.translucent)
@@ -780,6 +808,7 @@ int main(int argc, char** argv) {
             pb.bounds_max = b_max;
             pb.sort_center = 0.5f * (b_min + b_max);
             pb.ambient_cube = studio_cube;
+            slw::scene::apply_eyeball_or_mouth_meta(pb, sc.materials[mat_idx], *mdl_res, mesh);
             sc.prop_batches.push_back(pb);
         }
 

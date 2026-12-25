@@ -294,6 +294,14 @@ static const uint SLW_PROP_PHONG_EXP_TEX      = 1u << 1u;
 static const uint SLW_PROP_PHONG_ALBEDO_TINT  = 1u << 2u;
 static const uint SLW_PROP_RIMLIGHT           = 1u << 3u;
 static const uint SLW_PROP_SELFILLUM_FRESNEL  = 1u << 4u;
+static const uint SLW_PROP_SHADER_TEETH       = 1u << 5u;
+static const uint SLW_PROP_SHADER_EYES        = 1u << 6u;
+static const uint SLW_PROP_SHADER_EYEREFRACT  = 1u << 7u;
+static const uint SLW_PROP_EYE_HAS_CORNEA     = 1u << 8u;
+static const uint SLW_PROP_EYE_HAS_AO         = 1u << 9u;
+static const uint SLW_PROP_EYE_SPHERE_KILL    = 1u << 10u;
+static const uint SLW_PROP_EYE_RAYTRACE       = 1u << 11u;
+static const uint SLW_PROP_IS_SKINNED         = 1u << 12u;
 
 static const uint SLW_TONEMAP_FLAG_SUPERSAMPLE = 1u << 0u;
 static const uint SLW_TONEMAP_FLAG_WRITE_LUMA  = 1u << 1u;

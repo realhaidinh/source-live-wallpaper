@@ -8,6 +8,7 @@
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace slw::formats {
@@ -149,10 +150,13 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
                                              std::span<const std::byte> vtx_bytes) {
 
     constexpr size_t k_mdl_min_header_size = 248;
+    constexpr size_t k_mdl_bone_size = 216;
     constexpr size_t k_mdl_texture_size = 64;
     constexpr size_t k_mdl_body_part_size = 16;
     constexpr size_t k_mdl_model_size = 148;
     constexpr size_t k_mdl_mesh_size = 116;
+    constexpr size_t k_mdl_eyeball_size = 172;
+    constexpr size_t k_mdl_mouth_size = 20;
 
     if (!util::has_range(mdl_bytes, 0, k_mdl_min_header_size)) {
         return make_error(ErrorCode::OutOfBounds, "MDL buffer smaller than header");
@@ -169,6 +173,87 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
     }
     model.checksum = util::read_le<int32_t>(mdl_bytes, 8);
     model.flags = util::read_le<uint32_t>(mdl_bytes, 152);
+
+    const int32_t num_bones = util::read_le<int32_t>(mdl_bytes, 156);
+    const int32_t bone_idx = util::read_le<int32_t>(mdl_bytes, 160);
+    const bool has_valid_bones = num_bones > 0 && bone_idx >= 0 &&
+                                 util::has_array_range(mdl_bytes, static_cast<size_t>(bone_idx),
+                                                       static_cast<size_t>(num_bones), k_mdl_bone_size);
+
+    auto is_finite_vec3 = [](const glm::vec3& v) noexcept {
+        return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+    };
+
+    auto bone_to_model_point = [&](int32_t bone, const glm::vec3& p_bone) -> glm::vec3 {
+        if (!is_finite_vec3(p_bone)) return glm::vec3(0.0f);
+        if (!has_valid_bones || bone < 0 || bone >= num_bones) return p_bone;
+        const size_t bo = static_cast<size_t>(bone_idx) + static_cast<size_t>(bone) * k_mdl_bone_size + 96u;
+        const float r00 = util::read_le<float>(mdl_bytes, bo + 0);
+        const float r01 = util::read_le<float>(mdl_bytes, bo + 4);
+        const float r02 = util::read_le<float>(mdl_bytes, bo + 8);
+        const float t0 = util::read_le<float>(mdl_bytes, bo + 12);
+        const float r10 = util::read_le<float>(mdl_bytes, bo + 16);
+        const float r11 = util::read_le<float>(mdl_bytes, bo + 20);
+        const float r12 = util::read_le<float>(mdl_bytes, bo + 24);
+        const float t1 = util::read_le<float>(mdl_bytes, bo + 28);
+        const float r20 = util::read_le<float>(mdl_bytes, bo + 32);
+        const float r21 = util::read_le<float>(mdl_bytes, bo + 36);
+        const float r22 = util::read_le<float>(mdl_bytes, bo + 40);
+        const float t2 = util::read_le<float>(mdl_bytes, bo + 44);
+        const float dx = p_bone.x - t0;
+        const float dy = p_bone.y - t1;
+        const float dz = p_bone.z - t2;
+        const glm::vec3 out(r00 * dx + r10 * dy + r20 * dz, r01 * dx + r11 * dy + r21 * dz,
+                            r02 * dx + r12 * dy + r22 * dz);
+        return is_finite_vec3(out) ? out : glm::vec3(0.0f);
+    };
+
+    auto bone_to_model_dir = [&](int32_t bone, const glm::vec3& d_bone, const glm::vec3& fallback) -> glm::vec3 {
+        if (!is_finite_vec3(d_bone)) return fallback;
+        glm::vec3 out = d_bone;
+        if (has_valid_bones && bone >= 0 && bone < num_bones) {
+            const size_t bo = static_cast<size_t>(bone_idx) + static_cast<size_t>(bone) * k_mdl_bone_size + 96u;
+            const float r00 = util::read_le<float>(mdl_bytes, bo + 0);
+            const float r01 = util::read_le<float>(mdl_bytes, bo + 4);
+            const float r02 = util::read_le<float>(mdl_bytes, bo + 8);
+            const float r10 = util::read_le<float>(mdl_bytes, bo + 16);
+            const float r11 = util::read_le<float>(mdl_bytes, bo + 20);
+            const float r12 = util::read_le<float>(mdl_bytes, bo + 24);
+            const float r20 = util::read_le<float>(mdl_bytes, bo + 32);
+            const float r21 = util::read_le<float>(mdl_bytes, bo + 36);
+            const float r22 = util::read_le<float>(mdl_bytes, bo + 40);
+            out = glm::vec3(r00 * d_bone.x + r10 * d_bone.y + r20 * d_bone.z,
+                            r01 * d_bone.x + r11 * d_bone.y + r21 * d_bone.z,
+                            r02 * d_bone.x + r12 * d_bone.y + r22 * d_bone.z);
+        }
+        if (!is_finite_vec3(out)) return fallback;
+        const float len = glm::length(out);
+        return (std::isfinite(len) && len > 1e-5f) ? (out / len) : fallback;
+    };
+
+    // Optional mouth descriptors (studiohdr_t::nummouths at +292, mouthindex at +296)
+    if (util::has_range(mdl_bytes, 292, 8)) {
+        const int32_t num_mouths = util::read_le<int32_t>(mdl_bytes, 292);
+        const int32_t mouth_idx = util::read_le<int32_t>(mdl_bytes, 296);
+        if (num_mouths > 0 && num_mouths <= 16 && mouth_idx >= 0 &&
+            util::has_array_range(mdl_bytes, static_cast<size_t>(mouth_idx), static_cast<size_t>(num_mouths),
+                                  k_mdl_mouth_size)) {
+            model.mouths.reserve(static_cast<size_t>(num_mouths));
+            for (int32_t m = 0; m < num_mouths; ++m) {
+                const size_t mo = static_cast<size_t>(mouth_idx) + static_cast<size_t>(m) * k_mdl_mouth_size;
+                const int32_t bone = util::read_le<int32_t>(mdl_bytes, mo + 0);
+                const glm::vec3 fwd_bone(util::read_le<float>(mdl_bytes, mo + 4),
+                                         util::read_le<float>(mdl_bytes, mo + 8),
+                                         util::read_le<float>(mdl_bytes, mo + 12));
+                const int32_t flex_desc = util::read_le<int32_t>(mdl_bytes, mo + 16);
+                ModelMouth mouth{};
+                mouth.bone = (has_valid_bones && bone >= 0 && bone < num_bones) ? bone : -1;
+                mouth.forward_model = bone_to_model_dir(mouth.bone, fwd_bone, glm::vec3(0.0f, -1.0f, 0.0f));
+                mouth.flex_desc = flex_desc;
+                model.mouths.push_back(mouth);
+            }
+        }
+    }
 
     // 1. Textures table
     const int32_t num_textures = util::read_le<int32_t>(mdl_bytes, 204);
@@ -260,6 +345,7 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
 
     const int32_t bp_count = std::min(mdl_num_body_parts, vtx_num_body_parts);
     uint32_t global_vhv_mesh_idx = 0;
+    std::vector<uint8_t> eyeball_flipped;
 
     for (int32_t bp = 0; bp < bp_count; ++bp) {
         const size_t mdl_bp_off = static_cast<size_t>(mdl_bp_offset) + static_cast<size_t>(bp) * k_mdl_body_part_size;
@@ -301,6 +387,53 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
             const int64_t model_base_vert =
                 (mdl_vert_byte_idx >= 0) ? (static_cast<int64_t>(mdl_vert_byte_idx) / 48) : 0;
 
+            // Optional eyeball descriptors on mstudiomodel_t (numeyeballs at +100, eyeballindex at +104)
+            const int32_t mdl_num_eyeballs =
+                util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_model_off) + 100);
+            const int32_t mdl_eyeball_off_rel =
+                util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_model_off) + 104);
+            const int32_t base_eyeball_idx = static_cast<int32_t>(model.eyeballs.size());
+            int32_t parsed_eyeball_count = 0;
+            if (mdl_num_eyeballs > 0 && mdl_num_eyeballs <= 16) {
+                const int64_t eyeballs_base = mdl_model_off + mdl_eyeball_off_rel;
+                if (eyeballs_base >= 0 && util::has_array_range(mdl_bytes, static_cast<size_t>(eyeballs_base),
+                                                                static_cast<size_t>(mdl_num_eyeballs),
+                                                                k_mdl_eyeball_size)) {
+                    for (int32_t ei = 0; ei < mdl_num_eyeballs; ++ei) {
+                        const size_t eo =
+                            static_cast<size_t>(eyeballs_base) + static_cast<size_t>(ei) * k_mdl_eyeball_size;
+                        const int32_t e_bone = util::read_le<int32_t>(mdl_bytes, eo + 4);
+                        const glm::vec3 org_bone(util::read_le<float>(mdl_bytes, eo + 8),
+                                                 util::read_le<float>(mdl_bytes, eo + 12),
+                                                 util::read_le<float>(mdl_bytes, eo + 16));
+                        const float zoffset = util::read_le<float>(mdl_bytes, eo + 20);
+                        const float radius = util::read_le<float>(mdl_bytes, eo + 24);
+                        const glm::vec3 up_bone(util::read_le<float>(mdl_bytes, eo + 28),
+                                                util::read_le<float>(mdl_bytes, eo + 32),
+                                                util::read_le<float>(mdl_bytes, eo + 36));
+                        const glm::vec3 fwd_bone(util::read_le<float>(mdl_bytes, eo + 40),
+                                                 util::read_le<float>(mdl_bytes, eo + 44),
+                                                 util::read_le<float>(mdl_bytes, eo + 48));
+                        const int32_t tex_idx = util::read_le<int32_t>(mdl_bytes, eo + 52);
+                        const float iris_scale = util::read_le<float>(mdl_bytes, eo + 60);
+
+                        ModelEyeball eb{};
+                        eb.bone = (has_valid_bones && e_bone >= 0 && e_bone < num_bones) ? e_bone : -1;
+                        eb.org_model = bone_to_model_point(eb.bone, org_bone);
+                        eb.up_model = bone_to_model_dir(eb.bone, up_bone, glm::vec3(0.0f, 0.0f, 1.0f));
+                        eb.forward_model = bone_to_model_dir(eb.bone, fwd_bone, glm::vec3(0.0f, -1.0f, 0.0f));
+                        eb.radius = (radius > 0.01f && radius < 1000.0f) ? radius : 0.5f;
+                        eb.iris_scale = (iris_scale > 0.01f && iris_scale < 100.0f) ? iris_scale : 1.0f;
+                        eb.zoffset = std::isfinite(zoffset) ? zoffset : 0.0f;
+                        eb.texture_index = tex_idx;
+                        eb.body_part_index = static_cast<uint32_t>(bp);
+                        eb.sub_model_index = static_cast<uint32_t>(sub);
+                        model.eyeballs.push_back(eb);
+                        parsed_eyeball_count += 1;
+                    }
+                }
+            }
+
             const int32_t vtx_num_lods = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_model_off) + 0);
             const int32_t vtx_lod_off_rel = util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_model_off) + 4);
             if (mdl_num_meshes <= 0 || vtx_num_lods <= 0) continue;
@@ -328,6 +461,8 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
 
                 const int32_t skin_ref = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_mesh_off) + 0);
                 const int32_t mesh_vert_off = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_mesh_off) + 12);
+                const int32_t mat_type = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_mesh_off) + 24);
+                const int32_t mat_param = util::read_le<int32_t>(mdl_bytes, static_cast<size_t>(mdl_mesh_off) + 28);
 
                 const int32_t num_strip_groups =
                     util::read_le<int32_t>(vtx_bytes, static_cast<size_t>(vtx_mesh_off) + 0);
@@ -337,6 +472,9 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
                 out_mesh.skin_ref_index = skin_ref;
                 out_mesh.body_part_index = static_cast<uint32_t>(bp);
                 out_mesh.sub_model_index = static_cast<uint32_t>(sub);
+                if (mat_type == 1 && mat_param >= 0 && mat_param < parsed_eyeball_count) {
+                    out_mesh.eyeball_index = base_eyeball_idx + mat_param;
+                }
 
                 for (int32_t sg = 0; sg < num_strip_groups; ++sg) {
                     const int64_t sg_off = vtx_mesh_off + sg_off_rel +
@@ -466,6 +604,29 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
                 }
 
                 if (!out_mesh.indices.empty()) {
+                    // MDL v44 stores mstudioeyeball_t::forward negated relative to v45+;
+                    // orient eyeball forward once per eyeball to match the mesh's average outward vertex normal.
+                    if (model.version == 44 && out_mesh.eyeball_index >= 0 &&
+                        static_cast<size_t>(out_mesh.eyeball_index) < model.eyeballs.size()) {
+                        const size_t eb_idx = static_cast<size_t>(out_mesh.eyeball_index);
+                        if (eyeball_flipped.size() < model.eyeballs.size()) {
+                            eyeball_flipped.resize(model.eyeballs.size(), 0u);
+                        }
+                        if (eyeball_flipped[eb_idx] == 0u) {
+                            glm::vec3 avg_n(0.0f);
+                            for (const auto& mv : out_mesh.vertices) {
+                                if (is_finite_vec3(mv.normal)) {
+                                    avg_n += mv.normal;
+                                }
+                            }
+                            auto& eb = model.eyeballs[eb_idx];
+                            if (is_finite_vec3(avg_n) && glm::dot(avg_n, avg_n) > 1e-6f &&
+                                glm::dot(eb.forward_model, avg_n) < 0.0f) {
+                                eb.forward_model = -eb.forward_model;
+                            }
+                            eyeball_flipped[eb_idx] = 1u;
+                        }
+                    }
                     model.meshes.push_back(std::move(out_mesh));
                 }
             }

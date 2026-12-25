@@ -550,6 +550,13 @@ struct BuilderContext {
         sm.self_illum_fresnel_minmax_exp = vmt.self_illum_fresnel_minmax_exp;
         sm.phong_fresnel_ranges = vmt.phong_fresnel_ranges;
         sm.phong_tint = vmt.phong_tint;
+        sm.ambient_occl_color = vmt.ambient_occl_color;
+        sm.eyeball_radius = vmt.eyeball_radius;
+        sm.dilation = vmt.dilation;
+        sm.parallax_strength = vmt.parallax_strength;
+        sm.cornea_bump_strength = vmt.cornea_bump_strength;
+        sm.raytrace_sphere = vmt.raytrace_sphere;
+        sm.sphere_texkill = vmt.sphere_texkill;
         sm.is_water_above = vmt.is_water_above;
         sm.water_fog_enable = vmt.water_fog_enable;
         sm.water_refract_amount = vmt.water_refract_amount;
@@ -590,6 +597,9 @@ struct BuilderContext {
         sm.phong_exponent_idx = get_or_load_texture(vmt.phong_exponent_texture, false);
         // Load $detail linear so Mod2x neutral 0.5 stays 0.5 without sRGB darkening.
         sm.detail_texture_idx = get_or_load_texture(vmt.detail_texture, false);
+        sm.iris_texture_idx = get_or_load_texture(vmt.iris_texture, want_srgb_albedo);
+        sm.cornea_texture_idx = get_or_load_texture(vmt.cornea_texture, false);
+        sm.ambient_occl_texture_idx = get_or_load_texture(vmt.ambient_occl_texture, false);
         if (!vmt.env_map.empty()) {
             if (util::equals_ignore_case(vmt.env_map, "env_cubemap")) {
                 sm.wants_nearest_cubemap = true;
@@ -1540,12 +1550,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     }
                     if (pmat.env_map_cubemap_idx != k_invalid_index) {
                         pb.env_map_cubemap_idx = pmat.env_map_cubemap_idx;
-                    } else if (pmat.wants_nearest_cubemap) {
+                    } else if (pmat.wants_nearest_cubemap || pmat.shader == formats::ShaderKind::Eyes ||
+                               pmat.shader == formats::ShaderKind::EyeRefract) {
                         ctx.find_nearest_two_cubemaps(lighting_pos, pb.env_map_cubemap_idx, pb.env_map_cubemap_idx2,
                                                       pb.env_map_blend);
                     }
                 }
                 pb.ambient_cube = ambient_cube;
+                apply_eyeball_or_mouth_meta(pb, scene.materials[mat_idx], *model, mesh);
                 scene.prop_batches.push_back(pb);
             }
             if (missing_vhv_verts > 0u) {
@@ -1948,12 +1960,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     }
                     if (pmat.env_map_cubemap_idx != k_invalid_index) {
                         pb.env_map_cubemap_idx = pmat.env_map_cubemap_idx;
-                    } else if (pmat.wants_nearest_cubemap) {
+                    } else if (pmat.wants_nearest_cubemap || pmat.shader == formats::ShaderKind::Eyes ||
+                               pmat.shader == formats::ShaderKind::EyeRefract) {
                         ctx.find_nearest_two_cubemaps(origin, pb.env_map_cubemap_idx, pb.env_map_cubemap_idx2,
                                                       pb.env_map_blend);
                     }
                 }
                 pb.ambient_cube = ambient_cube;
+                apply_eyeball_or_mouth_meta(pb, scene.materials[mat_idx], *model, mesh);
                 scene.prop_batches.push_back(pb);
             }
 

@@ -27,10 +27,30 @@ struct ModelVertex {
     uint32_t vhv_vertex_index = 0;
 };
 
+struct ModelEyeball {
+    int32_t bone = -1;
+    glm::vec3 org_model{ 0.0f };
+    glm::vec3 up_model{ 0.0f, 0.0f, 1.0f };
+    glm::vec3 forward_model{ 0.0f, -1.0f, 0.0f };
+    float radius = 0.5f;
+    float iris_scale = 1.0f;
+    float zoffset = 0.0f;
+    int32_t texture_index = -1;
+    uint32_t body_part_index = 0;
+    uint32_t sub_model_index = 0;
+};
+
+struct ModelMouth {
+    int32_t bone = -1;
+    glm::vec3 forward_model{ 0.0f, -1.0f, 0.0f };
+    int32_t flex_desc = -1;
+};
+
 struct ModelMesh {
     int32_t skin_ref_index = 0; // Index into skin family row -> texture index
     uint32_t body_part_index = 0;
     uint32_t sub_model_index = 0;
+    int32_t eyeball_index = -1; // Index into ParsedStaticModel::eyeballs when materialtype == 1
     std::vector<ModelVertex> vertices;
     std::vector<uint32_t> indices; // Triangle list, outward CCW winding
 };
@@ -48,6 +68,9 @@ struct ParsedStaticModel {
     std::vector<int16_t> skin_table;            // [family * num_skin_ref + skin_ref] -> texture index
     std::vector<uint32_t> body_part_base_values; // Multiplier base per bodypart for SetBodyGroup decoding
     std::vector<uint32_t> body_part_model_counts;
+
+    std::vector<ModelEyeball> eyeballs;
+    std::vector<ModelMouth> mouths;
 
     std::vector<ModelMesh> meshes;
 

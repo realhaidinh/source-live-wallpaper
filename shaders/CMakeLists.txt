@@ -173,6 +173,58 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/teeth.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME teeth_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/teeth.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME teeth_refl_ps
+    DEFINES SLW_PLANAR_CLIP=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/eyes.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME eyes_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/eyes.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME eyes_refl_ps
+    DEFINES SLW_PLANAR_CLIP=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/eyes.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME eyerefract_ps
+    DEFINES SLW_EYEREFRACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/eyes.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME eyerefract_refl_ps
+    DEFINES SLW_EYEREFRACT=1 SLW_PLANAR_CLIP=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/skybox.hlsl"
     STAGE vs
     ENTRY VSMain

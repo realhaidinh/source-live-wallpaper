@@ -103,6 +103,15 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     if (auto s = root.find_string("$phongexponenttexture")) {
         mat.phong_exponent_texture = normalize_texture_vtf_path(*s);
     }
+    if (auto s = root.find_string("$iris")) {
+        mat.iris_texture = normalize_texture_vtf_path(*s);
+    }
+    if (auto s = root.find_string("$corneatexture")) {
+        mat.cornea_texture = normalize_texture_vtf_path(*s);
+    }
+    if (auto s = root.find_string("$ambientoccltexture")) {
+        mat.ambient_occl_texture = normalize_texture_vtf_path(*s);
+    }
     if (auto s = root.find_string("$surfaceprop")) {
         mat.surface_prop = util::to_lower_ascii(util::trim_ascii(*s));
     }
@@ -169,6 +178,22 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     if (auto pt = root.find_color_or_vec3("$phongtint")) {
         mat.phong_tint = *pt;
     }
+
+    // Eyes / EyeRefract parameters
+    auto finite_or = [](float v, float fallback) noexcept { return std::isfinite(v) ? v : fallback; };
+    if (auto aoc = root.find_color_or_vec3("$ambientocclcolor")) {
+        mat.ambient_occl_color = glm::vec3(std::clamp(finite_or(aoc->r, 0.33f), 0.0f, 1.0f),
+                                           std::clamp(finite_or(aoc->g, 0.33f), 0.0f, 1.0f),
+                                           std::clamp(finite_or(aoc->b, 0.33f), 0.0f, 1.0f));
+    }
+    mat.eyeball_radius = std::max(0.05f, finite_or(root.find_float("$eyeballradius").value_or(0.5f), 0.5f));
+    mat.dilation = std::clamp(finite_or(root.find_float("$dilation").value_or(0.5f), 0.5f), 0.0f, 1.0f);
+    mat.parallax_strength =
+        std::clamp(finite_or(root.find_float("$parallaxstrength").value_or(0.25f), 0.25f), 0.0f, 2.0f);
+    mat.cornea_bump_strength =
+        std::clamp(finite_or(root.find_float("$corneabumpstrength").value_or(1.0f), 1.0f), 0.0f, 4.0f);
+    mat.raytrace_sphere = root.find_bool("$raytracesphere").value_or(true);
+    mat.sphere_texkill = root.find_bool("$spheretexkillcombo").value_or(true);
 
     // Water parameters (M7)
     mat.is_water_above = root.find_int("$abovewater").value_or(1) != 0;
@@ -317,6 +342,12 @@ std::string_view shader_kind_name(ShaderKind kind) noexcept {
         return "Sprite";
     case ShaderKind::Refract:
         return "Refract";
+    case ShaderKind::Eyes:
+        return "Eyes";
+    case ShaderKind::EyeRefract:
+        return "EyeRefract";
+    case ShaderKind::Teeth:
+        return "Teeth";
     case ShaderKind::Patch:
         return "Patch";
     case ShaderKind::Unknown:
@@ -338,6 +369,11 @@ ShaderKind classify_shader_name(std::string_view shader_name) noexcept {
     if (lower == "sky") return ShaderKind::Sky;
     if (lower == "sprite") return ShaderKind::Sprite;
     if (lower == "refract" || lower == "refract_dx90" || lower == "refract_dx80") return ShaderKind::Refract;
+    if (lower == "eyes" || lower == "eyes_dx9" || lower == "eyes_hdr_dx9") return ShaderKind::Eyes;
+    if (lower == "eyerefract" || lower == "eyerefract_dx9" || lower == "eyerefract_hdr_dx9") {
+        return ShaderKind::EyeRefract;
+    }
+    if (lower == "teeth" || lower == "teeth_dx9" || lower == "teeth_hdr_dx9") return ShaderKind::Teeth;
     if (lower == "patch") return ShaderKind::Patch;
     return ShaderKind::Unknown;
 }

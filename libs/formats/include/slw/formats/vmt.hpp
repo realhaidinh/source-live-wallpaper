@@ -24,6 +24,9 @@ enum class ShaderKind : uint8_t {
     Sky,
     Sprite,
     Refract,
+    Eyes,
+    EyeRefract,
+    Teeth,
     Patch,   // Only seen in raw unresolved parse_vmt_raw()
     Unknown, // Falls back to LightmappedGeneric rendering in M3 (Spec v3.1 Section 6.3)
 };
@@ -52,6 +55,9 @@ struct VmtMaterial {
     std::string refract_texture;
     std::string blend_modulate_texture;
     std::string phong_exponent_texture;
+    std::string iris_texture;
+    std::string cornea_texture;
+    std::string ambient_occl_texture;
     std::string surface_prop;  // Lowercase $surfaceprop (e.g. "concrete", "metal")
     std::string surface_prop2; // Lowercase $surfaceprop2 (WorldVertexTransition secondary material)
 
@@ -92,6 +98,15 @@ struct VmtMaterial {
     glm::vec3 self_illum_fresnel_minmax_exp{ 0.0f, 1.0f, 1.0f };
     glm::vec3 phong_fresnel_ranges{ 0.0f, 0.5f, 1.0f };
     glm::vec3 phong_tint{ 1.0f, 1.0f, 1.0f };
+
+    // Eyes / EyeRefract parameters
+    glm::vec3 ambient_occl_color{ 0.33f, 0.33f, 0.33f };
+    float eyeball_radius = 0.5f;
+    float dilation = 0.5f;
+    float parallax_strength = 0.25f;
+    float cornea_bump_strength = 1.0f;
+    bool raytrace_sphere = true;
+    bool sphere_texkill = true;
 
     // Water parameters (M7)
     bool is_water_above = true;

@@ -1130,7 +1130,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[12].binding = 12;
         bindings[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[12].descriptorCount = 1;
-        bindings[12].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+        bindings[12].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
         bindings[13].binding = 13;
         bindings[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
