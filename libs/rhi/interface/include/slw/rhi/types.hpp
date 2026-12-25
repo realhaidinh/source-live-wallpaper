@@ -75,6 +75,7 @@ enum class VertexFormat : uint8_t {
     Float2,
     Float3,
     Float4,
+    Uint4,
 };
 
 enum class SamplerSlot : uint32_t {

@@ -9,7 +9,12 @@ struct VSInput
     float3 position    : POSITION;
     float3 normal      : NORMAL;
     float2 uv          : TEXCOORD0;
+#ifdef SLW_SKINNED
+    float4 boneWeights : BLENDWEIGHT0;
+    uint4  boneIndices : BLENDINDICES0;
+#else
     float3 vertexColor : COLOR0;
+#endif
 };
 
 struct VSOutput
@@ -31,13 +36,46 @@ float3 RotateByQuat(float3 v, float4 q)
 VSOutput VSMain(VSInput input)
 {
     VSOutput o;
-    float3 wp = RotateByQuat(input.position, g_pc.modelQuat) + g_pc.modelPos;
-    float3 wn = RotateByQuat(input.normal, g_pc.modelQuat);
+    float3 localPos = input.position;
+    float3 localNrm = input.normal;
+
+#ifdef SLW_SKINNED
+    uint b0 = (g_pc.boneOffset + input.boneIndices.x) * 3u;
+    uint b1 = (g_pc.boneOffset + input.boneIndices.y) * 3u;
+    uint b2 = (g_pc.boneOffset + input.boneIndices.z) * 3u;
+    uint b3 = (g_pc.boneOffset + input.boneIndices.w) * 3u;
+
+    float4 r0 = g_boneMatrices[b0 + 0u] * input.boneWeights.x
+              + g_boneMatrices[b1 + 0u] * input.boneWeights.y
+              + g_boneMatrices[b2 + 0u] * input.boneWeights.z
+              + g_boneMatrices[b3 + 0u] * input.boneWeights.w;
+    float4 r1 = g_boneMatrices[b0 + 1u] * input.boneWeights.x
+              + g_boneMatrices[b1 + 1u] * input.boneWeights.y
+              + g_boneMatrices[b2 + 1u] * input.boneWeights.z
+              + g_boneMatrices[b3 + 1u] * input.boneWeights.w;
+    float4 r2 = g_boneMatrices[b0 + 2u] * input.boneWeights.x
+              + g_boneMatrices[b1 + 2u] * input.boneWeights.y
+              + g_boneMatrices[b2 + 2u] * input.boneWeights.z
+              + g_boneMatrices[b3 + 2u] * input.boneWeights.w;
+
+    float4 p4 = float4(input.position, 1.0f);
+    localPos = float3(dot(r0, p4), dot(r1, p4), dot(r2, p4));
+    localNrm = float3(dot(r0.xyz, input.normal), dot(r1.xyz, input.normal), dot(r2.xyz, input.normal));
+    float nLen = length(localNrm);
+    localNrm = (nLen > 1e-5f) ? (localNrm / nLen) : input.normal;
+#endif
+
+    float3 wp = RotateByQuat(localPos, g_pc.modelQuat) + g_pc.modelPos;
+    float3 wn = RotateByQuat(localNrm, g_pc.modelQuat);
     o.position = mul(g_pc.viewProj, float4(wp, 1.0f));
     o.worldPos = wp;
     o.worldNormal = wn;
     o.uv = input.uv;
+#ifdef SLW_SKINNED
+    o.vertexColor = float3(1.0f, 1.0f, 1.0f);
+#else
     o.vertexColor = input.vertexColor;
+#endif
     o.viewDepth = o.position.w;
     return o;
 }

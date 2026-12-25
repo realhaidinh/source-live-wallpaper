@@ -164,4 +164,28 @@ struct SpriteComponent {
     int32_t renderMode = 5;
 };
 
+struct AnimComponent {
+    uint32_t skeletonIndex = UINT32_MAX;
+    int32_t defaultSeq = 0;
+    int32_t seq = 0;
+    int32_t prevSeq = -1;
+    float prevCycle = 0.0f;
+    float cycle = 0.0f;
+    float prevSeqPrevCycle = 0.0f;
+    float prevSeqCycle = 0.0f;
+    float prevBlendWeight = 1.0f;
+    float blendWeight = 1.0f;
+    float blendRate = 5.0f; // 1.0 / fadeInTime
+    float playbackRate = 1.0f;
+    bool holdAnimation = false;
+    bool randomAnimation = false;
+    bool finished = false;
+    float minAnimTime = 5.0f;
+    float maxAnimTime = 10.0f;
+    double nextRandomTime = 0.0;
+    std::array<float, 8> prevPoseParams{};
+    std::array<float, 8> poseParams{};
+    uint8_t poseParamCount = 0;
+};
+
 } // namespace slw::sim

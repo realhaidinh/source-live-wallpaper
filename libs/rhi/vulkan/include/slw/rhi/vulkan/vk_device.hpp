@@ -124,9 +124,10 @@ public:
     void BindGlobalWaterMaterialsBuffer(BufferHandle handle);
     // Updates Set 0 binding 7 (no UPDATE_AFTER_BIND_BIT); caller must ensure GPU is idle (e.g. WaitIdle).
     void BindGlobalDepthMsaa(TextureHandle handle);
-    // Updates Set 0 bindings 8..11 (clustered forward SSBOs); caller must ensure GPU is idle.
+    // Updates Set 0 bindings 8..12 (clustered forward + skeletal skinning SSBOs); caller must ensure GPU is idle.
     void BindGlobalLightsBuffer(BufferHandle handle);
     void BindGlobalClusterBuffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices);
+    void BindGlobalBoneMatricesBuffer(BufferHandle handle);
     [[nodiscard]] VkFormat SwapchainVkFormat() const noexcept;
     [[nodiscard]] TextureFormat SwapchainFormat() const noexcept;
     [[nodiscard]] uint32_t SwapchainWidth() const noexcept;

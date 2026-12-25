@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/ecs/components.hpp"
+#include "slw/formats/ani.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/sim/entity_io.hpp"
 #include "slw/sim/sim_components.hpp"
@@ -10,6 +11,7 @@
 #include <glm/vec3.hpp>
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -27,6 +29,15 @@ struct EntityBounds {
     glm::vec3 localMaxs{ 0.0f };
 };
 
+struct EntitySkeletonBinding {
+    uint32_t entityId = 0;
+    uint32_t skeletonIndex = UINT32_MAX;
+    int32_t initialSequence = 0;
+    bool holdAnimation = false;
+    bool randomAnimation = false;
+    float playbackRate = 1.0f;
+};
+
 // Fixed 20 Hz deterministic Source Entity I/O & rigid-motion simulation world (pure EnTT SimRegistry).
 class SimWorld {
 public:
@@ -35,6 +46,11 @@ public:
     // Loads BSP entities into SimRegistry, attaches optional brush bounds (keyed by entity index in list.entities),
     // builds parent hierarchy, and schedules logic_auto OnMapSpawn events at t = 0.
     void Load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds = {});
+
+    // Attaches lightweight skeleton sequence/pose-parameter metadata for animated prop_dynamic / NPC entities.
+    void SetSkeletonData(
+        std::span<const formats::ParsedSkeleton> skeletons,
+        std::span<const EntitySkeletonBinding> bindings);
 
     // Advances simulation by exactly one fixed tick (dt defaults to kSimDt = 0.05 s).
     void Step(double dt = kSimDt);
@@ -75,14 +91,33 @@ private:
     void RunRotatingSystem(float fdt);
     void RunTrackTrainSystem(float fdt);
     void RunFogLerpSystem();
+    void RunAnimSystem(float fdt);
     void RunStressMotionSystem(double dt);
     void RunLightStyleSystem();
+    void StartSequenceOnEntity(entt::entity handle, AnimComponent& ac, int32_t newSeq, bool resetCycle, uint32_t activatorId);
     void UpdateCameraSnapshot();
     void UpdateFogSnapshot();
     void UpdateTonemapSnapshot();
     void SeedRandom(uint64_t seed) noexcept { m_rngState = seed; }
     uint32_t NextRandom() noexcept;
 
+    struct SimSequenceMeta {
+        std::string name;
+        float duration = 0.0f;
+        float fadeInTime = 0.2f;
+        bool looping = false;
+    };
+    struct SimPoseParamMeta {
+        std::string name;
+        float start = 0.0f;
+        float end = 1.0f;
+    };
+    struct SimSkeletonMeta {
+        std::vector<SimSequenceMeta> sequences;
+        std::vector<SimPoseParamMeta> poseParams;
+    };
+
+    std::vector<SimSkeletonMeta> m_skeletons;
     entt::registry m_registry;
     std::unordered_map<uint32_t, entt::entity> m_entityHandles;
     std::unordered_map<std::string, std::vector<entt::entity>> m_targetIndex;

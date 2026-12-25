@@ -28,6 +28,7 @@ add_subdirectory(libs/ipc)
 
 if(SLW_BUILD_TOOLS)
     add_subdirectory(tools/mapdump)
+    add_subdirectory(tools/mdldump)
 endif()
 
 # Windows runtime & graphics stack

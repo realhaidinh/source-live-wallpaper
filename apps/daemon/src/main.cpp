@@ -323,6 +323,7 @@ struct RenderRuntime {
     std::vector<slw::renderer::DynamicDrawTransform> dynamicTransforms;
     std::vector<slw::renderer::DynamicSpriteState> dynamicSprites;
     std::vector<slw::renderer::DynamicLightState> dynamicLights;
+    std::vector<slw::renderer::DynamicAnimState> dynamicAnims;
     std::chrono::steady_clock::time_point lastSimAcquireTime{};
     std::chrono::steady_clock::time_point animStartTime = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point lastFrameTime = std::chrono::steady_clock::now();
@@ -438,18 +439,35 @@ struct RenderRuntime {
         std::vector<uint32_t>().swap(sceneRes->indices);
         std::vector<slw::scene::PropVertex>().swap(sceneRes->propVertices);
         std::vector<uint32_t>().swap(sceneRes->propIndices);
+        std::vector<slw::scene::SkinnedVertex>().swap(sceneRes->skinnedVertices);
+        std::vector<uint32_t>().swap(sceneRes->skinnedIndices);
 
         // Rebuild and restart 20 Hz simulation world for the newly loaded map.
         StopSim();
         std::vector<slw::sim::EntityBounds> entBounds;
+        std::vector<slw::sim::EntitySkeletonBinding> skelBindings;
         entBounds.reserve(sceneRes->dynamicEntities.size());
         for (const auto& de : sceneRes->dynamicEntities) {
             entBounds.push_back(slw::sim::EntityBounds{ de.entityId, de.localMins, de.localMaxs });
+            if (de.skeletonIndex != slw::scene::kInvalidIndex) {
+                skelBindings.push_back(slw::sim::EntitySkeletonBinding{
+                    de.entityId,
+                    de.skeletonIndex,
+                    de.initialSequence,
+                    de.holdAnimation,
+                    de.randomAnimation,
+                    de.playbackRate
+                });
+            }
         }
         simWorld.Load(sceneRes->entities, entBounds);
+        if (!sceneRes->skeletons.empty() && !skelBindings.empty()) {
+            simWorld.SetSkeletonData(sceneRes->skeletons, skelBindings);
+        }
         dynamicTransforms.clear();
         dynamicSprites.clear();
         dynamicLights.clear();
+        dynamicAnims.clear();
         animStartTime = std::chrono::steady_clock::now();
         lastFrameTime = animStartTime;
         StartSim();
@@ -808,6 +826,37 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             };
         }
 
+        auto lerpCycle = [](float a, float b, float t, bool looping) noexcept -> float {
+            if (looping) {
+                if (b < a && (a - b) > 0.5f) {
+                    float c = a + ((b + 1.0f) - a) * t;
+                    return (c >= 1.0f) ? (c - 1.0f) : c;
+                }
+                if (b > a && (b - a) > 0.5f) {
+                    float c = (a + 1.0f) + (b - (a + 1.0f)) * t;
+                    return (c >= 1.0f) ? (c - 1.0f) : c;
+                }
+            }
+            return a + (b - a) * t;
+        };
+        rt.dynamicAnims.resize(snap.anims.size());
+        for (size_t i = 0; i < snap.anims.size(); ++i) {
+            const auto& an = snap.anims[i];
+            slw::renderer::DynamicAnimState dst{};
+            dst.entityId = an.entityId;
+            dst.skeletonIndex = an.skeletonIndex;
+            dst.eval.sequence = an.seq;
+            dst.eval.prevSequence = an.prevSeq;
+            dst.eval.cycle = lerpCycle(an.prevCycle, an.currCycle, simAlpha, an.looping);
+            dst.eval.prevCycle = lerpCycle(an.prevSeqPrevCycle, an.prevSeqCurrCycle, simAlpha, an.prevSeqLooping);
+            dst.eval.blendWeight = glm::mix(an.prevBlendWeight, an.currBlendWeight, simAlpha);
+            dst.eval.poseParamCount = an.poseParamCount;
+            for (uint32_t p = 0; p < dst.eval.poseParamCount && p < slw::scene::kMaxPoseParams; ++p) {
+                dst.eval.poseParams[p] = glm::mix(an.prevPoseParams[p], an.currPoseParams[p], simAlpha);
+            }
+            rt.dynamicAnims[i] = dst;
+        }
+
         const float frameDtSec = std::clamp(
             std::chrono::duration<float>(simNow - rt.lastFrameTime).count(), 0.0f, 0.25f);
         rt.lastFrameTime = simNow;
@@ -840,6 +889,7 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
         atmo.sprites = rt.dynamicSprites;
         atmo.hasLightsOverride = true;
         atmo.lights = rt.dynamicLights;
+        atmo.anims = rt.dynamicAnims;
 
         slw::renderer::CameraParams frameCam = rt.camera;
         if (!cfgCopy.cameraOverride.has_value() && snap.camera.active) {

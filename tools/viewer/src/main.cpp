@@ -1,6 +1,10 @@
 #include "slw/core/config.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
+#include "slw/formats/ani.hpp"
+#include "slw/formats/mdl.hpp"
+#include "slw/formats/vmt.hpp"
+#include "slw/formats/vtf.hpp"
 #include "slw/renderer/renderer.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/scene/scene_builder.hpp"
@@ -31,6 +35,9 @@ struct CliOptions {
     std::filesystem::path hl2Dir;
     std::filesystem::path configPath;
     std::string mapName;
+    std::string previewModel;
+    std::string previewSeq;
+    float animTime = 0.0f;
     std::filesystem::path screenshotPath;
     uint32_t width = 1280;
     uint32_t height = 720;
@@ -53,6 +60,9 @@ void PrintUsage() {
         "Usage: slw-viewer [options]\n"
         "  --hl2-dir <path>      Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
         "  --map <name>          Map name (default: background05)\n"
+        "  --preview-model <mdl> Preview a single animated MDL (M9 GPU skinning test)\n"
+        "  --seq <name>          Sequence name for --preview-model\n"
+        "  --anim-time <sec>     Animation timestamp in seconds for --screenshot\n"
         "  --config <path>       TOML config file (camera_override, exposure, game_dir, map)\n"
         "  --exposure <val>      Tonemap exposure multiplier (finite >= 0, default: 1.0)\n"
         "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
@@ -115,6 +125,21 @@ bool ParseArgs(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             opt.mapName = val;
             opt.hasMapArg = true;
+        } else if (arg == "--preview-model") {
+            const char* val = requireValue(i, arg);
+            if (!val) return false;
+            opt.previewModel = val;
+        } else if (arg == "--seq") {
+            const char* val = requireValue(i, arg);
+            if (!val) return false;
+            opt.previewSeq = val;
+        } else if (arg == "--anim-time") {
+            const char* val = requireValue(i, arg);
+            if (!val) return false;
+            if (!ParseFloatStrict(val, opt.animTime) || opt.animTime < 0.0f) {
+                std::fprintf(stderr, "Invalid --anim-time value: '%s'\n", val);
+                return false;
+            }
         } else if (arg == "--config") {
             const char* val = requireValue(i, arg);
             if (!val) return false;
@@ -376,7 +401,149 @@ int main(int argc, char** argv) {
     }
 
     const auto loadStart = std::chrono::steady_clock::now();
-    auto sceneRes = slw::scene::LoadWorldSceneFromVfs(vfs, mapName);
+    slw::Result<slw::scene::WorldScene> sceneRes = slw::scene::WorldScene{};
+    if (!opt.previewModel.empty()) {
+        auto mdlRes = slw::formats::LoadStaticModelFromVfs(vfs, opt.previewModel);
+        auto skelRes = slw::formats::LoadModelSkeletonFromVfs(vfs, opt.previewModel, true);
+        if (!mdlRes || !skelRes) {
+            slw::log::Error("Failed to load preview model '{}': {}",
+                            opt.previewModel, !mdlRes ? mdlRes.error().message : skelRes.error().message);
+            return 1;
+        }
+        slw::scene::WorldScene sc{};
+        sc.mapName = opt.previewModel;
+        const uint32_t skelIdx = 0u;
+        const uint32_t numBones = static_cast<uint32_t>(skelRes->bones.size());
+        int32_t initSeq = 0;
+        if (!opt.previewSeq.empty()) {
+            const int32_t f = skelRes->FindSequence(opt.previewSeq);
+            if (f >= 0) initSeq = f;
+            else slw::log::Warn("Sequence '{}' not found in '{}'; using seq 0", opt.previewSeq, opt.previewModel);
+        }
+        sc.skeletons.push_back(std::move(*skelRes));
+        sc.sunLight = slw::scene::SunLightInfo{ glm::normalize(glm::vec3(0.6f, -0.4f, 0.7f)), glm::vec3(1.0f, 0.98f, 0.95f), 0.9f };
+
+        std::unordered_map<std::string, uint32_t> texCache;
+        auto loadTex = [&](const std::string& rawPath) -> uint32_t {
+            const std::string norm = slw::formats::NormalizeTextureVtfPath(rawPath);
+            if (norm.empty()) return slw::scene::kInvalidIndex;
+            if (auto it = texCache.find(norm); it != texCache.end()) return it->second;
+            auto vtfFile = vfs.ReadFile(norm);
+            if (!vtfFile) return slw::scene::kInvalidIndex;
+            auto vtfRes = slw::formats::ParseVtf(vtfFile->data);
+            if (!vtfRes) return slw::scene::kInvalidIndex;
+            slw::scene::SceneTexture st{};
+            st.vtfPath = norm;
+            st.isSrgb = !vtfRes->isHdrLinear;
+            st.decoded = true;
+            st.texture = std::move(*vtfRes);
+            const uint32_t idx = static_cast<uint32_t>(sc.textures.size());
+            sc.textures.push_back(std::move(st));
+            texCache.emplace(norm, idx);
+            return idx;
+        };
+
+        glm::vec3 mins(std::numeric_limits<float>::max());
+        glm::vec3 maxs(std::numeric_limits<float>::lowest());
+        const std::array<glm::vec3, 6> studioCube = {
+            glm::vec3(0.55f), glm::vec3(0.35f), glm::vec3(0.45f),
+            glm::vec3(0.45f), glm::vec3(0.65f), glm::vec3(0.25f)
+        };
+
+        for (const auto& mesh : mdlRes->meshes) {
+            if (mesh.subModelIndex != 0u || mesh.vertices.empty() || mesh.indices.empty()) continue;
+            const int32_t texIdx = mdlRes->ResolveTextureIndex(0, mesh.skinRefIndex);
+            const std::string vmtPath = slw::formats::ResolveModelMaterialVmtPath(vfs, *mdlRes, texIdx);
+            slw::scene::SceneMaterial sm{};
+            sm.vmtPath = vmtPath;
+            sm.shader = slw::formats::ShaderKind::VertexLitGeneric;
+            if (!vmtPath.empty()) {
+                if (auto vmtRes = slw::formats::LoadAndResolveVmt(vfs, vmtPath)) {
+                    sm.baseTextureIdx = loadTex(vmtRes->baseTexture);
+                    sm.alphaTest = vmtRes->alphaTest;
+                    sm.alphaTestReference = vmtRes->alphaTestReference;
+                    sm.translucent = vmtRes->translucent;
+                    sm.noCull = vmtRes->noCull;
+                    sm.selfIllum = vmtRes->selfIllum;
+                    sm.color = vmtRes->color;
+                    sm.alpha = vmtRes->alpha;
+                    if (sm.translucent) sm.passKind = slw::scene::RenderPassKind::Translucent;
+                    else if (sm.alphaTest) sm.passKind = slw::scene::RenderPassKind::AlphaTest;
+                }
+            }
+            const uint32_t matIdx = static_cast<uint32_t>(sc.materials.size());
+            sc.materials.push_back(std::move(sm));
+
+            const uint32_t vBase = static_cast<uint32_t>(sc.skinnedVertices.size());
+            const uint32_t iBase = static_cast<uint32_t>(sc.skinnedIndices.size());
+            glm::vec3 bMin(std::numeric_limits<float>::max());
+            glm::vec3 bMax(std::numeric_limits<float>::lowest());
+            for (const auto& mv : mesh.vertices) {
+                slw::scene::SkinnedVertex sv{};
+                sv.position = mv.position;
+                sv.normal = mv.normal;
+                sv.uv = mv.uv;
+                const uint8_t nb = std::min<uint8_t>(mv.numBones, 3u);
+                glm::vec4 w(0.0f);
+                std::array<uint32_t, 4> bi{ 0u, 0u, 0u, 0u };
+                float wSum = 0.0f;
+                for (uint8_t k = 0; k < nb; ++k) {
+                    const float wk = std::max(0.0f, mv.boneWeights[k]);
+                    w[k] = wk;
+                    wSum += wk;
+                    bi[k] = (numBones > 0u) ? std::min<uint32_t>(mv.boneIndices[k], numBones - 1u) : 0u;
+                }
+                if (wSum > 1e-5f) w /= wSum;
+                else { w = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f); bi = { 0u, 0u, 0u, 0u }; }
+                sv.boneWeights = w;
+                sv.boneIndices = bi;
+                bMin = glm::min(bMin, sv.position);
+                bMax = glm::max(bMax, sv.position);
+                sc.skinnedVertices.push_back(sv);
+            }
+            for (uint32_t idx : mesh.indices) sc.skinnedIndices.push_back(vBase + idx);
+            mins = glm::min(mins, bMin);
+            maxs = glm::max(maxs, bMax);
+
+            slw::scene::PropBatch pb{};
+            pb.firstIndex = iBase;
+            pb.indexCount = static_cast<uint32_t>(mesh.indices.size());
+            pb.materialIndex = matIdx;
+            pb.passKind = sc.materials[matIdx].passKind;
+            pb.cluster = -1;
+            pb.isSkinned = true;
+            pb.skeletonIndex = skelIdx;
+            pb.entityId = 0u;
+            pb.boundsMin = bMin;
+            pb.boundsMax = bMax;
+            pb.sortCenter = 0.5f * (bMin + bMax);
+            pb.ambientCube = studioCube;
+            sc.propBatches.push_back(pb);
+        }
+
+        slw::scene::DynamicEntityMeta meta{};
+        meta.entityId = 0u;
+        meta.localMins = mins;
+        meta.localMaxs = maxs;
+        meta.initialVisible = true;
+        meta.cluster = -1;
+        meta.skeletonIndex = skelIdx;
+        meta.initialSequence = initSeq;
+        sc.dynamicEntities.push_back(meta);
+        sc.dynamicPropCount = 1u;
+        sc.skinnedPropCount = 1u;
+
+        const glm::vec3 center = 0.5f * (mins + maxs);
+        const float radius = std::max(16.0f, glm::length(maxs - mins) * 0.55f);
+        slw::formats::ResolvedCamera cam{};
+        cam.origin = center + glm::vec3(radius * 2.2f, -radius * 0.5f, radius * 0.2f);
+        cam.angles = glm::vec3(5.0f, 167.0f, 0.0f);
+        cam.fov43 = 50.0f;
+        sc.initialCamera = cam;
+        sceneRes = std::move(sc);
+    } else {
+        sceneRes = slw::scene::LoadWorldSceneFromVfs(vfs, mapName);
+    }
     if (!sceneRes) {
         slw::log::Error("LoadWorldSceneFromVfs('{}') failed: {}", mapName, sceneRes.error().message);
         return 1;
@@ -535,6 +702,7 @@ int main(int argc, char** argv) {
         const auto capInfo = rhi.GetVkTexture(*capTex);
 
         slw::renderer::AtmosphereParams atmo{};
+        atmo.timeSeconds = opt.animTime;
         atmo.debugClusters = opt.debugClusters;
         if (useLocalSim) {
             fillDynamicLights(simSnap);

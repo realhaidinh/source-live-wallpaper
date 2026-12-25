@@ -83,6 +83,7 @@ VkFormat ToVkVertexFormat(VertexFormat f) noexcept {
     case VertexFormat::Float2: return VK_FORMAT_R32G32_SFLOAT;
     case VertexFormat::Float3: return VK_FORMAT_R32G32B32_SFLOAT;
     case VertexFormat::Float4: return VK_FORMAT_R32G32B32A32_SFLOAT;
+    case VertexFormat::Uint4:  return VK_FORMAT_R32G32B32A32_UINT;
     }
     return VK_FORMAT_R32G32B32_SFLOAT;
 }
@@ -871,7 +872,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     //   binding 10: 1 global storage buffer (ClusterGridEntry array, FS|CS)
     //   binding 11: 1 global storage buffer (cluster light index list uint[], FS|CS)
     {
-        VkDescriptorSetLayoutBinding bindings[12]{};
+        VkDescriptorSetLayoutBinding bindings[13]{};
         constexpr VkShaderStageFlags kAllStages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -935,11 +936,17 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
         bindings[11].descriptorCount = 1;
         bindings[11].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
-        VkDescriptorBindingFlags bindFlags[12] = {
+        bindings[12].binding = 12;
+        bindings[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[12].descriptorCount = 1;
+        bindings[12].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+
+        VkDescriptorBindingFlags bindFlags[13] = {
             0,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
             VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
@@ -953,13 +960,13 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
         VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
         };
-        flagsInfo.bindingCount = 12;
+        flagsInfo.bindingCount = 13;
         flagsInfo.pBindingFlags = bindFlags;
 
         VkDescriptorSetLayoutCreateInfo dslInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         dslInfo.pNext = &flagsInfo;
         dslInfo.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        dslInfo.bindingCount = 12;
+        dslInfo.bindingCount = 13;
         dslInfo.pBindings = bindings;
 
         if (vkCreateDescriptorSetLayout(m_impl->device, &dslInfo, nullptr, &m_impl->bindlessSetLayout) != VK_SUCCESS) {
@@ -969,7 +976,7 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
         VkDescriptorPoolSize poolSizes[4] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
             { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxBindlessTextures + kMaxBindlessCubemaps + 1u },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8 },
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 }
         };
         VkDescriptorPoolCreateInfo dpInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
@@ -2152,6 +2159,25 @@ void VkDeviceContext::BindGlobalClusterBuffers(BufferHandle aabbs, BufferHandle 
         writes[i].pBufferInfo = &infos[i];
     }
     vkUpdateDescriptorSets(m_impl->device, 3, writes, 0, nullptr);
+}
+
+void VkDeviceContext::BindGlobalBoneMatricesBuffer(BufferHandle handle) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindlessSet == VK_NULL_HANDLE) return;
+    const VkBuffer buf = GetVkBuffer(handle);
+    if (buf == VK_NULL_HANDLE) return;
+
+    VkDescriptorBufferInfo bufInfo{};
+    bufInfo.buffer = buf;
+    bufInfo.offset = 0;
+    bufInfo.range = VK_WHOLE_SIZE;
+
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindlessSet;
+    write.dstBinding = 12;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    write.pBufferInfo = &bufInfo;
+    vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
 }
 
 bool VkDeviceContext::SupportsSampledMsaaDepth() const noexcept {

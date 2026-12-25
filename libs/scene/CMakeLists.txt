@@ -3,6 +3,7 @@ add_library(slw_scene STATIC
     src/scene_ir.cpp
     src/scene_builder.cpp
     src/scene_cache.cpp
+    src/skeleton_pose.cpp
 )
 
 target_include_directories(slw_scene PUBLIC

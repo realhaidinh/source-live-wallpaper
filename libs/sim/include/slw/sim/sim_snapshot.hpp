@@ -3,10 +3,13 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/vec3.hpp>
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
 namespace slw::sim {
+
+inline constexpr uint32_t kMaxAnimPoseParams = 8u;
 
 // Per-entity rigid transform interpolated between previous and current 20 Hz sim ticks.
 struct EntityRenderTransform {
@@ -82,6 +85,26 @@ struct LightSnapshot {
     float spotExponent = 1.0f;
 };
 
+// Per-entity skeletal animation state interpolated between prev and curr 20 Hz sim ticks
+// (Spec v3.1 Section 8.2: snapshots carry AnimState, never bone matrices).
+struct AnimSnapshot {
+    uint32_t entityId = 0;
+    uint32_t skeletonIndex = UINT32_MAX;
+    int32_t seq = 0;
+    int32_t prevSeq = -1;
+    float prevCycle = 0.0f;
+    float currCycle = 0.0f;
+    float prevSeqPrevCycle = 0.0f;
+    float prevSeqCurrCycle = 0.0f;
+    float prevBlendWeight = 1.0f;
+    float currBlendWeight = 1.0f;
+    std::array<float, kMaxAnimPoseParams> prevPoseParams{};
+    std::array<float, kMaxAnimPoseParams> currPoseParams{};
+    uint8_t poseParamCount = 0;
+    bool looping = true;
+    bool prevSeqLooping = true;
+};
+
 // Published from Sim thread -> Render thread via TripleBuffer<SimSnapshot>.
 struct SimSnapshot {
     double prevSimTime = 0.0;
@@ -94,6 +117,7 @@ struct SimSnapshot {
     std::vector<EntityRenderTransform> transforms;
     std::vector<SpriteSnapshot> sprites;
     std::vector<LightSnapshot> lights;
+    std::vector<AnimSnapshot> anims;
 };
 
 // Converts Source QAngle (pitch, yaw, roll degrees, Rz(yaw) * Ry(pitch) * Rx(roll)) to unit quaternion.

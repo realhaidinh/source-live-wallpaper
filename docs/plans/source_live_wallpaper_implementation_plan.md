@@ -7,7 +7,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 | **P0: Spike & Survey**          | 2–3 weeks     | **COMPLETED** — Vulkan 1.3 confirmed; HL2 `background01..07` surveyed   |
 | **v0.1: Static Map on Desktop** | 10–14 weeks   | **M1–M4 DONE** (ready for 8-hr soak & Win11 24H2+ check)                |
 | **v0.2: Living Scene**          | 11–16 weeks   | **M5–M8 DONE** (Props, Sim, Atmosphere, Clustered Forward + Pure EnTT ECS, Disk Cache, `slw-ui`, IPC, Multi-Monitor, Portable Package) |
-| **v0.3: NPCs**                  | 16–24 weeks   | Skeletal animation, NPC navigation & ambient AI, mouse interaction      |
+| **v0.3: NPCs**                  | 16–24 weeks   | **M9 DONE** (Skeletal Animation, `.ani`, `$includemodel`, GPU Skinning); M10–M12 remaining |
 
 **Remaining estimate (v0.1–v0.3, Windows):** ~37–54 weeks.
 
@@ -136,7 +136,17 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 
 ## v0.3: NPCs
 
-- [ ] **M9. Skeletal Animation (6–9 weeks):** `.ani`, `$includemodel`, sequence blending, pose parameters, GPU skinning (TRS `slerp`/`nlerp` from triple-buffered `AnimState`), plus `prop_dynamic` animation. Build skeleton/sequence dump tool first.
+- [x] **M9. Skeletal Animation (6–9 weeks) — COMPLETED:**
+  - **Formats (`libs/formats/include/slw/formats/ani.hpp`, `src/ani.cpp`, `mdl.hpp/.cpp`):** Extended VVD vertex loading to preserve per-vertex bone weights/indices (`mstudioboneweight_t`); implemented bounds-checked Source 1 StudioMDL v44–v49 skeleton & animation parser (`mstudiobone_t` + `poseToBone`, `mstudioposeparamdesc_t`, `mstudioanimdesc_t`, `mstudioseqdesc_t`, `mstudioautolayer_t`, `mstudioanimblock_t` external `.ani` loading, `mstudioanimsections_t` sectioned animations, legacy RLE `mstudioanim_t` + `STUDIO_FRAMEANIM`, `Quaternion48`, `Quaternion64`, `Vector48`, `RadianEulerToQuat`), and recursive `$includemodel` merging with case-insensitive bone-name remapping.
+  - **Verification CLI (`tools/mdldump`, `slw-mdldump`):** Dumps bones, pose parameters, sequences, `.ani` blocks, and `$includemodel` provenance; mathematically verified across `combine_soldier`, `crow` (`.ani` + sectioned), `gman` (`.ani` + 3 includes + 9×1 blend grid), `male_07` (4 includes, 1,416 sequences), `police`, and 38 `background01..07` dynamic/NPC models (`0.000000` Euler→quat error, `<= 0.00003` `restWorld * poseToBone` error, `0` invalid bone weights/indices).
+  - **TRS Pose Evaluation & Blending (`libs/scene/include/slw/scene/skeleton_pose.hpp`, `src/skeleton_pose.cpp`):** Frame interpolation (wrapping/clamping), 1D/2D pose-parameter bilinear blend grids (including looping parameters, reversed ranges, and non-uniform `poseKeys`), sequence crossfading via hemisphere-aligned TRS `slerp`/`nlerp`, additive/delta & blended autolayers with per-bone `weightlist`, and compact 48-byte `SkinMatrix3x4` generation.
+  - **Scene IR & Disk Cache (`libs/scene`):** Added 64-byte `SkinnedVertex`, `WorldScene::skinnedVertices`/`skinnedIndices`/`skeletons`, `PropBatch::isSkinned`/`skeletonIndex`, and `DynamicEntityMeta` animation metadata; bumped `kSceneCacheVersion` to `3` with full skeleton & skinned-geometry serialization.
+  - **Simulation (`libs/sim`):** Added `AnimComponent` in `SimRegistry`, `AnimSnapshot` (`SimSnapshot::anims` carrying prev/curr `AnimState`, never bone matrices), 20 Hz `RunAnimSystem` (looping/non-looping, `OnAnimationBegun`/`OnAnimationDone`, `DefaultAnim`, `HoldAnimation`, `RandomAnimation`, crossfade blending), and `prop_dynamic` I/O (`SetAnimation`, `SetAnimationNoReset`, `SetDefaultAnimation`, `SetPlaybackRate`, `SetPoseParameter`).
+  - **GPU Skinning (`libs/rhi`, `shaders/prop.hlsl`, `libs/renderer`, `apps/daemon`, `tools/viewer`):** Added `VertexFormat::Uint4`, Set 0 binding 12 (`g_boneMatrices` SSBO, 4,096 bones), `SLW_SKINNED` vertex shader variant (`prop_skinned_vs.spv`), 6 skinned prop pipelines + 2 planar-reflection skinned pipelines, per-frame Render-thread TRS evaluation + chunked `vkCmdUpdateBuffer` Sync2 upload, `slw-daemon` `SimSnapshot::anims` cycle/blend/pose-param interpolation, and `slw-viewer --preview-model <mdl> --seq <name> --anim-time <sec>`.
+  - **Verified:**
+    - Debug (`10.07 s`) and Release (`4.59 s`) `ctest` suites 100% passing (including `tests/test_ani.cpp`: compressed math decoders, synthetic TRS/pose-param/crossfade/autolayer, `SimWorld` `prop_dynamic` I/O, SceneCache v3 round-trip, and real HL2 `crow`/`male_07`/`gman`).
+    - Visually verified GPU-skinned renders (`gman.mdl` `walk_all_Moderate`, `crow.mdl` `Fly01`, `combine_soldier.mdl` `Idle1`) plus `background01` and `background02` (planar reflection) in Debug with `VK_LAYER_VALIDATE_SYNC=1`: **`0` validation/sync errors**.
+    - Release 1080p 4× MSAA benchmark (AMD Radeon 780M, 60 frames): `models/gman.mdl` (70 bones) **`0.045 ms` CPU rec / `1.142 ms` GPU**; `background01` **`0.191 ms` CPU rec / `2.468 ms` GPU** (zero regression).
 - [ ] **M10. Navigation & Scripted AI (4–6 weeks):** `.ain`, A\*, brush/displacement raycast grounding, local separation, `scripted_sequence`, `aiscripted_schedule`, `ai_goal_actbusy`, `npc_template_maker`, `info_npc_spawn_destination`, `path_corner`.
 - [ ] **M11. Ambient Behavior & Interaction (4–6 weeks):** Ambient FSM, `FlyAway` birds, mouse head tracking, empty-desktop click `SoundStimulus` via UI Automation (`IUIAutomation::ElementFromPoint` on worker thread).
 - [ ] **M12. Stabilization (2–3 weeks):** Profiling/optimization and 24-hour soak test.

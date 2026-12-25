@@ -44,6 +44,9 @@ struct VvdVertexRaw {
     glm::vec3 position{ 0.0f };
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
     glm::vec2 uv{ 0.0f };
+    std::array<float, 3> boneWeights{ 1.0f, 0.0f, 0.0f };
+    std::array<uint8_t, 3> boneIndices{ 0u, 0u, 0u };
+    uint8_t numBones = 1u;
 };
 
 Result<std::vector<VvdVertexRaw>> ParseVvdLod0(
@@ -82,6 +85,14 @@ Result<std::vector<VvdVertexRaw>> ParseVvdLod0(
     auto readVert = [&](size_t idx) -> VvdVertexRaw {
         const size_t base = static_cast<size_t>(vertStart) + idx * kVvdVertexSize;
         VvdVertexRaw v{};
+        // mstudioboneweight_t (16 bytes at offset 0): float weight[3], char bone[3], byte numbones
+        v.boneWeights[0] = ReadLE<float>(vvdBytes, base + 0);
+        v.boneWeights[1] = ReadLE<float>(vvdBytes, base + 4);
+        v.boneWeights[2] = ReadLE<float>(vvdBytes, base + 8);
+        v.boneIndices[0] = std::to_integer<uint8_t>(vvdBytes[base + 12]);
+        v.boneIndices[1] = std::to_integer<uint8_t>(vvdBytes[base + 13]);
+        v.boneIndices[2] = std::to_integer<uint8_t>(vvdBytes[base + 14]);
+        v.numBones = std::min<uint8_t>(std::to_integer<uint8_t>(vvdBytes[base + 15]), 3u);
         v.position = glm::vec3(
             ReadLE<float>(vvdBytes, base + 16),
             ReadLE<float>(vvdBytes, base + 20),
@@ -389,9 +400,13 @@ Result<ParsedStaticModel> ParseStaticModel(
                     mv.vhvMeshIndex = thisVhvMeshIdx;
                     mv.vhvVertexIndex = origMeshVertId;
                     if (vvdIdx >= 0 && static_cast<size_t>(vvdIdx) < vvdVerts.size()) {
-                        mv.position = vvdVerts[static_cast<size_t>(vvdIdx)].position;
-                        mv.normal = vvdVerts[static_cast<size_t>(vvdIdx)].normal;
-                        mv.uv = vvdVerts[static_cast<size_t>(vvdIdx)].uv;
+                        const auto& srcV = vvdVerts[static_cast<size_t>(vvdIdx)];
+                        mv.position = srcV.position;
+                        mv.normal = srcV.normal;
+                        mv.uv = srcV.uv;
+                        mv.boneWeights = srcV.boneWeights;
+                        mv.boneIndices = srcV.boneIndices;
+                        mv.numBones = srcV.numBones;
                         vertValid[static_cast<size_t>(vi)] = 1u;
                     }
                     outMesh.vertices.push_back(mv);

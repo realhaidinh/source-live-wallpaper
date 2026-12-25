@@ -198,6 +198,7 @@ glm::mat4 InterpolateTransformMatrix(const EntityRenderTransform& t, float alpha
 }
 
 void SimWorld::Clear() {
+    m_skeletons.clear();
     m_registry.clear();
     m_entityHandles.clear();
     m_targetIndex.clear();
@@ -1151,6 +1152,55 @@ void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
         }
         break;
 
+    case SimEntityKind::PropDynamic:
+        if (auto* ac = m_registry.try_get<AnimComponent>(handle);
+            ac && ac->skeletonIndex < m_skeletons.size()) {
+            const auto& skel = m_skeletons[ac->skeletonIndex];
+            auto findSeq = [&](std::string_view name) -> int32_t {
+                for (size_t i = 0; i < skel.sequences.size(); ++i) {
+                    if (EqualsCI(skel.sequences[i].name, name)) return static_cast<int32_t>(i);
+                }
+                return -1;
+            };
+            if (EqualsCI(ev.input, "SetAnimation")) {
+                const int32_t targetSeq = findSeq(ev.parameter);
+                if (targetSeq >= 0) {
+                    StartSequenceOnEntity(handle, *ac, targetSeq, true, ev.activatorId);
+                }
+            } else if (EqualsCI(ev.input, "SetAnimationNoReset")) {
+                const int32_t targetSeq = findSeq(ev.parameter);
+                if (targetSeq >= 0 && targetSeq != ac->seq) {
+                    StartSequenceOnEntity(handle, *ac, targetSeq, false, ev.activatorId);
+                }
+            } else if (EqualsCI(ev.input, "SetDefaultAnimation")) {
+                const int32_t targetSeq = findSeq(ev.parameter);
+                if (targetSeq >= 0) {
+                    ac->defaultSeq = targetSeq;
+                }
+            } else if (EqualsCI(ev.input, "SetPlaybackRate")) {
+                if (auto rate = ParseFloat(ev.parameter); rate && std::isfinite(*rate)) {
+                    ac->playbackRate = std::clamp(*rate, -10.0f, 10.0f);
+                }
+            } else if (EqualsCI(ev.input, "SetPoseParameter")) {
+                const size_t sp = ev.parameter.find(' ');
+                if (sp != std::string::npos) {
+                    const std::string_view pName(ev.parameter.data(), sp);
+                    const std::string_view pVal(ev.parameter.data() + sp + 1, ev.parameter.size() - sp - 1);
+                    if (auto v = ParseFloat(pVal); v && std::isfinite(*v)) {
+                        for (size_t p = 0; p < skel.poseParams.size() && p < kMaxAnimPoseParams; ++p) {
+                            if (EqualsCI(skel.poseParams[p].name, pName)) {
+                                const float lo = std::min(skel.poseParams[p].start, skel.poseParams[p].end);
+                                const float hi = std::max(skel.poseParams[p].start, skel.poseParams[p].end);
+                                ac->poseParams[p] = std::clamp(*v, lo, hi);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        break;
+
     default:
         break;
     }
@@ -1374,6 +1424,176 @@ void SimWorld::RunFogLerpSystem() {
     }
 }
 
+void SimWorld::SetSkeletonData(
+    std::span<const formats::ParsedSkeleton> skeletons,
+    std::span<const EntitySkeletonBinding> bindings) {
+
+    m_skeletons.clear();
+    m_skeletons.reserve(skeletons.size());
+    for (const auto& src : skeletons) {
+        SimSkeletonMeta meta{};
+        meta.sequences.reserve(src.sequences.size());
+        for (size_t s = 0; s < src.sequences.size(); ++s) {
+            SimSequenceMeta sm{};
+            sm.name = src.sequences[s].name;
+            sm.duration = src.SequenceDuration(static_cast<int32_t>(s));
+            sm.fadeInTime = src.sequences[s].fadeInTime;
+            sm.looping = src.SequenceIsLooping(static_cast<int32_t>(s));
+            meta.sequences.push_back(std::move(sm));
+        }
+        meta.poseParams.reserve(src.poseParams.size());
+        for (const auto& pp : src.poseParams) {
+            SimPoseParamMeta pm{};
+            pm.name = pp.name;
+            pm.start = pp.start;
+            pm.end = pp.end;
+            meta.poseParams.push_back(std::move(pm));
+        }
+        m_skeletons.push_back(std::move(meta));
+    }
+
+    for (const auto& b : bindings) {
+        if (b.skeletonIndex >= m_skeletons.size()) continue;
+        const entt::entity h = FindEntity(b.entityId);
+        if (h == entt::null) continue;
+        const auto& skel = m_skeletons[b.skeletonIndex];
+
+        AnimComponent ac{};
+        ac.skeletonIndex = b.skeletonIndex;
+        const int32_t seqCount = static_cast<int32_t>(skel.sequences.size());
+        ac.defaultSeq = (seqCount > 0 && b.initialSequence >= 0 && b.initialSequence < seqCount)
+            ? b.initialSequence
+            : 0;
+        ac.seq = ac.defaultSeq;
+        ac.prevSeq = -1;
+        ac.holdAnimation = b.holdAnimation;
+        ac.randomAnimation = b.randomAnimation;
+        ac.playbackRate = std::isfinite(b.playbackRate) ? b.playbackRate : 1.0f;
+        ac.poseParamCount = static_cast<uint8_t>(std::min<size_t>(skel.poseParams.size(), kMaxAnimPoseParams));
+        for (uint8_t p = 0; p < ac.poseParamCount; ++p) {
+            const float lo = std::min(skel.poseParams[p].start, skel.poseParams[p].end);
+            const float hi = std::max(skel.poseParams[p].start, skel.poseParams[p].end);
+            ac.poseParams[p] = std::clamp(0.0f, lo, hi);
+            ac.prevPoseParams[p] = ac.poseParams[p];
+        }
+
+        if (const auto* io = m_registry.try_get<EntityIoComponent>(h)) {
+            if (auto minT = FindProp(io, "MinAnimTime")) {
+                if (auto v = ParseFloat(*minT); v && *v > 0.0f) ac.minAnimTime = *v;
+            }
+            if (auto maxT = FindProp(io, "MaxAnimTime")) {
+                if (auto v = ParseFloat(*maxT); v && *v >= ac.minAnimTime) ac.maxAnimTime = *v;
+            }
+        }
+        if (ac.randomAnimation && seqCount > 1) {
+            const float span = std::max(0.0f, ac.maxAnimTime - ac.minAnimTime);
+            ac.nextRandomTime = m_simTime + ac.minAnimTime + span * (static_cast<float>(NextRandom()) / 4294967296.0f);
+        }
+
+        m_registry.emplace_or_replace<AnimComponent>(h, ac);
+    }
+}
+
+void SimWorld::StartSequenceOnEntity(
+    entt::entity handle,
+    AnimComponent& ac,
+    int32_t newSeq,
+    bool resetCycle,
+    uint32_t activatorId) {
+
+    if (ac.skeletonIndex >= m_skeletons.size()) return;
+    const auto& skel = m_skeletons[ac.skeletonIndex];
+    if (newSeq < 0 || static_cast<size_t>(newSeq) >= skel.sequences.size()) return;
+
+    const float fadeIn = skel.sequences[static_cast<size_t>(newSeq)].fadeInTime;
+    if (newSeq != ac.seq && fadeIn > 1e-3f) {
+        ac.prevSeq = ac.seq;
+        ac.prevSeqCycle = ac.cycle;
+        ac.prevSeqPrevCycle = ac.cycle;
+        ac.blendWeight = 0.0f;
+        ac.prevBlendWeight = 0.0f;
+        ac.blendRate = 1.0f / fadeIn;
+    } else {
+        ac.prevSeq = -1;
+        ac.blendWeight = 1.0f;
+        ac.prevBlendWeight = 1.0f;
+    }
+
+    ac.seq = newSeq;
+    if (resetCycle) {
+        ac.cycle = 0.0f;
+        ac.prevCycle = 0.0f;
+    }
+    ac.finished = false;
+
+    if (auto* io = m_registry.try_get<EntityIoComponent>(handle)) {
+        const uint32_t entId = m_registry.get<ecs::EntityId>(handle).value;
+        m_ioQueue.FireOutputList(m_simTime, activatorId, entId, io->outputs, "OnAnimationBegun");
+    }
+}
+
+void SimWorld::RunAnimSystem(float fdt) {
+    auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, AnimComponent>();
+    for (auto [h, id, vis, ac] : view.each()) {
+        if (!vis.alive || ac.skeletonIndex >= m_skeletons.size()) continue;
+        const auto& skel = m_skeletons[ac.skeletonIndex];
+        if (skel.sequences.empty()) continue;
+
+        if (ac.seq < 0 || static_cast<size_t>(ac.seq) >= skel.sequences.size()) {
+            ac.seq = 0;
+        }
+        const auto& seqMeta = skel.sequences[static_cast<size_t>(ac.seq)];
+
+        // Advance current sequence cycle
+        if (seqMeta.duration > 1e-4f && std::abs(ac.playbackRate) > 1e-5f) {
+            const float deltaCycle = (ac.playbackRate * fdt) / seqMeta.duration;
+            ac.cycle += deltaCycle;
+            if (seqMeta.looping) {
+                ac.cycle = std::fmod(ac.cycle, 1.0f);
+                if (ac.cycle < 0.0f) ac.cycle += 1.0f;
+            } else {
+                if (ac.cycle >= 1.0f) {
+                    ac.cycle = 1.0f;
+                    if (!ac.finished) {
+                        ac.finished = true;
+                        if (auto* io = m_registry.try_get<EntityIoComponent>(h)) {
+                            m_ioQueue.FireOutputList(m_simTime, id.value, id.value, io->outputs, "OnAnimationDone");
+                        }
+                        if (!ac.holdAnimation && ac.seq != ac.defaultSeq &&
+                            ac.defaultSeq >= 0 && static_cast<size_t>(ac.defaultSeq) < skel.sequences.size()) {
+                            StartSequenceOnEntity(h, ac, ac.defaultSeq, true, id.value);
+                        }
+                    }
+                } else if (ac.cycle < 0.0f) {
+                    ac.cycle = 0.0f;
+                }
+            }
+        }
+
+        // Advance crossfade blend & previous sequence cycle
+        if (ac.prevSeq >= 0 && static_cast<size_t>(ac.prevSeq) < skel.sequences.size()) {
+            const auto& prevMeta = skel.sequences[static_cast<size_t>(ac.prevSeq)];
+            if (prevMeta.duration > 1e-4f && prevMeta.looping) {
+                ac.prevSeqCycle = std::fmod(ac.prevSeqCycle + (ac.playbackRate * fdt) / prevMeta.duration, 1.0f);
+                if (ac.prevSeqCycle < 0.0f) ac.prevSeqCycle += 1.0f;
+            }
+            ac.blendWeight = std::min(1.0f, ac.blendWeight + ac.blendRate * fdt);
+            if (ac.blendWeight >= 0.9999f) {
+                ac.blendWeight = 1.0f;
+                ac.prevSeq = -1;
+            }
+        }
+
+        // RandomAnimation periodic switching
+        if (ac.randomAnimation && skel.sequences.size() > 1u && m_simTime >= ac.nextRandomTime) {
+            const int32_t nextSeq = static_cast<int32_t>(NextRandom() % skel.sequences.size());
+            StartSequenceOnEntity(h, ac, nextSeq, true, id.value);
+            const float span = std::max(0.0f, ac.maxAnimTime - ac.minAnimTime);
+            ac.nextRandomTime = m_simTime + ac.minAnimTime + span * (static_cast<float>(NextRandom()) / 4294967296.0f);
+        }
+    }
+}
+
 void SimWorld::Step(double dt) {
     if (dt <= 0.0) return;
 
@@ -1392,6 +1612,13 @@ void SimWorld::Step(double dt) {
         for (auto [handle, lc, ls] : lView.each()) {
             ls.prevEffectiveIntensity = lc.on ? (lc.intensity * ls.currentMultiplier) : 0.0f;
         }
+        auto aView = m_registry.view<AnimComponent>();
+        for (auto [handle, ac] : aView.each()) {
+            ac.prevCycle = ac.cycle;
+            ac.prevSeqPrevCycle = ac.prevSeqCycle;
+            ac.prevBlendWeight = ac.blendWeight;
+            ac.prevPoseParams = ac.poseParams;
+        }
     }
 
     // 2. Drain ready Entity I/O events
@@ -1406,6 +1633,7 @@ void SimWorld::Step(double dt) {
     RunRotatingSystem(fdt);
     RunTrackTrainSystem(fdt);
     RunFogLerpSystem();
+    RunAnimSystem(fdt);
 
     // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick
     DrainReadyEvents(processed);
@@ -1483,6 +1711,34 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
         dst.stopDot2 = lc.stopDot2;
         dst.spotExponent = lc.spotExponent;
         outSnapshot.lights.push_back(dst);
+    }
+
+    outSnapshot.anims.clear();
+    auto animView = m_registry.view<const ecs::EntityId, const ecs::Visibility, const AnimComponent>();
+    for (auto [handle, id, vis, ac] : animView.each()) {
+        if (!vis.alive || ac.skeletonIndex >= m_skeletons.size()) continue;
+        const auto& skel = m_skeletons[ac.skeletonIndex];
+        AnimSnapshot dst{};
+        dst.entityId = id.value;
+        dst.skeletonIndex = ac.skeletonIndex;
+        dst.seq = ac.seq;
+        dst.prevSeq = ac.prevSeq;
+        dst.prevCycle = ac.prevCycle;
+        dst.currCycle = ac.cycle;
+        dst.prevSeqPrevCycle = ac.prevSeqPrevCycle;
+        dst.prevSeqCurrCycle = ac.prevSeqCycle;
+        dst.prevBlendWeight = ac.prevBlendWeight;
+        dst.currBlendWeight = ac.blendWeight;
+        dst.prevPoseParams = ac.prevPoseParams;
+        dst.currPoseParams = ac.poseParams;
+        dst.poseParamCount = ac.poseParamCount;
+        dst.looping = (ac.seq >= 0 && static_cast<size_t>(ac.seq) < skel.sequences.size())
+            ? skel.sequences[static_cast<size_t>(ac.seq)].looping
+            : false;
+        dst.prevSeqLooping = (ac.prevSeq >= 0 && static_cast<size_t>(ac.prevSeq) < skel.sequences.size())
+            ? skel.sequences[static_cast<size_t>(ac.prevSeq)].looping
+            : false;
+        outSnapshot.anims.push_back(dst);
     }
 }
 

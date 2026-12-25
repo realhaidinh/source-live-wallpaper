@@ -1192,9 +1192,11 @@ Result<WorldScene> BuildWorldScene(
         }
     }
 
-    // 6. Build M6 prop_dynamic / prop_dynamic_override entities (bind pose + bodygroups + parenting)
+    // 6. Build M6/M9 prop_dynamic / prop_dynamic_override entities (skeletal animation + bodygroups + parenting)
     {
         std::unordered_map<std::string, std::optional<formats::ParsedStaticModel>> dynModelCache;
+        std::unordered_map<std::string, uint32_t> dynSkeletonCache;
+
         auto getDynModel = [&](const std::string& path) -> const formats::ParsedStaticModel* {
             if (path.empty()) return nullptr;
             std::string key = path;
@@ -1212,6 +1214,36 @@ Result<WorldScene> BuildWorldScene(
                 }
             }
             return it->second.has_value() ? &(*it->second) : nullptr;
+        };
+
+        auto getDynSkeletonIndex = [&](const std::string& path) -> uint32_t {
+            if (path.empty()) return kInvalidIndex;
+            std::string key = path;
+            for (char& c : key) {
+                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            }
+            auto it = dynSkeletonCache.find(key);
+            if (it != dynSkeletonCache.end()) return it->second;
+
+            uint32_t resultIdx = kInvalidIndex;
+            auto skelRes = formats::LoadModelSkeletonFromVfs(vfs, key, true);
+            if (skelRes && !skelRes->bones.empty()) {
+                bool hasAnimData = skelRes->bones.size() > 1u || skelRes->sequences.size() > 1u;
+                if (!hasAnimData) {
+                    for (const auto& clip : skelRes->anims) {
+                        if (clip.numFrames > 1u || !clip.tracks.empty()) {
+                            hasAnimData = true;
+                            break;
+                        }
+                    }
+                }
+                if (hasAnimData) {
+                    resultIdx = static_cast<uint32_t>(scene.skeletons.size());
+                    scene.skeletons.push_back(std::move(*skelRes));
+                }
+            }
+            dynSkeletonCache.emplace(std::move(key), resultIdx);
+            return resultIdx;
         };
 
         for (size_t entIdx = 0; entIdx < bsp.entities.entities.size(); ++entIdx) {
@@ -1238,6 +1270,12 @@ Result<WorldScene> BuildWorldScene(
             const formats::ParsedStaticModel* model = getDynModel(mdlPath);
             if (!model || model->meshes.empty()) continue;
 
+            const uint32_t skelIdx = getDynSkeletonIndex(mdlPath);
+            const bool isSkinned = (skelIdx != kInvalidIndex);
+            const uint32_t numSkelBones = isSkinned
+                ? static_cast<uint32_t>(scene.skeletons[skelIdx].bones.size())
+                : 0u;
+
             const glm::vec3 origin = ent.Origin();
             const glm::vec3 angles = ent.Angles();
             const int32_t skin = ent.FindInt("skin").value_or(0);
@@ -1246,6 +1284,16 @@ Result<WorldScene> BuildWorldScene(
             const bool startDisabled = ent.FindInt("StartDisabled").value_or(0) != 0;
             const int32_t renderMode = ent.FindInt("rendermode").value_or(0);
             const int32_t renderAmt = ent.FindInt("renderamt").value_or(255);
+            const bool holdAnim = ent.FindInt("HoldAnimation").value_or(0) != 0;
+            const bool randomAnim = ent.FindInt("RandomAnimation").value_or(0) != 0;
+
+            int32_t initSeq = 0;
+            if (isSkinned) {
+                if (auto defAnim = ent.FindString("DefaultAnim"); defAnim && !defAnim->empty()) {
+                    const int32_t found = scene.skeletons[skelIdx].FindSequence(*defAnim);
+                    if (found >= 0) initSeq = found;
+                }
+            }
 
             const int32_t propLeaf = bsp.FindLeafForPoint(origin);
             int32_t propCluster = -1;
@@ -1269,30 +1317,74 @@ Result<WorldScene> BuildWorldScene(
                 const uint32_t matIdx = ctx.GetOrLoadMaterial(vmtPath, 0u, skipMat);
                 if (skipMat || matIdx == kInvalidIndex) continue;
 
-                const uint32_t vBase = static_cast<uint32_t>(scene.propVertices.size());
-                const uint32_t iBase = static_cast<uint32_t>(scene.propIndices.size());
-
                 glm::vec3 bMin(std::numeric_limits<float>::max());
                 glm::vec3 bMax(std::numeric_limits<float>::lowest());
 
-                scene.propVertices.reserve(scene.propVertices.size() + mesh.vertices.size());
-                for (const auto& mv : mesh.vertices) {
-                    PropVertex pv{};
-                    pv.position = mv.position; // Local space; transformed by SimWorld entity matrix
-                    pv.normal = mv.normal;
-                    pv.uv = mv.uv;
-                    pv.vertexColor = glm::vec3(1.0f);
-                    bMin = glm::min(bMin, pv.position);
-                    bMax = glm::max(bMax, pv.position);
-                    scene.propVertices.push_back(pv);
+                uint32_t iBase = 0;
+                if (isSkinned) {
+                    const uint32_t vBase = static_cast<uint32_t>(scene.skinnedVertices.size());
+                    iBase = static_cast<uint32_t>(scene.skinnedIndices.size());
+
+                    scene.skinnedVertices.reserve(scene.skinnedVertices.size() + mesh.vertices.size());
+                    for (const auto& mv : mesh.vertices) {
+                        SkinnedVertex sv{};
+                        sv.position = mv.position;
+                        sv.normal = mv.normal;
+                        sv.uv = mv.uv;
+
+                        const uint8_t nb = std::min<uint8_t>(mv.numBones, 3u);
+                        glm::vec4 w(0.0f);
+                        std::array<uint32_t, 4> bi{ 0u, 0u, 0u, 0u };
+                        float wSum = 0.0f;
+                        for (uint8_t k = 0; k < nb; ++k) {
+                            const float wk = std::max(0.0f, mv.boneWeights[k]);
+                            w[k] = wk;
+                            wSum += wk;
+                            bi[k] = (numSkelBones > 0u)
+                                ? std::min<uint32_t>(mv.boneIndices[k], numSkelBones - 1u)
+                                : 0u;
+                        }
+                        if (wSum > 1e-5f) {
+                            w /= wSum;
+                        } else {
+                            w = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                            bi = { 0u, 0u, 0u, 0u };
+                        }
+                        sv.boneWeights = w;
+                        sv.boneIndices = bi;
+
+                        bMin = glm::min(bMin, sv.position);
+                        bMax = glm::max(bMax, sv.position);
+                        scene.skinnedVertices.push_back(sv);
+                    }
+
+                    scene.skinnedIndices.reserve(scene.skinnedIndices.size() + mesh.indices.size());
+                    for (uint32_t idx : mesh.indices) {
+                        scene.skinnedIndices.push_back(vBase + idx);
+                    }
+                } else {
+                    const uint32_t vBase = static_cast<uint32_t>(scene.propVertices.size());
+                    iBase = static_cast<uint32_t>(scene.propIndices.size());
+
+                    scene.propVertices.reserve(scene.propVertices.size() + mesh.vertices.size());
+                    for (const auto& mv : mesh.vertices) {
+                        PropVertex pv{};
+                        pv.position = mv.position; // Local space; transformed by SimWorld entity matrix
+                        pv.normal = mv.normal;
+                        pv.uv = mv.uv;
+                        pv.vertexColor = glm::vec3(1.0f);
+                        bMin = glm::min(bMin, pv.position);
+                        bMax = glm::max(bMax, pv.position);
+                        scene.propVertices.push_back(pv);
+                    }
+
+                    scene.propIndices.reserve(scene.propIndices.size() + mesh.indices.size());
+                    for (uint32_t idx : mesh.indices) {
+                        scene.propIndices.push_back(vBase + idx);
+                    }
                 }
                 localMins = glm::min(localMins, bMin);
                 localMaxs = glm::max(localMaxs, bMax);
-
-                scene.propIndices.reserve(scene.propIndices.size() + mesh.indices.size());
-                for (uint32_t idx : mesh.indices) {
-                    scene.propIndices.push_back(vBase + idx);
-                }
 
                 PropBatch pb{};
                 pb.firstIndex = iBase;
@@ -1302,6 +1394,8 @@ Result<WorldScene> BuildWorldScene(
                 pb.cluster = propCluster;
                 pb.is3DSkybox = isSky3D;
                 pb.useVhv = false;
+                pb.isSkinned = isSkinned;
+                pb.skeletonIndex = skelIdx;
                 pb.entityId = static_cast<uint32_t>(entIdx);
                 pb.bodyPartIndex = mesh.bodyPartIndex;
                 pb.subModelIndex = mesh.subModelIndex;
@@ -1312,7 +1406,16 @@ Result<WorldScene> BuildWorldScene(
                 }
                 pb.boundsMin = bMin;
                 pb.boundsMax = bMax;
-                pb.sortCenter = 0.5f * (bMin + bMax);
+                if (isSkinned && initSeq >= 0 &&
+                    static_cast<size_t>(initSeq) < scene.skeletons[skelIdx].sequences.size()) {
+                    const auto& seqBbMin = scene.skeletons[skelIdx].sequences[static_cast<size_t>(initSeq)].bbMin;
+                    const auto& seqBbMax = scene.skeletons[skelIdx].sequences[static_cast<size_t>(initSeq)].bbMax;
+                    if (seqBbMin.x < seqBbMax.x && seqBbMin.y < seqBbMax.y && seqBbMin.z < seqBbMax.z) {
+                        pb.boundsMin = glm::min(pb.boundsMin, seqBbMin);
+                        pb.boundsMax = glm::max(pb.boundsMax, seqBbMax);
+                    }
+                }
+                pb.sortCenter = 0.5f * (pb.boundsMin + pb.boundsMax);
                 pb.ambientCube = ambientCube;
                 scene.propBatches.push_back(pb);
             }
@@ -1328,8 +1431,14 @@ Result<WorldScene> BuildWorldScene(
                 meta.initialBodyGroup = bodyGroup;
                 meta.is3DSkybox = isSky3D;
                 meta.cluster = propCluster;
+                meta.skeletonIndex = skelIdx;
+                meta.initialSequence = initSeq;
+                meta.holdAnimation = holdAnim;
+                meta.randomAnimation = randomAnim;
+                meta.playbackRate = 1.0f;
                 scene.dynamicEntities.push_back(meta);
                 scene.dynamicPropCount += 1u;
+                if (isSkinned) scene.skinnedPropCount += 1u;
             }
         }
     }

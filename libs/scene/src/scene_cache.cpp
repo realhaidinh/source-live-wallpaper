@@ -412,6 +412,181 @@ bool ReadEntityList(BinaryReader& r, formats::EntityList& list) {
     return true;
 }
 
+void WriteSkeleton(BinaryWriter& w, const formats::ParsedSkeleton& s) {
+    w.WriteString(s.modelPath);
+    w.WritePod(s.version);
+    w.WritePod(s.checksum);
+    w.WriteString(s.animBlockFileName);
+
+    const uint32_t boneCount = static_cast<uint32_t>(s.bones.size());
+    w.WritePod(boneCount);
+    for (const auto& b : s.bones) {
+        w.WriteString(b.name);
+        w.WritePod(b.parent);
+        w.WritePod(b.pos);
+        w.WritePod(b.quat);
+        w.WritePod(b.rot);
+        w.WritePod(b.posScale);
+        w.WritePod(b.rotScale);
+        w.WritePod(b.poseToBone);
+        w.WritePod(b.flags);
+    }
+
+    const uint32_t ppCount = static_cast<uint32_t>(s.poseParams.size());
+    w.WritePod(ppCount);
+    for (const auto& p : s.poseParams) {
+        w.WriteString(p.name);
+        w.WritePod(p.flags);
+        w.WritePod(p.start);
+        w.WritePod(p.end);
+        w.WritePod(p.loop);
+    }
+
+    const uint32_t animCount = static_cast<uint32_t>(s.anims.size());
+    w.WritePod(animCount);
+    for (const auto& a : s.anims) {
+        w.WriteString(a.name);
+        w.WritePod(a.fps);
+        w.WritePod(a.flags);
+        w.WritePod(a.numFrames);
+        const uint32_t trackCount = static_cast<uint32_t>(a.tracks.size());
+        w.WritePod(trackCount);
+        for (const auto& t : a.tracks) {
+            w.WritePod(t.boneIndex);
+            w.WriteBool(t.isDelta);
+            w.WritePodVector(t.positions);
+            w.WritePodVector(t.rotations);
+        }
+    }
+
+    const uint32_t seqCount = static_cast<uint32_t>(s.sequences.size());
+    w.WritePod(seqCount);
+    for (const auto& seq : s.sequences) {
+        w.WriteString(seq.name);
+        w.WriteString(seq.activityName);
+        w.WritePod(seq.flags);
+        w.WritePod(seq.activity);
+        w.WritePod(seq.actWeight);
+        w.WritePod(seq.bbMin);
+        w.WritePod(seq.bbMax);
+        w.WritePod(seq.groupSize);
+        w.WritePod(seq.paramIndex);
+        w.WritePod(seq.paramStart);
+        w.WritePod(seq.paramEnd);
+        w.WritePod(seq.fadeInTime);
+        w.WritePod(seq.fadeOutTime);
+        w.WritePod(seq.cyclePoseIndex);
+        w.WritePodVector(seq.animIndices);
+        w.WritePodVector(seq.boneWeights);
+        w.WritePodVector(seq.poseKeys);
+        w.WritePodVector(seq.autoLayers);
+        w.WriteString(seq.sourceModel);
+    }
+
+    w.WritePod(s.localAnimCount);
+    w.WritePod(s.localSeqCount);
+    w.WritePod(s.includedModelCount);
+    w.WritePod(s.animBlockCount);
+    w.WritePod(s.sectionAnimCount);
+    w.WritePod(s.frameAnimCount);
+}
+
+bool ReadSkeleton(BinaryReader& r, formats::ParsedSkeleton& s) {
+    if (!r.ReadString(s.modelPath) ||
+        !r.ReadPod(s.version) ||
+        !r.ReadPod(s.checksum) ||
+        !r.ReadString(s.animBlockFileName)) {
+        return false;
+    }
+
+    uint32_t boneCount = 0;
+    if (!r.ReadPod(boneCount) || boneCount > 1024u) return false;
+    s.bones.resize(boneCount);
+    for (auto& b : s.bones) {
+        if (!r.ReadString(b.name) ||
+            !r.ReadPod(b.parent) ||
+            !r.ReadPod(b.pos) ||
+            !r.ReadPod(b.quat) ||
+            !r.ReadPod(b.rot) ||
+            !r.ReadPod(b.posScale) ||
+            !r.ReadPod(b.rotScale) ||
+            !r.ReadPod(b.poseToBone) ||
+            !r.ReadPod(b.flags)) {
+            return false;
+        }
+    }
+
+    uint32_t ppCount = 0;
+    if (!r.ReadPod(ppCount) || ppCount > 256u) return false;
+    s.poseParams.resize(ppCount);
+    for (auto& p : s.poseParams) {
+        if (!r.ReadString(p.name) ||
+            !r.ReadPod(p.flags) ||
+            !r.ReadPod(p.start) ||
+            !r.ReadPod(p.end) ||
+            !r.ReadPod(p.loop)) {
+            return false;
+        }
+    }
+
+    uint32_t animCount = 0;
+    if (!r.ReadPod(animCount) || animCount > 16384u) return false;
+    s.anims.resize(animCount);
+    for (auto& a : s.anims) {
+        if (!r.ReadString(a.name) ||
+            !r.ReadPod(a.fps) ||
+            !r.ReadPod(a.flags) ||
+            !r.ReadPod(a.numFrames)) {
+            return false;
+        }
+        uint32_t trackCount = 0;
+        if (!r.ReadPod(trackCount) || trackCount > 1024u) return false;
+        a.tracks.resize(trackCount);
+        for (auto& t : a.tracks) {
+            if (!r.ReadPod(t.boneIndex) ||
+                !r.ReadBool(t.isDelta) ||
+                !r.ReadPodVector(t.positions, 65536u) ||
+                !r.ReadPodVector(t.rotations, 65536u)) {
+                return false;
+            }
+        }
+    }
+
+    uint32_t seqCount = 0;
+    if (!r.ReadPod(seqCount) || seqCount > 16384u) return false;
+    s.sequences.resize(seqCount);
+    for (auto& seq : s.sequences) {
+        if (!r.ReadString(seq.name) ||
+            !r.ReadString(seq.activityName) ||
+            !r.ReadPod(seq.flags) ||
+            !r.ReadPod(seq.activity) ||
+            !r.ReadPod(seq.actWeight) ||
+            !r.ReadPod(seq.bbMin) ||
+            !r.ReadPod(seq.bbMax) ||
+            !r.ReadPod(seq.groupSize) ||
+            !r.ReadPod(seq.paramIndex) ||
+            !r.ReadPod(seq.paramStart) ||
+            !r.ReadPod(seq.paramEnd) ||
+            !r.ReadPod(seq.fadeInTime) ||
+            !r.ReadPod(seq.fadeOutTime) ||
+            !r.ReadPod(seq.cyclePoseIndex) ||
+            !r.ReadPodVector(seq.animIndices, 4096u) ||
+            !r.ReadPodVector(seq.boneWeights, 1024u) ||
+            !r.ReadPodVector(seq.poseKeys, 512u) ||
+            !r.ReadPodVector(seq.autoLayers, 256u) ||
+            !r.ReadString(seq.sourceModel)) {
+            return false;
+        }
+    }
+
+    return r.ReadPod(s.localAnimCount) &&
+           r.ReadPod(s.localSeqCount) &&
+           r.ReadPod(s.includedModelCount) &&
+           r.ReadPod(s.animBlockCount) &&
+           r.ReadPod(s.sectionAnimCount) &&
+           r.ReadPod(s.frameAnimCount);
+}
+
 } // namespace
 
 uint32_t HashBuildOptions(const SceneBuildOptions& options) noexcept {
@@ -448,7 +623,15 @@ VoidResult SaveSceneCache(
     w.WritePodVector(scene.batches);
     w.WritePodVector(scene.propVertices);
     w.WritePodVector(scene.propIndices);
+    w.WritePodVector(scene.skinnedVertices);
+    w.WritePodVector(scene.skinnedIndices);
     w.WritePodVector(scene.propBatches);
+
+    const uint32_t skelCount = static_cast<uint32_t>(scene.skeletons.size());
+    w.WritePod(skelCount);
+    for (const auto& sk : scene.skeletons) {
+        WriteSkeleton(w, sk);
+    }
 
     const uint32_t matCount = static_cast<uint32_t>(scene.materials.size());
     w.WritePod(matCount);
@@ -510,6 +693,7 @@ VoidResult SaveSceneCache(
     w.WritePod(scene.staticPropCount);
     w.WritePod(scene.staticPropVhvCount);
     w.WritePod(scene.dynamicPropCount);
+    w.WritePod(scene.skinnedPropCount);
     w.WritePod(scene.bumpedLightmapFaceCount);
     w.WritePod(scene.cubemapCount);
     w.WritePod(scene.waterBatchCount);
@@ -622,8 +806,21 @@ Result<WorldScene> LoadSceneCache(
         !r.ReadPodVector(scene.batches) ||
         !r.ReadPodVector(scene.propVertices) ||
         !r.ReadPodVector(scene.propIndices) ||
+        !r.ReadPodVector(scene.skinnedVertices) ||
+        !r.ReadPodVector(scene.skinnedIndices) ||
         !r.ReadPodVector(scene.propBatches)) {
         return MakeError(ErrorCode::InvalidFormat, "Corrupt geometry section in cache");
+    }
+
+    uint32_t skelCount = 0;
+    if (!r.ReadPod(skelCount) || skelCount > 4096u) {
+        return MakeError(ErrorCode::InvalidFormat, "Invalid skeleton count in cache");
+    }
+    scene.skeletons.resize(skelCount);
+    for (auto& sk : scene.skeletons) {
+        if (!ReadSkeleton(r, sk)) {
+            return MakeError(ErrorCode::InvalidFormat, "Corrupt skeleton entry in cache");
+        }
     }
 
     uint32_t matCount = 0;
@@ -713,6 +910,7 @@ Result<WorldScene> LoadSceneCache(
         !r.ReadPod(scene.staticPropCount) ||
         !r.ReadPod(scene.staticPropVhvCount) ||
         !r.ReadPod(scene.dynamicPropCount) ||
+        !r.ReadPod(scene.skinnedPropCount) ||
         !r.ReadPod(scene.bumpedLightmapFaceCount) ||
         !r.ReadPod(scene.cubemapCount) ||
         !r.ReadPod(scene.waterBatchCount) ||

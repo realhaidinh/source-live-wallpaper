@@ -12,7 +12,7 @@
 namespace slw::scene {
 
 inline constexpr uint32_t kSceneCacheMagic   = 0x43574C53u; // "SLWC"
-inline constexpr uint32_t kSceneCacheVersion = 2u;
+inline constexpr uint32_t kSceneCacheVersion = 3u;
 
 struct SceneCacheStats {
     bool cacheHit = false;

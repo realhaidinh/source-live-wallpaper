@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/ecs/components.hpp"
+#include "slw/formats/ani.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/formats/vmt.hpp"
@@ -44,6 +45,16 @@ struct PropVertex {
     glm::vec3 vertexColor{ 1.0f }; // Linearized .vhv per-vertex lighting color (1,1,1 when unused)
 };
 
+// Interleaved GPU-skinned dynamic prop / NPC vertex (64 bytes, 16-byte aligned).
+struct SkinnedVertex {
+    glm::vec3 position{ 0.0f };
+    glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
+    glm::vec2 uv{ 0.0f };
+    glm::vec4 boneWeights{ 1.0f, 0.0f, 0.0f, 0.0f };
+    std::array<uint32_t, 4> boneIndices{ 0u, 0u, 0u, 0u };
+};
+static_assert(sizeof(SkinnedVertex) == 64u);
+
 // Up to 4 strongest static WorldLights baked per prop instance.
 struct PropLocalLight {
     glm::vec4 posAndType{ 0.0f };     // xyz = position (or direction to light for type 3), w = type (0=none,1=point,2=spot,3=dir)
@@ -66,6 +77,8 @@ struct PropBatch {
     int32_t cluster = -1;
     bool is3DSkybox = false;
     bool useVhv = false;
+    bool isSkinned = false;                 // True -> indexes into skinnedIndices/skinnedVertices
+    uint32_t skeletonIndex = kInvalidIndex; // Index into WorldScene::skeletons when isSkinned
     uint32_t entityId = kInvalidIndex;      // kInvalidIndex = static prop; else dynamic entity index
     uint32_t bodyPartIndex = kInvalidIndex; // kInvalidIndex = always active; else SetBodyGroup gated
     uint32_t subModelIndex = 0;
@@ -183,6 +196,11 @@ struct DynamicEntityMeta {
     uint32_t initialBodyGroup = 0;
     bool is3DSkybox = false;
     int32_t cluster = -1;
+    uint32_t skeletonIndex = kInvalidIndex; // Index into WorldScene::skeletons (M9)
+    int32_t initialSequence = 0;
+    bool holdAnimation = false;
+    bool randomAnimation = false;
+    float playbackRate = 1.0f;
 };
 
 // 2D Skybox cubemap face order matching Source naming: bk, dn, ft, lf, rt, up.
@@ -267,7 +285,10 @@ struct WorldScene {
     std::vector<DrawBatch> batches;
     std::vector<PropVertex> propVertices;
     std::vector<uint32_t> propIndices;
+    std::vector<SkinnedVertex> skinnedVertices;
+    std::vector<uint32_t> skinnedIndices;
     std::vector<PropBatch> propBatches;
+    std::vector<formats::ParsedSkeleton> skeletons;
     std::vector<SceneMaterial> materials;
     std::vector<SceneTexture> textures;
     LightmapAtlas lightmapAtlas;
@@ -304,6 +325,7 @@ struct WorldScene {
     uint32_t staticPropCount = 0;
     uint32_t staticPropVhvCount = 0;
     uint32_t dynamicPropCount = 0;
+    uint32_t skinnedPropCount = 0;
     uint32_t bumpedLightmapFaceCount = 0;
     uint32_t cubemapCount = 0;
     uint32_t waterBatchCount = 0;

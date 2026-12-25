@@ -4,6 +4,7 @@
 #include "slw/formats/entity.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/scene/scene_ir.hpp"
+#include "slw/scene/skeleton_pose.hpp"
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
@@ -96,6 +97,12 @@ struct TonemapRenderState {
     bool resetExposure = false;
 };
 
+struct DynamicAnimState {
+    uint32_t entityId = 0;
+    uint32_t skeletonIndex = scene::kInvalidIndex;
+    scene::AnimEvalParams eval{};
+};
+
 struct AtmosphereParams {
     float timeSeconds = 0.0f;
     float deltaTimeSeconds = 0.0f;
@@ -105,6 +112,7 @@ struct AtmosphereParams {
     std::span<const DynamicSpriteState> sprites{};
     bool hasLightsOverride = false; // When true, replaces scene.dynamicLights even if lights is empty
     std::span<const DynamicLightState> lights{};
+    std::span<const DynamicAnimState> anims{};
     bool debugClusters = false;
 };
 

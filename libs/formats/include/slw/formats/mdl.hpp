@@ -6,6 +6,7 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -19,6 +20,9 @@ struct ModelVertex {
     glm::vec3 position{ 0.0f };
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
     glm::vec2 uv{ 0.0f };
+    std::array<float, 3> boneWeights{ 1.0f, 0.0f, 0.0f };
+    std::array<uint8_t, 3> boneIndices{ 0u, 0u, 0u };
+    uint8_t numBones = 1u;
     uint32_t vhvMeshIndex = 0;
     uint32_t vhvVertexIndex = 0;
 };
