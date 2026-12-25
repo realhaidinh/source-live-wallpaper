@@ -8,6 +8,10 @@
 #include <cstdint>
 #include <string_view>
 
+namespace slw {
+class ThreadPool;
+}
+
 namespace slw::scene {
 
 struct SceneBuildOptions {
@@ -15,6 +19,9 @@ struct SceneBuildOptions {
     uint32_t initial_lightmap_atlas_size = 1024;
     uint32_t max_lightmap_atlas_size = 4096;
     bool hide_window_imposter = true; // windowimposter proxies in background04 are portal stand-ins
+    // Optional non-owning thread pool for parallel cold-load asset decoding (VTF, MDL, VHV, skeletons).
+    // Ignored safely if null or if called from inside a worker thread.
+    ThreadPool* thread_pool = nullptr;
 };
 
 // Builds a GPU-ready WorldScene IR from a parsed BspFile and mounted VFS (with map pakfile mounted).

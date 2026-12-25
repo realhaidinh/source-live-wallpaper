@@ -1,5 +1,6 @@
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
+#include "slw/core/thread_pool.hpp"
 #include "slw/ecs/components.hpp"
 #include "slw/renderer/renderer.hpp"
 #include "slw/scene/skeleton_pose.hpp"
@@ -598,6 +599,21 @@ rhi::SampleCount to_rhi_sample_count(AntiAliasingMode aa) noexcept {
     return rhi::SampleCount::Count4;
 }
 
+struct PoseEvalJob {
+    uint32_t skeleton_index = 0;
+    uint32_t dst_bone_offset = 0;
+    scene::AnimEvalParams eval{};
+};
+
+constexpr uint32_t k_parallel_pose_threshold = 16u;
+
+struct WorkerPoseScratch {
+    scene::SkeletonPoseScratch pose;
+    std::vector<scene::SkinMatrix3x4> skin_mats;
+};
+
+thread_local WorkerPoseScratch t_worker_pose_scratch;
+
 } // namespace
 
 struct WorldRenderer::Impl {
@@ -779,7 +795,9 @@ struct WorldRenderer::Impl {
     std::vector<scene::SkinMatrix3x4> scratch_bone_matrices;
     scene::SkeletonPoseScratch scratch_pose;
     std::vector<scene::SkinMatrix3x4> scratch_entity_skin_mats;
+    std::vector<PoseEvalJob> scratch_pose_jobs;
     std::unordered_map<uint32_t, const DynamicAnimState*> scratch_anim_lookup;
+    ThreadPool* thread_pool = nullptr;
     rhi::BufferHandle water_materials_buffer{};
     rhi::TextureHandle lightmap_tex{};
     uint32_t lightmap_bindless = 0;
@@ -2742,6 +2760,12 @@ rhi::SampleCount WorldRenderer::effective_sample_count() const noexcept {
     return m_impl ? m_impl->active_samples : rhi::SampleCount::Count4;
 }
 
+void WorldRenderer::set_thread_pool(ThreadPool* pool) noexcept {
+    if (m_impl) {
+        m_impl->thread_pool = pool;
+    }
+}
+
 void WorldRenderer::shutdown() {
     if (!m_impl || !m_impl->rhi) return;
     m_impl->rhi->wait_idle();
@@ -4439,37 +4463,68 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             uint32_t local_bone_cursor = 0u;
             slot_bones[local_bone_cursor++] = scene::SkinMatrix3x4{}; // Slot 0 = safe identity fallback
 
+            auto& pose_jobs = m_impl->scratch_pose_jobs;
+            pose_jobs.clear();
+
             auto st_view = m_impl->render_registry.view<DynamicEntityStateComponent>();
             for (auto [ent, st] : st_view.each()) {
                 st.active_bone_offset = UINT32_MAX;
                 if (!st.active_visible || st.skeleton_index >= m_impl->skeletons.size()) continue;
                 const auto& skel = m_impl->skeletons[st.skeleton_index];
                 if (skel.bones.empty()) continue;
-                if (local_bone_cursor + skel.bones.size() > k_max_bone_matrices) continue;
+                const uint32_t bone_count = static_cast<uint32_t>(skel.bones.size());
+                if (local_bone_cursor + bone_count > k_max_bone_matrices) continue;
 
-                scene::AnimEvalParams eval{};
-                eval.sequence = st.default_sequence;
-                eval.cycle = 0.0f;
-                eval.prev_sequence = -1;
-                eval.blend_weight = 1.0f;
+                PoseEvalJob job{};
+                job.skeleton_index = st.skeleton_index;
+                job.dst_bone_offset = local_bone_cursor;
+                job.eval.sequence = st.default_sequence;
+                job.eval.cycle = 0.0f;
+                job.eval.prev_sequence = -1;
+                job.eval.blend_weight = 1.0f;
 
                 if (auto it = anim_lookup.find(st.entity_id); it != anim_lookup.end() && it->second) {
-                    eval = it->second->eval;
+                    job.eval = it->second->eval;
                 } else if (frame_time > 0.0f) {
-                    const float dur = skel.sequence_duration(eval.sequence);
+                    const float dur = skel.sequence_duration(job.eval.sequence);
                     if (dur > 1e-4f) {
-                        const bool loop = skel.sequence_is_looping(eval.sequence);
-                        eval.cycle =
+                        const bool loop = skel.sequence_is_looping(job.eval.sequence);
+                        job.eval.cycle =
                             loop ? std::fmod(frame_time / dur, 1.0f) : std::clamp(frame_time / dur, 0.0f, 1.0f);
                     }
                 }
 
-                scene::evaluate_skeleton_skin_matrices(skel, eval, m_impl->scratch_entity_skin_mats,
-                                                       &m_impl->scratch_pose);
-                std::memcpy(slot_bones + local_bone_cursor, m_impl->scratch_entity_skin_mats.data(),
-                            m_impl->scratch_entity_skin_mats.size() * sizeof(scene::SkinMatrix3x4));
                 st.active_bone_offset = bone_slot_base + local_bone_cursor;
-                local_bone_cursor += static_cast<uint32_t>(m_impl->scratch_entity_skin_mats.size());
+                local_bone_cursor += bone_count;
+                pose_jobs.push_back(job);
+            }
+
+            const uint32_t job_count = static_cast<uint32_t>(pose_jobs.size());
+            ThreadPool* pool = m_impl->thread_pool;
+            if (pool != nullptr && !ThreadPool::is_current_thread_worker() && job_count >= k_parallel_pose_threshold) {
+                const uint32_t workers = std::max(1u, pool->worker_count());
+                const uint32_t grain = std::max(1u, (job_count + workers) / (workers + 1u));
+                const auto& skeletons = m_impl->skeletons;
+                pool->parallel_for(job_count, grain, JobPriority::High, [&](uint32_t begin, uint32_t end) {
+                    auto& local_pose = t_worker_pose_scratch.pose;
+                    auto& local_mats = t_worker_pose_scratch.skin_mats;
+                    for (uint32_t i = begin; i < end; ++i) {
+                        const PoseEvalJob& job = pose_jobs[i];
+                        const auto& skel = skeletons[job.skeleton_index];
+                        scene::evaluate_skeleton_skin_matrices(skel, job.eval, local_mats, &local_pose);
+                        std::memcpy(slot_bones + job.dst_bone_offset, local_mats.data(),
+                                    local_mats.size() * sizeof(scene::SkinMatrix3x4));
+                    }
+                });
+            } else {
+                for (uint32_t i = 0; i < job_count; ++i) {
+                    const PoseEvalJob& job = pose_jobs[i];
+                    const auto& skel = m_impl->skeletons[job.skeleton_index];
+                    scene::evaluate_skeleton_skin_matrices(skel, job.eval, m_impl->scratch_entity_skin_mats,
+                                                           &m_impl->scratch_pose);
+                    std::memcpy(slot_bones + job.dst_bone_offset, m_impl->scratch_entity_skin_mats.data(),
+                                m_impl->scratch_entity_skin_mats.size() * sizeof(scene::SkinMatrix3x4));
+                }
             }
         }
     }

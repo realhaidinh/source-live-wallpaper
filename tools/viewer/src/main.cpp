@@ -2,6 +2,7 @@
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/core/thread_pool.hpp"
 #include "slw/formats/ani.hpp"
 #include "slw/formats/mdl.hpp"
 #include "slw/formats/vmt.hpp"
@@ -24,6 +25,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -54,6 +56,7 @@ struct CliOptions {
     bool no_sky3d = false;
     bool no_lm = false;
     bool debug_clusters = false;
+    bool use_thread_pool = true;
     bool test_graphics_switch = false;
     slw::GraphicsConfig graphics{};
     float sim_time = 0.0f;
@@ -345,6 +348,8 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 return false;
             }
             opt.stress_entities = *m;
+        } else if (arg == "--no-thread-pool") {
+            opt.use_thread_pool = false;
         } else if (arg == "-h" || arg == "--help") {
             opt.show_help = true;
             print_usage();
@@ -551,6 +556,11 @@ int main(int argc, char** argv) {
     }
 
     const auto load_start = std::chrono::steady_clock::now();
+    std::unique_ptr<slw::ThreadPool> thread_pool;
+    if (opt.use_thread_pool) {
+        thread_pool = std::make_unique<slw::ThreadPool>();
+        slw::log::info("ThreadPool enabled ({} workers)", thread_pool->worker_count());
+    }
     slw::Result<slw::scene::WorldScene> scene_res = slw::scene::WorldScene{};
     if (!opt.preview_model.empty()) {
         auto mdl_res = slw::formats::load_static_model_from_vfs(vfs, opt.preview_model);
@@ -700,7 +710,9 @@ int main(int argc, char** argv) {
         sc.initial_camera = cam;
         scene_res = std::move(sc);
     } else {
-        scene_res = slw::scene::load_world_scene_from_vfs(vfs, map_name);
+        slw::scene::SceneBuildOptions build_opts{};
+        build_opts.thread_pool = thread_pool.get();
+        scene_res = slw::scene::load_world_scene_from_vfs(vfs, map_name, build_opts);
     }
     if (!scene_res) {
         slw::log::error("LoadWorldSceneFromVfs('{}') failed: {}", map_name, scene_res.error().message);
@@ -782,6 +794,7 @@ int main(int argc, char** argv) {
         slw::log::error("WorldRenderer init failed: {}", res.error().message);
         return 1;
     }
+    renderer.set_thread_pool(thread_pool.get());
 
     if (auto res = renderer.upload_scene(*scene_res); !res) {
         slw::log::error("WorldRenderer UploadScene failed: {}", res.error().message);

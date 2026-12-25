@@ -2,6 +2,7 @@
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/core/thread_pool.hpp"
 #include "slw/formats/ain.hpp"
 #include "slw/formats/mdl.hpp"
 
@@ -73,6 +74,15 @@ struct BuilderContext {
     const SceneBuildOptions& options;
     WorldScene& scene;
     LightmapAtlasPacker lm_packer;
+    ThreadPool* pool = nullptr;
+
+    struct PendingTextureDecode {
+        uint32_t tex_index = k_invalid_index;
+        std::string vtf_path;
+        bool want_srgb = false;
+        bool is_cubemap = false;
+    };
+    std::vector<PendingTextureDecode> pending_textures;
 
     std::unordered_map<std::string, uint32_t> texture_cache;
     std::unordered_map<std::string, uint32_t> material_cache;
@@ -80,7 +90,8 @@ struct BuilderContext {
     uint32_t next_translucent_group = 1;
 
     BuilderContext(const formats::BspFile& b, const vfs::FileSystem& v, const SceneBuildOptions& o, WorldScene& s)
-        : bsp(b), vfs(v), options(o), scene(s), lm_packer(o.initial_lightmap_atlas_size, o.max_lightmap_atlas_size) {}
+        : bsp(b), vfs(v), options(o), scene(s), lm_packer(o.initial_lightmap_atlas_size, o.max_lightmap_atlas_size),
+          pool((o.thread_pool != nullptr && !ThreadPool::is_current_thread_worker()) ? o.thread_pool : nullptr) {}
 
     uint32_t get_or_load_texture(const std::string& vtf_path, bool want_srgb) {
         if (vtf_path.empty()) return k_invalid_index;
@@ -88,6 +99,23 @@ struct BuilderContext {
         const std::string cache_key = (want_srgb ? "S:" : "L:") + vtf_path;
         if (auto it = texture_cache.find(cache_key); it != texture_cache.end()) {
             return it->second;
+        }
+
+        if (pool != nullptr) {
+            if (!vfs.exists(vtf_path)) {
+                log::warn("Missing VTF texture '{}'", vtf_path);
+                texture_cache.emplace(cache_key, k_invalid_index);
+                return k_invalid_index;
+            }
+            SceneTexture st{};
+            st.vtf_path = vtf_path;
+            st.is_srgb = want_srgb;
+            st.decoded = false;
+            const uint32_t idx = static_cast<uint32_t>(scene.textures.size());
+            scene.textures.push_back(std::move(st));
+            pending_textures.push_back(PendingTextureDecode{ idx, vtf_path, want_srgb, false });
+            texture_cache.emplace(cache_key, idx);
+            return idx;
         }
 
         auto raw_res = vfs.read_file(vtf_path);
@@ -163,6 +191,18 @@ struct BuilderContext {
             return it->second;
         }
 
+        if (pool != nullptr) {
+            SceneTexture st{};
+            st.vtf_path = chosen_path;
+            st.is_cubemap = true;
+            st.decoded = false;
+            const uint32_t idx = static_cast<uint32_t>(scene.textures.size());
+            scene.textures.push_back(std::move(st));
+            pending_textures.push_back(PendingTextureDecode{ idx, chosen_path, false, true });
+            texture_cache.emplace(cache_key, idx);
+            return idx;
+        }
+
         auto raw_res = vfs.read_file(chosen_path);
         if (!raw_res) {
             texture_cache.emplace(cache_key, k_invalid_index);
@@ -201,6 +241,140 @@ struct BuilderContext {
         texture_cache.emplace(cache_key, idx);
         scene.cubemap_count += 1u;
         return idx;
+    }
+
+    void flush_pending_textures() {
+        if (pending_textures.empty() || pool == nullptr) return;
+
+        struct DecodedResult {
+            SceneTexture tex;
+            bool ok = false;
+            std::string warn_msg;
+        };
+
+        const uint32_t count = static_cast<uint32_t>(pending_textures.size());
+        std::vector<DecodedResult> results(count);
+
+        pool->parallel_for(count, 1u, JobPriority::Background, [&](uint32_t begin, uint32_t end) {
+            for (uint32_t i = begin; i < end; ++i) {
+                const PendingTextureDecode& req = pending_textures[i];
+                DecodedResult& out = results[i];
+
+                auto raw_res = vfs.read_file(req.vtf_path);
+                if (!raw_res) {
+                    if (!req.is_cubemap) {
+                        out.warn_msg = "Missing VTF texture '" + req.vtf_path + "'";
+                    }
+                    continue;
+                }
+
+                SceneTexture st{};
+                st.vtf_path = req.vtf_path;
+                st.source_id = raw_res->source_id;
+                st.is_cubemap = req.is_cubemap;
+
+                if (options.decode_textures) {
+                    auto parsed = formats::parse_vtf(raw_res->data);
+                    if (!parsed) {
+                        if (!req.is_cubemap) {
+                            out.warn_msg =
+                                "Failed to decode VTF '" + req.vtf_path + "': " + parsed.error().message;
+                        }
+                        continue;
+                    }
+                    if (req.is_cubemap &&
+                        (!parsed->header.is_cubemap() || parsed->slices.empty() || parsed->header.width == 0u ||
+                         parsed->header.width != parsed->header.height || parsed->header.depth != 1u)) {
+                        continue;
+                    }
+                    if (req.is_cubemap) {
+                        st.is_srgb = !parsed->is_hdr_linear &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Bc5;
+                    } else {
+                        st.is_srgb = req.want_srgb && !parsed->is_hdr_linear &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Bc5;
+                    }
+                    st.decoded = true;
+                    st.texture = std::move(*parsed);
+                } else {
+                    auto hdr = formats::inspect_vtf_header(raw_res->data);
+                    if (!hdr) continue;
+                    if (req.is_cubemap && (!hdr->is_cubemap() || hdr->width == 0u || hdr->width != hdr->height ||
+                                           hdr->depth != 1u)) {
+                        continue;
+                    }
+                    st.texture.header = *hdr;
+                    if (req.is_cubemap) {
+                        st.is_srgb = (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F);
+                    } else {
+                        st.is_srgb = req.want_srgb && (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F) &&
+                                     (hdr->high_res_format != formats::VtfImageFormat::Uv88) &&
+                                     (hdr->high_res_format != formats::VtfImageFormat::Ati2N);
+                    }
+                    st.decoded = false;
+                }
+
+                out.tex = std::move(st);
+                out.ok = true;
+            }
+        });
+
+        std::vector<uint8_t> failed(scene.textures.size(), 0u);
+        bool any_failed = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            const PendingTextureDecode& req = pending_textures[i];
+            DecodedResult& res = results[i];
+            if (res.ok) {
+                scene.textures[req.tex_index] = std::move(res.tex);
+                if (req.is_cubemap) {
+                    scene.cubemap_count += 1u;
+                }
+            } else {
+                failed[req.tex_index] = 1u;
+                any_failed = true;
+                if (!res.warn_msg.empty()) {
+                    log::warn("{}", res.warn_msg);
+                }
+            }
+        }
+
+        if (any_failed) {
+            auto clear_if_failed = [&](uint32_t& idx) {
+                if (idx != k_invalid_index && idx < failed.size() && failed[idx] != 0u) {
+                    idx = k_invalid_index;
+                }
+            };
+            for (auto& mat : scene.materials) {
+                clear_if_failed(mat.base_texture_idx);
+                clear_if_failed(mat.base_texture2_idx);
+                clear_if_failed(mat.bump_texture_idx);
+                clear_if_failed(mat.normal_texture_idx);
+                clear_if_failed(mat.env_map_mask_idx);
+                clear_if_failed(mat.env_map_cubemap_idx);
+            }
+            for (auto& batch : scene.batches) {
+                clear_if_failed(batch.env_map_cubemap_idx);
+            }
+            for (uint32_t& sky_idx : scene.skybox_2d.face_texture_indices) {
+                clear_if_failed(sky_idx);
+            }
+        }
+
+        // Populate env_sprite base dimensions from decoded texture headers.
+        for (auto& sp : scene.sprites) {
+            if (sp.material_index < scene.materials.size()) {
+                const uint32_t base_idx = scene.materials[sp.material_index].base_texture_idx;
+                if (base_idx != k_invalid_index && base_idx < scene.textures.size()) {
+                    const auto& hdr = scene.textures[base_idx].texture.header;
+                    if (hdr.width > 0) sp.base_width = static_cast<float>(hdr.width);
+                    if (hdr.height > 0) sp.base_height = static_cast<float>(hdr.height);
+                }
+            }
+        }
+
+        pending_textures.clear();
     }
 
     uint32_t find_nearest_cubemap(const glm::vec3& pos) {
@@ -1045,6 +1219,78 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
         uint32_t total_missing_vhv_verts = 0;
         std::vector<std::optional<formats::ParsedStaticModel>> model_cache(bsp.static_prop_dict.size());
         std::vector<bool> model_tried(bsp.static_prop_dict.size(), false);
+        std::vector<std::optional<formats::VhvFile>> preloaded_vhv;
+        bool has_preloaded_vhv = false;
+
+        if (ctx.pool != nullptr) {
+            std::vector<uint16_t> unique_prop_types;
+            unique_prop_types.reserve(bsp.static_prop_dict.size());
+            std::vector<uint8_t> type_queued(bsp.static_prop_dict.size(), 0u);
+            for (const formats::BspStaticProp& sp : bsp.static_props) {
+                if ((sp.flags & formats::k_static_prop_flag_no_draw) != 0u) continue;
+                if (sp.prop_type < type_queued.size() && type_queued[sp.prop_type] == 0u) {
+                    type_queued[sp.prop_type] = 1u;
+                    unique_prop_types.push_back(sp.prop_type);
+                }
+            }
+
+            if (!unique_prop_types.empty()) {
+                std::vector<std::string> model_errors(unique_prop_types.size());
+                ctx.pool->parallel_for(static_cast<uint32_t>(unique_prop_types.size()), 1u, JobPriority::Background,
+                                       [&](uint32_t begin, uint32_t end) {
+                                           for (uint32_t i = begin; i < end; ++i) {
+                                               const uint16_t pt = unique_prop_types[i];
+                                               auto loaded =
+                                                   formats::load_static_model_from_vfs(vfs, bsp.static_prop_dict[pt]);
+                                               if (loaded) {
+                                                   model_cache[pt] = std::move(*loaded);
+                                               } else {
+                                                   model_errors[i] = loaded.error().message;
+                                               }
+                                           }
+                                       });
+                for (size_t i = 0; i < unique_prop_types.size(); ++i) {
+                    const uint16_t pt = unique_prop_types[i];
+                    model_tried[pt] = true;
+                    if (!model_cache[pt].has_value() && !model_errors[i].empty()) {
+                        log::warn("Failed to load static prop model '{}': {}", bsp.static_prop_dict[pt],
+                                  model_errors[i]);
+                    }
+                }
+            }
+
+            std::vector<uint32_t> vhv_prop_indices;
+            for (uint32_t prop_idx = 0; prop_idx < static_cast<uint32_t>(bsp.static_props.size()); ++prop_idx) {
+                const formats::BspStaticProp& sp = bsp.static_props[prop_idx];
+                if ((sp.flags & formats::k_static_prop_flag_no_draw) != 0u) continue;
+                if ((sp.flags & formats::k_static_prop_flag_no_per_vertex_lighting) != 0u) continue;
+                if (sp.prop_type >= model_cache.size() || !model_cache[sp.prop_type].has_value() ||
+                    model_cache[sp.prop_type]->meshes.empty()) {
+                    continue;
+                }
+                vhv_prop_indices.push_back(prop_idx);
+            }
+            if (!vhv_prop_indices.empty()) {
+                preloaded_vhv.resize(bsp.static_props.size());
+                has_preloaded_vhv = true;
+                ctx.pool->parallel_for(static_cast<uint32_t>(vhv_prop_indices.size()), 4u, JobPriority::Background,
+                                       [&](uint32_t begin, uint32_t end) {
+                                           for (uint32_t i = begin; i < end; ++i) {
+                                               const uint32_t prop_idx = vhv_prop_indices[i];
+                                               const formats::BspStaticProp& sp = bsp.static_props[prop_idx];
+                                               const std::string vhv_name =
+                                                   (bsp.using_hdr ? "sp_hdr_" : "sp_") +
+                                                   std::to_string(sp.sprp_index) + ".vhv";
+                                               if (auto vhv_bytes = vfs.read_file(vhv_name)) {
+                                                   auto parsed_vhv = formats::parse_vhv(vhv_bytes->data);
+                                                   if (parsed_vhv) {
+                                                       preloaded_vhv[prop_idx] = std::move(*parsed_vhv);
+                                                   }
+                                               }
+                                           }
+                                       });
+            }
+        }
 
         auto get_model = [&](uint16_t prop_type) -> const formats::ParsedStaticModel* {
             if (prop_type >= model_cache.size()) return nullptr;
@@ -1071,13 +1317,21 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             // Optional per-vertex lighting (.vhv) for background06 / background07 (uses original 'sprp' index)
             std::optional<formats::VhvFile> vhv;
             if ((sp.flags & formats::k_static_prop_flag_no_per_vertex_lighting) == 0u) {
-                const std::string vhv_name =
-                    (bsp.using_hdr ? "sp_hdr_" : "sp_") + std::to_string(sp.sprp_index) + ".vhv";
-                if (auto vhv_bytes = vfs.read_file(vhv_name)) {
-                    auto parsed_vhv = formats::parse_vhv(vhv_bytes->data);
-                    if (parsed_vhv && parsed_vhv->checksum == model->checksum) {
-                        vhv = std::move(*parsed_vhv);
+                if (has_preloaded_vhv) {
+                    if (preloaded_vhv[prop_idx].has_value() &&
+                        preloaded_vhv[prop_idx]->checksum == model->checksum) {
+                        vhv = std::move(preloaded_vhv[prop_idx]);
                         scene.static_prop_vhv_count += 1u;
+                    }
+                } else {
+                    const std::string vhv_name =
+                        (bsp.using_hdr ? "sp_hdr_" : "sp_") + std::to_string(sp.sprp_index) + ".vhv";
+                    if (auto vhv_bytes = vfs.read_file(vhv_name)) {
+                        auto parsed_vhv = formats::parse_vhv(vhv_bytes->data);
+                        if (parsed_vhv && parsed_vhv->checksum == model->checksum) {
+                            vhv = std::move(*parsed_vhv);
+                            scene.static_prop_vhv_count += 1u;
+                        }
                     }
                 }
             }
@@ -1249,6 +1503,96 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             dyn_skeleton_cache.emplace(std::move(key), result_idx);
             return result_idx;
         };
+
+        // Preload unique dynamic/NPC models and skeletons in parallel when a ThreadPool is supplied.
+        if (ctx.pool != nullptr) {
+            std::vector<std::string> unique_dyn_paths;
+            std::unordered_set<std::string> seen_dyn_paths;
+            auto enqueue_path = [&](std::string_view p) {
+                if (p.empty()) return;
+                std::string key = util::to_lower_ascii(p);
+                util::normalize_slashes_in_place(key);
+                if (seen_dyn_paths.insert(key).second) {
+                    unique_dyn_paths.push_back(std::move(key));
+                }
+            };
+            for (const formats::Entity& ent : bsp.entities.entities) {
+                const std::string_view cls = ent.class_name();
+                const bool is_dyn_prop = util::equals_ignore_case(cls, "prop_dynamic") ||
+                                         util::equals_ignore_case(cls, "prop_dynamic_override");
+                const std::string_view fallback_npc_mdl = default_npc_model(cls);
+                const bool is_npc = !fallback_npc_mdl.empty();
+                if (!is_dyn_prop && !is_npc) continue;
+                const std::string_view ent_mdl = ent.model();
+                enqueue_path(ent_mdl);
+                if (is_npc) {
+                    if (ent_mdl.empty()) {
+                        enqueue_path(fallback_npc_mdl);
+                    } else {
+                        std::string norm_ent = util::to_lower_ascii(ent_mdl);
+                        util::normalize_slashes_in_place(norm_ent);
+                        if (!vfs.exists(norm_ent)) {
+                            enqueue_path(fallback_npc_mdl);
+                        }
+                    }
+                }
+            }
+
+            if (!unique_dyn_paths.empty()) {
+                struct DynPreloadResult {
+                    std::optional<formats::ParsedStaticModel> model;
+                    std::string model_err;
+                    std::optional<formats::ParsedSkeleton> skeleton;
+                };
+                const uint32_t dyn_n = static_cast<uint32_t>(unique_dyn_paths.size());
+                std::vector<DynPreloadResult> preloaded(dyn_n);
+                ctx.pool->parallel_for(dyn_n, 1u, JobPriority::Background, [&](uint32_t begin, uint32_t end) {
+                    formats::SkeletonIncludeCache local_include_cache;
+                    for (uint32_t i = begin; i < end; ++i) {
+                        const std::string& path = unique_dyn_paths[i];
+                        auto loaded = formats::load_static_model_from_vfs(vfs, path);
+                        if (loaded) {
+                            preloaded[i].model = std::move(*loaded);
+                            auto skel_res = formats::load_model_skeleton_from_vfs(vfs, path, true, &local_include_cache);
+                            if (skel_res && !skel_res->bones.empty()) {
+                                bool has_anim_data = skel_res->bones.size() > 1u || skel_res->sequences.size() > 1u;
+                                if (!has_anim_data) {
+                                    for (const auto& clip : skel_res->anims) {
+                                        if (clip.num_frames > 1u || clip.track_count > 0u) {
+                                            has_anim_data = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (has_anim_data) {
+                                    preloaded[i].skeleton = std::move(*skel_res);
+                                }
+                            }
+                        } else {
+                            preloaded[i].model_err = loaded.error().message;
+                        }
+                    }
+                });
+
+                for (uint32_t i = 0; i < dyn_n; ++i) {
+                    const std::string& key = unique_dyn_paths[i];
+                    DynPreloadResult& res = preloaded[i];
+                    if (res.model.has_value()) {
+                        dyn_model_cache.emplace(key, std::move(*res.model));
+                        if (res.skeleton.has_value()) {
+                            const uint32_t s_idx = static_cast<uint32_t>(scene.skeletons.size());
+                            scene.skeletons.push_back(std::move(*res.skeleton));
+                            dyn_skeleton_cache.emplace(key, s_idx);
+                        } else {
+                            dyn_skeleton_cache.emplace(key, k_invalid_index);
+                        }
+                    } else {
+                        log::warn("Failed to load dynamic/NPC model '{}': {}", key, res.model_err);
+                        dyn_model_cache.emplace(key, std::nullopt);
+                    }
+                }
+            }
+        }
 
         for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
             const formats::Entity& ent = bsp.entities.entities[ent_idx];
@@ -1537,6 +1881,9 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             scene.sprite_count += 1u;
         }
     }
+
+    // 7b. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
+    ctx.flush_pending_textures();
 
     // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)
     {

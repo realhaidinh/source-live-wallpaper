@@ -2,6 +2,7 @@
 #include "slw/core/log.hpp"
 #include "slw/core/pause_state.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/core/thread_pool.hpp"
 #include "slw/host/desktop_host.hpp"
 #include "slw/ipc/pipe_win32.hpp"
 #include "slw/ipc/protocol.hpp"
@@ -28,6 +29,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -273,6 +276,7 @@ struct DaemonSharedState {
     bool reload_from_disk_pending = false;
     bool display_resize_pending = false;
     bool config_reload_pending = false;
+    bool async_load_ready = false;
 
     HWND wallpaper_hwnd = nullptr;
     uint32_t width = 0;
@@ -302,11 +306,228 @@ struct DaemonSharedState {
     slw::sim::SimThread* active_sim_thread = nullptr; // Guarded by mutex; null when stopped
 };
 
+struct AsyncLoadResult {
+    uint64_t generation = 0;
+    slw::Config config;
+    slw::Result<slw::scene::WorldScene> scene_res = slw::make_error(slw::ErrorCode::IoError, "Not loaded");
+    slw::sim::NavCollisionBvh nav_bvh;
+    slw::scene::SceneCacheStats cache_stats{};
+    std::optional<std::vector<std::string>> available_maps;
+    std::filesystem::path mounted_game_dir;
+    bool mounted_via_auto_detect = false;
+    float load_ms = 0.0f;
+};
+
+// Dedicated Loader thread (Spec v3.1 Section 2 & 8.1):
+// Orchestrates cold/cached map loading + NavCollisionBvh construction off the Render thread
+// and dispatches Background jobs onto the shared ThreadPool without blocking live frames.
+class AsyncMapLoader {
+public:
+    using ReadyCallback = std::function<void()>;
+
+    AsyncMapLoader(slw::ThreadPool* pool, ReadyCallback on_ready)
+        : m_pool(pool), m_on_ready(std::move(on_ready)) {}
+
+    ~AsyncMapLoader() { stop(); }
+
+    AsyncMapLoader(const AsyncMapLoader&) = delete;
+    AsyncMapLoader& operator=(const AsyncMapLoader&) = delete;
+
+    uint64_t enqueue(const slw::Config& cfg) {
+        uint64_t gen = 0;
+        {
+            std::scoped_lock lock(m_mutex);
+            if (!m_thread.joinable()) {
+                m_thread = std::jthread([this](std::stop_token st) { run(st); });
+            }
+            gen = ++m_generation;
+            m_pending = Request{ gen, cfg };
+            m_completed.reset();
+        }
+        m_cv.notify_one();
+        return gen;
+    }
+
+    void cancel() {
+        std::scoped_lock lock(m_mutex);
+        ++m_generation;
+        m_pending.reset();
+        m_completed.reset();
+    }
+
+    void stop() {
+        if (m_thread.joinable()) {
+            m_thread.request_stop();
+            m_cv.notify_all();
+            m_thread.join();
+        }
+        cancel();
+    }
+
+    [[nodiscard]] bool has_pending_or_active() const noexcept {
+        std::scoped_lock lock(m_mutex);
+        return m_pending.has_value() || m_active;
+    }
+
+    [[nodiscard]] std::optional<AsyncLoadResult> take_completed() {
+        std::scoped_lock lock(m_mutex);
+        if (!m_completed.has_value()) return std::nullopt;
+        if (m_completed->generation != m_generation) {
+            m_completed.reset();
+            return std::nullopt;
+        }
+        std::optional<AsyncLoadResult> out = std::move(m_completed);
+        m_completed.reset();
+        return out;
+    }
+
+    // Synchronous helper used only by --reinit-test (runs directly on the calling thread).
+    [[nodiscard]] AsyncLoadResult load_sync(const slw::Config& cfg) {
+        return execute_load(0u, cfg);
+    }
+
+private:
+    struct Request {
+        uint64_t generation = 0;
+        slw::Config config;
+    };
+
+    slw::VoidResult ensure_vfs_mounted(const slw::Config& cfg, std::optional<std::vector<std::string>>& out_maps) {
+        const bool want_auto = cfg.game_dir.empty();
+        if (want_auto && m_mounted_via_auto_detect && m_vfs.game_mount_count() > 0) {
+            return {};
+        }
+
+        std::filesystem::path desired_dir = cfg.game_dir;
+        if (want_auto) {
+            auto found = slw::vfs::find_hl2_game_dir();
+            if (!found) return std::unexpected(found.error());
+            desired_dir = *found;
+        }
+        if (desired_dir == m_mounted_game_dir && m_vfs.game_mount_count() > 0) {
+            m_mounted_via_auto_detect = want_auto;
+            return {};
+        }
+
+        m_vfs.clear_game_mounts();
+        if (auto r = m_vfs.mount_game_directory(desired_dir); !r) {
+            return r;
+        }
+        m_mounted_game_dir = desired_dir;
+        m_mounted_via_auto_detect = want_auto;
+
+        auto raw_maps = m_vfs.list_files("maps/", ".bsp", false);
+        std::vector<std::string> map_names;
+        map_names.reserve(raw_maps.size());
+        for (const auto& p : raw_maps) {
+            const std::string_view stem = slw::util::strip_map_path_to_stem(p);
+            if (!stem.empty()) map_names.emplace_back(stem);
+        }
+        out_maps = std::move(map_names);
+        return {};
+    }
+
+    AsyncLoadResult execute_load(uint64_t gen, const slw::Config& cfg) {
+        AsyncLoadResult result{};
+        result.generation = gen;
+        result.config = cfg;
+
+        const auto load_start = std::chrono::steady_clock::now();
+        if (auto r = ensure_vfs_mounted(cfg, result.available_maps); !r) {
+            result.scene_res = std::unexpected(r.error());
+            return result;
+        }
+        result.mounted_game_dir = m_mounted_game_dir;
+        result.mounted_via_auto_detect = m_mounted_via_auto_detect;
+
+        struct PakfileUnmountGuard {
+            slw::vfs::FileSystem& vfs;
+            ~PakfileUnmountGuard() { vfs.unmount_pakfile(); }
+        } pak_guard{ m_vfs };
+
+        slw::scene::SceneBuildOptions build_opts{};
+        build_opts.thread_pool = m_pool;
+
+        result.scene_res =
+            cfg.enable_disk_cache
+                ? slw::scene::load_world_scene_cached(m_vfs, cfg.map, resolve_cache_dir(cfg), build_opts,
+                                                      &result.cache_stats)
+                : slw::scene::load_world_scene_from_vfs(m_vfs, cfg.map, build_opts);
+
+        if (result.scene_res) {
+            std::vector<glm::vec3> col_pos;
+            std::vector<uint32_t> col_idx;
+            slw::scene::extract_solid_world_triangles(*result.scene_res, col_pos, col_idx);
+            result.nav_bvh.build(col_pos, col_idx);
+        }
+
+        result.load_ms =
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - load_start).count();
+        return result;
+    }
+
+    void run(std::stop_token st) {
+        while (true) {
+            Request req{};
+            {
+                std::unique_lock lock(m_mutex);
+                m_cv.wait(lock, st, [this] { return m_pending.has_value(); });
+                if (st.stop_requested()) {
+                    break;
+                }
+                if (!m_pending.has_value()) {
+                    continue;
+                }
+                req = std::move(*m_pending);
+                m_pending.reset();
+                m_active = true;
+            }
+
+            AsyncLoadResult res = execute_load(req.generation, req.config);
+            bool notify = false;
+            {
+                std::scoped_lock lock(m_mutex);
+                m_active = false;
+                if (req.generation == m_generation && !st.stop_requested()) {
+                    m_completed = std::move(res);
+                    notify = true;
+                }
+            }
+            if (notify && m_on_ready) {
+                m_on_ready();
+            }
+        }
+    }
+
+    slw::ThreadPool* m_pool = nullptr;
+    ReadyCallback m_on_ready;
+
+    // Owned exclusively by the Loader thread (or sync caller when stopped).
+    slw::vfs::FileSystem m_vfs;
+    std::filesystem::path m_mounted_game_dir;
+    bool m_mounted_via_auto_detect = false;
+
+    mutable std::mutex m_mutex;
+    std::condition_variable_any m_cv;
+    uint64_t m_generation = 0;
+    std::optional<Request> m_pending;
+    std::optional<AsyncLoadResult> m_completed;
+    bool m_active = false;
+    std::jthread m_thread;
+};
+
 struct RenderRuntime {
-    slw::vfs::FileSystem vfs;
+    // Member order ensures reverse destruction: map_loader -> sim_thread -> renderer -> rhi -> thread_pool.
+    slw::ThreadPool thread_pool;
     std::filesystem::path mounted_game_dir;
     bool mounted_via_auto_detect = false;
     std::string loaded_map;
+    bool has_loaded_scene = false;
+    bool has_in_flight_load = false;
+    std::string in_flight_map;
+    std::filesystem::path in_flight_game_dir;
+    bool in_flight_auto_detect = false;
+    bool in_flight_disk_cache = true;
     slw::renderer::CameraParams default_camera{};
     slw::renderer::CameraParams camera{};
     slw::rhi::vk::VkDeviceContext rhi;
@@ -314,6 +535,7 @@ struct RenderRuntime {
     slw::sim::SimWorld sim_world;
     slw::sim::TripleBuffer<slw::sim::SimSnapshot> sim_triple;
     slw::sim::SimThread sim_thread;
+    std::unique_ptr<AsyncMapLoader> map_loader;
     std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
     std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
@@ -325,6 +547,49 @@ struct RenderRuntime {
     bool gpu_ready = false;
     uint32_t retry_count = 0;
     uint32_t successful_frames_since_recovery = 0;
+
+    void ensure_loader() {
+        if (map_loader) return;
+        map_loader = std::make_unique<AsyncMapLoader>(&thread_pool, [this]() {
+            if (!shared_state) return;
+            {
+                std::scoped_lock lock(shared_state->mutex);
+                shared_state->async_load_ready = true;
+            }
+            shared_state->cv.notify_all();
+        });
+    }
+
+    void clear_in_flight() noexcept {
+        has_in_flight_load = false;
+        in_flight_map.clear();
+        in_flight_game_dir.clear();
+        in_flight_auto_detect = false;
+        in_flight_disk_cache = true;
+    }
+
+    [[nodiscard]] bool matches_in_flight_load(const slw::Config& cfg) const {
+        if (!has_in_flight_load) return false;
+        const bool want_auto = cfg.game_dir.empty();
+        return cfg.map == in_flight_map && want_auto == in_flight_auto_detect &&
+               (want_auto || cfg.game_dir == in_flight_game_dir) &&
+               cfg.enable_disk_cache == in_flight_disk_cache;
+    }
+
+    void queue_async_load(const slw::Config& cfg) {
+        ensure_loader();
+        if (shared_state) {
+            std::scoped_lock lock(shared_state->mutex);
+            shared_state->async_load_ready = false;
+        }
+        has_in_flight_load = true;
+        in_flight_map = cfg.map;
+        in_flight_game_dir = cfg.game_dir;
+        in_flight_auto_detect = cfg.game_dir.empty();
+        in_flight_disk_cache = cfg.enable_disk_cache;
+        slw::log::info("Queued async load for map '{}' (workers={})", cfg.map, thread_pool.worker_count());
+        map_loader->enqueue(cfg);
+    }
 
     void stop_sim() {
         if (shared_state) {
@@ -347,6 +612,13 @@ struct RenderRuntime {
     }
 
     void release_gpu() {
+        if (map_loader) {
+            map_loader->cancel();
+        }
+        if (shared_state) {
+            std::scoped_lock lock(shared_state->mutex);
+            shared_state->async_load_ready = false;
+        }
         stop_sim();
         sim_world.clear();
         dynamic_transforms.clear();
@@ -354,112 +626,68 @@ struct RenderRuntime {
         dynamic_lights.clear();
         dynamic_anims.clear();
         loaded_map.clear();
+        has_loaded_scene = false;
+        clear_in_flight();
+        renderer.set_thread_pool(nullptr);
         renderer.shutdown();
         rhi.shutdown();
         gpu_ready = false;
     }
 
-    slw::VoidResult ensure_vfs_mounted(const slw::Config& cfg) {
-        const bool want_auto = cfg.game_dir.empty();
-        if (want_auto && mounted_via_auto_detect && vfs.game_mount_count() > 0) {
-            return {};
-        }
+    slw::VoidResult commit_loaded_scene(AsyncLoadResult&& loaded, const slw::Config& current_cfg) {
+        const auto commit_start = std::chrono::steady_clock::now();
+        clear_in_flight();
 
-        std::filesystem::path desired_dir = cfg.game_dir;
-        if (want_auto) {
-            auto found = slw::vfs::find_hl2_game_dir();
-            if (!found) return std::unexpected(found.error());
-            desired_dir = *found;
-        }
-        if (desired_dir == mounted_game_dir && vfs.game_mount_count() > 0) {
-            mounted_via_auto_detect = want_auto;
-            return {};
-        }
-
-        vfs.clear_game_mounts();
-        if (auto r = vfs.mount_game_directory(desired_dir); !r) {
-            return r;
-        }
-        mounted_game_dir = desired_dir;
-        mounted_via_auto_detect = want_auto;
-
-        // Populate available map list for IPC map selector (slw-ui).
-        auto raw_maps = vfs.list_files("maps/", ".bsp", false);
-        std::vector<std::string> map_names;
-        map_names.reserve(raw_maps.size());
-        for (const auto& p : raw_maps) {
-            const std::string_view stem = slw::util::strip_map_path_to_stem(p);
-            if (!stem.empty()) map_names.emplace_back(stem);
-        }
-        if (shared_state) {
+        if (loaded.available_maps.has_value() && shared_state) {
             std::scoped_lock lock(shared_state->mutex);
-            shared_state->available_maps = std::move(map_names);
+            shared_state->available_maps = std::move(*loaded.available_maps);
         }
-        return {};
-    }
+        if (!loaded.scene_res) {
+            return std::unexpected(loaded.scene_res.error());
+        }
 
-    slw::VoidResult load_scene_into_gpu(const slw::Config& cfg) {
-        if (auto r = ensure_vfs_mounted(cfg); !r) return r;
+        mounted_game_dir = std::move(loaded.mounted_game_dir);
+        mounted_via_auto_detect = loaded.mounted_via_auto_detect;
 
-        struct PakfileUnmountGuard {
-            slw::vfs::FileSystem& vfs;
-            ~PakfileUnmountGuard() { vfs.unmount_pakfile(); }
-        } pak_guard{ vfs };
-
-        const auto load_start = std::chrono::steady_clock::now();
-        slw::scene::SceneCacheStats cache_stats{};
-        slw::Result<slw::scene::WorldScene> scene_res =
-            cfg.enable_disk_cache
-                ? slw::scene::load_world_scene_cached(vfs, cfg.map, resolve_cache_dir(cfg), {}, &cache_stats)
-                : slw::scene::load_world_scene_from_vfs(vfs, cfg.map);
-        if (!scene_res) return std::unexpected(scene_res.error());
-
-        if (scene_res->initial_camera.has_value()) {
-            default_camera.origin = scene_res->initial_camera->origin;
-            default_camera.angles = scene_res->initial_camera->angles;
-            default_camera.fov43 = scene_res->initial_camera->fov43;
+        slw::scene::WorldScene& scene = *loaded.scene_res;
+        if (scene.initial_camera.has_value()) {
+            default_camera.origin = scene.initial_camera->origin;
+            default_camera.angles = scene.initial_camera->angles;
+            default_camera.fov43 = scene.initial_camera->fov43;
         } else {
             default_camera = slw::renderer::CameraParams{};
         }
 
-        if (cfg.camera_override.has_value()) {
-            camera.origin = cfg.camera_override->origin;
-            camera.angles = cfg.camera_override->angles;
-            camera.fov43 = cfg.camera_override->fov;
+        if (current_cfg.camera_override.has_value()) {
+            camera.origin = current_cfg.camera_override->origin;
+            camera.angles = current_cfg.camera_override->angles;
+            camera.fov43 = current_cfg.camera_override->fov;
         } else {
             camera = default_camera;
         }
 
-        if (auto up_res = renderer.upload_scene(*scene_res); !up_res) {
+        if (auto up_res = renderer.upload_scene(scene); !up_res) {
             return up_res;
         }
-        loaded_map = cfg.map;
-
-        // Extract solid static world triangles for M10 NPC grounding BVH before freeing vertices/indices.
-        slw::sim::NavCollisionBvh nav_bvh;
-        {
-            std::vector<glm::vec3> col_pos;
-            std::vector<uint32_t> col_idx;
-            slw::scene::extract_solid_world_triangles(*scene_res, col_pos, col_idx);
-            nav_bvh.build(col_pos, col_idx);
-        }
+        loaded_map = loaded.config.map;
+        has_loaded_scene = true;
 
         // Release heavy GPU-uploaded CPU buffers immediately before loading SimWorld.
-        std::vector<slw::scene::SceneTexture>().swap(scene_res->textures);
-        std::vector<uint16_t>().swap(scene_res->lightmap_atlas.rgba16f_data);
-        std::vector<slw::scene::WorldVertex>().swap(scene_res->vertices);
-        std::vector<uint32_t>().swap(scene_res->indices);
-        std::vector<slw::scene::PropVertex>().swap(scene_res->prop_vertices);
-        std::vector<uint32_t>().swap(scene_res->prop_indices);
-        std::vector<slw::scene::SkinnedVertex>().swap(scene_res->skinned_vertices);
-        std::vector<uint32_t>().swap(scene_res->skinned_indices);
+        std::vector<slw::scene::SceneTexture>().swap(scene.textures);
+        std::vector<uint16_t>().swap(scene.lightmap_atlas.rgba16f_data);
+        std::vector<slw::scene::WorldVertex>().swap(scene.vertices);
+        std::vector<uint32_t>().swap(scene.indices);
+        std::vector<slw::scene::PropVertex>().swap(scene.prop_vertices);
+        std::vector<uint32_t>().swap(scene.prop_indices);
+        std::vector<slw::scene::SkinnedVertex>().swap(scene.skinned_vertices);
+        std::vector<uint32_t>().swap(scene.skinned_indices);
 
         // Rebuild and restart 20 Hz simulation world for the newly loaded map.
         stop_sim();
         std::vector<slw::sim::EntityBounds> ent_bounds;
         std::vector<slw::sim::EntitySkeletonBinding> skel_bindings;
-        ent_bounds.reserve(scene_res->dynamic_entities.size());
-        for (const auto& de : scene_res->dynamic_entities) {
+        ent_bounds.reserve(scene.dynamic_entities.size());
+        for (const auto& de : scene.dynamic_entities) {
             ent_bounds.push_back(slw::sim::EntityBounds{ de.entity_id, de.local_mins, de.local_maxs });
             if (de.skeleton_index != slw::scene::k_invalid_index) {
                 skel_bindings.push_back(slw::sim::EntitySkeletonBinding{ de.entity_id, de.skeleton_index,
@@ -467,11 +695,11 @@ struct RenderRuntime {
                                                                          de.random_animation, de.playback_rate });
             }
         }
-        sim_world.load(scene_res->entities, ent_bounds);
-        if (!scene_res->skeletons.empty() && !skel_bindings.empty()) {
-            sim_world.set_skeleton_data(scene_res->skeletons, skel_bindings);
+        sim_world.load(scene.entities, ent_bounds);
+        if (!scene.skeletons.empty() && !skel_bindings.empty()) {
+            sim_world.set_skeleton_data(scene.skeletons, skel_bindings);
         }
-        sim_world.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
+        sim_world.set_navigation_data(scene.nav_graph, std::move(loaded.nav_bvh));
         dynamic_transforms.clear();
         dynamic_sprites.clear();
         dynamic_lights.clear();
@@ -480,18 +708,26 @@ struct RenderRuntime {
         last_frame_time = anim_start_time;
         start_sim();
 
-        const float ms =
-            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - load_start).count();
+        const float commit_ms =
+            std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - commit_start).count();
+        const float total_ms = loaded.load_ms + commit_ms;
         if (shared_state) {
             std::scoped_lock lock(shared_state->mutex);
-            shared_state->last_load_ms = ms;
-            shared_state->last_load_cache_hit = cache_stats.cache_hit;
+            shared_state->last_load_ms = total_ms;
+            shared_state->last_load_cache_hit = loaded.cache_stats.cache_hit;
             shared_state->loaded_map_name = loaded_map;
         }
-        slw::log::info("Daemon loaded map '{}' in {:.1f} ms (cache={}, dynEntities={}, RAM={:.1f} MB)", loaded_map, ms,
-                       cache_stats.cache_hit ? "HIT" : "MISS", scene_res->dynamic_entities.size(),
+        slw::log::info("Daemon loaded map '{}' in {:.1f} ms (loader={:.1f} ms, commit={:.1f} ms, cache={}, "
+                       "dynEntities={}, RAM={:.1f} MB)",
+                       loaded_map, total_ms, loaded.load_ms, commit_ms,
+                       loaded.cache_stats.cache_hit ? "HIT" : "MISS", scene.dynamic_entities.size(),
                        query_working_set_mb());
         return {};
+    }
+
+    slw::VoidResult load_scene_into_gpu(const slw::Config& cfg) {
+        ensure_loader();
+        return commit_loaded_scene(map_loader->load_sync(cfg), cfg);
     }
 
     slw::VoidResult apply_graphics_and_targets(const slw::Config& cfg) {
@@ -512,7 +748,8 @@ struct RenderRuntime {
     }
 
     slw::VoidResult init_gpu_and_scene(HWND hwnd, uint32_t width, uint32_t height,
-                                       const std::filesystem::path& shader_dir, const slw::Config& cfg) {
+                                       const std::filesystem::path& shader_dir, const slw::Config& cfg,
+                                       bool sync_load = true) {
         release_gpu();
         if (!hwnd || !IsWindow(hwnd) || width == 0 || height == 0) {
             return slw::make_error(slw::ErrorCode::HostError, "Invalid wallpaper HWND/dimensions for GPU init");
@@ -538,6 +775,7 @@ struct RenderRuntime {
             release_gpu();
             return r;
         }
+        renderer.set_thread_pool(&thread_pool);
         rhi.save_pipeline_cache();
         if (auto r = apply_graphics_and_targets(cfg); !r) {
             release_gpu();
@@ -545,16 +783,20 @@ struct RenderRuntime {
         }
         gpu_ready = true;
 
-        if (auto r = load_scene_into_gpu(cfg); !r) {
-            release_gpu();
-            return r;
+        if (sync_load) {
+            if (auto r = load_scene_into_gpu(cfg); !r) {
+                release_gpu();
+                return r;
+            }
+        } else {
+            queue_async_load(cfg);
         }
         return {};
     }
 };
 
 void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tray) {
-    RenderRuntime rt{};
+    RenderRuntime rt;
     rt.shared_state = &shared;
     HighResFrameTimer frame_timer;
 
@@ -628,6 +870,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         uint32_t idle_release_sec = 0;
         bool do_resize = false;
         bool do_reload = false;
+        bool do_check_load_ready = false;
         slw::Config cfg_copy;
         std::filesystem::path shader_dir_copy;
 
@@ -635,8 +878,9 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             std::unique_lock lock(shared.mutex);
             const auto wake_pred = [&]() {
                 return shared.shutdown_requested || shared.gpu_release_requested ||
+                       (rt.gpu_ready && shared.async_load_ready) ||
                        (!shared.pause_state.is_paused() && shared.wallpaper_hwnd != nullptr && shared.width > 0 &&
-                        shared.height > 0);
+                        shared.height > 0 && (!rt.gpu_ready || rt.has_loaded_scene));
             };
             const bool paused_before_wait = shared.pause_state.is_paused();
             if (paused_before_wait) {
@@ -665,12 +909,17 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             if (shared.gpu_release_requested) {
                 do_release = true;
             } else if (!do_idle_release) {
-                // Only consume resize/reload once unpaused with a valid surface so events while
-                // paused are never dropped.
-                do_resize = shared.display_resize_pending;
-                shared.display_resize_pending = false;
-                do_reload = shared.config_reload_pending;
-                shared.config_reload_pending = false;
+                do_check_load_ready = shared.async_load_ready;
+                shared.async_load_ready = false;
+                // Only consume resize/reload once unpaused with a loaded scene and valid surface so
+                // events arriving while paused or during initial async load are never dropped.
+                if (rt.has_loaded_scene && !shared.pause_state.is_paused() && shared.wallpaper_hwnd != nullptr &&
+                    shared.width > 0 && shared.height > 0) {
+                    do_resize = shared.display_resize_pending;
+                    shared.display_resize_pending = false;
+                    do_reload = shared.config_reload_pending;
+                    shared.config_reload_pending = false;
+                }
                 hwnd = shared.wallpaper_hwnd;
                 width = shared.width;
                 height = shared.height;
@@ -713,7 +962,8 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         if (!rt.gpu_ready) {
-            if (auto r = rt.init_gpu_and_scene(hwnd, width, height, shader_dir_copy, cfg_copy); !r) {
+            if (auto r = rt.init_gpu_and_scene(hwnd, width, height, shader_dir_copy, cfg_copy, /*sync_load=*/false);
+                !r) {
                 schedule_recovery(r.error());
             } else {
                 if (rt.retry_count > 0) {
@@ -724,6 +974,30 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 rt.successful_frames_since_recovery = 0;
                 reset_slo_window();
             }
+            continue;
+        }
+
+        // Check for completed async map loads from the dedicated Loader thread (non-blocking).
+        if (do_check_load_ready && rt.map_loader) {
+            if (auto done = rt.map_loader->take_completed()) {
+                const bool was_initial = !rt.has_loaded_scene;
+                const std::string done_map = done->config.map;
+                if (auto r = rt.commit_loaded_scene(std::move(*done), cfg_copy); !r) {
+                    if (was_initial) {
+                        schedule_recovery(r.error());
+                        continue;
+                    }
+                    slw::log::error("Async map reload '{}' failed: {}", done_map, r.error().message);
+                    tray.show_balloon(L"Source Live Wallpaper",
+                                      utf8_to_wide("Failed to load map '" + done_map + "': " + r.error().message),
+                                      true);
+                } else {
+                    reset_slo_window();
+                }
+            }
+        }
+
+        if (!rt.has_loaded_scene) {
             continue;
         }
 
@@ -754,18 +1028,24 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             const bool game_dir_changed = (!cfg_copy.game_dir.empty() && cfg_copy.game_dir != rt.mounted_game_dir) ||
                                           (cfg_copy.game_dir.empty() && !rt.mounted_via_auto_detect);
             if (cfg_copy.map != rt.loaded_map || game_dir_changed) {
-                if (auto r = rt.load_scene_into_gpu(cfg_copy); !r) {
-                    slw::log::error("Map reload '{}' failed: {}", cfg_copy.map, r.error().message);
-                    tray.show_balloon(L"Source Live Wallpaper",
-                                      utf8_to_wide("Failed to load map '" + cfg_copy.map + "': " + r.error().message),
-                                      true);
+                if (!rt.matches_in_flight_load(cfg_copy)) {
+                    rt.queue_async_load(cfg_copy);
                 }
-            } else if (cfg_copy.camera_override.has_value()) {
-                rt.camera.origin = cfg_copy.camera_override->origin;
-                rt.camera.angles = cfg_copy.camera_override->angles;
-                rt.camera.fov43 = cfg_copy.camera_override->fov;
             } else {
-                rt.camera = rt.default_camera;
+                if (rt.has_in_flight_load && rt.map_loader) {
+                    // User reverted back to the already-loaded map while another map was loading.
+                    rt.map_loader->cancel();
+                    rt.clear_in_flight();
+                    std::scoped_lock lock(shared.mutex);
+                    shared.async_load_ready = false;
+                }
+                if (cfg_copy.camera_override.has_value()) {
+                    rt.camera.origin = cfg_copy.camera_override->origin;
+                    rt.camera.angles = cfg_copy.camera_override->angles;
+                    rt.camera.fov43 = cfg_copy.camera_override->fov;
+                } else {
+                    rt.camera = rt.default_camera;
+                }
             }
             reset_slo_window();
             const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi.swapchain_width(), rt.rhi.swapchain_height(),
@@ -1053,7 +1333,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
 int run_reinit_verification_test(slw::host::IDesktopHost& desktop_host, const std::filesystem::path& shader_dir,
                                  const slw::Config& cfg) {
     slw::log::info("Running VkDeviceContext Init -> Shutdown -> Init re-initialization test");
-    RenderRuntime rt{};
+    RenderRuntime rt;
     const auto rect = desktop_host.primary_monitor_screen_rect();
 
     for (int cycle = 1; cycle <= 2; ++cycle) {

@@ -2,6 +2,7 @@
 
 #include "slw/core/hash.hpp"
 #include "slw/core/math.hpp"
+#include "slw/core/thread_pool.hpp"
 #include "slw/formats/mdl.hpp"
 #include "slw/scene/lightmap_atlas.hpp"
 #include "slw/scene/scene_builder.hpp"
@@ -1155,4 +1156,56 @@ TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)
     (void)slw::scene::clear_disk_cache(tmp_cache);
     std::error_code ec;
     std::filesystem::remove_all(tmp_cache, ec);
+}
+
+TEST_CASE("Real HL2 ThreadPool scene build matches single-threaded output") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+    slw::ThreadPool pool(4);
+
+    for (std::string_view map : { std::string_view("background01"), std::string_view("background06") }) {
+        slw::scene::SceneBuildOptions serial_opts{};
+        auto serial_res = slw::scene::load_world_scene_from_vfs(vfs, map, serial_opts);
+        REQUIRE(serial_res.has_value());
+        vfs.unmount_pakfile();
+
+        slw::scene::SceneBuildOptions parallel_opts{};
+        parallel_opts.thread_pool = &pool;
+        auto parallel_res = slw::scene::load_world_scene_from_vfs(vfs, map, parallel_opts);
+        REQUIRE(parallel_res.has_value());
+        vfs.unmount_pakfile();
+
+        CHECK(parallel_res->vertices.size() == serial_res->vertices.size());
+        CHECK(parallel_res->indices.size() == serial_res->indices.size());
+        CHECK(parallel_res->batches.size() == serial_res->batches.size());
+        CHECK(parallel_res->materials.size() == serial_res->materials.size());
+        CHECK(parallel_res->textures.size() == serial_res->textures.size());
+        CHECK(parallel_res->cubemap_count == serial_res->cubemap_count);
+        CHECK(parallel_res->static_prop_count == serial_res->static_prop_count);
+        CHECK(parallel_res->static_prop_vhv_count == serial_res->static_prop_vhv_count);
+        CHECK(parallel_res->prop_batches.size() == serial_res->prop_batches.size());
+        CHECK(parallel_res->prop_vertices.size() == serial_res->prop_vertices.size());
+        CHECK(parallel_res->skinned_vertices.size() == serial_res->skinned_vertices.size());
+        CHECK(parallel_res->dynamic_entities.size() == serial_res->dynamic_entities.size());
+        CHECK(parallel_res->skeletons.size() == serial_res->skeletons.size());
+        CHECK(parallel_res->sprites.size() == serial_res->sprites.size());
+
+        // Verify sprite base dimensions and texture decoded flags match identically.
+        for (size_t i = 0; i < serial_res->sprites.size(); ++i) {
+            CHECK(parallel_res->sprites[i].base_width == serial_res->sprites[i].base_width);
+            CHECK(parallel_res->sprites[i].base_height == serial_res->sprites[i].base_height);
+        }
+        size_t serial_decoded = 0;
+        size_t parallel_decoded = 0;
+        for (const auto& t : serial_res->textures) {
+            if (t.decoded) ++serial_decoded;
+        }
+        for (const auto& t : parallel_res->textures) {
+            if (t.decoded) ++parallel_decoded;
+        }
+        CHECK(parallel_decoded == serial_decoded);
+    }
 }

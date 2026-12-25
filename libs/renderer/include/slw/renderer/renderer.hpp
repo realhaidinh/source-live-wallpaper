@@ -16,6 +16,10 @@
 #include <optional>
 #include <span>
 
+namespace slw {
+class ThreadPool;
+}
+
 namespace slw::renderer {
 
 struct CameraParams {
@@ -173,6 +177,9 @@ public:
     [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir,
                                         const GraphicsConfig* initial_graphics = nullptr);
     void shutdown();
+
+    // Optional non-owning thread pool used to parallelize High-priority NPC skeletal pose evaluation.
+    void set_thread_pool(ThreadPool* pool) noexcept;
 
     [[nodiscard]] VoidResult apply_graphics_config(const GraphicsConfig& cfg);
     [[nodiscard]] const GraphicsConfig& graphics_config() const noexcept;
