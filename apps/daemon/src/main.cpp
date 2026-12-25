@@ -840,8 +840,10 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 const auto cq = slw::host::query_normalized_cursor(monitor_rect);
                 inter.cursor.active = cq.inside_monitor;
                 inter.cursor.norm_pos = glm::vec2(cq.norm_x, cq.norm_y);
-                inter.cursor.viewport_aspect = static_cast<float>(std::max<uint32_t>(1u, frame.width)) /
-                                               static_cast<float>(std::max<uint32_t>(1u, frame.height));
+                const auto [iw, ih] = slw::resolve_internal_resolution(frame.width, frame.height,
+                                                                       cfg_copy.graphics.resolution);
+                inter.cursor.viewport_aspect = static_cast<float>(std::max<uint32_t>(1u, iw)) /
+                                               static_cast<float>(std::max<uint32_t>(1u, ih));
             }
             if (cfg_copy.camera_override.has_value() || !snap.camera.active) {
                 inter.has_camera_override = true;
@@ -1650,9 +1652,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                         !shared.active_sim_thread) {
                                                         return;
                                                     }
+                                                    const auto [iw, ih] = slw::resolve_internal_resolution(
+                                                        shared.width, shared.height, shared.config.graphics.resolution);
                                                     const float aspect =
-                                                        static_cast<float>(std::max<uint32_t>(1u, shared.width)) /
-                                                        static_cast<float>(std::max<uint32_t>(1u, shared.height));
+                                                        static_cast<float>(std::max<uint32_t>(1u, iw)) /
+                                                        static_cast<float>(std::max<uint32_t>(1u, ih));
                                                     shared.active_sim_thread->push_screen_click(norm_x, norm_y, aspect);
                                                 });
         !di_res) {

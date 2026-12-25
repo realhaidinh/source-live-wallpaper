@@ -3085,6 +3085,30 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     world_prop_alpha_test.clear();
     world_prop_translucent.clear();
 
+    auto prop_culled_by_model_detail = [&](bool is_sky3d, bool is_dynamic, const glm::vec3& b_min,
+                                           const glm::vec3& b_max) noexcept -> bool {
+        if (gfx.model_detail == QualityLevel::High) return false;
+        const glm::vec3 half_ext = 0.5f * (b_max - b_min);
+        const float radius_sq = glm::dot(half_ext, half_ext);
+        if (is_sky3d) {
+            return (gfx.model_detail == QualityLevel::Low) && (radius_sq < (24.0f * 24.0f));
+        }
+        const glm::vec3 center = 0.5f * (b_min + b_max);
+        const glm::vec3 delta = center - camera.origin;
+        const float dist_sq = glm::dot(delta, delta);
+        if (gfx.model_detail == QualityLevel::Low) {
+            const float max_d =
+                is_dynamic ? 3072.0f
+                           : (radius_sq < (32.0f * 32.0f) ? 768.0f : (radius_sq < (96.0f * 96.0f) ? 2048.0f : 4096.0f));
+            return dist_sq > max_d * max_d;
+        }
+        if (!is_dynamic) {
+            if (radius_sq < (24.0f * 24.0f) && dist_sq > (1536.0f * 1536.0f)) return true;
+            if (radius_sq < (64.0f * 64.0f) && dist_sq > (3072.0f * 3072.0f)) return true;
+        }
+        return false;
+    };
+
     if (m_impl->has_scene) {
         const auto& cs = m_impl->cull_scene;
         const int32_t cam_cluster = camera.debug_no_pvs ? -1 : cs.find_cluster_for_point(camera.origin);
@@ -3277,11 +3301,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
             }
             if (cb.is_3d_skybox) {
-                if (camera.debug_no_sky3d) continue;
-                if (gfx.model_detail == QualityLevel::Low) {
-                    const glm::vec3 half_ext = 0.5f * (b_max - b_min);
-                    if (glm::dot(half_ext, half_ext) < (24.0f * 24.0f)) continue;
-                }
+                if (camera.debug_no_sky3d || prop_culled_by_model_detail(true, is_dynamic, b_min, b_max)) continue;
                 if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(b_min, b_max)) continue;
                 if (pb.pass_kind == scene::RenderPassKind::Opaque)
                     sky3d_prop_opaque.push_back(ent);
@@ -3293,24 +3313,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 if (!is_dynamic && use_pvs && cb.cluster >= 0 &&
                     !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster))
                     continue;
-                if (gfx.model_detail != QualityLevel::High) {
-                    const glm::vec3 center = 0.5f * (b_min + b_max);
-                    const glm::vec3 half_ext = 0.5f * (b_max - b_min);
-                    const float radius_sq = glm::dot(half_ext, half_ext);
-                    const glm::vec3 delta = center - camera.origin;
-                    const float dist_sq = glm::dot(delta, delta);
-                    if (gfx.model_detail == QualityLevel::Low) {
-                        const float max_d =
-                            is_dynamic
-                                ? 3072.0f
-                                : (radius_sq < (32.0f * 32.0f) ? 768.0f
-                                                               : (radius_sq < (96.0f * 96.0f) ? 2048.0f : 4096.0f));
-                        if (dist_sq > max_d * max_d) continue;
-                    } else if (!is_dynamic) {
-                        if (radius_sq < (24.0f * 24.0f) && dist_sq > (1536.0f * 1536.0f)) continue;
-                        if (radius_sq < (64.0f * 64.0f) && dist_sq > (3072.0f * 3072.0f)) continue;
-                    }
-                }
+                if (prop_culled_by_model_detail(false, is_dynamic, b_min, b_max)) continue;
                 if (!world_frustum.intersects_aabb(b_min, b_max)) continue;
                 if (pb.pass_kind == scene::RenderPassKind::Opaque)
                     world_prop_opaque.push_back(ent);
@@ -3519,7 +3522,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
                 }
                 if (cb.is_3d_skybox) {
-                    if (!has_sky3d || gfx.model_detail == QualityLevel::Low ||
+                    if (!has_sky3d || prop_culled_by_model_detail(true, is_dynamic, b_min, b_max) ||
                         !refl_sky3d_frustum.intersects_aabb(b_min, b_max))
                         continue;
                     if (b_max.z < refl_sky_plane_z - 2.0f) continue;
@@ -3532,6 +3535,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     if (!is_dynamic && use_refl_pvs && cb.cluster >= 0 &&
                         !cs.visibility.is_cluster_visible(refl_cluster, cb.cluster))
                         continue;
+                    if (prop_culled_by_model_detail(false, is_dynamic, b_min, b_max)) continue;
                     if (!refl_frustum.intersects_aabb(b_min, b_max)) continue;
                     if (pb.pass_kind == scene::RenderPassKind::Opaque)
                         refl_prop_opaque.push_back(ent);

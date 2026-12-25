@@ -277,39 +277,67 @@ Result<Config> parse_config(std::string_view toml_text) {
         cfg.camera_override = cam;
     }
 
-    if (const toml::table* gfx_tbl = tbl["graphics"].as_table()) {
-        if (auto res = (*gfx_tbl)["resolution"].value<std::string_view>()) {
-            auto r = parse_resolution_target(*res);
+    if (const toml::node* gfx_node = tbl.get("graphics")) {
+        const toml::table* gfx_tbl = gfx_node->as_table();
+        if (!gfx_tbl) {
+            return make_error(ErrorCode::ConfigError, "'graphics' must be a TOML table");
+        }
+        auto get_str = [&](std::string_view key) -> Result<std::optional<std::string_view>> {
+            const toml::node* n = gfx_tbl->get(key);
+            if (!n) return std::optional<std::string_view>{ std::nullopt };
+            auto sv = n->value<std::string_view>();
+            if (!sv) {
+                return make_error(ErrorCode::ConfigError, "Field 'graphics.{}' must be a string", key);
+            }
+            return sv;
+        };
+
+        if (auto res = get_str("resolution"); !res) {
+            return std::unexpected(res.error());
+        } else if (*res) {
+            auto r = parse_resolution_target(**res);
             if (!r) return std::unexpected(r.error());
             cfg.graphics.resolution = *r;
         }
-        if (auto aa = (*gfx_tbl)["anti_aliasing"].value<std::string_view>()) {
-            auto r = parse_anti_aliasing(*aa);
+        if (auto aa = get_str("anti_aliasing"); !aa) {
+            return std::unexpected(aa.error());
+        } else if (*aa) {
+            auto r = parse_anti_aliasing(**aa);
             if (!r) return std::unexpected(r.error());
             cfg.graphics.anti_aliasing = *r;
         }
-        if (auto tf = (*gfx_tbl)["texture_filtering"].value<std::string_view>()) {
-            auto r = parse_texture_filter(*tf);
+        if (auto tf = get_str("texture_filtering"); !tf) {
+            return std::unexpected(tf.error());
+        } else if (*tf) {
+            auto r = parse_texture_filter(**tf);
             if (!r) return std::unexpected(r.error());
             cfg.graphics.texture_filtering = *r;
         }
-        if (auto md = (*gfx_tbl)["model_detail"].value<std::string_view>()) {
-            auto r = parse_quality_level(*md, "model_detail");
+        if (auto md = get_str("model_detail"); !md) {
+            return std::unexpected(md.error());
+        } else if (*md) {
+            auto r = parse_quality_level(**md, "model_detail");
             if (!r) return std::unexpected(r.error());
             cfg.graphics.model_detail = *r;
         }
-        if (auto ld = (*gfx_tbl)["lighting_detail"].value<std::string_view>()) {
-            auto r = parse_quality_level(*ld, "lighting_detail");
+        if (auto ld = get_str("lighting_detail"); !ld) {
+            return std::unexpected(ld.error());
+        } else if (*ld) {
+            auto r = parse_quality_level(**ld, "lighting_detail");
             if (!r) return std::unexpected(r.error());
             cfg.graphics.lighting_detail = *r;
         }
-        if (auto wd = (*gfx_tbl)["water_detail"].value<std::string_view>()) {
-            auto r = parse_water_detail(*wd);
+        if (auto wd = get_str("water_detail"); !wd) {
+            return std::unexpected(wd.error());
+        } else if (*wd) {
+            auto r = parse_water_detail(**wd);
             if (!r) return std::unexpected(r.error());
             cfg.graphics.water_detail = *r;
         }
-        if (auto pd = (*gfx_tbl)["particle_detail"].value<std::string_view>()) {
-            auto r = parse_quality_level(*pd, "particle_detail");
+        if (auto pd = get_str("particle_detail"); !pd) {
+            return std::unexpected(pd.error());
+        } else if (*pd) {
+            auto r = parse_quality_level(**pd, "particle_detail");
             if (!r) return std::unexpected(r.error());
             cfg.graphics.particle_detail = *r;
         }

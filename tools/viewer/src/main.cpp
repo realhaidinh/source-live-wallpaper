@@ -1292,8 +1292,10 @@ int main(int argc, char** argv) {
         atmo.delta_time_seconds = dt;
         atmo.debug_clusters = opt.debug_clusters;
         if (use_local_sim) {
-            const float cur_aspect = static_cast<float>(std::max<uint32_t>(1u, frame.width)) /
-                                     static_cast<float>(std::max<uint32_t>(1u, frame.height));
+            const auto [iw, ih] =
+                slw::resolve_internal_resolution(frame.width, frame.height, opt.graphics.resolution);
+            const float cur_aspect = static_cast<float>(std::max<uint32_t>(1u, iw)) /
+                                     static_cast<float>(std::max<uint32_t>(1u, ih));
             sim_world.set_camera_override(true, camera.origin, camera.angles, camera.fov43);
             if (!state.right_mouse_down && GetForegroundWindow() == hwnd) {
                 POINT cur{};

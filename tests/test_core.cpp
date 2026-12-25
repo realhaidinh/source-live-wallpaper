@@ -486,7 +486,7 @@ TEST_CASE("TOML [graphics] round-trip, legacy defaults, and invalid value reject
     REQUIRE(reparsed.has_value());
     CHECK(reparsed->graphics == cfg.graphics);
 
-    // Invalid strings rejected with ConfigError
+    // Invalid strings and wrong-type TOML values rejected with ConfigError
     const std::string_view bad_configs[] = {
         "[graphics]\nresolution = \"4k\"\n",
         "[graphics]\nanti_aliasing = \"msaa8x\"\n",
@@ -495,6 +495,10 @@ TEST_CASE("TOML [graphics] round-trip, legacy defaults, and invalid value reject
         "[graphics]\nlighting_detail = \"off\"\n",
         "[graphics]\nwater_detail = \"ultra\"\n",
         "[graphics]\nparticle_detail = \"extreme\"\n",
+        "graphics = \"low\"\n",
+        "[graphics]\nresolution = 720\n",
+        "[graphics]\nanti_aliasing = false\n",
+        "[graphics]\nwater_detail = 2\n",
     };
     for (const auto bad_toml : bad_configs) {
         auto r = slw::parse_config(bad_toml);
