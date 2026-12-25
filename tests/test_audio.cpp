@@ -1907,3 +1907,135 @@ TEST_CASE("Audio SteamAudio: Embree backend, wall occlusion, default fallback, a
 
     std::filesystem::remove_all(cache_dir, ec);
 }
+
+TEST_CASE("Audio Engine: 4-category volume routing, event_seq dedup, footsteps, and dialogue stop") {
+    // Create a temp loose VFS with a tone WAV, surfaceproperties.txt, and soundscripts
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "slw_test_audio_categories";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir / "sound" / "music", ec);
+    std::filesystem::create_directories(tmp_dir / "sound" / "npc", ec);
+    std::filesystem::create_directories(tmp_dir / "sound" / "vo", ec);
+    std::filesystem::create_directories(tmp_dir / "scripts", ec);
+
+    // 440 Hz sine wave (0.2s at 48 kHz)
+    std::vector<int16_t> tone(9600u);
+    for (size_t i = 0; i < tone.size(); ++i) {
+        tone[i] = static_cast<int16_t>(16000.0f * std::sin(2.0f * 3.14159265f * 440.0f * static_cast<float>(i) / 48000.0f));
+    }
+    const auto wav = build_synthetic_wav(48000u, 1u, tone);
+    auto write_bin = [&](const std::filesystem::path& p, const std::vector<std::byte>& data) {
+        std::ofstream ofs(p, std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    };
+    auto write_txt = [&](const std::filesystem::path& p, std::string_view text) {
+        std::ofstream ofs(p, std::ios::binary);
+        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+    };
+
+    write_bin(tmp_dir / "sound" / "music" / "theme.wav", wav);
+    write_bin(tmp_dir / "sound" / "npc" / "step_metal.wav", wav);
+    write_bin(tmp_dir / "sound" / "vo" / "hello.wav", wav);
+    write_txt(tmp_dir / "scripts" / "surfaceproperties.txt",
+              "\"metal\" { \"stepleft\" \"Metal.StepLeft\" }\n");
+    write_txt(tmp_dir / "scripts" / "game_sounds_manifest.txt",
+              "\"game_sounds_manifest\" { \"precache_file\" \"scripts/game_sounds_test.txt\" }\n");
+    write_txt(tmp_dir / "scripts" / "game_sounds_test.txt",
+              "\"Metal.StepLeft\" { \"wave\" \"npc/step_metal.wav\" \"volume\" \"1.0\" }\n"
+              "\"Test.Dialogue\" { \"wave\" \"vo/hello.wav\" \"volume\" \"1.0\" }\n");
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_user_override_dir(tmp_dir);
+
+    slw::formats::EntityList elist;
+    {
+        slw::formats::Entity music_ag;
+        music_ag.properties.push_back({ "classname", "ambient_generic" });
+        music_ag.properties.push_back({ "message", "music/theme.wav" });
+        music_ag.properties.push_back({ "spawnflags", "1" }); // play everywhere
+        elist.entities.push_back(std::move(music_ag));
+    }
+
+    slw::audio::AudioConfig cfg{};
+    cfg.enabled = true;
+    cfg.volume = 1.0f;
+    cfg.open_device = false;
+    cfg.acoustics_quality = slw::AcousticsQuality::Off; // Dry stereo fallback
+    cfg.output_mode = slw::AudioOutputMode::Speakers;
+
+    slw::audio::AudioEngine engine;
+    REQUIRE(engine.init(cfg).has_value());
+    REQUIRE(engine.load_map_audio(vfs, elist).has_value());
+
+    slw::audio::ListenerState listener{};
+    slw::sim::SimSnapshot snap{};
+    snap.ambient_generics.push_back(slw::sim::AmbientGenericSnapshot{
+        0u, { 0, 0, 0 }, 1.0f, 100.0f, 0.0f, 0.0f, 1250.0f, 1u, true, true, true });
+    engine.sync_snapshot(snap, listener);
+
+    // 1. Muting Music category silences the music ambient_generic
+    engine.set_category_volumes(1.0f, 0.0f, 1.0f, 1.0f);
+    std::vector<float> buf(1024u * 2u, 0.0f);
+    engine.mix_frames(buf.data(), 1024u, 48000u);
+    auto [ml0, mr0] = compute_stereo_rms(buf);
+    CHECK(ml0 == doctest::Approx(0.0f));
+    CHECK(mr0 == doctest::Approx(0.0f));
+
+    // Restoring Music category makes it audible
+    engine.set_category_volumes(1.0f, 1.0f, 1.0f, 1.0f);
+    engine.mix_frames(buf.data(), 1024u, 48000u);
+    auto [ml1, mr1] = compute_stereo_rms(buf);
+    CHECK(ml1 > 0.05f);
+
+    // 2. Footstep event resolved via SurfacePropertyTable + event_seq dedup
+    snap.ambient_generics[0].playing = false;
+    slw::sim::SimSoundEvent foot{};
+    foot.event_seq = 1u;
+    foot.entity_id = 42u;
+    foot.category = slw::sim::AudioCategory::NpcSfx;
+    foot.pos = { 10.0f, 0.0f, 0.0f };
+    foot.volume = 1.0f;
+    foot.is_footstep = true;
+    foot.is_left_foot = true;
+    std::memcpy(foot.surface_prop.data(), "metal", 6);
+    snap.sound_events.push_back(foot);
+
+    engine.sync_snapshot(snap, listener);
+    const uint32_t voices_after_first = engine.stats().active_voices;
+    CHECK(voices_after_first >= 1u);
+    // Re-syncing the exact same snapshot MUST NOT spawn a duplicate voice
+    engine.sync_snapshot(snap, listener);
+    CHECK(engine.stats().active_voices == voices_after_first);
+
+    // 3. Dialogue event + is_stop_entity cancellation
+    slw::sim::SimSoundEvent dlg{};
+    dlg.event_seq = 2u;
+    dlg.entity_id = 77u;
+    dlg.category = slw::sim::AudioCategory::Dialogue;
+    dlg.pos = { 10.0f, 0.0f, 0.0f };
+    dlg.volume = 1.0f;
+    std::memcpy(dlg.sound_name.data(), "Test.Dialogue", 14);
+    snap.sound_events.push_back(dlg);
+    engine.sync_snapshot(snap, listener);
+
+    engine.set_category_volumes(0.0f, 0.0f, 0.0f, 1.0f);
+    engine.mix_frames(buf.data(), 1024u, 48000u);
+    auto [dl1, dr1] = compute_stereo_rms(buf);
+    CHECK(dl1 > 0.05f);
+
+    // Send is_stop_entity for entity 77 -> dialogue stops
+    slw::sim::SimSoundEvent stop_dlg{};
+    stop_dlg.event_seq = 3u;
+    stop_dlg.entity_id = 77u;
+    stop_dlg.category = slw::sim::AudioCategory::Dialogue;
+    stop_dlg.is_stop_entity = true;
+    snap.sound_events.push_back(stop_dlg);
+    engine.sync_snapshot(snap, listener);
+    // Mix enough frames for the short fade-out to finish
+    for (int i = 0; i < 4; ++i) engine.mix_frames(buf.data(), 1024u, 48000u);
+    auto [dl2, dr2] = compute_stereo_rms(buf);
+    CHECK(dl2 < 1e-4f);
+
+    engine.shutdown();
+    std::filesystem::remove_all(tmp_dir, ec);
+}

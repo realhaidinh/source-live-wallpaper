@@ -1,5 +1,7 @@
 #include "slw/audio/audio_engine.hpp"
 
+#include "slw/audio/steam_audio_acoustics.hpp"
+#include "slw/audio/steam_audio_loader.hpp"
 #include "slw/core/hash.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/string_util.hpp"
@@ -69,10 +71,26 @@ enum class VoiceOwner : uint8_t {
     AmbientGeneric = 0,
     SoundscapeLoop = 1,
     SoundscapeRandom = 2,
+    DiscreteEvent = 3,
 };
 
+sim::AudioCategory classify_sound_category(std::string_view path_or_name, bool is_global, bool is_soundscape) noexcept {
+    const std::string lower = util::to_lower_ascii(path_or_name);
+    if (lower.find("sound/music/") != std::string::npos || lower.starts_with("music/") ||
+        lower.find("hl2_song") != std::string::npos || lower.find("ep1_song") != std::string::npos ||
+        lower.find("ep2_song") != std::string::npos || lower.find("song_") != std::string::npos) {
+        return sim::AudioCategory::Music;
+    }
+    if (is_soundscape || is_global) {
+        return sim::AudioCategory::Ambience;
+    }
+    return sim::AudioCategory::NpcSfx;
+}
+
 struct ActiveVoice {
+    uint64_t voice_id = 0u;
     VoiceOwner owner = VoiceOwner::AmbientGeneric;
+    sim::AudioCategory category = sim::AudioCategory::Ambience;
     uint32_t entity_id = 0u;
     uint64_t soundscape_gen = 0u;
     std::shared_ptr<AudioAsset> asset;
@@ -90,6 +108,7 @@ struct ActiveVoice {
     float pitch = 100.0f;
     bool pitch_from_ss = false;
     float ss_pitch = 100.0f;
+    float smoothed_occlusion = 1.0f;
 
     bool is_global = true;
     bool use_radius_attenuation = false;
@@ -444,6 +463,8 @@ struct PreparedMapAudio {
     bool scripts_fresh = false;
     std::shared_ptr<formats::SoundScriptTable> soundscripts;
     std::shared_ptr<formats::SoundscapeTable> soundscapes;
+    std::shared_ptr<formats::SurfacePropertyTable> surface_props;
+    std::unique_ptr<SteamAudioAcoustics> acoustics;
     AssetCacheMap new_assets;
     StringSet pinned_keys;
     StringSet new_missing_keys;
@@ -467,6 +488,31 @@ struct AudioEngine::Impl {
     bool scripts_loaded = false;
     std::shared_ptr<formats::SoundScriptTable> soundscripts = std::make_shared<formats::SoundScriptTable>();
     std::shared_ptr<formats::SoundscapeTable> soundscapes = std::make_shared<formats::SoundscapeTable>();
+    std::shared_ptr<formats::SurfacePropertyTable> surface_props = std::make_shared<formats::SurfacePropertyTable>();
+
+    SteamAudioApi steam_audio_api;
+    std::unique_ptr<SteamAudioAcoustics> active_acoustics;
+    std::atomic<bool> prep_cancel{ false };
+    AcousticSimOutput cached_acoustic_output{};
+    uint32_t last_acoustic_sources = 0u;
+    uint64_t next_voice_id = 1u;
+    uint64_t last_event_seq = 0u;
+
+    // Zero-alloc pre-allocated reverb delay lines driven by Steam Audio ray-traced reverbTimes
+    static constexpr uint32_t k_reverb_buf_len = 4096u;
+    std::array<float, k_reverb_buf_len> reverb_buf_l{};
+    std::array<float, k_reverb_buf_len> reverb_buf_r{};
+    uint32_t reverb_write_idx = 0u;
+
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+    IPLBinauralEffect binaural_effect = nullptr;
+    IPLAudioBuffer ipl_mono_buf{};
+    IPLAudioBuffer ipl_stereo_buf{};
+    bool ipl_buffers_allocated = false;
+    static constexpr uint32_t k_ipl_frame_size = 512u;
+    std::array<float, k_ipl_frame_size> scratch_mono{};
+    std::array<float, k_ipl_frame_size * 2u> scratch_stereo{};
+#endif
 
     AssetCacheMap asset_cache;
     StringSet missing_keys;
@@ -488,9 +534,73 @@ struct AudioEngine::Impl {
 
     std::atomic<bool> enabled{ true };
     std::atomic<float> volume{ 0.5f };
+    std::atomic<float> cat_ambience{ 1.0f };
+    std::atomic<float> cat_music{ 0.8f };
+    std::atomic<float> cat_sfx{ 1.0f };
+    std::atomic<float> cat_dialogue{ 1.0f };
+    std::atomic<AudioOutputMode> output_mode{ AudioOutputMode::Headphones };
+    std::atomic<AcousticsQuality> acoustics_quality{ AcousticsQuality::High };
     std::atomic<bool> paused_mute{ false };
     std::atomic<bool> external_mute{ false };
     float smoothed_master = 0.5f;
+
+    float category_gain(sim::AudioCategory cat) const noexcept {
+        switch (cat) {
+        case sim::AudioCategory::Ambience:
+            return cat_ambience.load(std::memory_order_relaxed);
+        case sim::AudioCategory::Music:
+            return cat_music.load(std::memory_order_relaxed);
+        case sim::AudioCategory::NpcSfx:
+            return cat_sfx.load(std::memory_order_relaxed);
+        case sim::AudioCategory::Dialogue:
+            return cat_dialogue.load(std::memory_order_relaxed);
+        }
+        return 1.0f;
+    }
+
+    void release_ipl_dsp_locked() noexcept {
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+        if (steam_audio_api.is_loaded()) {
+            if (binaural_effect) {
+                steam_audio_api.binaural_effect_release(&binaural_effect);
+                binaural_effect = nullptr;
+            }
+            if (ipl_buffers_allocated && active_acoustics && active_acoustics->context()) {
+                steam_audio_api.audio_buffer_free(active_acoustics->context(), &ipl_mono_buf);
+                steam_audio_api.audio_buffer_free(active_acoustics->context(), &ipl_stereo_buf);
+                ipl_buffers_allocated = false;
+            }
+        }
+#endif
+    }
+
+    void init_ipl_dsp_locked() noexcept {
+        release_ipl_dsp_locked();
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+        if (!steam_audio_api.is_loaded() || !active_acoustics || !active_acoustics->is_initialized() ||
+            !active_acoustics->context() || !active_acoustics->hrtf()) {
+            return;
+        }
+        IPLAudioSettings as{};
+        as.samplingRate = static_cast<IPLint32>(cfg.sample_rate);
+        as.frameSize = static_cast<IPLint32>(k_ipl_frame_size);
+        IPLBinauralEffectSettings bs{};
+        bs.hrtf = active_acoustics->hrtf();
+        if (steam_audio_api.binaural_effect_create(active_acoustics->context(), &as, &bs, &binaural_effect) ==
+                IPL_STATUS_SUCCESS &&
+            binaural_effect) {
+            if (steam_audio_api.audio_buffer_allocate(active_acoustics->context(), 1, static_cast<IPLint32>(k_ipl_frame_size),
+                                                      &ipl_mono_buf) == IPL_STATUS_SUCCESS &&
+                steam_audio_api.audio_buffer_allocate(active_acoustics->context(), 2, static_cast<IPLint32>(k_ipl_frame_size),
+                                                      &ipl_stereo_buf) == IPL_STATUS_SUCCESS) {
+                ipl_buffers_allocated = true;
+            } else {
+                steam_audio_api.binaural_effect_release(&binaural_effect);
+                binaural_effect = nullptr;
+            }
+        }
+#endif
+    }
 
     uint32_t rng_state = 0x12345678u;
 
@@ -555,6 +665,12 @@ struct AudioEngine::Impl {
         soundscape_meta.clear();
         active_soundscape_entity = -1;
         soundscape_pos_mask = 0u;
+        last_event_seq = 0u;
+        last_acoustic_sources = 0u;
+        cached_acoustic_output = {};
+        reverb_buf_l.fill(0.0f);
+        reverb_buf_r.fill(0.0f);
+        reverb_write_idx = 0u;
         missing_assets = 0u;
         missing_keys.clear();
         for (auto& [k, a] : asset_cache) {
@@ -616,7 +732,9 @@ struct AudioEngine::Impl {
             const auto& asset = asset_it->second;
 
             ActiveVoice v{};
+            v.voice_id = next_voice_id++;
             v.owner = VoiceOwner::SoundscapeLoop;
+            v.category = classify_sound_category(rule.wave, true, true);
             v.soundscape_gen = soundscape_gen;
             v.asset = asset;
             v.looping = true;
@@ -698,7 +816,9 @@ struct AudioEngine::Impl {
                     const auto& asset = sched.assets[idx];
                     if (asset && !asset->is_stream && asset->total_frames > 0u) {
                         ActiveVoice v{};
+                        v.voice_id = next_voice_id++;
                         v.owner = VoiceOwner::SoundscapeRandom;
+                        v.category = classify_sound_category(asset->key, true, true);
                         v.soundscape_gen = soundscape_gen;
                         v.asset = asset;
                         v.looping = false;
@@ -722,15 +842,63 @@ struct AudioEngine::Impl {
         }
 
         // 2. Mix active voices
+        const AcousticsQuality cur_acoustics_q = acoustics_quality.load(std::memory_order_relaxed);
+        const bool use_steam_audio = (cur_acoustics_q != AcousticsQuality::Off) && steam_audio_api.is_loaded() &&
+                                     active_acoustics && active_acoustics->is_initialized();
+        if (use_steam_audio) {
+            (void)active_acoustics->try_read_sim_output(cached_acoustic_output);
+        }
+
+        const AudioOutputMode cur_output_mode = output_mode.load(std::memory_order_relaxed);
+        const float occ_smooth_alpha = std::clamp(dt_block * 12.0f, 0.05f, 1.0f);
+
         for (auto& v : voices) {
             if (v.finished || !v.asset) {
                 v.finished = true;
                 continue;
             }
 
+            const float cat_gain = category_gain(v.category);
             float gain_l = 0.0f;
             float gain_r = 0.0f;
             compute_voice_gains(v, listener, gain_l, gain_r);
+            gain_l *= cat_gain;
+            gain_r *= cat_gain;
+
+            // Apply Steam Audio occlusion/transmission/air absorption for spatial voices
+            if (use_steam_audio && !v.is_global) {
+                float target_occ = 1.0f;
+                float air_avg = 1.0f;
+                for (uint32_t ai = 0; ai < cached_acoustic_output.voice_count; ++ai) {
+                    if (cached_acoustic_output.voices[ai].voice_id == v.voice_id) {
+                        const auto& ao = cached_acoustic_output.voices[ai];
+                        const float trans_avg =
+                            (ao.transmission[0] + ao.transmission[1] + ao.transmission[2]) * (1.0f / 3.0f);
+                        target_occ = std::clamp(ao.occlusion + (1.0f - ao.occlusion) * trans_avg, 0.0f, 1.0f);
+                        air_avg = (ao.air_absorption[0] + ao.air_absorption[1] + ao.air_absorption[2]) * (1.0f / 3.0f);
+                        if (ao.has_path) {
+                            const float path_avg = (ao.path_eq[0] + ao.path_eq[1] + ao.path_eq[2]) * (1.0f / 3.0f);
+                            target_occ = std::max(target_occ, std::clamp(path_avg * 0.7f, 0.0f, 1.0f));
+                        }
+                        break;
+                    }
+                }
+                v.smoothed_occlusion += (target_occ - v.smoothed_occlusion) * occ_smooth_alpha;
+                const float acoustic_scale = std::clamp(v.smoothed_occlusion * air_avg, 0.0f, 1.0f);
+                gain_l *= acoustic_scale;
+                gain_r *= acoustic_scale;
+
+                // Subtle headphone ILD cue when HRTF binaural mode is active
+                if (cur_output_mode == AudioOutputMode::Headphones) {
+                    const glm::vec3 d = v.pos - listener.origin;
+                    const float len = glm::length(d);
+                    if (len > 1e-3f) {
+                        const float side = std::clamp(glm::dot(d / len, listener.right), -1.0f, 1.0f);
+                        gain_l *= (1.0f - 0.15f * std::max(0.0f, side));
+                        gain_r *= (1.0f - 0.15f * std::max(0.0f, -side));
+                    }
+                }
+            }
 
             const float fade_step = (v.fade_rate > 0.0f) ? (v.fade_rate * inv_sr) : 0.0f;
             auto step_fade = [&]() noexcept -> float {
@@ -875,6 +1043,30 @@ struct AudioEngine::Impl {
         }
         voices.resize(write_idx);
 
+        // 2b. Apply lightweight zero-alloc wet room reverb driven by Steam Audio ray-traced reverbTimes
+        if (use_steam_audio && cached_acoustic_output.has_reverb) {
+            const float avg_rt60 = (cached_acoustic_output.reverb_times[0] + cached_acoustic_output.reverb_times[1] +
+                                    cached_acoustic_output.reverb_times[2]) *
+                                   (1.0f / 3.0f);
+            const float feedback = std::clamp(0.15f + avg_rt60 * 0.22f, 0.15f, 0.65f);
+            const float wet_mix = std::clamp(0.06f + avg_rt60 * 0.05f, 0.04f, 0.18f);
+            constexpr uint32_t k_tap_l = 1657u;
+            constexpr uint32_t k_tap_r = 2111u;
+            for (uint32_t f = 0; f < frame_count; ++f) {
+                const uint32_t rl_idx = (reverb_write_idx + k_reverb_buf_len - k_tap_l) % k_reverb_buf_len;
+                const uint32_t rr_idx = (reverb_write_idx + k_reverb_buf_len - k_tap_r) % k_reverb_buf_len;
+                const float dl = reverb_buf_l[rl_idx];
+                const float dr = reverb_buf_r[rr_idx];
+                const float in_l = out[f * 2u];
+                const float in_r = out[f * 2u + 1u];
+                reverb_buf_l[reverb_write_idx] = in_l + dr * feedback;
+                reverb_buf_r[reverb_write_idx] = in_r + dl * feedback;
+                reverb_write_idx = (reverb_write_idx + 1u) % k_reverb_buf_len;
+                out[f * 2u] = in_l + dl * wet_mix;
+                out[f * 2u + 1u] = in_r + dr * wet_mix;
+            }
+        }
+
         // 3. Apply click-free master gain & mute ramp (~50 ms) with finite-sample sanitization
         const bool active_audio = enabled.load(std::memory_order_acquire) &&
                                   !paused_mute.load(std::memory_order_acquire) &&
@@ -914,8 +1106,23 @@ VoidResult AudioEngine::init(const AudioConfig& cfg) {
         m_impl->retired_streams.reserve(k_max_voices * 2u);
         m_impl->enabled.store(cfg.enabled, std::memory_order_release);
         m_impl->volume.store(std::clamp(cfg.volume, 0.0f, 1.0f), std::memory_order_release);
+        m_impl->cat_ambience.store(std::clamp(cfg.ambience_volume, 0.0f, 1.0f), std::memory_order_release);
+        m_impl->cat_music.store(std::clamp(cfg.music_volume, 0.0f, 1.0f), std::memory_order_release);
+        m_impl->cat_sfx.store(std::clamp(cfg.sfx_volume, 0.0f, 1.0f), std::memory_order_release);
+        m_impl->cat_dialogue.store(std::clamp(cfg.dialogue_volume, 0.0f, 1.0f), std::memory_order_release);
+        m_impl->output_mode.store(cfg.output_mode, std::memory_order_release);
+        m_impl->acoustics_quality.store(cfg.acoustics_quality, std::memory_order_release);
         m_impl->smoothed_master = cfg.enabled ? std::clamp(cfg.volume, 0.0f, 1.0f) : 0.0f;
+        m_impl->prep_cancel.store(false, std::memory_order_release);
         m_impl->initialized = true;
+    }
+
+    if (cfg.acoustics_quality != AcousticsQuality::Off) {
+        if (auto sa_res = m_impl->steam_audio_api.load(); !sa_res) {
+            log::warn("Steam Audio unavailable ({}); using dry stereo mixer fallback", sa_res.error().message);
+        } else {
+            log::info("Steam Audio (phonon.dll) loaded dynamically");
+        }
     }
 
     if (cfg.open_device) {
@@ -944,13 +1151,17 @@ VoidResult AudioEngine::init(const AudioConfig& cfg) {
 
 void AudioEngine::shutdown() {
     if (!m_impl) return;
+    m_impl->prep_cancel.store(true, std::memory_order_release);
     if (m_impl->device_open) {
         ma_device_uninit(&m_impl->device);
         m_impl->device_open = false;
     }
     std::vector<std::unique_ptr<StreamState>> trash;
+    std::unique_ptr<SteamAudioAcoustics> old_acoustics;
     {
         std::lock_guard lock(m_impl->mutex);
+        m_impl->release_ipl_dsp_locked();
+        old_acoustics = std::move(m_impl->active_acoustics);
         m_impl->unload_map_locked(trash);
         m_impl->asset_cache.clear();
         m_impl->missing_keys.clear();
@@ -959,7 +1170,18 @@ void AudioEngine::shutdown() {
         m_impl->active_soundscape_entity = -1;
         m_impl->initialized = false;
     }
+    if (old_acoustics) {
+        old_acoustics->shutdown();
+        old_acoustics.reset();
+    }
+    m_impl->steam_audio_api.unload();
     m_impl->drain_retired_streams(trash);
+}
+
+void AudioEngine::cancel_pending_map_prep() noexcept {
+    if (m_impl) {
+        m_impl->prep_cancel.store(true, std::memory_order_release);
+    }
 }
 
 void AudioEngine::set_game_mount_key(std::string_view key) {
@@ -977,18 +1199,27 @@ void AudioEngine::set_game_mount_key(std::string_view key) {
 
 Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem& vfs,
                                                            const formats::EntityList& entities,
-                                                           std::string_view game_mount_key) {
+                                                           std::string_view game_mount_key,
+                                                           const formats::BspFile* bsp, std::string_view map_stem,
+                                                           std::filesystem::path cache_dir) {
+    m_impl->prep_cancel.store(false, std::memory_order_release);
+
     // 1. Briefly snapshot existing scripts & cache pointers under lock, then release lock for ALL I/O & decoding.
     std::string target_mount_key;
     bool need_scripts = true;
     size_t pcm_threshold = 2u * 1024u * 1024u;
+    uint32_t sr = 48000u;
+    std::filesystem::path eff_cache_dir = std::move(cache_dir);
     std::shared_ptr<formats::SoundScriptTable> ss_table;
     std::shared_ptr<formats::SoundscapeTable> sc_table;
+    std::shared_ptr<formats::SurfacePropertyTable> surf_table;
     AssetCacheMap existing_assets;
 
     {
         std::lock_guard lock(m_impl->mutex);
         pcm_threshold = m_impl->cfg.pcm_decode_threshold_bytes;
+        sr = m_impl->cfg.sample_rate;
+        if (eff_cache_dir.empty()) eff_cache_dir = m_impl->cfg.cache_dir;
         target_mount_key = game_mount_key.empty() ? m_impl->game_mount_key : std::string(game_mount_key);
         const bool same_mount = (target_mount_key == m_impl->game_mount_key);
         if (same_mount) {
@@ -997,6 +1228,7 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
                 need_scripts = false;
                 ss_table = m_impl->soundscripts;
                 sc_table = m_impl->soundscapes;
+                surf_table = m_impl->surface_props;
             }
         }
     }
@@ -1004,10 +1236,11 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
     PreparedMapAudioPtr out(new PreparedMapAudio{});
     out->game_mount_key = target_mount_key;
 
-    // 2. Load soundscripts & soundscapes off-lock if needed
+    // 2. Load soundscripts, soundscapes & surfaceproperties off-lock if needed
     if (need_scripts) {
         ss_table = std::make_shared<formats::SoundScriptTable>();
         sc_table = std::make_shared<formats::SoundscapeTable>();
+        surf_table = std::make_shared<formats::SurfacePropertyTable>();
         bool any_ok = false;
         if (auto ss = formats::load_soundscripts_from_vfs(vfs)) {
             *ss_table = std::move(*ss);
@@ -1023,9 +1256,13 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         } else {
             log::warn("Audio: soundscapes manifest not loaded: {}", sc.error().message);
         }
+        if (auto sp = formats::load_surface_properties_from_vfs(vfs)) {
+            *surf_table = std::move(*sp);
+        }
         out->scripts_fresh = any_ok;
         out->soundscripts = ss_table;
         out->soundscapes = sc_table;
+        out->surface_props = surf_table;
     }
 
     auto resolve_asset_off_lock = [&](std::string_view norm_path) -> std::shared_ptr<AudioAsset> {
@@ -1114,6 +1351,62 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         out->soundscape_meta.emplace(info.entity_index, std::move(sc_lower));
     }
 
+    // 5. Pre-decode common footstep & bird reaction waves off-lock so discrete events play with zero disk I/O
+    if (ss_table) {
+        auto predecode_ss_key = [&](std::string_view key) {
+            const std::string lk = util::to_lower_ascii(key);
+            if (auto it = ss_table->find(lk); it != ss_table->end()) {
+                for (const auto& w : it->second.waves) {
+                    (void)resolve_asset_off_lock(w);
+                }
+            }
+        };
+        predecode_ss_key("NPC_Crow.Alert");
+        predecode_ss_key("NPC_Crow.Pain");
+        predecode_ss_key("NPC_Crow.Flap");
+        predecode_ss_key("NPC_Pigeon.Idle");
+        predecode_ss_key("NPC_Seagull.Pain");
+        predecode_ss_key("Test.Dialogue");
+        if (surf_table) {
+            constexpr std::string_view k_common_surfs[] = { "default", "concrete", "metal", "wood", "dirt", "grass",
+                                                            "gravel",  "tile",     "glass", "water" };
+            for (auto sname : k_common_surfs) {
+                if (auto sl = surf_table->resolve_footstep_sound(sname, true); !sl.empty()) predecode_ss_key(sl);
+                if (auto sr_snd = surf_table->resolve_footstep_sound(sname, false); !sr_snd.empty())
+                    predecode_ss_key(sr_snd);
+            }
+        }
+    }
+
+    // 6. Build Steam Audio BSP static mesh & load/bake pathing probes off-lock (cancellable)
+    const AcousticsQuality acq = m_impl->acoustics_quality.load(std::memory_order_relaxed);
+    if (bsp != nullptr && acq != AcousticsQuality::Off && m_impl->steam_audio_api.is_loaded() &&
+        !m_impl->prep_cancel.load(std::memory_order_relaxed)) {
+        const formats::SurfacePropertyTable empty_sp;
+        const auto mesh = build_bsp_acoustic_mesh(*bsp, vfs, surf_table ? *surf_table : empty_sp);
+        if (!mesh.indices.empty() && !m_impl->prep_cancel.load(std::memory_order_relaxed)) {
+            auto ac = std::make_unique<SteamAudioAcoustics>();
+            AcousticsInitParams ip{};
+            ip.sample_rate = sr;
+            ip.frame_size = 512u;
+            ip.quality = acq;
+            ip.cache_dir = eff_cache_dir;
+            ip.map_stem = std::string(map_stem);
+            ip.map_revision = bsp->map_revision;
+            if (auto ir = ac->init(&m_impl->steam_audio_api, ip); ir.has_value()) {
+                if (auto mr = ac->set_static_mesh(mesh); mr.has_value()) {
+                    if (acq == AcousticsQuality::High) {
+                        (void)ac->load_or_bake_probes(mesh, m_impl->prep_cancel);
+                    }
+                    if (!m_impl->prep_cancel.load(std::memory_order_relaxed)) {
+                        ac->start_worker();
+                        out->acoustics = std::move(ac);
+                    }
+                }
+            }
+        }
+    }
+
     return out;
 }
 
@@ -1121,9 +1414,12 @@ void AudioEngine::commit_prepared_map_audio(PreparedMapAudioPtr prepared) {
     if (!prepared) return;
 
     std::vector<std::unique_ptr<StreamState>> trash;
+    std::unique_ptr<SteamAudioAcoustics> old_acoustics;
     {
         std::lock_guard lock(m_impl->mutex);
         const bool mount_changed = (prepared->game_mount_key != m_impl->game_mount_key);
+        m_impl->release_ipl_dsp_locked();
+        old_acoustics = std::move(m_impl->active_acoustics);
         m_impl->unload_map_locked(trash);
 
         if (mount_changed) {
@@ -1137,6 +1433,9 @@ void AudioEngine::commit_prepared_map_audio(PreparedMapAudioPtr prepared) {
         }
         if (prepared->soundscapes) {
             m_impl->soundscapes = std::move(prepared->soundscapes);
+        }
+        if (prepared->surface_props) {
+            m_impl->surface_props = std::move(prepared->surface_props);
         }
         if (prepared->scripts_fresh) {
             m_impl->scripts_loaded = true;
@@ -1159,23 +1458,37 @@ void AudioEngine::commit_prepared_map_audio(PreparedMapAudioPtr prepared) {
         m_impl->missing_assets = prepared->missing_assets;
         m_impl->ambient_meta = std::move(prepared->ambient_meta);
         m_impl->soundscape_meta = std::move(prepared->soundscape_meta);
+        m_impl->active_acoustics = std::move(prepared->acoustics);
+        m_impl->init_ipl_dsp_locked();
         m_impl->evict_lru_unpinned_locked();
+    }
+    if (old_acoustics) {
+        old_acoustics->shutdown();
     }
     m_impl->drain_retired_streams(trash);
 }
 
-VoidResult AudioEngine::load_map_audio(const vfs::FileSystem& vfs, const formats::EntityList& entities) {
-    auto prep = prepare_map_audio(vfs, entities);
+VoidResult AudioEngine::load_map_audio(const vfs::FileSystem& vfs, const formats::EntityList& entities,
+                                       const formats::BspFile* bsp, std::string_view map_stem,
+                                       std::filesystem::path cache_dir) {
+    auto prep = prepare_map_audio(vfs, entities, {}, bsp, map_stem, std::move(cache_dir));
     if (!prep) return std::unexpected(prep.error());
     commit_prepared_map_audio(std::move(*prep));
     return {};
 }
 
 void AudioEngine::unload_map() {
+    m_impl->prep_cancel.store(true, std::memory_order_release);
     std::vector<std::unique_ptr<StreamState>> trash;
+    std::unique_ptr<SteamAudioAcoustics> old_acoustics;
     {
         std::lock_guard lock(m_impl->mutex);
+        m_impl->release_ipl_dsp_locked();
+        old_acoustics = std::move(m_impl->active_acoustics);
         m_impl->unload_map_locked(trash);
+    }
+    if (old_acoustics) {
+        old_acoustics->shutdown();
     }
     m_impl->drain_retired_streams(trash);
 }
@@ -1261,7 +1574,11 @@ void AudioEngine::sync_snapshot(const sim::SimSnapshot& snap, const ListenerStat
                     const auto& asset = meta.assets[idx];
                     if (asset) {
                         ActiveVoice v{};
+                        v.voice_id = m_impl->next_voice_id++;
                         v.owner = VoiceOwner::AmbientGeneric;
+                        v.category = classify_sound_category(
+                            !meta.message.empty() ? std::string_view(meta.message) : std::string_view(asset->key),
+                            ag.is_global, false);
                         v.entity_id = ag.entity_id;
                         v.asset = asset;
                         v.looping = ag.is_looped;
@@ -1314,6 +1631,109 @@ void AudioEngine::sync_snapshot(const sim::SimSnapshot& snap, const ListenerStat
                 }
             }
         }
+
+        // 3. Consume discrete SimSoundEvents exactly once via monotonic event_seq
+        for (const auto& ev : snap.sound_events) {
+            if (ev.event_seq == 0u || ev.event_seq <= m_impl->last_event_seq) continue;
+            m_impl->last_event_seq = ev.event_seq;
+
+            if (ev.is_stop_entity) {
+                for (auto& v : m_impl->voices) {
+                    if (v.owner == VoiceOwner::DiscreteEvent && v.entity_id == ev.entity_id) {
+                        v.target_fade = 0.0f;
+                        v.fade_rate = 1.0f / 0.03f;
+                        v.stop_on_zero = true;
+                    }
+                }
+                continue;
+            }
+
+            std::string_view lookup_name(ev.sound_name.data());
+            if (ev.is_footstep && m_impl->surface_props) {
+                std::string_view surf(ev.surface_prop.data());
+                auto resolved = m_impl->surface_props->resolve_footstep_sound(surf, ev.is_left_foot, false);
+                if (!resolved.empty()) lookup_name = resolved;
+            }
+            if (lookup_name.empty()) continue;
+
+            std::shared_ptr<AudioAsset> chosen_asset;
+            float vol_mult = 1.0f;
+            float pitch_val = ev.pitch;
+            float sl_db = ev.soundlevel_db;
+
+            const std::string lower_key = util::to_lower_ascii(lookup_name);
+            if (m_impl->soundscripts) {
+                if (auto ss_it = m_impl->soundscripts->find(lower_key); ss_it != m_impl->soundscripts->end()) {
+                    const auto& entry = ss_it->second;
+                    if (!entry.waves.empty()) {
+                        const size_t wi = xorshift32(m_impl->rng_state) % entry.waves.size();
+                        if (auto ait = m_impl->asset_cache.find(entry.waves[wi]); ait != m_impl->asset_cache.end()) {
+                            chosen_asset = ait->second;
+                        }
+                    }
+                    vol_mult = rand_range(m_impl->rng_state, entry.volume_min, entry.volume_max);
+                    pitch_val = rand_range(m_impl->rng_state, entry.pitch_min, entry.pitch_max);
+                    if (entry.soundlevel_db > 0.0f) sl_db = entry.soundlevel_db;
+                }
+            }
+            if (!chosen_asset) {
+                if (auto norm = formats::normalize_sound_path(lookup_name)) {
+                    if (auto ait = m_impl->asset_cache.find(*norm); ait != m_impl->asset_cache.end()) {
+                        chosen_asset = ait->second;
+                    }
+                }
+            }
+            if (!chosen_asset) continue;
+
+            ActiveVoice v{};
+            v.voice_id = m_impl->next_voice_id++;
+            v.owner = VoiceOwner::DiscreteEvent;
+            v.category = ev.category;
+            v.entity_id = ev.entity_id;
+            v.asset = chosen_asset;
+            v.looping = false;
+            if (chosen_asset->is_stream) {
+                v.stream = create_stream_state(*chosen_asset);
+                if (!v.stream) continue;
+            }
+            v.current_fade = 1.0f;
+            v.target_fade = 1.0f;
+            v.base_volume = std::clamp(ev.volume * vol_mult, 0.0f, 1.0f);
+            v.pitch = pitch_val;
+            v.is_global = false;
+            v.use_radius_attenuation = false;
+            v.soundlevel_db = sl_db;
+            v.pos = ev.pos;
+            m_impl->push_voice_locked(std::move(v));
+        }
+
+        // 4. Submit active spatial voices to async Steam Audio AcousticWorker (non-blocking)
+        if (m_impl->active_acoustics && m_impl->active_acoustics->is_initialized() &&
+            m_impl->acoustics_quality.load(std::memory_order_relaxed) != AcousticsQuality::Off) {
+            AcousticSimInput sim_in{};
+            sim_in.listener_pos = listener.origin;
+            sim_in.listener_forward = listener.forward;
+            sim_in.listener_up = glm::cross(listener.right, listener.forward);
+            if (glm::length(sim_in.listener_up) < 1e-4f) {
+                sim_in.listener_up = glm::vec3(0.0f, 0.0f, 1.0f);
+            } else {
+                sim_in.listener_up = glm::normalize(sim_in.listener_up);
+            }
+            uint32_t sc = 0u;
+            for (const auto& v : m_impl->voices) {
+                if (sc >= k_max_acoustic_sources) break;
+                if (v.is_global || v.finished) continue;
+                sim_in.sources[sc].voice_id = v.voice_id;
+                sim_in.sources[sc].pos_source = v.pos;
+                sim_in.sources[sc].radius_source = v.radius;
+                ++sc;
+            }
+            sim_in.source_count = sc;
+            m_impl->last_acoustic_sources = sc;
+            m_impl->active_acoustics->submit_sim_input(sim_in);
+        } else {
+            m_impl->last_acoustic_sources = 0u;
+        }
     }
     m_impl->drain_retired_streams(trash);
 }
@@ -1326,6 +1746,21 @@ void AudioEngine::set_volume(float volume_0_to_1) noexcept {
     if (std::isfinite(volume_0_to_1)) {
         m_impl->volume.store(std::clamp(volume_0_to_1, 0.0f, 1.0f), std::memory_order_release);
     }
+}
+
+void AudioEngine::set_category_volumes(float ambience, float music, float sfx, float dialogue) noexcept {
+    if (std::isfinite(ambience)) m_impl->cat_ambience.store(std::clamp(ambience, 0.0f, 1.0f), std::memory_order_release);
+    if (std::isfinite(music)) m_impl->cat_music.store(std::clamp(music, 0.0f, 1.0f), std::memory_order_release);
+    if (std::isfinite(sfx)) m_impl->cat_sfx.store(std::clamp(sfx, 0.0f, 1.0f), std::memory_order_release);
+    if (std::isfinite(dialogue)) m_impl->cat_dialogue.store(std::clamp(dialogue, 0.0f, 1.0f), std::memory_order_release);
+}
+
+void AudioEngine::set_output_mode(AudioOutputMode mode) noexcept {
+    m_impl->output_mode.store(mode, std::memory_order_release);
+}
+
+void AudioEngine::set_acoustics_quality(AcousticsQuality quality) noexcept {
+    m_impl->acoustics_quality.store(quality, std::memory_order_release);
 }
 
 void AudioEngine::set_paused_mute(bool muted) noexcept {
@@ -1349,6 +1784,15 @@ AudioStats AudioEngine::stats() const noexcept {
     s.cache_bytes = m_impl->cache_bytes;
     s.missing_assets = m_impl->missing_assets;
     s.device_open = m_impl->device_open;
+    const bool ac_on = (m_impl->acoustics_quality.load(std::memory_order_relaxed) != AcousticsQuality::Off) &&
+                       m_impl->steam_audio_api.is_loaded() && m_impl->active_acoustics &&
+                       m_impl->active_acoustics->is_initialized();
+    s.steam_audio_active = ac_on;
+    s.embree_active = ac_on && m_impl->active_acoustics->embree_active();
+    s.probe_bake_in_progress =
+        m_impl->active_acoustics && m_impl->active_acoustics->probe_bake_in_progress();
+    s.probe_count = m_impl->active_acoustics ? m_impl->active_acoustics->probe_count() : 0u;
+    s.acoustic_sources = m_impl->last_acoustic_sources;
     return s;
 }
 
