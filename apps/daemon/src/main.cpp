@@ -494,6 +494,20 @@ struct RenderRuntime {
         return {};
     }
 
+    slw::VoidResult apply_graphics_and_targets(const slw::Config& cfg) {
+        if (auto r = renderer.apply_graphics_config(cfg.graphics); !r) {
+            return r;
+        }
+        if (rhi.swapchain_width() > 0 && rhi.swapchain_height() > 0) {
+            const auto [iw, ih] =
+                slw::resolve_internal_resolution(rhi.swapchain_width(), rhi.swapchain_height(), cfg.graphics.resolution);
+            if (auto r = renderer.resize_targets(iw, ih); !r) {
+                return r;
+            }
+        }
+        return {};
+    }
+
     slw::VoidResult init_gpu_and_scene(HWND hwnd, uint32_t width, uint32_t height,
                                        const std::filesystem::path& shader_dir, const slw::Config& cfg) {
         release_gpu();
@@ -522,7 +536,7 @@ struct RenderRuntime {
             return r;
         }
         rhi.save_pipeline_cache();
-        if (auto r = renderer.resize_targets(rhi.swapchain_width(), rhi.swapchain_height()); !r) {
+        if (auto r = apply_graphics_and_targets(cfg); !r) {
             release_gpu();
             return r;
         }
@@ -718,7 +732,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 }
                 slw::log::error("ResizeSwapchain failed: {}", r.error().message);
             } else if (rt.rhi.swapchain_width() > 0 && rt.rhi.swapchain_height() > 0) {
-                if (auto tr = rt.renderer.resize_targets(rt.rhi.swapchain_width(), rt.rhi.swapchain_height()); !tr) {
+                if (auto tr = rt.apply_graphics_and_targets(cfg_copy); !tr) {
                     slw::log::error("ResizeTargets failed: {}", tr.error().message);
                     Sleep(100);
                     continue;
@@ -727,6 +741,13 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         if (do_reload) {
+            if (auto gr = rt.apply_graphics_and_targets(cfg_copy); !gr) {
+                if (is_recoverable_gpu_error(gr.error().code)) {
+                    schedule_recovery(gr.error());
+                    continue;
+                }
+                slw::log::error("Graphics config update failed: {}", gr.error().message);
+            }
             const bool game_dir_changed = (!cfg_copy.game_dir.empty() && cfg_copy.game_dir != rt.mounted_game_dir) ||
                                           (cfg_copy.game_dir.empty() && !rt.mounted_via_auto_detect);
             if (cfg_copy.map != rt.loaded_map || game_dir_changed) {
@@ -744,8 +765,11 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 rt.camera = rt.default_camera;
             }
             reset_slo_window();
-            slw::log::info("Render config updated: map='{}', fps_cap={}, exposure={:.2f}", cfg_copy.map,
-                           cfg_copy.fps_cap, cfg_copy.exposure);
+            const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi.swapchain_width(), rt.rhi.swapchain_height(),
+                                                                   cfg_copy.graphics.resolution);
+            slw::log::info("Render config updated: map='{}', fps_cap={}, exposure={:.2f}, internal={}x{}, aa={}x",
+                           cfg_copy.map, cfg_copy.fps_cap, cfg_copy.exposure, iw, ih,
+                           static_cast<uint32_t>(rt.renderer.effective_sample_count()));
         }
 
         const auto frame_start = std::chrono::steady_clock::now();
@@ -756,14 +780,18 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             Sleep(50);
             continue;
         }
-        if (auto tr = rt.renderer.resize_targets(rt.rhi.swapchain_width(), rt.rhi.swapchain_height()); !tr) {
-            if (is_recoverable_gpu_error(tr.error().code)) {
-                schedule_recovery(tr.error());
-            } else {
-                slw::log::error("ResizeTargets failed: {}", tr.error().message);
-                Sleep(100);
+        {
+            const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi.swapchain_width(), rt.rhi.swapchain_height(),
+                                                                   cfg_copy.graphics.resolution);
+            if (auto tr = rt.renderer.resize_targets(iw, ih); !tr) {
+                if (is_recoverable_gpu_error(tr.error().code)) {
+                    schedule_recovery(tr.error());
+                } else {
+                    slw::log::error("ResizeTargets failed: {}", tr.error().message);
+                    Sleep(100);
+                }
+                continue;
             }
-            continue;
         }
 
         slw::rhi::vk::FrameContext frame{};
@@ -1506,6 +1534,26 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             tray.wake_main_thread();
             shared.cv.notify_all();
             return make_ack("Settings updated");
+        }
+        case slw::ipc::MsgType::SetGraphics: {
+            auto p = slw::ipc::deserialize_set_graphics(req.payload);
+            if (!p || !slw::is_valid_graphics_config(p->graphics)) {
+                return make_err(slw::ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
+            }
+            slw::Config snap_cfg;
+            {
+                std::scoped_lock lock(shared.mutex);
+                shared.config.graphics = p->graphics;
+                shared.config_reload_pending = true;
+                snap_cfg = shared.config;
+            }
+            if (p->persist) {
+                if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
+                    slw::log::warn("IPC SetGraphics: failed to save config: {}", sr.error().message);
+                }
+            }
+            shared.cv.notify_all();
+            return make_ack("Graphics settings updated");
         }
         case slw::ipc::MsgType::ListMaps: {
             std::vector<std::string> maps;
