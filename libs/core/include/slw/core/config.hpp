@@ -81,6 +81,17 @@ enum class ColorGradePreset : uint8_t {
     VintageFilm = 4,
 };
 
+enum class AudioOutputMode : uint8_t {
+    Headphones = 0,
+    Speakers = 1,
+};
+
+enum class AcousticsQuality : uint8_t {
+    Off = 0,
+    Low = 1,
+    High = 2,
+};
+
 struct GraphicsConfig {
     ResolutionTarget resolution = ResolutionTarget::Native;
     AntiAliasingMode anti_aliasing = AntiAliasingMode::Msaa4x;
@@ -124,6 +135,12 @@ struct Config {
     float audio_volume = 0.5f;
     bool auto_mute_other_audio = true;
     bool mute_when_paused = true;
+    float audio_ambience_volume = 1.0f;
+    float audio_music_volume = 0.8f;
+    float audio_sfx_volume = 1.0f;
+    float audio_dialogue_volume = 1.0f;
+    AudioOutputMode audio_output_mode = AudioOutputMode::Headphones;
+    AcousticsQuality audio_acoustics_quality = AcousticsQuality::High;
     std::optional<CameraOverride> camera_override;
     GraphicsConfig graphics{};
 };

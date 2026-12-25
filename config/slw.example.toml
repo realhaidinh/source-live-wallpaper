@@ -44,6 +44,18 @@ auto_mute_other_audio = true
 # Automatically mute wallpaper audio while rendering is paused
 mute_when_paused = true
 
+# Per-category audio mix volumes in [0.0, 1.0]
+audio_ambience_volume = 1.0
+audio_music_volume = 0.8
+audio_sfx_volume = 1.0
+audio_dialogue_volume = 1.0
+
+# Spatial audio output mode: "headphones" (binaural HRTF) or "speakers" (stereo)
+audio_output_mode = "headphones"
+
+# Steam Audio acoustics quality: "off" (dry stereo) | "low" | "high"
+audio_acoustics_quality = "high"
+
 # Optional custom cache directory (leave empty for portable <exe_dir>/cache)
 # cache_dir = ""
 

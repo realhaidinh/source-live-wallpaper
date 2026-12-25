@@ -689,3 +689,55 @@ TEST_CASE("GraphicsConfig color grading, RCAS, and vignette round-trip and valid
         }
     }
 }
+
+TEST_CASE("Audio upgrade Config defaults, round-trip, and validation") {
+    const slw::Config defaults{};
+    CHECK(defaults.audio_ambience_volume == doctest::Approx(1.0f));
+    CHECK(defaults.audio_music_volume == doctest::Approx(0.8f));
+    CHECK(defaults.audio_sfx_volume == doctest::Approx(1.0f));
+    CHECK(defaults.audio_dialogue_volume == doctest::Approx(1.0f));
+    CHECK(defaults.audio_output_mode == slw::AudioOutputMode::Headphones);
+    CHECK(defaults.audio_acoustics_quality == slw::AcousticsQuality::High);
+
+    slw::Config cfg{};
+    cfg.audio_ambience_volume = 0.65f;
+    cfg.audio_music_volume = 0.4f;
+    cfg.audio_sfx_volume = 0.9f;
+    cfg.audio_dialogue_volume = 0.75f;
+    cfg.audio_output_mode = slw::AudioOutputMode::Speakers;
+    cfg.audio_acoustics_quality = slw::AcousticsQuality::Low;
+
+    const std::string text = slw::serialize_config(cfg);
+    auto reparsed = slw::parse_config(text);
+    REQUIRE(reparsed.has_value());
+    CHECK(reparsed->audio_ambience_volume == doctest::Approx(0.65f));
+    CHECK(reparsed->audio_music_volume == doctest::Approx(0.4f));
+    CHECK(reparsed->audio_sfx_volume == doctest::Approx(0.9f));
+    CHECK(reparsed->audio_dialogue_volume == doctest::Approx(0.75f));
+    CHECK(reparsed->audio_output_mode == slw::AudioOutputMode::Speakers);
+    CHECK(reparsed->audio_acoustics_quality == slw::AcousticsQuality::Low);
+
+    auto off_cfg = slw::parse_config("audio_output_mode = \"headphones\"\naudio_acoustics_quality = \"off\"\n");
+    REQUIRE(off_cfg.has_value());
+    CHECK(off_cfg->audio_output_mode == slw::AudioOutputMode::Headphones);
+    CHECK(off_cfg->audio_acoustics_quality == slw::AcousticsQuality::Off);
+
+    const std::string_view bad_configs[] = {
+        "audio_ambience_volume = -0.1\n",
+        "audio_ambience_volume = 1.2\n",
+        "audio_music_volume = nan\n",
+        "audio_sfx_volume = inf\n",
+        "audio_dialogue_volume = -0.5\n",
+        "audio_output_mode = \"surround\"\n",
+        "audio_output_mode = 1\n",
+        "audio_acoustics_quality = \"ultra\"\n",
+        "audio_acoustics_quality = false\n",
+    };
+    for (const auto bad_toml : bad_configs) {
+        auto r = slw::parse_config(bad_toml);
+        CHECK(!r.has_value());
+        if (!r.has_value()) {
+            CHECK(r.error().code == slw::ErrorCode::ConfigError);
+        }
+    }
+}

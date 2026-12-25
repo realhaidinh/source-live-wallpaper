@@ -266,13 +266,55 @@ Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> b
     return p;
 }
 
+bool is_valid_unit_float(float v) noexcept {
+    return std::isfinite(v) && v >= 0.0f && v <= 1.0f;
+}
+
+void write_audio_upgrade_fields(util::BinaryWriter& w, float ambience, float music, float sfx, float dialogue,
+                                AudioOutputMode output_mode, AcousticsQuality acoustics_quality) {
+    w.write_pod(ambience);
+    w.write_pod(music);
+    w.write_pod(sfx);
+    w.write_pod(dialogue);
+    w.write_pod(static_cast<uint8_t>(output_mode));
+    w.write_pod(static_cast<uint8_t>(acoustics_quality));
+}
+
+bool read_audio_upgrade_fields(util::BinaryReader& r, float& ambience, float& music, float& sfx, float& dialogue,
+                               AudioOutputMode& output_mode, AcousticsQuality& acoustics_quality) {
+    float a = 1.0f;
+    float m = 0.8f;
+    float s = 1.0f;
+    float d = 1.0f;
+    uint8_t om = 0;
+    uint8_t aq = 0;
+    if (!r.read_pod(a) || !r.read_pod(m) || !r.read_pod(s) || !r.read_pod(d) || !r.read_pod(om) || !r.read_pod(aq)) {
+        return false;
+    }
+    if (!is_valid_unit_float(a) || !is_valid_unit_float(m) || !is_valid_unit_float(s) || !is_valid_unit_float(d)) {
+        return false;
+    }
+    if (om > static_cast<uint8_t>(AudioOutputMode::Speakers) || aq > static_cast<uint8_t>(AcousticsQuality::High)) {
+        return false;
+    }
+    ambience = a;
+    music = m;
+    sfx = s;
+    dialogue = d;
+    output_mode = static_cast<AudioOutputMode>(om);
+    acoustics_quality = static_cast<AcousticsQuality>(aq);
+    return true;
+}
+
 std::vector<std::byte> serialize_set_audio(const SetAudioPayload& p) {
-    util::BinaryWriter w(8u);
+    util::BinaryWriter w(26u);
     w.write_bool(p.enable_audio);
     w.write_pod(p.audio_volume);
     w.write_bool(p.auto_mute_other_audio);
     w.write_bool(p.mute_when_paused);
     w.write_bool(p.persist);
+    write_audio_upgrade_fields(w, p.audio_ambience_volume, p.audio_music_volume, p.audio_sfx_volume,
+                               p.audio_dialogue_volume, p.audio_output_mode, p.audio_acoustics_quality);
     return w.take_bytes();
 }
 
@@ -280,11 +322,18 @@ Result<SetAudioPayload> deserialize_set_audio(std::span<const std::byte> bytes) 
     util::BinaryReader r(bytes);
     SetAudioPayload p{};
     if (!r.read_bool(p.enable_audio) || !r.read_pod(p.audio_volume) || !r.read_bool(p.auto_mute_other_audio) ||
-        !r.read_bool(p.mute_when_paused) || !r.read_bool(p.persist) || !r.at_end()) {
+        !r.read_bool(p.mute_when_paused) || !r.read_bool(p.persist)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetAudio payload");
     }
-    if (!std::isfinite(p.audio_volume) || p.audio_volume < 0.0f || p.audio_volume > 1.0f) {
+    if (!is_valid_unit_float(p.audio_volume)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in SetAudio payload");
+    }
+    if (!r.at_end()) {
+        if (!read_audio_upgrade_fields(r, p.audio_ambience_volume, p.audio_music_volume, p.audio_sfx_volume,
+                                       p.audio_dialogue_volume, p.audio_output_mode, p.audio_acoustics_quality) ||
+            !r.at_end()) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid extended audio fields in SetAudio payload");
+        }
     }
     return p;
 }
@@ -348,6 +397,8 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     w.write_bool(cfg.mute_when_paused);
     w.write_bool(cfg.pause_when_occluded);
     write_graphics_enhancements(w, cfg.graphics);
+    write_audio_upgrade_fields(w, cfg.audio_ambience_volume, cfg.audio_music_volume, cfg.audio_sfx_volume,
+                               cfg.audio_dialogue_volume, cfg.audio_output_mode, cfg.audio_acoustics_quality);
     return w.take_bytes();
 }
 
@@ -394,9 +445,18 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
                         return make_error(ErrorCode::InvalidFormat, "Invalid pause_when_occluded in ConfigData");
                     }
                     if (!r.at_end()) {
-                        if (!read_graphics_enhancements(r, cfg.graphics) || !r.at_end()) {
+                        if (!read_graphics_enhancements(r, cfg.graphics)) {
                             return make_error(ErrorCode::InvalidFormat,
                                               "Invalid graphics enhancements in ConfigData");
+                        }
+                        if (!r.at_end()) {
+                            if (!read_audio_upgrade_fields(r, cfg.audio_ambience_volume, cfg.audio_music_volume,
+                                                           cfg.audio_sfx_volume, cfg.audio_dialogue_volume,
+                                                           cfg.audio_output_mode, cfg.audio_acoustics_quality) ||
+                                !r.at_end()) {
+                                return make_error(ErrorCode::InvalidFormat,
+                                                  "Invalid extended audio config in ConfigData");
+                            }
                         }
                     }
                 }

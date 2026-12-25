@@ -123,6 +123,12 @@ struct SetAudioPayload {
     bool auto_mute_other_audio = true;
     bool mute_when_paused = true;
     bool persist = true;
+    float audio_ambience_volume = 1.0f;
+    float audio_music_volume = 0.8f;
+    float audio_sfx_volume = 1.0f;
+    float audio_dialogue_volume = 1.0f;
+    AudioOutputMode audio_output_mode = AudioOutputMode::Headphones;
+    AcousticsQuality audio_acoustics_quality = AcousticsQuality::High;
 };
 
 struct TelemetryPayload {

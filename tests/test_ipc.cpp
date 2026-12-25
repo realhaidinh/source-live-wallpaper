@@ -88,8 +88,9 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
 
-    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte + 3 enh bytes
-    constexpr size_t k_post_gfx_tail = 7u + 1u + 3u;
+    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte + 3 enh bytes + 18 audio-upgrade bytes
+    constexpr size_t k_audio_upgrade_tail = 18u;
+    constexpr size_t k_post_gfx_tail = 7u + 1u + 3u + k_audio_upgrade_tail;
     REQUIRE(cfg_bytes.size() > 8u + k_post_gfx_tail);
     auto legacy_cfg = slw::ipc::deserialize_config_data(
         std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (8u + k_post_gfx_tail)));
@@ -288,7 +289,59 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     // Truncated payload rejected
     CHECK(!slw::ipc::deserialize_set_audio(std::span<const std::byte>(encoded.data(), 3)).has_value());
 
-    // Full ConfigData round-trip with audio, pause_when_occluded, and graphics enhancements
+    // Extended SetAudio round-trip with category volumes, output mode, and acoustics quality
+    slw::ipc::SetAudioPayload ext{};
+    ext.enable_audio = true;
+    ext.audio_volume = 0.7f;
+    ext.auto_mute_other_audio = true;
+    ext.mute_when_paused = false;
+    ext.persist = true;
+    ext.audio_ambience_volume = 0.55f;
+    ext.audio_music_volume = 0.30f;
+    ext.audio_sfx_volume = 0.85f;
+    ext.audio_dialogue_volume = 0.95f;
+    ext.audio_output_mode = slw::AudioOutputMode::Speakers;
+    ext.audio_acoustics_quality = slw::AcousticsQuality::Low;
+
+    const auto ext_encoded = slw::ipc::serialize_set_audio(ext);
+    REQUIRE(ext_encoded.size() == 8u + 18u);
+    auto ext_decoded = slw::ipc::deserialize_set_audio(ext_encoded);
+    REQUIRE(ext_decoded.has_value());
+    CHECK(ext_decoded->audio_ambience_volume == doctest::Approx(0.55f));
+    CHECK(ext_decoded->audio_music_volume == doctest::Approx(0.30f));
+    CHECK(ext_decoded->audio_sfx_volume == doctest::Approx(0.85f));
+    CHECK(ext_decoded->audio_dialogue_volume == doctest::Approx(0.95f));
+    CHECK(ext_decoded->audio_output_mode == slw::AudioOutputMode::Speakers);
+    CHECK(ext_decoded->audio_acoustics_quality == slw::AcousticsQuality::Low);
+
+    // Backward-compatible legacy 8-byte SetAudio payload defaults new fields
+    auto legacy_sa = slw::ipc::deserialize_set_audio(std::span<const std::byte>(ext_encoded.data(), 8u));
+    REQUIRE(legacy_sa.has_value());
+    CHECK(legacy_sa->audio_volume == doctest::Approx(0.7f));
+    CHECK(legacy_sa->audio_ambience_volume == doctest::Approx(1.0f));
+    CHECK(legacy_sa->audio_music_volume == doctest::Approx(0.8f));
+    CHECK(legacy_sa->audio_sfx_volume == doctest::Approx(1.0f));
+    CHECK(legacy_sa->audio_dialogue_volume == doctest::Approx(1.0f));
+    CHECK(legacy_sa->audio_output_mode == slw::AudioOutputMode::Headphones);
+    CHECK(legacy_sa->audio_acoustics_quality == slw::AcousticsQuality::High);
+
+    // Out-of-range category float and invalid enum rejected in SetAudio
+    {
+        auto bad_ext = ext;
+        bad_ext.audio_music_volume = 1.25f;
+        CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad_ext)).has_value());
+        bad_ext = ext;
+        bad_ext.audio_dialogue_volume = -0.1f;
+        CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad_ext)).has_value());
+        bad_ext = ext;
+        bad_ext.audio_output_mode = static_cast<slw::AudioOutputMode>(99);
+        CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad_ext)).has_value());
+        bad_ext = ext;
+        bad_ext.audio_acoustics_quality = static_cast<slw::AcousticsQuality>(99);
+        CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad_ext)).has_value());
+    }
+
+    // Full ConfigData round-trip with audio, pause_when_occluded, graphics enhancements, and audio upgrade fields
     slw::Config cfg{};
     cfg.map = "background02";
     cfg.enable_audio = false;
@@ -299,6 +352,12 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     cfg.graphics.shadow_quality = slw::ShadowQuality::Dynamic;
     cfg.graphics.volumetric_quality = slw::VolumetricQuality::Froxel;
     cfg.graphics.enable_bloom = true;
+    cfg.audio_ambience_volume = 0.45f;
+    cfg.audio_music_volume = 0.25f;
+    cfg.audio_sfx_volume = 0.90f;
+    cfg.audio_dialogue_volume = 0.80f;
+    cfg.audio_output_mode = slw::AudioOutputMode::Speakers;
+    cfg.audio_acoustics_quality = slw::AcousticsQuality::Off;
     auto cfg_bytes = slw::ipc::serialize_config_data(cfg);
     auto cfg_dec = slw::ipc::deserialize_config_data(cfg_bytes);
     REQUIRE(cfg_dec.has_value());
@@ -310,28 +369,48 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(cfg_dec->graphics.shadow_quality == slw::ShadowQuality::Dynamic);
     CHECK(cfg_dec->graphics.volumetric_quality == slw::VolumetricQuality::Froxel);
     CHECK(cfg_dec->graphics.enable_bloom == true);
+    CHECK(cfg_dec->audio_ambience_volume == doctest::Approx(0.45f));
+    CHECK(cfg_dec->audio_music_volume == doctest::Approx(0.25f));
+    CHECK(cfg_dec->audio_sfx_volume == doctest::Approx(0.90f));
+    CHECK(cfg_dec->audio_dialogue_volume == doctest::Approx(0.80f));
+    CHECK(cfg_dec->audio_output_mode == slw::AudioOutputMode::Speakers);
+    CHECK(cfg_dec->audio_acoustics_quality == slw::AcousticsQuality::Off);
 
-    // Backward-compatible ConfigData without trailing 3-byte graphics enhancement block defaults to Off/Off/false
-    REQUIRE(cfg_bytes.size() > 3u);
+    // Backward-compatible ConfigData without trailing 18-byte audio upgrade block defaults new fields
+    constexpr size_t k_upgrade_bytes = 18u;
+    REQUIRE(cfg_bytes.size() > k_upgrade_bytes);
+    auto pre_upgrade_dec = slw::ipc::deserialize_config_data(
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - k_upgrade_bytes));
+    REQUIRE(pre_upgrade_dec.has_value());
+    CHECK(pre_upgrade_dec->graphics.enable_bloom == true);
+    CHECK(pre_upgrade_dec->audio_ambience_volume == doctest::Approx(1.0f));
+    CHECK(pre_upgrade_dec->audio_music_volume == doctest::Approx(0.8f));
+    CHECK(pre_upgrade_dec->audio_sfx_volume == doctest::Approx(1.0f));
+    CHECK(pre_upgrade_dec->audio_dialogue_volume == doctest::Approx(1.0f));
+    CHECK(pre_upgrade_dec->audio_output_mode == slw::AudioOutputMode::Headphones);
+    CHECK(pre_upgrade_dec->audio_acoustics_quality == slw::AcousticsQuality::High);
+
+    // Backward-compatible ConfigData without trailing 3-byte graphics enhancement + 18-byte audio upgrade
+    REQUIRE(cfg_bytes.size() > 3u + k_upgrade_bytes);
     auto pre_enh_dec = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 3u));
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (3u + k_upgrade_bytes)));
     REQUIRE(pre_enh_dec.has_value());
     CHECK(pre_enh_dec->pause_when_occluded == false);
     CHECK(pre_enh_dec->graphics.shadow_quality == slw::ShadowQuality::Off);
     CHECK(pre_enh_dec->graphics.volumetric_quality == slw::VolumetricQuality::Off);
     CHECK(pre_enh_dec->graphics.enable_bloom == false);
 
-    // Backward-compatible ConfigData without trailing 1-byte pause_when_occluded + 3-byte enh defaults to true
-    REQUIRE(cfg_bytes.size() > 4u);
+    // Backward-compatible ConfigData without trailing 1-byte pause_when_occluded + 3-byte enh + 18-byte audio upgrade
+    REQUIRE(cfg_bytes.size() > 4u + k_upgrade_bytes);
     auto pre_pwo_dec = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 4u));
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (4u + k_upgrade_bytes)));
     REQUIRE(pre_pwo_dec.has_value());
     CHECK(pre_pwo_dec->enable_audio == false);
     CHECK(pre_pwo_dec->pause_when_occluded == true);
 
-    // Backward-compatible legacy ConfigData without trailing 7-byte audio + 1-byte pause_when_occluded + 3-byte enh
-    REQUIRE(cfg_bytes.size() > 11u);
-    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 11u);
+    // Backward-compatible legacy ConfigData without trailing 7-byte audio + 1-byte pwo + 3-byte enh + 18-byte upgrade
+    REQUIRE(cfg_bytes.size() > 11u + k_upgrade_bytes);
+    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (11u + k_upgrade_bytes));
     auto legacy_dec = slw::ipc::deserialize_config_data(legacy_span);
     REQUIRE(legacy_dec.has_value());
     CHECK(legacy_dec->map == "background02");

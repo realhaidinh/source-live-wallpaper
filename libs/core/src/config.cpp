@@ -222,6 +222,41 @@ std::string_view to_toml_string(ColorGradePreset v) noexcept {
     return "none";
 }
 
+Result<AudioOutputMode> parse_audio_output_mode(std::string_view v) {
+    if (util::equals_ignore_case(v, "headphones")) return AudioOutputMode::Headphones;
+    if (util::equals_ignore_case(v, "speakers")) return AudioOutputMode::Speakers;
+    return make_error(ErrorCode::ConfigError, "Invalid audio_output_mode '{}'", v);
+}
+
+std::string_view to_toml_string(AudioOutputMode v) noexcept {
+    switch (v) {
+    case AudioOutputMode::Headphones:
+        return "headphones";
+    case AudioOutputMode::Speakers:
+        return "speakers";
+    }
+    return "headphones";
+}
+
+Result<AcousticsQuality> parse_acoustics_quality(std::string_view v) {
+    if (util::equals_ignore_case(v, "off")) return AcousticsQuality::Off;
+    if (util::equals_ignore_case(v, "low")) return AcousticsQuality::Low;
+    if (util::equals_ignore_case(v, "high")) return AcousticsQuality::High;
+    return make_error(ErrorCode::ConfigError, "Invalid audio_acoustics_quality '{}'", v);
+}
+
+std::string_view to_toml_string(AcousticsQuality v) noexcept {
+    switch (v) {
+    case AcousticsQuality::Off:
+        return "off";
+    case AcousticsQuality::Low:
+        return "low";
+    case AcousticsQuality::High:
+        return "high";
+    }
+    return "high";
+}
+
 } // namespace
 
 GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
@@ -382,6 +417,45 @@ Result<Config> parse_config(std::string_view toml_text) {
 
     if (auto mute_paused = tbl["mute_when_paused"].value<bool>()) {
         cfg.mute_when_paused = *mute_paused;
+    }
+
+    auto parse_root_unit_float = [&](std::string_view key, float& out_val) -> VoidResult {
+        const toml::node* n = tbl.get(key);
+        if (!n) return {};
+        auto v = n->value<double>();
+        if (!v || !std::isfinite(*v) || *v < 0.0 || *v > 1.0) {
+            return make_error(ErrorCode::ConfigError, "'{}' must be a finite number in [0.0, 1.0]", key);
+        }
+        out_val = static_cast<float>(*v);
+        return {};
+    };
+    if (auto r = parse_root_unit_float("audio_ambience_volume", cfg.audio_ambience_volume); !r)
+        return std::unexpected(r.error());
+    if (auto r = parse_root_unit_float("audio_music_volume", cfg.audio_music_volume); !r)
+        return std::unexpected(r.error());
+    if (auto r = parse_root_unit_float("audio_sfx_volume", cfg.audio_sfx_volume); !r)
+        return std::unexpected(r.error());
+    if (auto r = parse_root_unit_float("audio_dialogue_volume", cfg.audio_dialogue_volume); !r)
+        return std::unexpected(r.error());
+
+    if (const toml::node* out_mode_node = tbl.get("audio_output_mode")) {
+        auto sv = out_mode_node->value<std::string_view>();
+        if (!sv) {
+            return make_error(ErrorCode::ConfigError, "'audio_output_mode' must be a string");
+        }
+        auto parsed_mode = parse_audio_output_mode(*sv);
+        if (!parsed_mode) return std::unexpected(parsed_mode.error());
+        cfg.audio_output_mode = *parsed_mode;
+    }
+
+    if (const toml::node* acq_node = tbl.get("audio_acoustics_quality")) {
+        auto sv = acq_node->value<std::string_view>();
+        if (!sv) {
+            return make_error(ErrorCode::ConfigError, "'audio_acoustics_quality' must be a string");
+        }
+        auto parsed_acq = parse_acoustics_quality(*sv);
+        if (!parsed_acq) return std::unexpected(parsed_acq.error());
+        cfg.audio_acoustics_quality = *parsed_acq;
     }
 
     if (const toml::table* cam_tbl = tbl["camera_override"].as_table()) {
@@ -553,6 +627,12 @@ std::string serialize_config(const Config& cfg) {
     root.insert("audio_volume", static_cast<double>(cfg.audio_volume));
     root.insert("auto_mute_other_audio", cfg.auto_mute_other_audio);
     root.insert("mute_when_paused", cfg.mute_when_paused);
+    root.insert("audio_ambience_volume", static_cast<double>(cfg.audio_ambience_volume));
+    root.insert("audio_music_volume", static_cast<double>(cfg.audio_music_volume));
+    root.insert("audio_sfx_volume", static_cast<double>(cfg.audio_sfx_volume));
+    root.insert("audio_dialogue_volume", static_cast<double>(cfg.audio_dialogue_volume));
+    root.insert("audio_output_mode", to_toml_string(cfg.audio_output_mode));
+    root.insert("audio_acoustics_quality", to_toml_string(cfg.audio_acoustics_quality));
     if (!cfg.cache_dir.empty()) {
         root.insert("cache_dir", cfg.cache_dir.generic_string());
     }
