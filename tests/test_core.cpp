@@ -437,6 +437,7 @@ TEST_CASE("GraphicsConfig presets and resolve_internal_resolution") {
     CHECK(low.lighting_detail == slw::QualityLevel::Low);
     CHECK(low.water_detail == slw::WaterDetail::Simple);
     CHECK(low.particle_detail == slw::QualityLevel::Low);
+    CHECK(low.water_reflection_quality == slw::WaterReflectionQuality::Medium);
     CHECK(slw::detect_graphics_preset(low) == slw::QualityPreset::Low);
 
     const slw::GraphicsConfig med = slw::graphics_preset_config(slw::QualityPreset::Medium);
@@ -447,6 +448,7 @@ TEST_CASE("GraphicsConfig presets and resolve_internal_resolution") {
     CHECK(med.lighting_detail == slw::QualityLevel::Medium);
     CHECK(med.water_detail == slw::WaterDetail::ReflectWorld);
     CHECK(med.particle_detail == slw::QualityLevel::Medium);
+    CHECK(med.water_reflection_quality == slw::WaterReflectionQuality::Medium);
     CHECK(slw::detect_graphics_preset(med) == slw::QualityPreset::Medium);
 
     const slw::GraphicsConfig high = slw::graphics_preset_config(slw::QualityPreset::High);
@@ -458,6 +460,7 @@ TEST_CASE("GraphicsConfig presets and resolve_internal_resolution") {
     CHECK(high.lighting_detail == slw::QualityLevel::High);
     CHECK(high.water_detail == slw::WaterDetail::ReflectAll);
     CHECK(high.particle_detail == slw::QualityLevel::High);
+    CHECK(high.water_reflection_quality == slw::WaterReflectionQuality::High);
     CHECK(slw::detect_graphics_preset(high) == slw::QualityPreset::High);
 
     slw::GraphicsConfig custom = high;
@@ -510,6 +513,7 @@ TEST_CASE("TOML [graphics] round-trip, legacy defaults, and invalid value reject
     cfg.graphics.lighting_detail = slw::QualityLevel::Medium;
     cfg.graphics.water_detail = slw::WaterDetail::ReflectWorld;
     cfg.graphics.particle_detail = slw::QualityLevel::Low;
+    cfg.graphics.water_reflection_quality = slw::WaterReflectionQuality::Medium;
 
     const std::string serialized = slw::serialize_config(cfg);
     auto reparsed = slw::parse_config(serialized);
@@ -532,10 +536,12 @@ TEST_CASE("TOML [graphics] round-trip, legacy defaults, and invalid value reject
         "[graphics]\nlighting_detail = \"off\"\n",
         "[graphics]\nwater_detail = \"ultra\"\n",
         "[graphics]\nparticle_detail = \"extreme\"\n",
+        "[graphics]\nwater_reflection_quality = \"low\"\n",
         "graphics = \"low\"\n",
         "[graphics]\nresolution = 720\n",
         "[graphics]\nanti_aliasing = false\n",
         "[graphics]\nwater_detail = 2\n",
+        "[graphics]\nwater_reflection_quality = 1\n",
     };
     for (const auto bad_toml : bad_configs) {
         auto r = slw::parse_config(bad_toml);

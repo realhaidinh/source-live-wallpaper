@@ -37,6 +37,7 @@ struct Dx11State {
     ID3D11RenderTargetView* rtv = nullptr;
     UINT resize_width = 0;
     UINT resize_height = 0;
+    bool occluded = false;
 };
 
 Dx11State g_dx{};
@@ -65,13 +66,13 @@ bool create_device_d3d(HWND hwnd) {
     sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     sd.BufferDesc.RefreshRate.Numerator = 60;
     sd.BufferDesc.RefreshRate.Denominator = 1;
-    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    sd.Flags = 0;
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
     sd.OutputWindow = hwnd;
     sd.SampleDesc.Count = 1;
     sd.SampleDesc.Quality = 0;
     sd.Windowed = TRUE;
-    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
     UINT create_flags = 0;
     D3D_FEATURE_LEVEL feature_level{};
@@ -202,11 +203,14 @@ struct UiAppState {
 
     std::string status_text = "Connecting to slw-daemon...";
     bool status_is_error = false;
+    bool dirty = true;
+    std::vector<std::byte> last_telemetry_payload;
     std::chrono::steady_clock::time_point last_poll_time{};
 
     void set_status(std::string msg, bool is_err = false) {
         status_text = std::move(msg);
         status_is_error = is_err;
+        dirty = true;
     }
 
     void sync_editors_from_config() {
@@ -295,6 +299,7 @@ struct UiAppState {
         }
 
         poll_telemetry();
+        dirty = true;
         return true;
     }
 
@@ -306,9 +311,11 @@ struct UiAppState {
             set_status("Lost connection to slw-daemon", true);
             return;
         }
-        if (r->msg_type == slw::ipc::MsgType::Telemetry) {
+        if (r->msg_type == slw::ipc::MsgType::Telemetry && r->payload != last_telemetry_payload) {
             if (auto t = slw::ipc::deserialize_telemetry(r->payload)) {
                 telemetry = std::move(*t);
+                last_telemetry_payload = std::move(r->payload);
+                dirty = true;
             }
         }
         last_poll_time = std::chrono::steady_clock::now();
@@ -805,7 +812,7 @@ void draw_ui(UiAppState& app) {
 
                 // Group 2: Detail Levels
                 ImGui::TextColored(k_vgui_gold, "DETAIL LEVELS");
-                ImGui::BeginChild("VguiDetailGroup", ImVec2(0, 160.0f), ImGuiChildFlags_Borders);
+                ImGui::BeginChild("VguiDetailGroup", ImVec2(0, 192.0f), ImGuiChildFlags_Borders);
                 if (ImGui::BeginTable("VguiDetailTable", 2, ImGuiTableFlags_SizingStretchProp)) {
                     ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 210.0f);
                     ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
@@ -849,6 +856,29 @@ void draw_ui(UiAppState& app) {
                             const auto val = static_cast<slw::WaterDetail>(i);
                             if (ImGui::Selectable(k_water_labels[i], app.edit_graphics.water_detail == val)) {
                                 app.edit_graphics.water_detail = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    static constexpr const char* k_water_refl_labels[] = {
+                        "Medium (Half-Res)",
+                        "High (Full-Res)",
+                    };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Water reflection quality");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo(
+                            "##WaterReflQuality",
+                            k_water_refl_labels[static_cast<size_t>(app.edit_graphics.water_reflection_quality)])) {
+                        for (int i = 0; i < 2; ++i) {
+                            const auto val = static_cast<slw::WaterReflectionQuality>(i);
+                            if (ImGui::Selectable(k_water_refl_labels[i],
+                                                  app.edit_graphics.water_reflection_quality == val)) {
+                                app.edit_graphics.water_reflection_quality = val;
                             }
                         }
                         ImGui::EndCombo();
@@ -1005,7 +1035,7 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
     RegisterClassExW(&wc);
 
     HWND hwnd = CreateWindowExW(0, k_ui_window_class, L"Source Live Wallpaper — Options", WS_OVERLAPPEDWINDOW,
-                                CW_USEDEFAULT, CW_USEDEFAULT, 780, 600, nullptr, nullptr, h_instance, nullptr);
+                                CW_USEDEFAULT, CW_USEDEFAULT, 780, 640, nullptr, nullptr, h_instance, nullptr);
 
     if (!hwnd) {
         UnregisterClassW(k_ui_window_class, h_instance);
@@ -1046,14 +1076,88 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
 
     bool done = false;
     int self_test_frames = 0;
+    int pending_frames = 3;
     while (!done) {
         MSG msg{};
+        bool had_input_msg = false;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (msg.message == WM_QUIT) done = true;
+            had_input_msg = true;
         }
         if (done) break;
+
+        if (had_input_msg) {
+            pending_frames = std::max(pending_frames, 3);
+        }
+
+        const bool is_minimized = !cli.self_test && (IsIconic(hwnd) != FALSE);
+
+        // Probe occlusion recovery immediately when window messages arrive (e.g. restore/Alt-Tab).
+        if (!cli.self_test && g_dx.occluded && !is_minimized && had_input_msg) {
+            if (g_dx.swap_chain->Present(0, DXGI_PRESENT_TEST) != DXGI_STATUS_OCCLUDED) {
+                g_dx.occluded = false;
+                pending_frames = std::max(pending_frames, 2);
+            }
+        }
+
+        // Sleep until Win32 input or the next telemetry/occlusion tick instead of spinning when idle.
+        if (!cli.self_test && (is_minimized || g_dx.occluded || pending_frames == 0)) {
+            DWORD timeout_ms = INFINITE;
+            if (!is_minimized) {
+                if (g_dx.occluded) {
+                    timeout_ms = 250u;
+                } else if (app.connected) {
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto elapsed =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(now - app.last_poll_time);
+                    const auto remaining = std::chrono::milliseconds(500) - elapsed;
+                    timeout_ms = (remaining.count() > 0) ? static_cast<DWORD>(remaining.count()) : 0u;
+                }
+                if (io.WantTextInput) {
+                    timeout_ms = std::min<DWORD>(timeout_ms, 250u);
+                }
+            }
+
+            if (timeout_ms > 0u) {
+                const DWORD wait_res =
+                    MsgWaitForMultipleObjectsEx(0, nullptr, timeout_ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                if (wait_res == WAIT_OBJECT_0) {
+                    continue;
+                }
+            }
+
+            if (g_dx.occluded) {
+                if (g_dx.swap_chain->Present(0, DXGI_PRESENT_TEST) != DXGI_STATUS_OCCLUDED) {
+                    g_dx.occluded = false;
+                    pending_frames = std::max(pending_frames, 2);
+                } else {
+                    continue;
+                }
+            }
+
+            if (!is_minimized && app.connected) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now - app.last_poll_time >= std::chrono::milliseconds(500)) {
+                    app.poll_telemetry();
+                }
+            }
+
+            if (app.dirty) {
+                pending_frames = std::max(pending_frames, 2);
+            } else if (io.WantTextInput) {
+                pending_frames = std::max(pending_frames, 1);
+            }
+
+            if (pending_frames == 0) {
+                continue;
+            }
+        }
+
+        if (is_minimized) {
+            continue;
+        }
 
         if (g_dx.resize_width != 0 && g_dx.resize_height != 0) {
             cleanup_render_target();
@@ -1063,6 +1167,7 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
             g_dx.resize_height = 0;
             if (SUCCEEDED(rz)) {
                 create_render_target();
+                pending_frames = std::max(pending_frames, 3);
             } else {
                 done = true;
                 break;
@@ -1076,6 +1181,8 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
             }
         }
 
+        app.dirty = false;
+
         ImGui_ImplDX11_NewFrame();
         ImGui_ImplWin32_NewFrame();
         ImGui::NewFrame();
@@ -1088,7 +1195,18 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
         g_dx.context->ClearRenderTargetView(g_dx.rtv, clear_color);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 
-        g_dx.swap_chain->Present(1, 0);
+        const HRESULT present_res = g_dx.swap_chain->Present(1, 0);
+        if (!cli.self_test && present_res == DXGI_STATUS_OCCLUDED) {
+            g_dx.occluded = true;
+            pending_frames = 0;
+        } else {
+            g_dx.occluded = false;
+            if (app.dirty || ImGui::IsAnyMouseDown()) {
+                pending_frames = std::max(pending_frames, 2);
+            } else if (pending_frames > 0) {
+                --pending_frames;
+            }
+        }
 
         if (cli.self_test && ++self_test_frames >= 3) {
             done = true;

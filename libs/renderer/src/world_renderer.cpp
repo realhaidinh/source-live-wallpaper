@@ -868,8 +868,25 @@ struct WorldRenderer::Impl {
             hdr_refract_initialized = false;
         }
 
-        const uint32_t rw = std::max(1u, target_width / 2u);
-        const uint32_t rh = std::max(1u, target_height / 2u);
+        const uint32_t rw = (graphics.water_reflection_quality == WaterReflectionQuality::High)
+                                ? target_width
+                                : std::max(1u, target_width / 2u);
+        const uint32_t rh = (graphics.water_reflection_quality == WaterReflectionQuality::High)
+                                ? target_height
+                                : std::max(1u, target_height / 2u);
+        if (refl_width != rw || refl_height != rh) {
+            if (refl_color_tex.is_valid()) {
+                rhi->destroy_texture(refl_color_tex);
+                refl_color_tex = {};
+                refl_color_bindless = 0;
+                refl_color_initialized = false;
+            }
+            if (refl_depth_tex.is_valid()) {
+                rhi->destroy_texture(refl_depth_tex);
+                refl_depth_tex = {};
+                refl_depth_initialized = false;
+            }
+        }
         if (!refl_color_tex.is_valid()) {
             rhi::TextureDesc td{};
             td.width = rw;
@@ -2748,6 +2765,24 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
     }
 
     m_impl->graphics = cfg;
+
+    if (m_impl->scene_has_water && m_impl->target_width > 0 && m_impl->target_height > 0) {
+        const uint32_t want_rw = (cfg.water_reflection_quality == WaterReflectionQuality::High)
+                                     ? m_impl->target_width
+                                     : std::max(1u, m_impl->target_width / 2u);
+        const uint32_t want_rh = (cfg.water_reflection_quality == WaterReflectionQuality::High)
+                                     ? m_impl->target_height
+                                     : std::max(1u, m_impl->target_height / 2u);
+        if (m_impl->refl_width != want_rw || m_impl->refl_height != want_rh) {
+            ensure_idle();
+            if (auto r = m_impl->ensure_water_targets(); !r) {
+                return r;
+            }
+            log::info("WorldRenderer switched water reflection target to {}x{} ({})", m_impl->refl_width,
+                      m_impl->refl_height,
+                      cfg.water_reflection_quality == WaterReflectionQuality::High ? "full-res" : "half-res");
+        }
+    }
     return {};
 }
 
@@ -4794,7 +4829,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         }
     };
 
-    // Phase 2: Half-resolution 1x planar reflection pass (before Pass A, clipped above dominantPlaneZ)
+    // Phase 2: 1x planar reflection pass (before Pass A, clipped above dominantPlaneZ)
     if (has_planar_refl) {
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, refl_color.image, VK_IMAGE_ASPECT_COLOR_BIT,

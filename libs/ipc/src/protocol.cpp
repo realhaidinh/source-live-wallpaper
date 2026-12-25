@@ -17,9 +17,10 @@ void write_graphics_config(util::BinaryWriter& w, const GraphicsConfig& g) {
     w.write_pod(static_cast<uint8_t>(g.lighting_detail));
     w.write_pod(static_cast<uint8_t>(g.water_detail));
     w.write_pod(static_cast<uint8_t>(g.particle_detail));
+    w.write_pod(static_cast<uint8_t>(g.water_reflection_quality));
 }
 
-bool read_graphics_config(util::BinaryReader& r, GraphicsConfig& g) {
+bool read_graphics_config(util::BinaryReader& r, GraphicsConfig& g, bool read_ext = true) {
     uint8_t res = 0;
     uint8_t aa = 0;
     uint8_t tf = 0;
@@ -39,6 +40,13 @@ bool read_graphics_config(util::BinaryReader& r, GraphicsConfig& g) {
     out.lighting_detail = static_cast<QualityLevel>(ld);
     out.water_detail = static_cast<WaterDetail>(wd);
     out.particle_detail = static_cast<QualityLevel>(pd);
+    if (read_ext && !r.at_end()) {
+        uint8_t wrq = 0;
+        if (!r.read_pod(wrq)) {
+            return false;
+        }
+        out.water_reflection_quality = static_cast<WaterReflectionQuality>(wrq);
+    }
     if (!is_valid_graphics_config(out)) {
         return false;
     }
@@ -205,7 +213,7 @@ Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> b
 }
 
 std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
-    util::BinaryWriter w(8u);
+    util::BinaryWriter w(9u);
     write_graphics_config(w, p.graphics);
     w.write_bool(p.persist);
     return w.take_bytes();
@@ -214,7 +222,11 @@ std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
 Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     SetGraphicsPayload p{};
-    if (!read_graphics_config(r, p.graphics) || !r.read_bool(p.persist) || !r.at_end()) {
+    const bool has_ext = (bytes.size() == 9u);
+    if (!has_ext && bytes.size() != 8u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
+    }
+    if (!read_graphics_config(r, p.graphics, has_ext) || !r.read_bool(p.persist) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
     }
     return p;

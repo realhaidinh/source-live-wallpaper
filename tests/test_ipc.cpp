@@ -86,11 +86,19 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
 
-    // Legacy ConfigData without trailing 7 graphics bytes defaults to High
-    REQUIRE(cfg_bytes.size() > 7u);
-    auto legacy_cfg = slw::ipc::deserialize_config_data(std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 7u));
+    // Legacy ConfigData without trailing 8 graphics bytes defaults to High
+    REQUIRE(cfg_bytes.size() > 8u);
+    auto legacy_cfg =
+        slw::ipc::deserialize_config_data(std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 8u));
     REQUIRE(legacy_cfg.has_value());
     CHECK(legacy_cfg->graphics == slw::graphics_preset_config(slw::QualityPreset::High));
+
+    // Legacy 7-byte GraphicsConfig defaults water_reflection_quality to High
+    auto legacy7_cfg =
+        slw::ipc::deserialize_config_data(std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 1u));
+    REQUIRE(legacy7_cfg.has_value());
+    CHECK(legacy7_cfg->graphics.water_detail == cfg.graphics.water_detail);
+    CHECK(legacy7_cfg->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
 
     // Corrupted trailing graphics enum byte is rejected
     auto bad_cfg_bytes = cfg_bytes;
@@ -105,6 +113,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     slw::ipc::SetGraphicsPayload sg{};
     sg.graphics = slw::graphics_preset_config(slw::QualityPreset::Medium);
     sg.graphics.texture_filtering = slw::TextureFilterMode::Aniso16x;
+    sg.graphics.water_reflection_quality = slw::WaterReflectionQuality::High;
     sg.persist = true;
     const auto sg_bytes = slw::ipc::serialize_set_graphics(sg);
     auto sg_frame = slw::ipc::encode_frame(slw::ipc::MsgType::SetGraphics, sg_bytes, slw::ipc::k_flag_none);
@@ -117,7 +126,15 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(sg_out->graphics == sg.graphics);
     CHECK(sg_out->persist == true);
 
-    for (size_t i = 0; i < 7u; ++i) {
+    // Legacy 8-byte SetGraphics payload defaults water_reflection_quality to High
+    std::vector<std::byte> legacy_sg(sg_bytes.begin(), sg_bytes.begin() + 7);
+    legacy_sg.push_back(sg_bytes.back());
+    auto legacy_sg_out = slw::ipc::deserialize_set_graphics(legacy_sg);
+    REQUIRE(legacy_sg_out.has_value());
+    CHECK(legacy_sg_out->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
+    CHECK(legacy_sg_out->persist == true);
+
+    for (size_t i = 0; i < 8u; ++i) {
         auto mutated = sg_bytes;
         mutated[i] = std::byte{ 99 };
         auto res = slw::ipc::deserialize_set_graphics(mutated);

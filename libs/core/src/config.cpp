@@ -138,6 +138,22 @@ std::string_view to_toml_string(WaterDetail v) noexcept {
     return "reflect_all";
 }
 
+Result<WaterReflectionQuality> parse_water_reflection_quality(std::string_view v) {
+    if (util::equals_ignore_case(v, "medium")) return WaterReflectionQuality::Medium;
+    if (util::equals_ignore_case(v, "high")) return WaterReflectionQuality::High;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.water_reflection_quality '{}'", v);
+}
+
+std::string_view to_toml_string(WaterReflectionQuality v) noexcept {
+    switch (v) {
+    case WaterReflectionQuality::Medium:
+        return "medium";
+    case WaterReflectionQuality::High:
+        return "high";
+    }
+    return "high";
+}
+
 } // namespace
 
 GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
@@ -151,6 +167,7 @@ GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
             QualityLevel::Low,
             WaterDetail::Simple,
             QualityLevel::Low,
+            WaterReflectionQuality::Medium,
         };
     case QualityPreset::Medium:
         return GraphicsConfig{
@@ -161,6 +178,7 @@ GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
             QualityLevel::Medium,
             WaterDetail::ReflectWorld,
             QualityLevel::Medium,
+            WaterReflectionQuality::Medium,
         };
     case QualityPreset::High:
     case QualityPreset::Custom:
@@ -200,7 +218,8 @@ bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept {
            static_cast<uint8_t>(cfg.model_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.lighting_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.water_detail) <= static_cast<uint8_t>(WaterDetail::ReflectAll) &&
-           static_cast<uint8_t>(cfg.particle_detail) <= static_cast<uint8_t>(QualityLevel::High);
+           static_cast<uint8_t>(cfg.particle_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
+           static_cast<uint8_t>(cfg.water_reflection_quality) <= static_cast<uint8_t>(WaterReflectionQuality::High);
 }
 
 Result<Config> parse_config(std::string_view toml_text) {
@@ -344,6 +363,13 @@ Result<Config> parse_config(std::string_view toml_text) {
             if (!r) return std::unexpected(r.error());
             cfg.graphics.particle_detail = *r;
         }
+        if (auto wrq = get_str("water_reflection_quality"); !wrq) {
+            return std::unexpected(wrq.error());
+        } else if (*wrq) {
+            auto r = parse_water_reflection_quality(**wrq);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.water_reflection_quality = *r;
+        }
     }
 
     return cfg;
@@ -399,6 +425,7 @@ std::string serialize_config(const Config& cfg) {
         gfx_tbl.insert("lighting_detail", to_toml_string(cfg.graphics.lighting_detail));
         gfx_tbl.insert("water_detail", to_toml_string(cfg.graphics.water_detail));
         gfx_tbl.insert("particle_detail", to_toml_string(cfg.graphics.particle_detail));
+        gfx_tbl.insert("water_reflection_quality", to_toml_string(cfg.graphics.water_reflection_quality));
         root.insert("graphics", std::move(gfx_tbl));
     }
 

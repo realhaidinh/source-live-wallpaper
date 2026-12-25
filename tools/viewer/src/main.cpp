@@ -90,6 +90,7 @@ void print_usage() {
                 "  --resolution <r>      Internal target: native | 1440p | 1080p | 900p | 720p\n"
                 "  --aa <mode>           Anti-aliasing: none | 2x | 4x\n"
                 "  --water <mode>        Water detail: simple | world | all\n"
+                "  --water-refl <q>      Water reflection quality: medium (half-res) | high (full-res)\n"
                 "  --lighting <lvl>      Lighting detail: low | medium | high\n"
                 "  --model <lvl>         Model detail: low | medium | high\n"
                 "  --particles <lvl>     Particle/effect detail: low | medium | high\n"
@@ -291,6 +292,17 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 opt.graphics.water_detail = slw::WaterDetail::ReflectAll;
             else {
                 std::fprintf(stderr, "Invalid --water value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--water-refl") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "medium") || slw::util::equals_ignore_case(val, "half"))
+                opt.graphics.water_reflection_quality = slw::WaterReflectionQuality::Medium;
+            else if (slw::util::equals_ignore_case(val, "high") || slw::util::equals_ignore_case(val, "full"))
+                opt.graphics.water_reflection_quality = slw::WaterReflectionQuality::High;
+            else {
+                std::fprintf(stderr, "Invalid --water-refl value: '%s'\n", val);
                 return false;
             }
         } else if (arg == "--lighting" || arg == "--model" || arg == "--particles") {

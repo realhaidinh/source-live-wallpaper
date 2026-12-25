@@ -55,6 +55,11 @@ enum class WaterDetail : uint8_t {
     ReflectAll = 2,
 };
 
+enum class WaterReflectionQuality : uint8_t {
+    Medium = 0, // Half-resolution planar reflection target
+    High = 1,   // Full-resolution planar reflection target
+};
+
 struct GraphicsConfig {
     ResolutionTarget resolution = ResolutionTarget::Native;
     AntiAliasingMode anti_aliasing = AntiAliasingMode::Msaa4x;
@@ -63,6 +68,7 @@ struct GraphicsConfig {
     QualityLevel lighting_detail = QualityLevel::High;
     WaterDetail water_detail = WaterDetail::ReflectAll;
     QualityLevel particle_detail = QualityLevel::High;
+    WaterReflectionQuality water_reflection_quality = WaterReflectionQuality::High;
 
     bool operator==(const GraphicsConfig&) const noexcept = default;
 };

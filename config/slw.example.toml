@@ -51,5 +51,7 @@ model_detail = "high"
 lighting_detail = "high"
 # simple | reflect_world | reflect_all
 water_detail = "reflect_all"
+# medium (half-res) | high (full-res)
+water_reflection_quality = "high"
 # low | medium | high
 particle_detail = "high"
