@@ -92,6 +92,22 @@ void blend_poses_trs(std::vector<BonePose>& dst, std::span<const BonePose> src, 
                      std::span<const float> bone_weights = {}) {
 
     const size_t n = std::min(dst.size(), src.size());
+    const bool uniform_weights = bone_weights.empty();
+    if (uniform_weights) {
+        const float w = std::clamp(weight, 0.0f, 1.0f);
+        if (w <= 1e-5f) return;
+        if (w >= 0.9999f) {
+            std::copy_n(src.data(), n, dst.data());
+            return;
+        }
+        for (size_t i = 0; i < n; ++i) {
+            dst[i].pos = glm::mix(dst[i].pos, src[i].pos, w);
+            const float abs_cos = std::abs(glm::dot(dst[i].rot, src[i].rot));
+            dst[i].rot = (abs_cos >= 0.90f) ? nlerp_shortest(dst[i].rot, src[i].rot, w)
+                                            : slerp_shortest(dst[i].rot, src[i].rot, w);
+        }
+        return;
+    }
     for (size_t i = 0; i < n; ++i) {
         const float bw = (i < bone_weights.size()) ? bone_weights[i] : 1.0f;
         const float w = std::clamp(weight * bw, 0.0f, 1.0f);
@@ -100,7 +116,9 @@ void blend_poses_trs(std::vector<BonePose>& dst, std::span<const BonePose> src, 
             dst[i] = src[i];
         } else {
             dst[i].pos = glm::mix(dst[i].pos, src[i].pos, w);
-            dst[i].rot = slerp_shortest(dst[i].rot, src[i].rot, w);
+            const float abs_cos = std::abs(glm::dot(dst[i].rot, src[i].rot));
+            dst[i].rot = (abs_cos >= 0.90f) ? nlerp_shortest(dst[i].rot, src[i].rot, w)
+                                            : slerp_shortest(dst[i].rot, src[i].rot, w);
         }
     }
 }
@@ -482,7 +500,33 @@ void compute_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const 
     std::vector<SkinMatrix3x4>& world_mats = scratch ? scratch->world_mats : local_world_mats;
     world_mats.resize(n);
 
-    // 0 = unvisited, 1 = visiting (cycle guard), 2 = computed
+    // Fast iterative path when bones are topologically ordered (parent < b, true for HL2 MDLs).
+    bool is_topo = true;
+    for (size_t b = 0; b < n; ++b) {
+        const int32_t parent = skel.bones[b].parent;
+        if (parent >= static_cast<int32_t>(b) && static_cast<size_t>(parent) < n) {
+            is_topo = false;
+            break;
+        }
+    }
+
+    if (is_topo) {
+        const size_t pose_n = local_poses.size();
+        for (size_t b = 0; b < n; ++b) {
+            const BonePose lp = (b < pose_n) ? local_poses[b] : BonePose{ skel.bones[b].pos, skel.bones[b].quat };
+            const SkinMatrix3x4 local_m = trs_to_mat3x4(lp.pos, lp.rot);
+            const int32_t parent = skel.bones[b].parent;
+            if (parent >= 0) {
+                world_mats[b] = mul_3x4(world_mats[static_cast<size_t>(parent)], local_m.rows);
+            } else {
+                world_mats[b] = local_m;
+            }
+            out_matrices[b] = mul_3x4(world_mats[b], skel.bones[b].pose_to_bone);
+        }
+        return;
+    }
+
+    // Fallback for non-topological/cyclic skeletons: 0 = unvisited, 1 = visiting, 2 = computed
     std::vector<uint8_t> local_state;
     std::vector<uint8_t>& state = scratch ? scratch->visit_state : local_state;
     state.assign(n, 0u);

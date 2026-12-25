@@ -576,7 +576,7 @@ TEST_CASE("SkeletonPoseScratch matches un-scratched evaluation and retains capac
     CHECK(pose_cap >= skel.bones.size());
     CHECK(prev_cap >= skel.bones.size());
     CHECK(world_cap >= skel.bones.size());
-    CHECK(state_cap >= skel.bones.size());
+    CHECK(state_cap == 0u); // Topological skeleton uses iterative FK fast path (no visit_state alloc)
     CHECK(scratch.levels[0].row0_right.capacity() >= skel.bones.size());
     CHECK(scratch.levels[0].row1.capacity() >= skel.bones.size());
     CHECK(scratch.levels[0].row1_right.capacity() >= skel.bones.size());

@@ -1,4 +1,5 @@
 #include "slw/scene/scene_ir.hpp"
+#include "slw/core/simd.hpp"
 
 #include <glm/geometric.hpp>
 
@@ -35,6 +36,24 @@ FrustumPlanes FrustumPlanes::from_view_proj_vulkan_zo(const glm::mat4& vp) noexc
 }
 
 bool FrustumPlanes::intersects_aabb(const glm::vec3& b_min, const glm::vec3& b_max) const noexcept {
+#if SLW_ARCH_X86_64
+    const __m128 v_min = _mm_set_ps(1.0f, b_min.z, b_min.y, b_min.x);
+    const __m128 v_max = _mm_set_ps(1.0f, b_max.z, b_max.y, b_max.x);
+    const __m128 zero = _mm_setzero_ps();
+    for (const glm::vec4& p : planes) {
+        const __m128 vp = _mm_loadu_ps(&p.x);
+        const __m128 mask = _mm_cmpge_ps(vp, zero);
+        const __m128 pv = _mm_or_ps(_mm_and_ps(mask, v_max), _mm_andnot_ps(mask, v_min));
+        const __m128 prod = _mm_mul_ps(vp, pv);
+        const __m128 sh1 = _mm_shuffle_ps(prod, prod, _MM_SHUFFLE(2, 3, 0, 1));
+        const __m128 s1 = _mm_add_ps(prod, sh1);
+        const __m128 sh2 = _mm_shuffle_ps(s1, s1, _MM_SHUFFLE(1, 0, 3, 2));
+        if (_mm_cvtss_f32(_mm_add_ss(s1, sh2)) < 0.0f) {
+            return false;
+        }
+    }
+    return true;
+#else
     for (const glm::vec4& p : planes) {
         const glm::vec3 positive_vertex((p.x >= 0.0f) ? b_max.x : b_min.x, (p.y >= 0.0f) ? b_max.y : b_min.y,
                                         (p.z >= 0.0f) ? b_max.z : b_min.z);
@@ -43,6 +62,7 @@ bool FrustumPlanes::intersects_aabb(const glm::vec3& b_min, const glm::vec3& b_m
         }
     }
     return true;
+#endif
 }
 
 int32_t WorldScene::find_cluster_for_point(const glm::vec3& world_point) const noexcept {
