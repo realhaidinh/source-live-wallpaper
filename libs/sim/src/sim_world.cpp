@@ -75,6 +75,9 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "env_soundscape") || util::equals_ignore_case(cls, "env_soundscape_proxy")) {
         return SimEntityKind::EnvSoundscape;
     }
+    if (util::equals_ignore_case(cls, "logic_choreographed_scene")) {
+        return SimEntityKind::ChoreographedScene;
+    }
     if (cls.size() > 4u && util::starts_with_ignore_case(cls, "npc_") &&
         !util::equals_ignore_case(cls, "npc_heli_avoidsphere")) {
         return SimEntityKind::Npc;
@@ -149,6 +152,12 @@ void SimWorld::clear() {
     m_sound_stimulus_count = 0;
     m_nav_graph.clear();
     m_collision_bvh.clear();
+    m_surface_names.clear();
+    m_vcd_scenes.clear();
+    m_sound_event_ring.clear();
+    m_next_sound_event_seq = 1u;
+    m_sound_events_this_tick = 0u;
+    m_alt_foot_toggle = false;
     m_scratch_lower.clear();
     m_scratch_targets.clear();
     m_scratch_ready_makers.clear();
@@ -804,6 +813,22 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             }
         }
         m_registry.emplace_or_replace<SoundscapeComponent>(h, sc);
+    }
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& src = list.entities[i];
+        if (!util::equals_ignore_case(src.class_name(), "logic_choreographed_scene")) continue;
+        const entt::entity h = find_entity(static_cast<uint32_t>(i));
+        if (h == entt::null || !m_registry.valid(h)) continue;
+        ChoreographedSceneComponent cs{};
+        if (auto sf = src.find_string("SceneFile")) {
+            cs.scene_file = util::to_lower_ascii(util::trim_ascii(*sf));
+            util::normalize_slashes_in_place(cs.scene_file);
+        }
+        if (auto t1 = src.find_string("target1")) cs.targets[0] = std::string(util::trim_ascii(*t1));
+        if (auto t2 = src.find_string("target2")) cs.targets[1] = std::string(util::trim_ascii(*t2));
+        if (auto t3 = src.find_string("target3")) cs.targets[2] = std::string(util::trim_ascii(*t3));
+        if (auto t4 = src.find_string("target4")) cs.targets[3] = std::string(util::trim_ascii(*t4));
+        m_registry.emplace_or_replace<ChoreographedSceneComponent>(h, std::move(cs));
     }
     run_audio_system();
 }
@@ -1495,6 +1520,40 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         }
         break;
 
+    case SimEntityKind::ChoreographedScene:
+        if (auto* cs = m_registry.try_get<ChoreographedSceneComponent>(handle)) {
+            const uint32_t ent_id = m_registry.get<ecs::EntityId>(handle).value;
+            if (util::equals_ignore_case(ev.input, "Start")) {
+                cs->playing = true;
+                cs->paused = false;
+                cs->elapsed = 0.0f;
+                cs->next_event_idx = 0u;
+                cs->play_seq += 1u;
+                if (auto* io = m_registry.try_get<EntityIoComponent>(handle)) {
+                    m_io_queue.fire_output_list(m_sim_time, ev.activator_id, ent_id, io->outputs, "OnStart");
+                }
+            } else if (util::equals_ignore_case(ev.input, "Pause")) {
+                if (cs->playing) cs->paused = true;
+            } else if (util::equals_ignore_case(ev.input, "Resume")) {
+                if (cs->playing) cs->paused = false;
+            } else if (util::equals_ignore_case(ev.input, "Cancel") ||
+                       util::equals_ignore_case(ev.input, "CancelAtNextInterrupt")) {
+                if (cs->playing) {
+                    cs->playing = false;
+                    cs->paused = false;
+                    SimSoundEvent stop_ev{};
+                    stop_ev.entity_id = ent_id;
+                    stop_ev.category = AudioCategory::Dialogue;
+                    stop_ev.is_stop_entity = true;
+                    emit_sound_event(stop_ev);
+                    if (auto* io = m_registry.try_get<EntityIoComponent>(handle)) {
+                        m_io_queue.fire_output_list(m_sim_time, ev.activator_id, ent_id, io->outputs, "OnCanceled");
+                    }
+                }
+            }
+        }
+        break;
+
     case SimEntityKind::AmbientGeneric:
         if (auto* ag = m_registry.try_get<AmbientGenericComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "PlaySound")) {
@@ -1986,6 +2045,7 @@ void SimWorld::set_skeleton_data(std::span<const formats::ParsedSkeleton> skelet
             sm.duration = src.sequence_duration(static_cast<int32_t>(s));
             sm.fade_in_time = src.sequences[s].fade_in_time;
             sm.looping = src.sequence_is_looping(static_cast<int32_t>(s));
+            sm.events = src.sequences[s].events;
             meta.sequences.push_back(std::move(sm));
         }
         meta.pose_params.reserve(src.pose_params.size());
@@ -2078,6 +2138,131 @@ void SimWorld::start_sequence_on_entity(entt::entity handle, AnimComponent& ac, 
     }
 }
 
+void SimWorld::set_surface_names(std::vector<std::string> surface_names) {
+    m_surface_names = std::move(surface_names);
+}
+
+void SimWorld::register_choreographed_scene(std::string_view scene_path, formats::ParsedVcdScene scene) {
+    std::string key = util::to_lower_ascii(util::trim_ascii(scene_path));
+    util::normalize_slashes_in_place(key);
+    while (!key.empty() && key.front() == '/') key.erase(key.begin());
+    if (key.empty()) return;
+    m_vcd_scenes[key] = std::move(scene);
+}
+
+bool SimWorld::emit_sound_event(SimSoundEvent ev) {
+    if (m_sound_events_this_tick >= k_max_sound_events_per_tick) {
+        return false;
+    }
+    ev.event_seq = m_next_sound_event_seq++;
+    m_sound_events_this_tick += 1u;
+    constexpr size_t k_max_ring = 64u;
+    if (m_sound_event_ring.size() >= k_max_ring) {
+        m_sound_event_ring.erase(m_sound_event_ring.begin());
+    }
+    m_sound_event_ring.push_back(ev);
+    return true;
+}
+
+void SimWorld::emit_bird_vocal(entt::entity bird_handle, uint32_t* stimulus_burst_counter) {
+    if (bird_handle == entt::null || !m_registry.valid(bird_handle)) return;
+    auto* bc = m_registry.try_get<BirdComponent>(bird_handle);
+    const auto* id = m_registry.try_get<ecs::EntityId>(bird_handle);
+    const auto* wt = m_registry.try_get<ecs::WorldTransform>(bird_handle);
+    if (!bc || !id || !wt) return;
+    if (m_sim_time - bc->last_vocal_time < 1.5) return;
+    if (stimulus_burst_counter && *stimulus_burst_counter >= 3u) return;
+
+    std::string_view sound_name = "NPC_Crow.Alert";
+    if (const auto* names = m_registry.try_get<ecs::NameTag>(bird_handle)) {
+        if (util::equals_ignore_case(names->class_name, "npc_pigeon")) {
+            sound_name = "NPC_Pigeon.Idle";
+        } else if (util::equals_ignore_case(names->class_name, "npc_seagull")) {
+            sound_name = "NPC_Seagull.Pain";
+        }
+    }
+
+    SimSoundEvent ev{};
+    ev.entity_id = id->value;
+    ev.category = AudioCategory::NpcSfx;
+    ev.pos = wt->pos;
+    ev.volume = 0.85f;
+    ev.pitch = 95.0f + static_cast<float>(next_random() % 11u);
+    ev.soundlevel_db = 75.0f;
+    const size_t n = std::min(sound_name.size(), ev.sound_name.size() - 1u);
+    std::memcpy(ev.sound_name.data(), sound_name.data(), n);
+    ev.sound_name[n] = '\0';
+
+    if (emit_sound_event(ev)) {
+        bc->last_vocal_time = m_sim_time;
+        if (stimulus_burst_counter) *stimulus_burst_counter += 1u;
+    }
+}
+
+void SimWorld::run_choreographed_scene_system(float fdt) {
+    auto view = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility,
+                                ChoreographedSceneComponent>();
+    for (auto [h, id, wt, vis, cs] : view.each()) {
+        if (!vis.alive || !cs.playing || cs.paused) continue;
+
+        auto it = m_vcd_scenes.find(cs.scene_file);
+        if (it == m_vcd_scenes.end() && !cs.scene_file.starts_with("scenes/")) {
+            it = m_vcd_scenes.find("scenes/" + cs.scene_file);
+        }
+        if (it == m_vcd_scenes.end()) {
+            cs.playing = false;
+            continue;
+        }
+        const formats::ParsedVcdScene& scene = it->second;
+        cs.elapsed += fdt;
+
+        while (cs.next_event_idx < scene.speak_events.size() &&
+               scene.speak_events[cs.next_event_idx].start_time <= cs.elapsed) {
+            const auto& sp = scene.speak_events[cs.next_event_idx++];
+            glm::vec3 speak_pos = wt.pos;
+            entt::entity speaker_h = entt::null;
+            if (!sp.actor_name.empty()) {
+                for (const auto& t : cs.targets) {
+                    if (!t.empty() && util::equals_ignore_case(t, sp.actor_name)) {
+                        speaker_h = find_first_handle_by_target(t);
+                        break;
+                    }
+                }
+                if (speaker_h == entt::null) {
+                    speaker_h = find_first_handle_by_target(sp.actor_name);
+                }
+            }
+            if (speaker_h == entt::null && !cs.targets[0].empty()) {
+                speaker_h = find_first_handle_by_target(cs.targets[0]);
+            }
+            if (speaker_h != entt::null && m_registry.valid(speaker_h)) {
+                if (const auto* swt = m_registry.try_get<ecs::WorldTransform>(speaker_h)) {
+                    speak_pos = swt->pos;
+                }
+            }
+
+            SimSoundEvent ev{};
+            ev.entity_id = id.value;
+            ev.category = AudioCategory::Dialogue;
+            ev.pos = speak_pos;
+            ev.volume = std::clamp(sp.volume, 0.0f, 1.0f);
+            ev.pitch = static_cast<float>(std::clamp(sp.pitch, 10, 255));
+            ev.soundlevel_db = 75.0f;
+            const size_t n = std::min(sp.sound_name.size(), ev.sound_name.size() - 1u);
+            std::memcpy(ev.sound_name.data(), sp.sound_name.data(), n);
+            ev.sound_name[n] = '\0';
+            emit_sound_event(ev);
+        }
+
+        if (cs.next_event_idx >= scene.speak_events.size() && cs.elapsed >= scene.duration) {
+            cs.playing = false;
+            if (auto* io = m_registry.try_get<EntityIoComponent>(h)) {
+                m_io_queue.fire_output_list(m_sim_time, id.value, id.value, io->outputs, "OnCompletion");
+            }
+        }
+    }
+}
+
 void SimWorld::run_anim_system(float fdt) {
     auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, AnimComponent>();
     for (auto [h, id, vis, ac] : view.each()) {
@@ -2092,26 +2277,93 @@ void SimWorld::run_anim_system(float fdt) {
 
         // Advance current sequence cycle
         if (seq_meta.duration > 1e-4f && std::abs(ac.playback_rate) > 1e-5f) {
+            const float prev_c = ac.cycle;
             const float delta_cycle = (ac.playback_rate * fdt) / seq_meta.duration;
-            ac.cycle += delta_cycle;
+            const float raw_new_c = prev_c + delta_cycle;
+            bool wrapped = false;
+            ac.cycle = raw_new_c;
             if (seq_meta.looping) {
+                if (raw_new_c >= 1.0f) wrapped = true;
                 ac.cycle = std::fmod(ac.cycle, 1.0f);
                 if (ac.cycle < 0.0f) ac.cycle += 1.0f;
             } else {
                 if (ac.cycle >= 1.0f) {
                     ac.cycle = 1.0f;
-                    if (!ac.finished) {
-                        ac.finished = true;
-                        if (auto* io = m_registry.try_get<EntityIoComponent>(h)) {
-                            m_io_queue.fire_output_list(m_sim_time, id.value, id.value, io->outputs, "OnAnimationDone");
-                        }
-                        if (!ac.hold_animation && ac.seq != ac.default_seq && ac.default_seq >= 0 &&
-                            static_cast<size_t>(ac.default_seq) < skel.sequences.size()) {
-                            start_sequence_on_entity(h, ac, ac.default_seq, true, id.value);
-                        }
-                    }
                 } else if (ac.cycle < 0.0f) {
                     ac.cycle = 0.0f;
+                }
+            }
+
+            // Detect MDL animation sound/footstep event crossings on forward playback
+            if (delta_cycle > 0.0f && !seq_meta.events.empty()) {
+                const auto* wt = m_registry.try_get<ecs::WorldTransform>(h);
+                const glm::vec3 ev_pos = wt ? wt->pos : glm::vec3(0.0f);
+                for (const auto& sev : seq_meta.events) {
+                    const float ec = sev.cycle;
+                    const bool crossed = wrapped
+                                             ? ((ec > prev_c && ec <= 1.0f) || (ec >= 0.0f && ec <= ac.cycle))
+                                             : ((ec > prev_c && ec <= ac.cycle) ||
+                                                (prev_c == 0.0f && ac.cycle > 0.0f && ec == 0.0f));
+                    if (!crossed) continue;
+
+                    const bool is_left_foot = util::equals_ignore_case(sev.event_name, "AE_NPC_LEFTFOOT") ||
+                                              sev.event == 2050;
+                    const bool is_right_foot = util::equals_ignore_case(sev.event_name, "AE_NPC_RIGHTFOOT") ||
+                                               sev.event == 2051;
+                    const bool is_generic_foot = util::equals_ignore_case(sev.event_name, "AE_CL_FOOTSTEP") ||
+                                                 util::equals_ignore_case(sev.event_name, "AE_SV_FOOTSTEP");
+                    if (is_left_foot || is_right_foot || is_generic_foot) {
+                        SimSoundEvent out_ev{};
+                        out_ev.entity_id = id.value;
+                        out_ev.category = AudioCategory::NpcSfx;
+                        out_ev.pos = ev_pos;
+                        out_ev.volume = 0.7f;
+                        out_ev.soundlevel_db = 70.0f;
+                        out_ev.is_footstep = true;
+                        out_ev.is_left_foot = is_left_foot ? true : (is_right_foot ? false : (m_alt_foot_toggle = !m_alt_foot_toggle));
+                        std::string_view surf = "default";
+                        if (!m_collision_bvh.empty()) {
+                            if (auto ghit = m_collision_bvh.trace_ground(ev_pos, 32.0f, 96.0f)) {
+                                if (ghit->surface_index < m_surface_names.size() &&
+                                    !m_surface_names[ghit->surface_index].empty()) {
+                                    surf = m_surface_names[ghit->surface_index];
+                                }
+                            }
+                        }
+                        const size_t sn = std::min(surf.size(), out_ev.surface_prop.size() - 1u);
+                        std::memcpy(out_ev.surface_prop.data(), surf.data(), sn);
+                        out_ev.surface_prop[sn] = '\0';
+                        emit_sound_event(out_ev);
+                        continue;
+                    }
+
+                    const bool is_play_sound = util::equals_ignore_case(sev.event_name, "AE_CL_PLAYSOUND") ||
+                                               util::equals_ignore_case(sev.event_name, "AE_SV_PLAYSOUND") ||
+                                               util::equals_ignore_case(sev.event_name, "AE_CL_PLAYSOUND_LOOPING") ||
+                                               sev.event == 5004 || sev.event == 1008;
+                    if (is_play_sound && !sev.options.empty()) {
+                        SimSoundEvent out_ev{};
+                        out_ev.entity_id = id.value;
+                        out_ev.category = AudioCategory::NpcSfx;
+                        out_ev.pos = ev_pos;
+                        out_ev.volume = 0.85f;
+                        out_ev.soundlevel_db = 75.0f;
+                        const size_t sn = std::min(sev.options.size(), out_ev.sound_name.size() - 1u);
+                        std::memcpy(out_ev.sound_name.data(), sev.options.data(), sn);
+                        out_ev.sound_name[sn] = '\0';
+                        emit_sound_event(out_ev);
+                    }
+                }
+            }
+
+            if (!seq_meta.looping && ac.cycle >= 1.0f && !ac.finished) {
+                ac.finished = true;
+                if (auto* io = m_registry.try_get<EntityIoComponent>(h)) {
+                    m_io_queue.fire_output_list(m_sim_time, id.value, id.value, io->outputs, "OnAnimationDone");
+                }
+                if (!ac.hold_animation && ac.seq != ac.default_seq && ac.default_seq >= 0 &&
+                    static_cast<size_t>(ac.default_seq) < skel.sequences.size()) {
+                    start_sequence_on_entity(h, ac, ac.default_seq, true, id.value);
                 }
             }
         }
@@ -2147,6 +2399,7 @@ void SimWorld::step(double dt) {
     m_prev_sim_time = m_sim_time;
     m_sim_time += dt;
     m_tick_index += 1u;
+    m_sound_events_this_tick = 0u;
 
     // 1. Save previous world transforms & light intensities for smooth Render-thread interpolation
     {
@@ -2188,6 +2441,7 @@ void SimWorld::step(double dt) {
     run_npc_navigation_system(fdt);
     run_head_tracking_system(fdt);
     run_anim_system(fdt);
+    run_choreographed_scene_system(fdt);
 
     // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick
     drain_ready_events(processed);
@@ -2399,6 +2653,7 @@ void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
         out_snapshot.ambient_generics.push_back(dst);
     }
     out_snapshot.soundscape = m_soundscape;
+    out_snapshot.sound_events = m_sound_event_ring;
 }
 
 void SimWorld::run_light_style_system() {

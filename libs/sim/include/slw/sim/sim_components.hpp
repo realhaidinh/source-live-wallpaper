@@ -47,6 +47,7 @@ enum class SimEntityKind : uint8_t {
     AiGoalActBusy,
     AmbientGeneric,
     EnvSoundscape,
+    ChoreographedScene,
 };
 
 struct EntityKindTag {
@@ -250,6 +251,7 @@ struct BirdComponent {
     int32_t soar_seq = -1;
     int32_t land_seq = -1;
     entt::entity flight_path_corner = entt::null;
+    double last_vocal_time = -10.0;
 };
 
 struct NpcComponent {
@@ -412,6 +414,16 @@ struct SoundscapeComponent {
     float radius = 128.0f;
     std::array<entt::entity, 8> position_entities{ entt::null, entt::null, entt::null, entt::null,
                                                    entt::null, entt::null, entt::null, entt::null };
+};
+
+struct ChoreographedSceneComponent {
+    std::string scene_file;
+    std::array<std::string, 4> targets{};
+    bool playing = false;
+    bool paused = false;
+    float elapsed = 0.0f;
+    uint32_t next_event_idx = 0;
+    uint32_t play_seq = 0;
 };
 
 } // namespace slw::sim

@@ -1563,3 +1563,221 @@ TEST_CASE("Audio Formats: Real HL2 surfaceproperties, MDL sequence events, and s
         }
     }
 }
+
+TEST_CASE("Audio Sim: NavCollisionBvh surface_index and SimWorld MDL event crossings + footsteps") {
+    // 1. Build a floor quad with surface_index = 2 ("metal")
+    const std::vector<glm::vec3> verts = {
+        { -256.0f, -256.0f, 0.0f },
+        { 256.0f, -256.0f, 0.0f },
+        { 256.0f, 256.0f, 0.0f },
+        { -256.0f, 256.0f, 0.0f },
+    };
+    const std::vector<uint32_t> indices = { 0, 1, 2, 0, 2, 3 };
+    const std::vector<uint16_t> tri_surfaces = { 2u, 2u };
+
+    slw::sim::NavCollisionBvh bvh;
+    bvh.build(verts, indices, tri_surfaces);
+    auto hit = bvh.trace_ground(glm::vec3(0.0f, 0.0f, 10.0f));
+    REQUIRE(hit.has_value());
+    CHECK(hit->surface_index == 2u);
+
+    // 2. Setup SimWorld with a prop_dynamic running a 1.0s looping sequence with a footstep at 0.25 and playsound at 0.90
+    slw::formats::EntityList elist;
+    {
+        slw::formats::Entity prop;
+        prop.properties.push_back({ "classname", "prop_dynamic" });
+        prop.properties.push_back({ "targetname", "walker" });
+        prop.properties.push_back({ "origin", "0 0 4" });
+        elist.entities.push_back(std::move(prop));
+    }
+
+    slw::formats::ParsedSkeleton skel;
+    skel.model_path = "models/test_walker.mdl";
+    slw::formats::AnimClip clip;
+    clip.name = "walk_clip";
+    clip.fps = 20.0f;
+    clip.flags = slw::formats::k_studio_looping;
+    clip.num_frames = 21u; // 1.0s duration
+    skel.anims.push_back(clip);
+
+    slw::formats::SequenceDesc seq;
+    seq.name = "walk";
+    seq.flags = slw::formats::k_studio_looping;
+    seq.anim_indices = { 0 };
+    seq.events.push_back(slw::formats::SequenceEvent{ 0.25f, 0, slw::formats::k_ae_type_new_style, "", "AE_NPC_LEFTFOOT" });
+    seq.events.push_back(slw::formats::SequenceEvent{ 0.90f, 5004, 0, "NPC_Crow.Flap", "" });
+    skel.sequences.push_back(std::move(seq));
+
+    slw::sim::SimWorld world;
+    world.load(elist);
+    world.set_navigation_data(slw::formats::AinGraph{}, std::move(bvh));
+    world.set_surface_names({ "default", "concrete", "metal" });
+    const slw::formats::ParsedSkeleton skels[1] = { skel };
+    const slw::sim::EntitySkeletonBinding bindings[1] = { { 0u, 0u, 0, false, false, 1.0f } };
+    world.set_skeleton_data(skels, bindings);
+
+    // Step 25 ticks (1.25s) -> should cross 0.25, 0.90, wrap around, and cross 0.25 again
+    uint64_t last_seq = 0;
+    size_t footstep_count = 0;
+    size_t playsound_count = 0;
+    for (int i = 0; i < 25; ++i) {
+        world.step(0.05);
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+        for (const auto& ev : snap.sound_events) {
+            if (ev.event_seq <= last_seq) continue;
+            CHECK(ev.event_seq > last_seq);
+            last_seq = ev.event_seq;
+            if (ev.is_footstep) {
+                ++footstep_count;
+                CHECK(ev.is_left_foot == true);
+                CHECK(std::string_view(ev.surface_prop.data()) == "metal");
+                CHECK(ev.category == slw::sim::AudioCategory::NpcSfx);
+            } else if (std::string_view(ev.sound_name.data()) == "NPC_Crow.Flap") {
+                ++playsound_count;
+                CHECK(ev.category == slw::sim::AudioCategory::NpcSfx);
+            }
+        }
+    }
+    CHECK(footstep_count == 2u);
+    CHECK(playsound_count == 1u);
+}
+
+TEST_CASE("Audio Sim: logic_choreographed_scene Start/Pause/Resume/Cancel and OnCompletion") {
+    slw::formats::EntityList elist;
+    {
+        slw::formats::Entity speaker;
+        speaker.properties.push_back({ "classname", "info_target" });
+        speaker.properties.push_back({ "targetname", "barney" });
+        speaker.properties.push_back({ "origin", "100 200 30" });
+        elist.entities.push_back(std::move(speaker));
+    }
+    {
+        slw::formats::Entity scene_ent;
+        scene_ent.properties.push_back({ "classname", "logic_choreographed_scene" });
+        scene_ent.properties.push_back({ "targetname", "intro_scene" });
+        scene_ent.properties.push_back({ "SceneFile", "scenes/test/intro.vcd" });
+        scene_ent.properties.push_back({ "target1", "barney" });
+        scene_ent.outputs.push_back({ "OnCompletion", "done_counter", "Add", "1", 0.0f, -1 });
+        elist.entities.push_back(std::move(scene_ent));
+    }
+    {
+        slw::formats::Entity counter;
+        counter.properties.push_back({ "classname", "math_counter" });
+        counter.properties.push_back({ "targetname", "done_counter" });
+        elist.entities.push_back(std::move(counter));
+    }
+
+    slw::formats::ParsedVcdScene vcd;
+    vcd.duration = 0.50f;
+    vcd.speak_events.push_back({ 0.10f, 0.30f, "barney", "vo/barney/hi.wav", 1.0f, 100 });
+    vcd.speak_events.push_back({ 0.35f, 0.50f, "barney", "vo/barney/bye.wav", 1.0f, 100 });
+
+    slw::sim::SimWorld world;
+    world.load(elist);
+    world.register_choreographed_scene("scenes/test/intro.vcd", vcd);
+
+    world.dispatch_input("intro_scene", "Start");
+
+    uint64_t last_seq = 0;
+    std::vector<std::string> spoken;
+    // Step 3 ticks (0.15s) -> first speak fires
+    for (int i = 0; i < 3; ++i) {
+        world.step(0.05);
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+        for (const auto& ev : snap.sound_events) {
+            if (ev.event_seq <= last_seq) continue;
+            last_seq = ev.event_seq;
+            if (!ev.is_stop_entity && ev.category == slw::sim::AudioCategory::Dialogue) {
+                spoken.emplace_back(ev.sound_name.data());
+                CHECK(ev.pos.x == doctest::Approx(100.0f));
+            }
+        }
+    }
+    REQUIRE(spoken.size() == 1u);
+    CHECK(spoken[0] == "vo/barney/hi.wav");
+
+    // Pause for 5 ticks -> second speak must NOT fire
+    world.dispatch_input("intro_scene", "Pause");
+    for (int i = 0; i < 5; ++i) {
+        world.step(0.05);
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+        for (const auto& ev : snap.sound_events) {
+            if (ev.event_seq <= last_seq) continue;
+            last_seq = ev.event_seq;
+            if (!ev.is_stop_entity && ev.category == slw::sim::AudioCategory::Dialogue) {
+                spoken.emplace_back(ev.sound_name.data());
+            }
+        }
+    }
+    CHECK(spoken.size() == 1u);
+
+    // Resume and run to completion -> second speak fires and OnCompletion increments counter
+    world.dispatch_input("intro_scene", "Resume");
+    for (int i = 0; i < 12; ++i) {
+        world.step(0.05);
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+        for (const auto& ev : snap.sound_events) {
+            if (ev.event_seq <= last_seq) continue;
+            last_seq = ev.event_seq;
+            if (!ev.is_stop_entity && ev.category == slw::sim::AudioCategory::Dialogue) {
+                spoken.emplace_back(ev.sound_name.data());
+            }
+        }
+    }
+    REQUIRE(spoken.size() == 2u);
+    CHECK(spoken[1] == "vo/barney/bye.wav");
+    const auto cnt_h = world.find_first_handle_by_target("done_counter");
+    REQUIRE((cnt_h != entt::null));
+    CHECK(world.registry().get<slw::sim::MathCounterComponent>(cnt_h).value == doctest::Approx(1.0f));
+
+    // Start then Cancel emits is_stop_entity
+    world.dispatch_input("intro_scene", "Start");
+    world.step(0.05);
+    world.dispatch_input("intro_scene", "Cancel");
+    world.step(0.05);
+    slw::sim::SimSnapshot cancel_snap{};
+    world.write_snapshot(cancel_snap);
+    bool saw_stop = false;
+    for (const auto& ev : cancel_snap.sound_events) {
+        if (ev.event_seq > last_seq && ev.is_stop_entity && ev.category == slw::sim::AudioCategory::Dialogue) {
+            saw_stop = true;
+        }
+    }
+    CHECK(saw_stop);
+}
+
+TEST_CASE("Audio Sim: Bird click reaction vocalization cooldown and flock burst cap") {
+    slw::formats::EntityList elist;
+    for (int i = 0; i < 6; ++i) {
+        slw::formats::Entity crow;
+        crow.properties.push_back({ "classname", "npc_crow" });
+        crow.properties.push_back({ "origin", std::to_string(i * 20) + " 0 0" });
+        elist.entities.push_back(std::move(crow));
+    }
+
+    slw::sim::SimWorld world;
+    world.load(elist);
+    world.step(0.05);
+
+    // Click near all 6 crows -> capped at <= 3 simultaneous bird vocals
+    world.emit_sound_stimulus(slw::sim::SoundStimulus{ glm::vec3(50.0f, 0.0f, 0.0f), 512.0f, 1.0f });
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    CHECK(snap.sound_events.size() >= 1u);
+    CHECK(snap.sound_events.size() <= 3u);
+    const uint64_t after_first = snap.sound_events.back().event_seq;
+
+    // Immediate second trigger on a bird that just vocalized within 1.5s cooldown emits 0 new vocals
+    const entt::entity vocal_crow = world.find_entity(snap.sound_events[0].entity_id);
+    world.trigger_bird_fly_away(vocal_crow);
+    world.write_snapshot(snap);
+    size_t new_vocals = 0;
+    for (const auto& ev : snap.sound_events) {
+        if (ev.event_seq > after_first) ++new_vocals;
+    }
+    CHECK(new_vocals == 0u);
+}

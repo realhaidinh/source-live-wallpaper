@@ -13,6 +13,30 @@
 namespace slw::sim {
 
 inline constexpr uint32_t k_max_anim_pose_params = 16u;
+inline constexpr uint32_t k_max_sound_events_per_tick = 32u;
+
+enum class AudioCategory : uint8_t {
+    Ambience = 0,
+    Music = 1,
+    NpcSfx = 2,
+    Dialogue = 3,
+};
+
+// Fixed-size POD discrete sound event emitted by SimWorld (zero per-tick heap allocations).
+struct SimSoundEvent {
+    uint64_t event_seq = 0;
+    uint32_t entity_id = 0;
+    AudioCategory category = AudioCategory::NpcSfx;
+    glm::vec3 pos{ 0.0f };
+    float volume = 1.0f;
+    float pitch = 100.0f;
+    float soundlevel_db = 75.0f;
+    bool is_footstep = false;
+    bool is_left_foot = true;
+    bool is_stop_entity = false;
+    std::array<char, 128> sound_name{};
+    std::array<char, 32> surface_prop{};
+};
 
 // Normalized desktop cursor state for M11 NPC head tracking (portable, zero Win32 types).
 struct CursorLookInput {
@@ -159,6 +183,7 @@ struct SimSnapshot {
     std::vector<AnimSnapshot> anims;
     std::vector<AmbientGenericSnapshot> ambient_generics;
     SoundscapeSnapshot soundscape{};
+    std::vector<SimSoundEvent> sound_events;
 };
 
 // Converts Source QAngle (pitch, yaw, roll degrees, Rz(yaw) * Ry(pitch) * Rx(roll)) to unit quaternion.

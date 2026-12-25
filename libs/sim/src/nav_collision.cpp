@@ -44,12 +44,18 @@ void NavCollisionBvh::clear() {
 }
 
 void NavCollisionBvh::build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices) {
+    build(positions, indices, {});
+}
+
+void NavCollisionBvh::build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices,
+                            std::span<const uint16_t> tri_surfaces) {
     clear();
     const size_t tri_count = indices.size() / 3u;
     if (tri_count == 0u || positions.empty()) return;
 
     m_tris.reserve(tri_count);
     for (size_t i = 0; i + 2u < indices.size(); i += 3u) {
+        const size_t tri_idx = i / 3u;
         const uint32_t i0 = indices[i];
         const uint32_t i1 = indices[i + 1u];
         const uint32_t i2 = indices[i + 2u];
@@ -72,6 +78,7 @@ void NavCollisionBvh::build(std::span<const glm::vec3> positions, std::span<cons
         t.centroid = (v0 + v1 + v2) * (1.0f / 3.0f);
         t.b_min = glm::min(v0, glm::min(v1, v2));
         t.b_max = glm::max(v0, glm::max(v1, v2));
+        t.surface_index = (tri_idx < tri_surfaces.size()) ? tri_surfaces[tri_idx] : 0u;
         m_tris.push_back(t);
     }
 
@@ -171,6 +178,7 @@ std::optional<GroundHit> NavCollisionBvh::trace_ground(const glm::vec3& pos, flo
     const float z_bottom = pos.z - max_drop;
     float best_z = z_bottom - 1.0f;
     glm::vec3 best_normal{ 0.0f, 0.0f, 1.0f };
+    uint16_t best_surface = 0u;
     bool found = false;
 
     std::array<uint32_t, k_max_bvh_stack> stack{};
@@ -209,6 +217,7 @@ std::optional<GroundHit> NavCollisionBvh::trace_ground(const glm::vec3& pos, flo
                 if (hit_z <= z_top && hit_z >= z_bottom && (!found || hit_z > best_z)) {
                     best_z = hit_z;
                     best_normal = t.normal;
+                    best_surface = t.surface_index;
                     found = true;
                 }
             }
@@ -229,7 +238,7 @@ std::optional<GroundHit> NavCollisionBvh::trace_ground(const glm::vec3& pos, flo
     }
 
     if (!found) return std::nullopt;
-    return GroundHit{ best_z, best_normal };
+    return GroundHit{ best_z, best_normal, best_surface };
 }
 
 std::optional<RayHit> NavCollisionBvh::trace_segment(const glm::vec3& start, const glm::vec3& end) const noexcept {

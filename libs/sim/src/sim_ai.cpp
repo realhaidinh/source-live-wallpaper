@@ -1600,6 +1600,8 @@ bool SimWorld::trigger_bird_fly_away(entt::entity npc_handle, std::string_view t
     const auto* lt = m_registry.try_get<ecs::LocalTransform>(npc_handle);
     if (!npc || !bc || !vis || !vis->alive || npc->is_template || !lt) return false;
 
+    emit_bird_vocal(npc_handle, nullptr);
+
     release_npc_hint(npc_handle);
     npc->goal_kind = NpcGoalKind::FlyAway;
     npc->goal_entity = entt::null;
@@ -2143,6 +2145,7 @@ void SimWorld::emit_sound_stimulus(const SoundStimulus& stimulus) {
     const float radius = std::clamp(stimulus.radius, 32.0f, 4096.0f);
     const float radius_sq = radius * radius;
     m_sound_stimulus_count += 1u;
+    uint32_t bird_vocal_burst = 0u;
 
     auto view = m_registry.view<const ecs::WorldTransform, const ecs::Visibility, NpcComponent>();
     for (auto [h, wt, vis, npc] : view.each()) {
@@ -2155,7 +2158,14 @@ void SimWorld::emit_sound_stimulus(const SoundStimulus& stimulus) {
         // 1. Birds startle and fly away from the click sound
         if (auto* bc = m_registry.try_get<BirdComponent>(h)) {
             if (bc->state == BirdState::IdleOnGround || bc->state == BirdState::Landing) {
+                emit_bird_vocal(h, &bird_vocal_burst);
+                // Suppress redundant vocal inside trigger_bird_fly_away when burst cap reached
+                const double saved_vocal = bc->last_vocal_time;
+                bc->last_vocal_time = m_sim_time;
                 trigger_bird_fly_away(h, {}, &stimulus.world_pos);
+                if (saved_vocal != m_sim_time && bird_vocal_burst >= 3u) {
+                    bc->last_vocal_time = saved_vocal;
+                }
             }
             continue;
         }

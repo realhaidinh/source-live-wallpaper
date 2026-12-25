@@ -12,6 +12,7 @@ namespace slw::sim {
 struct GroundHit {
     float z = 0.0f;
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
+    uint16_t surface_index = 0;
 };
 
 struct RayHit {
@@ -29,6 +30,8 @@ public:
     // Builds the BVH from an indexed triangle list in Source world space.
     // Degenerate triangles are automatically skipped.
     void build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices);
+    void build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices,
+               std::span<const uint16_t> tri_surfaces);
 
     // Builds the BVH from raw triangle triples (tri_count * 3 vertices).
     void build_from_triangles(std::span<const glm::vec3> tri_verts);
@@ -56,6 +59,7 @@ private:
         glm::vec3 centroid{ 0.0f };
         glm::vec3 b_min{ 0.0f };
         glm::vec3 b_max{ 0.0f };
+        uint16_t surface_index = 0;
     };
 
     struct BvhNode {

@@ -5,6 +5,7 @@
 #include "slw/formats/ain.hpp"
 #include "slw/formats/ani.hpp"
 #include "slw/formats/entity.hpp"
+#include "slw/formats/vcd.hpp"
 #include "slw/sim/entity_io.hpp"
 #include "slw/sim/nav_collision.hpp"
 #include "slw/sim/nav_graph.hpp"
@@ -57,6 +58,12 @@ public:
 
     // Attaches M10 navigation nodegraph (.ain) and brush/displacement grounding BVH.
     void set_navigation_data(const formats::AinGraph& ain, NavCollisionBvh collision_bvh);
+
+    // Maps NavCollisionBvh GroundHit::surface_index -> lowercase $surfaceprop name (index 0 = "default").
+    void set_surface_names(std::vector<std::string> surface_names);
+
+    // Registers a pre-parsed .vcd/.bvcd scene timeline for logic_choreographed_scene playback.
+    void register_choreographed_scene(std::string_view scene_path, formats::ParsedVcdScene scene);
 
     // Advances simulation by exactly one fixed tick (dt defaults to k_sim_dt = 0.05 s).
     void step(double dt = k_sim_dt);
@@ -124,7 +131,10 @@ private:
     void run_bird_system(float fdt);
     void run_npc_navigation_system(float fdt);
     void run_head_tracking_system(float fdt);
+    void run_choreographed_scene_system(float fdt);
     void run_audio_system();
+    bool emit_sound_event(SimSoundEvent ev);
+    void emit_bird_vocal(entt::entity bird_handle, uint32_t* stimulus_burst_counter = nullptr);
     [[nodiscard]] bool compute_screen_ray(float norm_x, float norm_y, float aspect, glm::vec3& out_origin,
                                           glm::vec3& out_dir) const noexcept;
     void update_cursor_world_target() noexcept;
@@ -156,6 +166,7 @@ private:
         float duration = 0.0f;
         float fade_in_time = 0.2f;
         bool looping = false;
+        std::vector<formats::SequenceEvent> events;
     };
     struct SimPoseParamMeta {
         std::string name;
@@ -227,6 +238,12 @@ private:
 
     NavGraph m_nav_graph;
     NavCollisionBvh m_collision_bvh;
+    std::vector<std::string> m_surface_names;
+    std::unordered_map<std::string, formats::ParsedVcdScene, util::TransparentStringHash, std::equal_to<>> m_vcd_scenes;
+    std::vector<SimSoundEvent> m_sound_event_ring;
+    uint64_t m_next_sound_event_seq = 1u;
+    uint32_t m_sound_events_this_tick = 0u;
+    bool m_alt_foot_toggle = false;
 
     uint64_t m_rng_state = k_default_rng_seed; // Deterministic xorshift64* seed
 };
