@@ -579,6 +579,8 @@ struct WorldRenderer::Impl {
     std::vector<CpuWaterMaterial> cpuWaterMaterials;
     std::vector<WaterMaterialGpu> scratchWaterMatsGpu;
     std::unordered_map<uint32_t, entt::entity> dynamicEntityMap;
+    std::unordered_map<uint32_t, std::vector<entt::entity>> templatePropBatches;
+    std::unordered_map<uint32_t, std::vector<entt::entity>> dynamicCloneBatches;
     std::vector<entt::entity> dirtyDynamicEntities;
     std::unordered_map<uint32_t, entt::entity> spriteEntityMap;
     std::vector<entt::entity> dirtySprites;
@@ -735,6 +737,8 @@ struct WorldRenderer::Impl {
         cpuWaterMaterials.clear();
         scratchWaterMatsGpu.clear();
         dynamicEntityMap.clear();
+        templatePropBatches.clear();
+        dynamicCloneBatches.clear();
         dirtyDynamicEntities.clear();
         spriteEntityMap.clear();
         dirtySprites.clear();
@@ -2524,6 +2528,7 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
             const auto it = m_impl->dynamicEntityMap.find(pb.entityId);
             if (it != m_impl->dynamicEntityMap.end()) {
                 m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(e, it->second);
+                m_impl->templatePropBatches[pb.entityId].push_back(e);
             }
         }
     }
@@ -2750,7 +2755,40 @@ VoidResult WorldRenderer::RecordFrame(
         }
         m_impl->dirtyDynamicEntities.clear();
         for (const auto& dt : dynamicTransforms) {
-            const auto it = m_impl->dynamicEntityMap.find(dt.entityId);
+            auto it = m_impl->dynamicEntityMap.find(dt.entityId);
+            if (it == m_impl->dynamicEntityMap.end()) {
+                // On-demand runtime NPC clone instantiation (M10 npc_template_maker):
+                // reuses template's GPU skinned mesh batches & skeleton with zero extra VRAM.
+                if (dt.visible && dt.templateEntityId != scene::kInvalidIndex) {
+                    const auto tplStateIt = m_impl->dynamicEntityMap.find(dt.templateEntityId);
+                    const auto tplBatchIt = m_impl->templatePropBatches.find(dt.templateEntityId);
+                    if (tplStateIt != m_impl->dynamicEntityMap.end() && tplBatchIt != m_impl->templatePropBatches.end()) {
+                        const DynamicEntityStateComponent tplSt =
+                            m_impl->renderRegistry.get<DynamicEntityStateComponent>(tplStateIt->second);
+                        const entt::entity cloneState = m_impl->renderRegistry.create();
+                        DynamicEntityStateComponent cst = tplSt;
+                        cst.entityId = dt.entityId;
+                        cst.defaultVisible = false;
+                        cst.activeVisible = false;
+                        cst.dirty = false;
+                        m_impl->renderRegistry.emplace<DynamicEntityStateComponent>(cloneState, cst);
+                        it = m_impl->dynamicEntityMap.emplace(dt.entityId, cloneState).first;
+
+                        auto& cloneVec = m_impl->dynamicCloneBatches[dt.entityId];
+                        cloneVec.reserve(tplBatchIt->second.size());
+                        for (entt::entity srcBatchEnt : tplBatchIt->second) {
+                            if (!m_impl->renderRegistry.valid(srcBatchEnt)) continue;
+                            const auto srcPc = m_impl->renderRegistry.get<RenderPropBatchComponent>(srcBatchEnt);
+                            const auto srcCb = m_impl->renderRegistry.get<CullBoundsComponent>(srcBatchEnt);
+                            const entt::entity cloneBatch = m_impl->renderRegistry.create();
+                            m_impl->renderRegistry.emplace<RenderPropBatchComponent>(cloneBatch, srcPc);
+                            m_impl->renderRegistry.emplace<CullBoundsComponent>(cloneBatch, srcCb);
+                            m_impl->renderRegistry.emplace<DynamicEntityLinkComponent>(cloneBatch, cloneState);
+                            cloneVec.push_back(cloneBatch);
+                        }
+                    }
+                }
+            }
             if (it == m_impl->dynamicEntityMap.end()) continue;
             const entt::entity stateEnt = it->second;
             auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(stateEnt);
@@ -2767,6 +2805,39 @@ VoidResult WorldRenderer::RecordFrame(
             if (!st.dirty) {
                 st.dirty = true;
                 m_impl->dirtyDynamicEntities.push_back(stateEnt);
+            }
+        }
+
+        // Reclaim despawned runtime NPC clones so RenderRegistry stays bounded over 24h+ soaks.
+        if (!m_impl->dynamicCloneBatches.empty()) {
+            for (auto clIt = m_impl->dynamicCloneBatches.begin(); clIt != m_impl->dynamicCloneBatches.end(); ) {
+                const uint32_t cloneId = clIt->first;
+                const auto stIt = m_impl->dynamicEntityMap.find(cloneId);
+                bool keep = false;
+                if (stIt != m_impl->dynamicEntityMap.end() && m_impl->renderRegistry.valid(stIt->second)) {
+                    const auto& st = m_impl->renderRegistry.get<DynamicEntityStateComponent>(stIt->second);
+                    keep = st.dirty && st.activeVisible;
+                }
+                if (keep) {
+                    ++clIt;
+                } else {
+                    for (entt::entity bEnt : clIt->second) {
+                        if (m_impl->renderRegistry.valid(bEnt)) {
+                            m_impl->renderRegistry.destroy(bEnt);
+                        }
+                    }
+                    if (stIt != m_impl->dynamicEntityMap.end()) {
+                        const entt::entity stEnt = stIt->second;
+                        m_impl->dirtyDynamicEntities.erase(
+                            std::remove(m_impl->dirtyDynamicEntities.begin(), m_impl->dirtyDynamicEntities.end(), stEnt),
+                            m_impl->dirtyDynamicEntities.end());
+                        if (m_impl->renderRegistry.valid(stEnt)) {
+                            m_impl->renderRegistry.destroy(stEnt);
+                        }
+                        m_impl->dynamicEntityMap.erase(stIt);
+                    }
+                    clIt = m_impl->dynamicCloneBatches.erase(clIt);
+                }
             }
         }
 

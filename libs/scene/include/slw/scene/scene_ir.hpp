@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/ecs/components.hpp"
+#include "slw/formats/ain.hpp"
 #include "slw/formats/ani.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/formats/entity.hpp"
@@ -308,6 +309,9 @@ struct WorldScene {
     formats::EntityList entities;
     std::vector<DynamicEntityMeta> dynamicEntities;
 
+    // M10 navigation nodegraph (loaded from maps/graphs/<map>.ain or entity fallback)
+    formats::AinGraph navGraph;
+
     // Visibility acceleration data copied from BSP for CPU PVS culling (Spec v3.1 Section 7.3)
     std::vector<formats::BspPlane> bspPlanes;
     std::vector<formats::BspNode> bspNodes;
@@ -326,6 +330,7 @@ struct WorldScene {
     uint32_t staticPropVhvCount = 0;
     uint32_t dynamicPropCount = 0;
     uint32_t skinnedPropCount = 0;
+    uint32_t npcCount = 0;
     uint32_t bumpedLightmapFaceCount = 0;
     uint32_t cubemapCount = 0;
     uint32_t waterBatchCount = 0;
@@ -341,5 +346,12 @@ struct WorldScene {
         const FrustumPlanes& worldFrustum,
         const FrustumPlanes* sky3DFrustum = nullptr) const;
 };
+
+// Extracts solid static world brush + displacement triangles (excluding 3D skybox, water, and
+// translucent surfaces) for M10 NavCollisionBvh grounding raycasts.
+void ExtractSolidWorldTriangles(
+    const WorldScene& scene,
+    std::vector<glm::vec3>& outPositions,
+    std::vector<uint32_t>& outIndices);
 
 } // namespace slw::scene

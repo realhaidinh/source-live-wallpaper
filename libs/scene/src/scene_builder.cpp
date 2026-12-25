@@ -1,6 +1,7 @@
 #include "slw/scene/scene_builder.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
+#include "slw/formats/ain.hpp"
 #include "slw/formats/mdl.hpp"
 
 #include <glm/geometric.hpp>
@@ -11,6 +12,7 @@
 #include <limits>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace slw::scene {
 
@@ -1192,24 +1194,79 @@ Result<WorldScene> BuildWorldScene(
         }
     }
 
-    // 6. Build M6/M9 prop_dynamic / prop_dynamic_override entities (skeletal animation + bodygroups + parenting)
+    // 6. Build M6/M9/M10 prop_dynamic / prop_dynamic_override & HL2 NPC entities
+    // (skeletal animation + bodygroups + parenting + template NPCs)
     {
         std::unordered_map<std::string, std::optional<formats::ParsedStaticModel>> dynModelCache;
         std::unordered_map<std::string, uint32_t> dynSkeletonCache;
 
-        auto getDynModel = [&](const std::string& path) -> const formats::ParsedStaticModel* {
-            if (path.empty()) return nullptr;
-            std::string key = path;
-            for (char& c : key) {
+        auto toLowerStr = [](std::string_view sv) {
+            std::string out(sv);
+            for (char& c : out) {
                 if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
             }
+            return out;
+        };
+
+        auto eqCI = [](std::string_view a, std::string_view b) noexcept {
+            if (a.size() != b.size()) return false;
+            for (size_t k = 0; k < a.size(); ++k) {
+                const unsigned char ca = static_cast<unsigned char>(a[k]);
+                const unsigned char cb = static_cast<unsigned char>(b[k]);
+                const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
+                const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
+                if (la != lb) return false;
+            }
+            return true;
+        };
+
+        // Collect all NPC template targetnames referenced by npc_template_maker entities.
+        std::unordered_set<std::string> npcTemplateNames;
+        for (const formats::Entity& ent : bsp.entities.entities) {
+            if (eqCI(ent.ClassName(), "npc_template_maker")) {
+                if (auto tn = ent.FindString("TemplateName"); tn && !tn->empty()) {
+                    npcTemplateNames.insert(toLowerStr(*tn));
+                }
+            }
+        }
+
+        auto defaultNpcModel = [&](std::string_view cls) -> std::string_view {
+            if (eqCI(cls, "npc_citizen")) return "models/humans/group01/male_01.mdl";
+            if (eqCI(cls, "npc_metropolice")) return "models/police.mdl";
+            if (eqCI(cls, "npc_combine_s")) return "models/combine_soldier.mdl";
+            if (eqCI(cls, "npc_cscanner")) return "models/combine_scanner.mdl";
+            if (eqCI(cls, "npc_crow")) return "models/crow.mdl";
+            if (eqCI(cls, "npc_pigeon")) return "models/pigeon.mdl";
+            if (eqCI(cls, "npc_seagull")) return "models/seagull.mdl";
+            if (eqCI(cls, "npc_stalker")) return "models/stalker.mdl";
+            if (eqCI(cls, "npc_combine_camera")) return "models/combine_camera/combine_camera.mdl";
+            if (eqCI(cls, "npc_gman")) return "models/gman.mdl";
+            if (eqCI(cls, "npc_alyx")) return "models/alyx.mdl";
+            if (eqCI(cls, "npc_breen")) return "models/breen.mdl";
+            if (eqCI(cls, "npc_barney")) return "models/barney.mdl";
+            if (eqCI(cls, "npc_kleiner")) return "models/kleiner.mdl";
+            if (eqCI(cls, "npc_eli")) return "models/eli.mdl";
+            if (eqCI(cls, "npc_monk")) return "models/monk.mdl";
+            if (eqCI(cls, "npc_mossman")) return "models/mossman.mdl";
+            if (eqCI(cls, "npc_vortigaunt")) return "models/vortigaunt.mdl";
+            if (eqCI(cls, "npc_manhack")) return "models/manhack.mdl";
+            if (eqCI(cls, "npc_strider")) return "models/combine_strider.mdl";
+            if (eqCI(cls, "npc_helicopter")) return "models/combine_helicopter.mdl";
+            if (eqCI(cls, "npc_combinegunship")) return "models/gunship.mdl";
+            if (eqCI(cls, "npc_turret_floor")) return "models/combine_turrets/floor_turret.mdl";
+            return {};
+        };
+
+        auto getDynModel = [&](const std::string& path) -> const formats::ParsedStaticModel* {
+            if (path.empty()) return nullptr;
+            std::string key = toLowerStr(path);
             auto it = dynModelCache.find(key);
             if (it == dynModelCache.end()) {
                 auto loaded = formats::LoadStaticModelFromVfs(vfs, key);
                 if (loaded) {
                     it = dynModelCache.emplace(key, std::move(*loaded)).first;
                 } else {
-                    log::Warn("Failed to load prop_dynamic model '{}': {}", key, loaded.error().message);
+                    log::Warn("Failed to load dynamic/NPC model '{}': {}", key, loaded.error().message);
                     it = dynModelCache.emplace(key, std::nullopt).first;
                 }
             }
@@ -1218,10 +1275,7 @@ Result<WorldScene> BuildWorldScene(
 
         auto getDynSkeletonIndex = [&](const std::string& path) -> uint32_t {
             if (path.empty()) return kInvalidIndex;
-            std::string key = path;
-            for (char& c : key) {
-                if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
-            }
+            std::string key = toLowerStr(path);
             auto it = dynSkeletonCache.find(key);
             if (it != dynSkeletonCache.end()) return it->second;
 
@@ -1249,25 +1303,23 @@ Result<WorldScene> BuildWorldScene(
         for (size_t entIdx = 0; entIdx < bsp.entities.entities.size(); ++entIdx) {
             const formats::Entity& ent = bsp.entities.entities[entIdx];
             const std::string_view cls = ent.ClassName();
-            auto eqCI = [](std::string_view a, std::string_view b) noexcept {
-                if (a.size() != b.size()) return false;
-                for (size_t k = 0; k < a.size(); ++k) {
-                    const unsigned char ca = static_cast<unsigned char>(a[k]);
-                    const unsigned char cb = static_cast<unsigned char>(b[k]);
-                    const unsigned char la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca + 32) : ca;
-                    const unsigned char lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb + 32) : cb;
-                    if (la != lb) return false;
-                }
-                return true;
-            };
             const bool isDynProp = eqCI(cls, "prop_dynamic") || eqCI(cls, "prop_dynamic_override");
-            if (!isDynProp) continue;
+            const std::string_view fallbackNpcMdl = defaultNpcModel(cls);
+            const bool isNpc = !fallbackNpcMdl.empty();
+            if (!isDynProp && !isNpc) continue;
 
-            const std::string_view mdlView = ent.Model();
-            if (mdlView.empty()) continue;
-            std::string mdlPath(mdlView);
+            std::string mdlPath(ent.Model());
+            if (mdlPath.empty() && isNpc) {
+                mdlPath = std::string(fallbackNpcMdl);
+            }
+            if (mdlPath.empty()) continue;
             std::replace(mdlPath.begin(), mdlPath.end(), '\\', '/');
             const formats::ParsedStaticModel* model = getDynModel(mdlPath);
+            if ((!model || model->meshes.empty()) && isNpc && !fallbackNpcMdl.empty()) {
+                // Fallback for legacy HL2 map model paths (e.g. models/humans/male_01.mdl)
+                mdlPath = std::string(fallbackNpcMdl);
+                model = getDynModel(mdlPath);
+            }
             if (!model || model->meshes.empty()) continue;
 
             const uint32_t skelIdx = getDynSkeletonIndex(mdlPath);
@@ -1281,17 +1333,44 @@ Result<WorldScene> BuildWorldScene(
             const int32_t skin = ent.FindInt("skin").value_or(0);
             const uint32_t bodyGroup = static_cast<uint32_t>(std::max<int32_t>(0,
                 ent.FindInt("SetBodyGroup").value_or(ent.FindInt("body").value_or(0))));
+            const int32_t spawnFlags = ent.FindInt("spawnflags").value_or(0);
             const bool startDisabled = ent.FindInt("StartDisabled").value_or(0) != 0;
             const int32_t renderMode = ent.FindInt("rendermode").value_or(0);
             const int32_t renderAmt = ent.FindInt("renderamt").value_or(255);
             const bool holdAnim = ent.FindInt("HoldAnimation").value_or(0) != 0;
             const bool randomAnim = ent.FindInt("RandomAnimation").value_or(0) != 0;
 
+            bool isNpcTemplate = false;
+            if (isNpc) {
+                // SF_NPC_TEMPLATE = 2048 (0x800), or referenced by npc_template_maker::TemplateName
+                if ((spawnFlags & 2048) != 0) {
+                    isNpcTemplate = true;
+                } else if (!ent.TargetName().empty() &&
+                           npcTemplateNames.contains(toLowerStr(ent.TargetName()))) {
+                    isNpcTemplate = true;
+                }
+            }
+
             int32_t initSeq = 0;
             if (isSkinned) {
                 if (auto defAnim = ent.FindString("DefaultAnim"); defAnim && !defAnim->empty()) {
                     const int32_t found = scene.skeletons[skelIdx].FindSequence(*defAnim);
                     if (found >= 0) initSeq = found;
+                } else if (isNpc) {
+                    const bool isFlyer = eqCI(cls, "npc_cscanner") || eqCI(cls, "npc_crow") ||
+                                         eqCI(cls, "npc_pigeon") || eqCI(cls, "npc_seagull") ||
+                                         eqCI(cls, "npc_helicopter") || eqCI(cls, "npc_combinegunship");
+                    const std::array<std::string_view, 8> candidates = isFlyer
+                        ? std::array<std::string_view, 8>{ "idle", "Idle01", "Fly01", "fly", "hover", "idle01", "idle1", "" }
+                        : std::array<std::string_view, 8>{ "idle_subtle", "Idle01", "idle01", "idle1", "Idle1", "batonidle1", "idle", "reference" };
+                    for (std::string_view cand : candidates) {
+                        if (cand.empty()) continue;
+                        const int32_t found = scene.skeletons[skelIdx].FindSequence(cand);
+                        if (found >= 0) {
+                            initSeq = found;
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -1427,7 +1506,7 @@ Result<WorldScene> BuildWorldScene(
                 meta.initialAngles = angles;
                 meta.localMins = localMins;
                 meta.localMaxs = localMaxs;
-                meta.initialVisible = !startDisabled && renderMode != 10 && renderAmt > 0;
+                meta.initialVisible = !startDisabled && !isNpcTemplate && renderMode != 10 && renderAmt > 0;
                 meta.initialBodyGroup = bodyGroup;
                 meta.is3DSkybox = isSky3D;
                 meta.cluster = propCluster;
@@ -1437,7 +1516,11 @@ Result<WorldScene> BuildWorldScene(
                 meta.randomAnimation = randomAnim;
                 meta.playbackRate = 1.0f;
                 scene.dynamicEntities.push_back(meta);
-                scene.dynamicPropCount += 1u;
+                if (isNpc) {
+                    scene.npcCount += 1u;
+                } else {
+                    scene.dynamicPropCount += 1u;
+                }
                 if (isSkinned) scene.skinnedPropCount += 1u;
             }
         }
@@ -1528,7 +1611,24 @@ Result<WorldScene> BuildWorldScene(
         }
     }
 
-    log::Info("Built WorldScene '{}': verts={}, tris={}, batches={}, bumpedFaces={}, waterBatches={}, cubemaps={}, sprites={}, props={} (vhv={}, batches={}), mats={}, textures={}, lightmap={}x{} ({} faces)",
+    // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)
+    {
+        auto ainRes = formats::LoadAinFromVfs(vfs, mapName);
+        if (ainRes) {
+            scene.navGraph = std::move(*ainRes);
+            log::Info("Loaded AIN nodegraph for '{}': {} nodes, {} links (v{}, mapRev={})",
+                      scene.mapName, scene.navGraph.nodes.size(), scene.navGraph.links.size(),
+                      scene.navGraph.version, scene.navGraph.mapVersion);
+        } else {
+            scene.navGraph = formats::BuildFallbackAinFromEntities(bsp.entities);
+            if (!scene.navGraph.Empty()) {
+                log::Info("Built fallback entity nodegraph for '{}': {} nodes, {} links",
+                          scene.mapName, scene.navGraph.nodes.size(), scene.navGraph.links.size());
+            }
+        }
+    }
+
+    log::Info("Built WorldScene '{}': verts={}, tris={}, batches={}, bumpedFaces={}, waterBatches={}, cubemaps={}, sprites={}, npcs={}, navNodes={}, props={} (vhv={}, batches={}), mats={}, textures={}, lightmap={}x{} ({} faces)",
               scene.mapName,
               scene.vertices.size(),
               scene.indices.size() / 3u,
@@ -1537,6 +1637,8 @@ Result<WorldScene> BuildWorldScene(
               scene.waterBatchCount,
               scene.cubemapCount,
               scene.spriteCount,
+              scene.npcCount,
+              scene.navGraph.nodes.size(),
               scene.staticPropCount,
               scene.staticPropVhvCount,
               scene.propBatches.size(),

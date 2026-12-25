@@ -1,5 +1,8 @@
 add_library(slw_sim STATIC
     src/entity_io.cpp
+    src/nav_collision.cpp
+    src/nav_graph.cpp
+    src/sim_ai.cpp
     src/sim_world.cpp
     src/sim_thread.cpp
 )

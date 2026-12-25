@@ -53,6 +53,7 @@ struct CliOptions {
     bool noSky3D = false;
     bool noLm = false;
     bool debugClusters = false;
+    float simTime = 0.0f;
 };
 
 void PrintUsage() {
@@ -63,6 +64,7 @@ void PrintUsage() {
         "  --preview-model <mdl> Preview a single animated MDL (M9 GPU skinning test)\n"
         "  --seq <name>          Sequence name for --preview-model\n"
         "  --anim-time <sec>     Animation timestamp in seconds for --screenshot\n"
+        "  --sim-time <sec>      Step SimWorld for N seconds before --screenshot/--bench (M10 AI)\n"
         "  --config <path>       TOML config file (camera_override, exposure, game_dir, map)\n"
         "  --exposure <val>      Tonemap exposure multiplier (finite >= 0, default: 1.0)\n"
         "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
@@ -138,6 +140,13 @@ bool ParseArgs(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             if (!ParseFloatStrict(val, opt.animTime) || opt.animTime < 0.0f) {
                 std::fprintf(stderr, "Invalid --anim-time value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--sim-time") {
+            const char* val = requireValue(i, arg);
+            if (!val) return false;
+            if (!ParseFloatStrict(val, opt.simTime) || opt.simTime < 0.0f) {
+                std::fprintf(stderr, "Invalid --sim-time value: '%s'\n", val);
                 return false;
             }
         } else if (arg == "--config") {
@@ -631,30 +640,78 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Optional local SimWorld for --stress-lights / --stress-entities
-    const bool useLocalSim = (opt.stressLights > 0u || opt.stressEntities > 0u);
+    // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time
+    const bool useLocalSim = (opt.stressLights > 0u || opt.stressEntities > 0u || opt.simTime > 0.0f);
     slw::sim::SimWorld simWorld;
     slw::sim::SimSnapshot simSnap{};
+    std::vector<slw::renderer::DynamicDrawTransform> dynamicTransforms;
+    std::vector<slw::renderer::DynamicSpriteState> dynamicSprites;
     std::vector<slw::renderer::DynamicLightState> dynamicLights;
+    std::vector<slw::renderer::DynamicAnimState> dynamicAnims;
     if (useLocalSim) {
+        slw::sim::NavCollisionBvh navBvh;
+        {
+            std::vector<glm::vec3> colPos;
+            std::vector<uint32_t> colIdx;
+            slw::scene::ExtractSolidWorldTriangles(*sceneRes, colPos, colIdx);
+            navBvh.Build(colPos, colIdx);
+        }
         std::vector<slw::sim::EntityBounds> entBounds;
+        std::vector<slw::sim::EntitySkeletonBinding> skelBindings;
         entBounds.reserve(sceneRes->dynamicEntities.size());
         for (const auto& de : sceneRes->dynamicEntities) {
             entBounds.push_back(slw::sim::EntityBounds{ de.entityId, de.localMins, de.localMaxs });
+            if (de.skeletonIndex != slw::scene::kInvalidIndex) {
+                skelBindings.push_back(slw::sim::EntitySkeletonBinding{
+                    de.entityId,
+                    de.skeletonIndex,
+                    de.initialSequence,
+                    de.holdAnimation,
+                    de.randomAnimation,
+                    de.playbackRate
+                });
+            }
         }
         simWorld.Load(sceneRes->entities, entBounds);
+        if (!sceneRes->skeletons.empty() && !skelBindings.empty()) {
+            simWorld.SetSkeletonData(sceneRes->skeletons, skelBindings);
+        }
+        simWorld.SetNavigationData(sceneRes->navGraph, std::move(navBvh));
+
         const auto basis = slw::math::QAngleToBasis(camera.angles);
         const glm::vec3 stressCenter = camera.origin + basis.forward * 280.0f;
         if (opt.stressLights > 0u) simWorld.SpawnStressLights(opt.stressLights, stressCenter);
         if (opt.stressEntities > 0u) simWorld.SpawnStressEntities(opt.stressEntities, stressCenter);
-        simWorld.Step(slw::sim::kSimDt);
+
+        const uint32_t steps = std::max<uint32_t>(1u, static_cast<uint32_t>(std::round(opt.simTime / slw::sim::kSimDt)));
+        for (uint32_t s = 0; s < steps; ++s) {
+            simWorld.Step(slw::sim::kSimDt);
+        }
         simWorld.WriteSnapshot(simSnap);
-        slw::log::Info("Spawned stress workload: lights={}, entities={} around ({:.1f},{:.1f},{:.1f})",
-                       opt.stressLights, opt.stressEntities,
-                       stressCenter.x, stressCenter.y, stressCenter.z);
+        slw::log::Info("SimWorld stepped {:.2f}s ({} ticks): activeNPCs={}, transforms={}, anims={}, lights={}",
+                       simWorld.SimTime(), steps, simWorld.ActiveNpcCount(),
+                       simSnap.transforms.size(), simSnap.anims.size(), simSnap.lights.size());
     }
 
-    auto fillDynamicLights = [&](const slw::sim::SimSnapshot& snap) {
+    auto fillFromSnapshot = [&](const slw::sim::SimSnapshot& snap) {
+        dynamicTransforms.resize(snap.transforms.size());
+        for (size_t i = 0; i < snap.transforms.size(); ++i) {
+            const auto& t = snap.transforms[i];
+            dynamicTransforms[i] = slw::renderer::DynamicDrawTransform{
+                t.entityId,
+                slw::sim::InterpolateTransformMatrix(t, 1.0f),
+                t.visible,
+                t.bodyGroup,
+                t.templateEntityId
+            };
+        }
+        dynamicSprites.resize(snap.sprites.size());
+        for (size_t i = 0; i < snap.sprites.size(); ++i) {
+            const auto& sp = snap.sprites[i];
+            dynamicSprites[i] = slw::renderer::DynamicSpriteState{
+                sp.entityId, sp.currPos, sp.color, sp.alpha, sp.scale, sp.visible, sp.renderMode
+            };
+        }
         dynamicLights.resize(snap.lights.size());
         for (size_t i = 0; i < snap.lights.size(); ++i) {
             const auto& lt = snap.lights[i];
@@ -672,6 +729,23 @@ int main(int argc, char** argv) {
                 lt.stopDot,
                 lt.stopDot2
             };
+        }
+        dynamicAnims.resize(snap.anims.size());
+        for (size_t i = 0; i < snap.anims.size(); ++i) {
+            const auto& an = snap.anims[i];
+            slw::renderer::DynamicAnimState dst{};
+            dst.entityId = an.entityId;
+            dst.skeletonIndex = an.skeletonIndex;
+            dst.eval.sequence = an.seq;
+            dst.eval.prevSequence = an.prevSeq;
+            dst.eval.cycle = an.currCycle;
+            dst.eval.prevCycle = an.prevSeqCurrCycle;
+            dst.eval.blendWeight = an.currBlendWeight;
+            dst.eval.poseParamCount = an.poseParamCount;
+            for (uint32_t p = 0; p < dst.eval.poseParamCount && p < slw::scene::kMaxPoseParams; ++p) {
+                dst.eval.poseParams[p] = an.currPoseParams[p];
+            }
+            dynamicAnims[i] = dst;
         }
     };
 
@@ -702,12 +776,14 @@ int main(int argc, char** argv) {
         const auto capInfo = rhi.GetVkTexture(*capTex);
 
         slw::renderer::AtmosphereParams atmo{};
-        atmo.timeSeconds = opt.animTime;
+        atmo.timeSeconds = opt.animTime > 0.0f ? opt.animTime : opt.simTime;
         atmo.debugClusters = opt.debugClusters;
         if (useLocalSim) {
-            fillDynamicLights(simSnap);
+            fillFromSnapshot(simSnap);
+            atmo.sprites = dynamicSprites;
             atmo.hasLightsOverride = true;
             atmo.lights = dynamicLights;
+            atmo.anims = dynamicAnims;
         }
 
         slw::VoidResult recordStatus{};
@@ -719,7 +795,10 @@ int main(int argc, char** argv) {
             rtv.height = opt.height;
             rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             rtv.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            recordStatus = renderer.RecordFrame(cmd, rtv, camera, exposure, {}, nullptr, &atmo);
+            recordStatus = renderer.RecordFrame(
+                cmd, rtv, camera, exposure,
+                useLocalSim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamicTransforms) : std::span<const slw::renderer::DynamicDrawTransform>{},
+                nullptr, &atmo);
         });
         if (!drawRes || !recordStatus) {
             slw::log::Error("Offscreen render failed: {}",
@@ -808,9 +887,11 @@ int main(int argc, char** argv) {
             if (useLocalSim) {
                 simWorld.Step(slw::sim::kSimDt);
                 simWorld.WriteSnapshot(simSnap);
-                fillDynamicLights(simSnap);
+                fillFromSnapshot(simSnap);
+                atmo.sprites = dynamicSprites;
                 atmo.hasLightsOverride = true;
                 atmo.lights = dynamicLights;
+                atmo.anims = dynamicAnims;
             }
             slw::VoidResult recordStatus{};
             const auto t0 = std::chrono::steady_clock::now();
@@ -823,7 +904,9 @@ int main(int argc, char** argv) {
                 rtv.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
                 rtv.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 recordStatus = renderer.RecordFrame(
-                    cmd, rtv, camera, exposure, {}, (qp != VK_NULL_HANDLE) ? &fq : nullptr, &atmo);
+                    cmd, rtv, camera, exposure,
+                    useLocalSim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamicTransforms) : std::span<const slw::renderer::DynamicDrawTransform>{},
+                    (qp != VK_NULL_HANDLE) ? &fq : nullptr, &atmo);
             });
             const auto t1 = std::chrono::steady_clock::now();
             if (!drawRes || !recordStatus) {
@@ -979,11 +1062,16 @@ int main(int argc, char** argv) {
         if (useLocalSim) {
             simWorld.Step(dt);
             simWorld.WriteSnapshot(simSnap);
-            fillDynamicLights(simSnap);
+            fillFromSnapshot(simSnap);
+            atmo.sprites = dynamicSprites;
             atmo.hasLightsOverride = true;
             atmo.lights = dynamicLights;
+            atmo.anims = dynamicAnims;
         }
-        if (auto rec = renderer.RecordFrame(frame.cmd, rtv, camera, exposure, {}, nullptr, &atmo); !rec) {
+        if (auto rec = renderer.RecordFrame(
+                frame.cmd, rtv, camera, exposure,
+                useLocalSim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamicTransforms) : std::span<const slw::renderer::DynamicDrawTransform>{},
+                nullptr, &atmo); !rec) {
             slw::log::Error("RecordFrame failed: {}", rec.error().message);
             break;
         }

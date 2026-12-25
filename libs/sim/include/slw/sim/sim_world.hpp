@@ -1,9 +1,12 @@
 #pragma once
 
 #include "slw/ecs/components.hpp"
+#include "slw/formats/ain.hpp"
 #include "slw/formats/ani.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/sim/entity_io.hpp"
+#include "slw/sim/nav_collision.hpp"
+#include "slw/sim/nav_graph.hpp"
 #include "slw/sim/sim_components.hpp"
 #include "slw/sim/sim_snapshot.hpp"
 
@@ -52,6 +55,9 @@ public:
         std::span<const formats::ParsedSkeleton> skeletons,
         std::span<const EntitySkeletonBinding> bindings);
 
+    // Attaches M10 navigation nodegraph (.ain) and brush/displacement grounding BVH.
+    void SetNavigationData(const formats::AinGraph& ain, NavCollisionBvh collisionBvh);
+
     // Advances simulation by exactly one fixed tick (dt defaults to kSimDt = 0.05 s).
     void Step(double dt = kSimDt);
 
@@ -79,6 +85,9 @@ public:
     [[nodiscard]] entt::entity FindFirstHandleByTarget(std::string_view targetName) const noexcept;
     [[nodiscard]] uint32_t FindFirstEntityByTarget(std::string_view targetName) const noexcept;
     [[nodiscard]] size_t PendingEventCount() const noexcept { return m_ioQueue.Size(); }
+    [[nodiscard]] const NavGraph& NavigationGraph() const noexcept { return m_navGraph; }
+    [[nodiscard]] const NavCollisionBvh& CollisionBvh() const noexcept { return m_collisionBvh; }
+    [[nodiscard]] uint32_t ActiveNpcCount() const noexcept;
 
 private:
     void DrainReadyEvents(uint32_t& ioProcessed);
@@ -94,6 +103,21 @@ private:
     void RunAnimSystem(float fdt);
     void RunStressMotionSystem(double dt);
     void RunLightStyleSystem();
+    void RunNpcMakerSystem();
+    void RunActBusySystem();
+    void RunScriptedSequenceSystem();
+    void RunNpcNavigationSystem(float fdt);
+    void ResolveNpcSequences(entt::entity handle, NpcComponent& npc, const AnimComponent& ac);
+    int32_t FindSequenceForActivityOrName(uint32_t skeletonIndex, std::string_view nameOrActivity, int32_t fallbackSeq) const;
+    entt::entity SpawnNpcFromMaker(entt::entity makerHandle, bool forced, uint32_t activatorId);
+    void DespawnNpc(entt::entity npcHandle);
+    void ReleaseNpcHint(entt::entity npcHandle);
+    bool AssignNpcMoveGoal(entt::entity npcHandle, const glm::vec3& goalPos, bool run, bool alignYaw, float yawDeg);
+    bool StartActBusyForNpc(entt::entity goalHandle, entt::entity npcHandle, std::string_view forcedHintName = {});
+    bool StartActBusyLeaveForNpc(entt::entity goalHandle, entt::entity npcHandle);
+    bool StartScriptedSequence(entt::entity seqHandle, bool moveOnly, uint32_t activatorId);
+    void CancelScriptedSequence(entt::entity seqHandle);
+    bool StartScriptedSchedule(entt::entity schedHandle, uint32_t activatorId);
     void StartSequenceOnEntity(entt::entity handle, AnimComponent& ac, int32_t newSeq, bool resetCycle, uint32_t activatorId);
     void UpdateCameraSnapshot();
     void UpdateFogSnapshot();
@@ -137,6 +161,10 @@ private:
     entt::entity m_activeTonemap = entt::null;
     float m_defaultFov43 = 75.0f;
     uint32_t m_nextStressEntityId = 1000000u;
+    uint32_t m_nextDynamicNpcId = 500000u;
+
+    NavGraph m_navGraph;
+    NavCollisionBvh m_collisionBvh;
 
     uint64_t m_rngState = 0x9E3779B97F4A7C15ull; // Deterministic xorshift64* seed
 };

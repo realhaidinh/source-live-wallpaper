@@ -432,6 +432,15 @@ struct RenderRuntime {
         vfs.UnmountPakfile();
         loadedMap = cfg.map;
 
+        // Extract solid static world triangles for M10 NPC grounding BVH before freeing vertices/indices.
+        slw::sim::NavCollisionBvh navBvh;
+        {
+            std::vector<glm::vec3> colPos;
+            std::vector<uint32_t> colIdx;
+            slw::scene::ExtractSolidWorldTriangles(*sceneRes, colPos, colIdx);
+            navBvh.Build(colPos, colIdx);
+        }
+
         // Release heavy GPU-uploaded CPU buffers immediately before loading SimWorld.
         std::vector<slw::scene::SceneTexture>().swap(sceneRes->textures);
         std::vector<uint16_t>().swap(sceneRes->lightmapAtlas.rgba16fData);
@@ -464,6 +473,7 @@ struct RenderRuntime {
         if (!sceneRes->skeletons.empty() && !skelBindings.empty()) {
             simWorld.SetSkeletonData(sceneRes->skeletons, skelBindings);
         }
+        simWorld.SetNavigationData(sceneRes->navGraph, std::move(navBvh));
         dynamicTransforms.clear();
         dynamicSprites.clear();
         dynamicLights.clear();
@@ -787,7 +797,8 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
                 t.entityId,
                 slw::sim::InterpolateTransformMatrix(t, simAlpha),
                 t.visible,
-                t.bodyGroup
+                t.bodyGroup,
+                t.templateEntityId
             };
         }
 

@@ -131,4 +131,40 @@ VisibleBatchLists WorldScene::CollectVisibleBatches(
     return out;
 }
 
+void ExtractSolidWorldTriangles(
+    const WorldScene& scene,
+    std::vector<glm::vec3>& outPositions,
+    std::vector<uint32_t>& outIndices) {
+    outPositions.clear();
+    outIndices.clear();
+    if (scene.vertices.empty() || scene.indices.empty()) return;
+
+    outPositions.resize(scene.vertices.size());
+    for (size_t i = 0; i < scene.vertices.size(); ++i) {
+        outPositions[i] = scene.vertices[i].position;
+    }
+
+    size_t estIndices = 0;
+    for (const DrawBatch& b : scene.batches) {
+        if (b.entityId != kInvalidIndex || b.is3DSkybox || b.isWater ||
+            b.passKind == RenderPassKind::Translucent) {
+            continue;
+        }
+        estIndices += b.indexCount;
+    }
+    outIndices.reserve(estIndices);
+
+    for (const DrawBatch& b : scene.batches) {
+        if (b.entityId != kInvalidIndex || b.is3DSkybox || b.isWater ||
+            b.passKind == RenderPassKind::Translucent) {
+            continue;
+        }
+        const size_t start = b.firstIndex;
+        const size_t end = std::min<size_t>(start + b.indexCount, scene.indices.size());
+        for (size_t k = start; k < end; ++k) {
+            outIndices.push_back(scene.indices[k]);
+        }
+    }
+}
+
 } // namespace slw::scene

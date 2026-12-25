@@ -9,7 +9,7 @@ A **C++23 / Vulkan 1.3** live desktop wallpaper engine that renders Source Engin
 - **Specs & Roadmap:**
   - Technical Spec: `docs/specs/source_live_wallpaper_technical_specification.md`
   - Clustered Forward & ECS Spec: `docs/specs/clustered_forward_and_ecs_specification.md`
-  - Implementation Plan: `docs/plans/source_live_wallpaper_implementation_plan.md` (currently **M1–M9 completed**, next: **M10 Navigation & Scripted AI**)
+  - Implementation Plan: `docs/plans/source_live_wallpaper_implementation_plan.md` (currently **M1–M10 completed**, next: **M11 Ambient Behavior & Interaction**)
 - **Assets & Licensing:** Never bundle, copy, or commit Valve game assets (`.bsp`, `.vpk`, `.mdl`, `.vtf`, etc.). Always read from the user's local HL2 installation via `slw::vfs`.
 
 ---

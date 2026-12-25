@@ -47,6 +47,7 @@ struct DynamicDrawTransform {
     glm::mat4 modelMatrix{ 1.0f };
     bool visible = true;
     uint32_t bodyGroup = 0;
+    uint32_t templateEntityId = scene::kInvalidIndex;
 };
 
 struct DynamicSpriteState {

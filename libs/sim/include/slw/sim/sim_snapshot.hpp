@@ -14,6 +14,7 @@ inline constexpr uint32_t kMaxAnimPoseParams = 8u;
 // Per-entity rigid transform interpolated between previous and current 20 Hz sim ticks.
 struct EntityRenderTransform {
     uint32_t entityId = 0;
+    uint32_t templateEntityId = UINT32_MAX; // Non-invalid for runtime-cloned NPCs (M10)
     glm::vec3 prevPos{ 0.0f };
     glm::vec3 currPos{ 0.0f };
     glm::quat prevRot{ 1.0f, 0.0f, 0.0f, 0.0f };

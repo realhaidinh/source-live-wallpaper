@@ -1,4 +1,5 @@
 add_library(slw_formats STATIC
+    src/ain.cpp
     src/ani.cpp
     src/entity.cpp
     src/bsp.cpp

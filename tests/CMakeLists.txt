@@ -8,6 +8,7 @@ add_executable(slw_tests
     test_ecs.cpp
     test_ipc.cpp
     test_ani.cpp
+    test_nav.cpp
 )
 
 target_compile_options(slw_tests

@@ -36,6 +36,14 @@ enum class SimEntityKind : uint8_t {
     FuncRotating,
     FuncTracktrain,
     PropDynamic,
+    Npc,
+    NpcTemplateMaker,
+    InfoNpcSpawnDestination,
+    InfoNodeHint,
+    PathCorner,
+    ScriptedSequence,
+    AiScriptedSchedule,
+    AiGoalActBusy,
 };
 
 struct EntityKindTag {
@@ -186,6 +194,126 @@ struct AnimComponent {
     std::array<float, 8> prevPoseParams{};
     std::array<float, 8> poseParams{};
     uint8_t poseParamCount = 0;
+};
+
+enum class NpcHullKind : uint8_t {
+    Ground = 0,
+    Air    = 1,
+};
+
+enum class NpcGoalKind : uint8_t {
+    None             = 0,
+    ScriptedSequence = 1,
+    ScriptedSchedule = 2,
+    ActBusy          = 3,
+    ActBusyLeave     = 4,
+    PathCorner       = 5,
+};
+
+struct NpcComponent {
+    NpcHullKind hull = NpcHullKind::Ground;
+    bool isTemplate = false;
+    uint32_t templateEntityId = UINT32_MAX;
+    entt::entity ownerMaker = entt::null;
+    std::string hintGroup;
+    std::string initialPathTarget;
+
+    float walkSpeed = 68.0f;
+    float runSpeed = 160.0f;
+    float walkRefSpeed = 68.0f;
+    float runRefSpeed = 160.0f;
+    float separationRadius = 30.0f;
+    glm::vec3 velocity{ 0.0f };
+
+    int32_t idleSeq = -1;
+    int32_t walkSeq = -1;
+    int32_t runSeq = -1;
+
+    NpcGoalKind goalKind = NpcGoalKind::None;
+    entt::entity goalEntity = entt::null;
+    entt::entity reservedHint = entt::null;
+    bool running = false;
+
+    std::vector<glm::vec3> waypoints;
+    uint32_t waypointIdx = 0;
+    bool hasMoveGoal = false;
+    glm::vec3 moveGoal{ 0.0f };
+    bool alignGoalYaw = false;
+    float goalYaw = 0.0f;
+
+    float stuckTimer = 0.0f;
+    glm::vec3 lastProgressPos{ 0.0f };
+    double waitUntil = 0.0;
+    bool busyActive = false;
+    double busyFinishTime = 0.0;
+    uint8_t scriptPhase = 0; // 0=Idle, 1=MoveTo, 2=Entry, 3=Play, 4=PostIdle
+    bool groundedOnce = false;
+};
+
+struct NpcMakerComponent {
+    std::string templateName;
+    std::string destinationGroup;
+    float spawnFrequency = 5.0f;
+    float radius = 0.0f;
+    int32_t maxNpcCount = 1;
+    int32_t maxLiveChildren = 5;
+    int32_t totalSpawned = 0;
+    int32_t liveChildren = 0;
+    int32_t criterionVisibility = 2;
+    int32_t criterionDistance = 2;
+    double nextSpawnTime = 0.0;
+    bool infiniteChildren = false;
+    bool allSpawnedFired = false;
+};
+
+struct SpawnDestinationComponent {
+    float reuseDelay = 1.0f;
+    double nextAvailableTime = 0.0;
+};
+
+struct HintNodeComponent {
+    int32_t nodeId = -1;
+    int32_t hintType = 0; // 12 = ActBusy work position, 903 = NPC exit point
+    std::string hintActivity;
+    std::string group;
+    bool isAir = false;
+    bool disabled = false;
+    entt::entity reservedBy = entt::null;
+};
+
+struct PathCornerComponent {
+    std::string nextTarget;
+    float wait = 0.0f;
+    float speed = 0.0f;
+};
+
+struct ScriptedSequenceComponent {
+    std::string targetNpcName;
+    std::string entryAnim;
+    std::string playAnim;
+    std::string postIdleAnim;
+    std::string idleAnim;
+    int32_t moveTo = 0; // 0=No, 1=Walk, 2=Run, 4=Instantaneous, 5=No-turn
+    float repeat = 0.0f;
+    float radius = 0.0f;
+    bool repeatable = false;
+    bool loopInPostIdle = false;
+    bool started = false;
+    bool moveOnly = false;
+    double phaseEndTime = 0.0;
+    entt::entity activeNpc = entt::null;
+};
+
+struct AiScriptedScheduleComponent {
+    std::string targetNpcName;
+    std::string goalEntName;
+    int32_t schedule = 2; // 1=Idle, 2=Walk to goal, 3=Run to goal, 4=Set goal
+};
+
+struct AiGoalActBusyComponent {
+    std::string actorName;
+    float searchRange = 2048.0f;
+    bool active = false;
 };
 
 } // namespace slw::sim

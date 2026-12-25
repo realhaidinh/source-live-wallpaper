@@ -127,7 +127,8 @@ SimEntityKind ClassifyEntity(std::string_view cls) noexcept {
         EqualsCI(cls, "light_dynamic") || EqualsCI(cls, "point_spotlight")) {
         return SimEntityKind::Light;
     }
-    if (EqualsCI(cls, "path_track") || EqualsCI(cls, "path_corner")) return SimEntityKind::PathTrack;
+    if (EqualsCI(cls, "path_track")) return SimEntityKind::PathTrack;
+    if (EqualsCI(cls, "path_corner")) return SimEntityKind::PathCorner;
     if (EqualsCI(cls, "func_brush")) return SimEntityKind::FuncBrush;
     if (EqualsCI(cls, "func_illusionary")) return SimEntityKind::FuncIllusionary;
     if (EqualsCI(cls, "func_door")) return SimEntityKind::FuncDoor;
@@ -135,6 +136,20 @@ SimEntityKind ClassifyEntity(std::string_view cls) noexcept {
     if (EqualsCI(cls, "func_rotating")) return SimEntityKind::FuncRotating;
     if (EqualsCI(cls, "func_tracktrain")) return SimEntityKind::FuncTracktrain;
     if (EqualsCI(cls, "prop_dynamic") || EqualsCI(cls, "prop_dynamic_override")) return SimEntityKind::PropDynamic;
+    if (EqualsCI(cls, "npc_template_maker") || EqualsCI(cls, "npc_maker")) return SimEntityKind::NpcTemplateMaker;
+    if (EqualsCI(cls, "info_npc_spawn_destination")) return SimEntityKind::InfoNpcSpawnDestination;
+    if (EqualsCI(cls, "info_node_hint") || EqualsCI(cls, "info_node_air_hint")) return SimEntityKind::InfoNodeHint;
+    if (EqualsCI(cls, "scripted_sequence")) return SimEntityKind::ScriptedSequence;
+    if (EqualsCI(cls, "aiscripted_schedule")) return SimEntityKind::AiScriptedSchedule;
+    if (EqualsCI(cls, "ai_goal_actbusy")) return SimEntityKind::AiGoalActBusy;
+    if (cls.size() > 4u &&
+        (cls[0] == 'n' || cls[0] == 'N') &&
+        (cls[1] == 'p' || cls[1] == 'P') &&
+        (cls[2] == 'c' || cls[2] == 'C') &&
+        cls[3] == '_' &&
+        !EqualsCI(cls, "npc_heli_avoidsphere")) {
+        return SimEntityKind::Npc;
+    }
     return SimEntityKind::Generic;
 }
 
@@ -147,6 +162,7 @@ bool IsRenderTrackedKind(SimEntityKind k) noexcept {
     case SimEntityKind::FuncRotating:
     case SimEntityKind::FuncTracktrain:
     case SimEntityKind::PropDynamic:
+    case SimEntityKind::Npc:
         return true;
     default:
         return false;
@@ -216,6 +232,9 @@ void SimWorld::Clear() {
     m_activeTonemap = entt::null;
     m_defaultFov43 = 75.0f;
     m_nextStressEntityId = 1000000u;
+    m_nextDynamicNpcId = 500000u;
+    m_navGraph.Clear();
+    m_collisionBvh.Clear();
 }
 
 uint32_t SimWorld::NextRandom() noexcept {
@@ -485,6 +504,102 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
             m_registry.emplace<SpriteComponent>(h, sc);
             break;
         }
+        case SimEntityKind::Npc: {
+            NpcComponent npc{};
+            const bool isFlyer = EqualsCI(className, "npc_cscanner") ||
+                                 EqualsCI(className, "npc_crow") ||
+                                 EqualsCI(className, "npc_pigeon") ||
+                                 EqualsCI(className, "npc_seagull") ||
+                                 EqualsCI(className, "npc_helicopter") ||
+                                 EqualsCI(className, "npc_combinegunship");
+            npc.hull = isFlyer ? NpcHullKind::Air : NpcHullKind::Ground;
+            npc.walkSpeed = isFlyer ? 130.0f : 68.0f;
+            npc.runSpeed = isFlyer ? 220.0f : 160.0f;
+            npc.walkRefSpeed = npc.walkSpeed;
+            npc.runRefSpeed = npc.runSpeed;
+            npc.isTemplate = (spawnFlags & 2048) != 0;
+            npc.hintGroup = std::string(src.FindString("hintgroup").value_or(""));
+            npc.initialPathTarget = std::string(src.FindString("target").value_or(""));
+            npc.lastProgressPos = origin;
+            if (npc.isTemplate) {
+                vis.visible = false;
+            }
+            m_registry.emplace<NpcComponent>(h, std::move(npc));
+            break;
+        }
+        case SimEntityKind::NpcTemplateMaker: {
+            NpcMakerComponent mk{};
+            mk.templateName = std::string(src.FindString("TemplateName").value_or(""));
+            mk.destinationGroup = std::string(src.FindString("DestinationGroup").value_or(""));
+            mk.spawnFrequency = std::max(0.0f, src.FindFloat("SpawnFrequency").value_or(5.0f));
+            mk.radius = std::max(0.0f, src.FindFloat("Radius").value_or(0.0f));
+            mk.maxNpcCount = src.FindInt("MaxNPCCount").value_or(1);
+            mk.maxLiveChildren = src.FindInt("MaxLiveChildren").value_or(5);
+            mk.criterionVisibility = src.FindInt("CriterionVisibility").value_or(2);
+            mk.criterionDistance = src.FindInt("CriterionDistance").value_or(2);
+            mk.infiniteChildren = (spawnFlags & 16) != 0 || mk.maxNpcCount <= 0;
+            mk.nextSpawnTime = (mk.spawnFrequency > 0.0f) ? 0.2 : 0.0;
+            m_registry.emplace<NpcMakerComponent>(h, std::move(mk));
+            break;
+        }
+        case SimEntityKind::InfoNpcSpawnDestination: {
+            SpawnDestinationComponent sd{};
+            sd.reuseDelay = std::max(0.0f, src.FindFloat("ReuseDelay").value_or(1.0f));
+            m_registry.emplace<SpawnDestinationComponent>(h, sd);
+            break;
+        }
+        case SimEntityKind::InfoNodeHint: {
+            HintNodeComponent hn{};
+            hn.nodeId = src.FindInt("nodeid").value_or(-1);
+            hn.hintType = src.FindInt("hinttype").value_or(0);
+            hn.hintActivity = std::string(src.FindString("hintactivity").value_or(""));
+            hn.group = std::string(src.FindString("Group").value_or(""));
+            hn.isAir = EqualsCI(className, "info_node_air_hint");
+            hn.disabled = src.FindInt("StartHintDisabled").value_or(0) != 0;
+            m_registry.emplace<HintNodeComponent>(h, std::move(hn));
+            break;
+        }
+        case SimEntityKind::PathCorner: {
+            PathCornerComponent pc{};
+            pc.nextTarget = std::string(src.FindString("target").value_or(""));
+            pc.wait = std::max(0.0f, src.FindFloat("wait").value_or(0.0f));
+            pc.speed = std::max(0.0f, src.FindFloat("speed").value_or(0.0f));
+            m_registry.emplace<PathCornerComponent>(h, std::move(pc));
+            // Also attach PathTrackComponent so func_tracktrain targeting path_corner still works
+            m_registry.emplace<PathTrackComponent>(h);
+            break;
+        }
+        case SimEntityKind::ScriptedSequence: {
+            ScriptedSequenceComponent ss{};
+            ss.targetNpcName = std::string(src.FindString("m_iszEntity").value_or(""));
+            ss.entryAnim = std::string(src.FindString("m_iszEntry").value_or(""));
+            ss.playAnim = std::string(src.FindString("m_iszPlay").value_or(""));
+            ss.postIdleAnim = std::string(src.FindString("m_iszPostIdle").value_or(""));
+            ss.idleAnim = std::string(src.FindString("m_iszIdle").value_or(""));
+            ss.moveTo = src.FindInt("m_fMoveTo").value_or(0);
+            ss.repeat = std::max(0.0f, src.FindFloat("m_flRepeat").value_or(0.0f));
+            ss.radius = std::max(0.0f, src.FindFloat("m_flRadius").value_or(0.0f));
+            ss.repeatable = (spawnFlags & 4) != 0;
+            ss.loopInPostIdle = (spawnFlags & 256) != 0;
+            m_registry.emplace<ScriptedSequenceComponent>(h, std::move(ss));
+            break;
+        }
+        case SimEntityKind::AiScriptedSchedule: {
+            AiScriptedScheduleComponent sc{};
+            sc.targetNpcName = std::string(src.FindString("m_iszEntity").value_or(""));
+            sc.goalEntName = std::string(src.FindString("goalent").value_or(""));
+            sc.schedule = src.FindInt("schedule").value_or(2);
+            m_registry.emplace<AiScriptedScheduleComponent>(h, std::move(sc));
+            break;
+        }
+        case SimEntityKind::AiGoalActBusy: {
+            AiGoalActBusyComponent ab{};
+            ab.actorName = std::string(src.FindString("actor").value_or(""));
+            ab.searchRange = std::max(64.0f, src.FindFloat("busysearchrange").value_or(2048.0f));
+            ab.active = src.FindInt("StartActive").value_or(0) != 0;
+            m_registry.emplace<AiGoalActBusyComponent>(h, std::move(ab));
+            break;
+        }
         default:
             break;
         }
@@ -493,6 +608,24 @@ void SimWorld::Load(const formats::EntityList& list, const std::vector<EntityBou
             m_targetIndex[ToLowerAscii(targetName)].push_back(h);
         }
         m_entityHandles[extId] = h;
+    }
+
+    // Mark any NPC referenced by npc_template_maker::TemplateName as a hidden template.
+    {
+        auto mkView = m_registry.view<const NpcMakerComponent>();
+        for (auto [mh, mk] : mkView.each()) {
+            if (mk.templateName.empty()) continue;
+            const auto it = m_targetIndex.find(ToLowerAscii(mk.templateName));
+            if (it == m_targetIndex.end()) continue;
+            for (entt::entity th : it->second) {
+                if (auto* npc = m_registry.try_get<NpcComponent>(th)) {
+                    npc->isTemplate = true;
+                    if (auto* tVis = m_registry.try_get<ecs::Visibility>(th)) {
+                        tVis->visible = false;
+                    }
+                }
+            }
+        }
     }
 
     // Populate EnTT LightComponent + LightStyle for non-baked/toggleable/animated HL2 lights.
@@ -718,6 +851,9 @@ void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
     if (handle == entt::null || !m_registry.valid(handle)) return;
     auto& vis = m_registry.get<ecs::Visibility>(handle);
     if (!vis.alive) return;
+    if (const auto* npc = m_registry.try_get<NpcComponent>(handle); npc && npc->isTemplate) {
+        return; // Template NPCs are blueprint-only and ignore runtime Entity I/O
+    }
 
     const uint32_t entId = m_registry.get<ecs::EntityId>(handle).value;
     const SimEntityKind kind = m_registry.get<EntityKindTag>(handle).kind;
@@ -725,9 +861,13 @@ void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
 
     // Generic lifecycle & hierarchy inputs
     if (EqualsCI(ev.input, "Kill")) {
-        vis.alive = false;
-        vis.enabled = false;
-        vis.visible = false;
+        if (m_registry.any_of<NpcComponent>(handle)) {
+            DespawnNpc(handle);
+        } else {
+            vis.alive = false;
+            vis.enabled = false;
+            vis.visible = false;
+        }
         if (m_activeCam == handle) m_activeCam = entt::null;
         if (m_activeZoom == handle) m_activeZoom = entt::null;
         return;
@@ -1153,6 +1293,7 @@ void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::PropDynamic:
+    case SimEntityKind::Npc:
         if (auto* ac = m_registry.try_get<AnimComponent>(handle);
             ac && ac->skeletonIndex < m_skeletons.size()) {
             const auto& skel = m_skeletons[ac->skeletonIndex];
@@ -1198,6 +1339,124 @@ void SimWorld::ApplyInput(entt::entity handle, const SimIoEvent& ev) {
                     }
                 }
             }
+        }
+        break;
+
+    case SimEntityKind::NpcTemplateMaker:
+        if (auto* mk = m_registry.try_get<NpcMakerComponent>(handle)) {
+            if (EqualsCI(ev.input, "Spawn")) {
+                SpawnNpcFromMaker(handle, false, ev.activatorId);
+            } else if (EqualsCI(ev.input, "ForceSpawn") || EqualsCI(ev.input, "ForceSpawnAtEntityOrigin")) {
+                SpawnNpcFromMaker(handle, true, ev.activatorId);
+            } else if (EqualsCI(ev.input, "SetMaxChildren")) {
+                if (auto v = ParseInt(ev.parameter)) {
+                    mk->maxNpcCount = *v;
+                    mk->infiniteChildren = (*v <= 0);
+                }
+            } else if (EqualsCI(ev.input, "SetMaxLiveChildren")) {
+                if (auto v = ParseInt(ev.parameter)) {
+                    mk->maxLiveChildren = std::max(0, *v);
+                }
+            } else if (EqualsCI(ev.input, "SetSpawnFrequency")) {
+                if (auto v = ParseFloat(ev.parameter)) {
+                    mk->spawnFrequency = std::max(0.0f, *v);
+                }
+            }
+        }
+        break;
+
+    case SimEntityKind::InfoNodeHint:
+        if (auto* hn = m_registry.try_get<HintNodeComponent>(handle)) {
+            if (EqualsCI(ev.input, "EnableHint")) {
+                hn->disabled = false;
+            } else if (EqualsCI(ev.input, "DisableHint")) {
+                hn->disabled = true;
+            }
+        }
+        break;
+
+    case SimEntityKind::AiGoalActBusy:
+        if (auto* ab = m_registry.try_get<AiGoalActBusyComponent>(handle)) {
+            if (EqualsCI(ev.input, "Activate")) {
+                ab->active = true;
+            } else if (EqualsCI(ev.input, "Deactivate")) {
+                ab->active = false;
+            } else if (EqualsCI(ev.input, "ForceNPCToActBusy") || EqualsCI(ev.input, "ForceThisNPCToActBusy")) {
+                entt::entity npcH = entt::null;
+                std::string_view hintParam;
+                if (!ev.parameter.empty()) {
+                    const size_t sp = ev.parameter.find(' ');
+                    const std::string_view firstTok = (sp == std::string::npos)
+                        ? std::string_view(ev.parameter)
+                        : std::string_view(ev.parameter).substr(0, sp);
+                    if (sp != std::string::npos) {
+                        hintParam = std::string_view(ev.parameter).substr(sp + 1u);
+                    }
+                    // Find an alive non-template NPC matching firstTok
+                    const auto it = m_targetIndex.find(ToLowerAscii(firstTok));
+                    if (it != m_targetIndex.end()) {
+                        for (entt::entity cand : it->second) {
+                            if (!m_registry.valid(cand)) continue;
+                            const auto* cNpc = m_registry.try_get<NpcComponent>(cand);
+                            const auto* cVis = m_registry.try_get<ecs::Visibility>(cand);
+                            if (cNpc && !cNpc->isTemplate && cVis && cVis->alive) {
+                                npcH = cand;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (npcH == entt::null) {
+                    const entt::entity actH = FindEntity(ev.activatorId);
+                    if (actH != entt::null && m_registry.valid(actH) && m_registry.any_of<NpcComponent>(actH)) {
+                        npcH = actH;
+                    }
+                }
+                if (npcH != entt::null) {
+                    StartActBusyForNpc(handle, npcH, hintParam);
+                }
+            } else if (EqualsCI(ev.input, "ForceThisNPCToLeave")) {
+                entt::entity npcH = entt::null;
+                if (!ev.parameter.empty()) {
+                    const auto it = m_targetIndex.find(ToLowerAscii(ev.parameter));
+                    if (it != m_targetIndex.end()) {
+                        for (entt::entity cand : it->second) {
+                            if (!m_registry.valid(cand)) continue;
+                            const auto* cNpc = m_registry.try_get<NpcComponent>(cand);
+                            const auto* cVis = m_registry.try_get<ecs::Visibility>(cand);
+                            if (cNpc && !cNpc->isTemplate && cVis && cVis->alive) {
+                                npcH = cand;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (npcH == entt::null) {
+                    const entt::entity actH = FindEntity(ev.activatorId);
+                    if (actH != entt::null && m_registry.valid(actH) && m_registry.any_of<NpcComponent>(actH)) {
+                        npcH = actH;
+                    }
+                }
+                if (npcH != entt::null) {
+                    StartActBusyLeaveForNpc(handle, npcH);
+                }
+            }
+        }
+        break;
+
+    case SimEntityKind::ScriptedSequence:
+        if (EqualsCI(ev.input, "BeginSequence")) {
+            StartScriptedSequence(handle, false, ev.activatorId);
+        } else if (EqualsCI(ev.input, "MoveToPosition")) {
+            StartScriptedSequence(handle, true, ev.activatorId);
+        } else if (EqualsCI(ev.input, "CancelSequence")) {
+            CancelScriptedSequence(handle);
+        }
+        break;
+
+    case SimEntityKind::AiScriptedSchedule:
+        if (EqualsCI(ev.input, "StartSchedule")) {
+            StartScriptedSchedule(handle, ev.activatorId);
         }
         break;
 
@@ -1259,7 +1518,7 @@ void SimWorld::DrainReadyEvents(uint32_t& ioProcessed) {
         SimIoEvent ev = m_ioQueue.PopReady();
         ioProcessed += 1u;
 
-        if (EqualsCI(ev.target, "!self")) {
+        if (EqualsCI(ev.target, "!self") || EqualsCI(ev.target, "!caller")) {
             ApplyInput(FindEntity(ev.callerId), ev);
             continue;
         }
@@ -1269,16 +1528,23 @@ void SimWorld::DrainReadyEvents(uint32_t& ioProcessed) {
         }
 
         if (!ev.target.empty() && ev.target.back() == '*') {
+            std::vector<entt::entity> matches;
             auto view = m_registry.view<const ecs::NameTag, const ecs::Visibility>();
             for (auto [h, tag, vis] : view.each()) {
                 if (vis.alive && TargetNameMatches(ev.target, tag.targetName)) {
+                    matches.push_back(h);
+                }
+            }
+            for (entt::entity h : matches) {
+                if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
                     ApplyInput(h, ev);
                 }
             }
         } else {
             const auto it = m_targetIndex.find(ToLowerAscii(ev.target));
             if (it != m_targetIndex.end()) {
-                for (entt::entity h : it->second) {
+                const std::vector<entt::entity> targets = it->second;
+                for (entt::entity h : targets) {
                     if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
                         ApplyInput(h, ev);
                     }
@@ -1491,6 +1757,9 @@ void SimWorld::SetSkeletonData(
         }
 
         m_registry.emplace_or_replace<AnimComponent>(h, ac);
+        if (auto* npc = m_registry.try_get<NpcComponent>(h)) {
+            ResolveNpcSequences(h, *npc, ac);
+        }
     }
 }
 
@@ -1633,6 +1902,10 @@ void SimWorld::Step(double dt) {
     RunRotatingSystem(fdt);
     RunTrackTrainSystem(fdt);
     RunFogLerpSystem();
+    RunNpcMakerSystem();
+    RunActBusySystem();
+    RunScriptedSequenceSystem();
+    RunNpcNavigationSystem(fdt);
     RunAnimSystem(fdt);
 
     // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick
@@ -1659,6 +1932,9 @@ void SimWorld::WriteSnapshot(SimSnapshot& outSnapshot) const {
     for (auto [h, id, wt, vis] : trView.each()) {
         EntityRenderTransform dst{};
         dst.entityId = id.value;
+        if (const auto* npc = m_registry.try_get<NpcComponent>(h)) {
+            dst.templateEntityId = npc->templateEntityId;
+        }
         dst.prevPos = wt.prevPos;
         dst.currPos = wt.pos;
         dst.prevRot = wt.prevRot;

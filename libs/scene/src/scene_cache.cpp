@@ -676,6 +676,11 @@ VoidResult SaveSceneCache(
     WriteEntityList(w, scene.entities);
     w.WritePodVector(scene.dynamicEntities);
 
+    w.WritePod(scene.navGraph.version);
+    w.WritePod(scene.navGraph.mapVersion);
+    w.WritePodVector(scene.navGraph.nodes);
+    w.WritePodVector(scene.navGraph.links);
+
     w.WritePodVector(scene.bspPlanes);
     w.WritePodVector(scene.bspNodes);
     w.WritePodVector(scene.leafClusters);
@@ -694,6 +699,7 @@ VoidResult SaveSceneCache(
     w.WritePod(scene.staticPropVhvCount);
     w.WritePod(scene.dynamicPropCount);
     w.WritePod(scene.skinnedPropCount);
+    w.WritePod(scene.npcCount);
     w.WritePod(scene.bumpedLightmapFaceCount);
     w.WritePod(scene.cubemapCount);
     w.WritePod(scene.waterBatchCount);
@@ -891,6 +897,10 @@ Result<WorldScene> LoadSceneCache(
     if (!r.ReadBool(scene.hasWater) ||
         !ReadEntityList(r, scene.entities) ||
         !r.ReadPodVector(scene.dynamicEntities) ||
+        !r.ReadPod(scene.navGraph.version) ||
+        !r.ReadPod(scene.navGraph.mapVersion) ||
+        !r.ReadPodVector(scene.navGraph.nodes, formats::kMaxAinNodes) ||
+        !r.ReadPodVector(scene.navGraph.links, formats::kMaxAinLinks) ||
         !r.ReadPodVector(scene.bspPlanes) ||
         !r.ReadPodVector(scene.bspNodes) ||
         !r.ReadPodVector(scene.leafClusters) ||
@@ -911,6 +921,7 @@ Result<WorldScene> LoadSceneCache(
         !r.ReadPod(scene.staticPropVhvCount) ||
         !r.ReadPod(scene.dynamicPropCount) ||
         !r.ReadPod(scene.skinnedPropCount) ||
+        !r.ReadPod(scene.npcCount) ||
         !r.ReadPod(scene.bumpedLightmapFaceCount) ||
         !r.ReadPod(scene.cubemapCount) ||
         !r.ReadPod(scene.waterBatchCount) ||
