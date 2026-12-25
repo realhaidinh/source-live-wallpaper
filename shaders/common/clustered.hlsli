@@ -263,17 +263,32 @@ float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 wor
     if (nonBakedCount > 0u)
     {
         uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
-        ClusterGridEntry entry = g_clusterGrid[clusterIdx];
-        uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
-
-        for (uint i = 0u; i < maxCount; ++i)
+        if (WaveActiveAllEqual(clusterIdx))
         {
-            uint lightIdx = g_clusterIndices[entry.offset + i];
-            // cluster_cull writes indices monotonically, so once lightIdx >= nonBakedCount only baked lights remain.
-            if (lightIdx >= nonBakedCount) break;
-            GpuLightData light = g_lights[lightIdx];
-            if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
-            accum += EvalClusterLightDiffuse(light, worldPos, N);
+            uint uCluster = WaveReadLaneFirst(clusterIdx);
+            ClusterGridEntry entry = g_clusterGrid[uCluster];
+            uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+            for (uint i = 0u; i < maxCount; ++i)
+            {
+                uint lightIdx = WaveReadLaneFirst(g_clusterIndices[entry.offset + i]);
+                if (lightIdx >= nonBakedCount) break;
+                GpuLightData light = g_lights[lightIdx];
+                if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+                accum += EvalClusterLightDiffuse(light, worldPos, N);
+            }
+        }
+        else
+        {
+            ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+            uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+            for (uint i = 0u; i < maxCount; ++i)
+            {
+                uint lightIdx = g_clusterIndices[entry.offset + i];
+                if (lightIdx >= nonBakedCount) break;
+                GpuLightData light = g_lights[lightIdx];
+                if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+                accum += EvalClusterLightDiffuse(light, worldPos, N);
+            }
         }
     }
 
@@ -296,25 +311,43 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
     float3 accum = float3(0.0f, 0.0f, 0.0f);
 
     // Directional lights evaluated globally so props always receive sun/skylight.
+    // Skip 8-tap sun CSM PCF when surface faces away from the sun (bit-identical output).
     uint dirOffset = g_frame.lightCountsAndFlags.z;
     uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
-    float sunShadow = SampleSunCsmShadow(worldPos, N, viewDepth);
     for (uint d = 0u; d < dirCount; ++d)
     {
-        float s = (d == 0u) ? sunShadow : 1.0f;
-        accum += EvalClusterLightDiffuse(g_lights[dirOffset + d], worldPos, N) * s;
+        GpuLightData dLight = g_lights[dirOffset + d];
+        if ((dLight.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
+        float ndotl = saturate(dot(N, dLight.position));
+        if (ndotl <= 1e-4f) continue;
+        float s = (d == 0u) ? SampleSunCsmShadow(worldPos, N, viewDepth) : 1.0f;
+        accum += dLight.color * (ndotl * s);
     }
 
     // Clustered point & spot lights (both baked BspWorldLights and dynamic/stress lights).
     if (dirOffset > 0u)
     {
         uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
-        ClusterGridEntry entry = g_clusterGrid[clusterIdx];
-        uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
-        for (uint i = 0u; i < maxCount; ++i)
+        if (WaveActiveAllEqual(clusterIdx))
         {
-            uint lightIdx = g_clusterIndices[entry.offset + i];
-            accum += EvalClusterLightDiffuse(g_lights[lightIdx], worldPos, N);
+            uint uCluster = WaveReadLaneFirst(clusterIdx);
+            ClusterGridEntry entry = g_clusterGrid[uCluster];
+            uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+            for (uint i = 0u; i < maxCount; ++i)
+            {
+                uint lightIdx = WaveReadLaneFirst(g_clusterIndices[entry.offset + i]);
+                accum += EvalClusterLightDiffuse(g_lights[lightIdx], worldPos, N);
+            }
+        }
+        else
+        {
+            ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+            uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+            for (uint i = 0u; i < maxCount; ++i)
+            {
+                uint lightIdx = g_clusterIndices[entry.offset + i];
+                accum += EvalClusterLightDiffuse(g_lights[lightIdx], worldPos, N);
+            }
         }
     }
     return accum;
@@ -373,12 +406,26 @@ float3 EvalClusteredPropSpecular(float2 fragCoordXY, float viewDepth, float3 wor
     if (dirOffset > 0u)
     {
         uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
-        ClusterGridEntry entry = g_clusterGrid[clusterIdx];
-        uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
-        for (uint i = 0u; i < maxCount; ++i)
+        if (WaveActiveAllEqual(clusterIdx))
         {
-            uint lightIdx = g_clusterIndices[entry.offset + i];
-            accum += EvalClusterLightSpecular(g_lights[lightIdx], worldPos, N, V, phongExp);
+            uint uCluster = WaveReadLaneFirst(clusterIdx);
+            ClusterGridEntry entry = g_clusterGrid[uCluster];
+            uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+            for (uint i = 0u; i < maxCount; ++i)
+            {
+                uint lightIdx = WaveReadLaneFirst(g_clusterIndices[entry.offset + i]);
+                accum += EvalClusterLightSpecular(g_lights[lightIdx], worldPos, N, V, phongExp);
+            }
+        }
+        else
+        {
+            ClusterGridEntry entry = g_clusterGrid[clusterIdx];
+            uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+            for (uint i = 0u; i < maxCount; ++i)
+            {
+                uint lightIdx = g_clusterIndices[entry.offset + i];
+                accum += EvalClusterLightSpecular(g_lights[lightIdx], worldPos, N, V, phongExp);
+            }
         }
     }
     return accum;

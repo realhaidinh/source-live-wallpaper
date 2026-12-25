@@ -134,15 +134,18 @@ public:
     void bind_global_draw_data_buffers(BufferHandle world_draws, BufferHandle prop_draws);
     // Updates Set 0 bindings 15..16 (shadow slots SSBO + shadow atlas sampled depth image); caller must ensure GPU is idle.
     void bind_global_shadow_resources(BufferHandle slots_buf, TextureHandle atlas_tex);
-    // Updates Set 0 bindings 17..21 (froxel 3D storage & sampled images); caller must ensure GPU is idle.
-    void bind_global_froxel_textures(TextureHandle scatter, TextureHandle integrated_rw,
-                                     TextureHandle integrated_sampled, TextureHandle history_sampled,
-                                     TextureHandle scatter_sampled);
+    // Updates Set 0 bindings 17..20 (froxel 3D storage & sampled ping-pong images); caller must ensure GPU is idle.
+    void bind_global_froxel_textures(TextureHandle scatter_a, TextureHandle scatter_b, TextureHandle integrated);
+    // Updates Set 0 binding 21 slot [0..7] (RWTexture2D<float4>, UPDATE_AFTER_BIND).
+    void bind_global_rw_texture_2d(uint32_t slot, TextureHandle handle);
+    // Updates Set 0 binding 23 slot [0..3] (RWTexture2D<float>, UPDATE_AFTER_BIND).
+    void bind_global_rw_texture_2d_float(uint32_t slot, TextureHandle handle);
     [[nodiscard]] VkFormat swapchain_vk_format() const noexcept;
     [[nodiscard]] TextureFormat swapchain_format() const noexcept;
     [[nodiscard]] uint32_t swapchain_width() const noexcept;
     [[nodiscard]] uint32_t swapchain_height() const noexcept;
     [[nodiscard]] bool supports_format_as_hdr_color_target(TextureFormat format) const noexcept;
+    [[nodiscard]] bool supports_format_as_storage_image(TextureFormat format) const noexcept;
     [[nodiscard]] SampleCount clamp_supported_msaa(SampleCount requested, TextureFormat color_fmt) const noexcept;
     [[nodiscard]] bool supports_sampled_depth(SampleCount samples) const noexcept;
     [[nodiscard]] bool supports_sampled_msaa_depth() const noexcept;

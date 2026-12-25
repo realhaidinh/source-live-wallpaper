@@ -12,7 +12,7 @@ thread_local bool t_is_worker_thread = false;
 uint32_t ThreadPool::compute_default_worker_count() noexcept {
     const uint32_t hw = std::thread::hardware_concurrency();
     const uint32_t base = std::max(hw, 4u);
-    return std::clamp(base - 2u, 2u, 8u);
+    return std::clamp(base - 2u, 2u, 16u);
 }
 
 bool ThreadPool::is_current_thread_worker() noexcept {

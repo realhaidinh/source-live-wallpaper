@@ -395,7 +395,7 @@ TEST_CASE("M9: Real HL2 models (.ani, $includemodel, pose params, skinning matri
         REQUIRE(mats.size() == crow->bones.size());
         float max_disp = 0.0f;
         for (const auto& m : mats) {
-            for (int r = 0; r < 3; ++r) {
+            for (size_t r = 0; r < 3; ++r) {
                 CHECK(std::isfinite(m.rows[r].x));
                 CHECK(std::isfinite(m.rows[r].y));
                 CHECK(std::isfinite(m.rows[r].z));

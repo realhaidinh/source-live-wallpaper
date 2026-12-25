@@ -49,7 +49,12 @@ else()
         -Wpedantic
         -Wconversion
         -Wsign-conversion
+        -Wno-missing-field-initializers
     )
+    if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        # Win32 COM macros (__uuidof / IID_PPV_ARGS) emit -Wlanguage-extension-token under -Wpedantic.
+        target_compile_options(slw_compiler_options INTERFACE -Wno-language-extension-token)
+    endif()
     if(SLW_ENABLE_ASAN)
         target_compile_options(slw_compiler_options INTERFACE -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(slw_compiler_options INTERFACE -fsanitize=address,undefined)

@@ -67,6 +67,8 @@ constexpr uint32_t k_prop_flag_self_illum_fresnel = 1u << 4u;
 constexpr uint32_t k_tonemap_flag_supersample = 1u << 0u;
 constexpr uint32_t k_tonemap_flag_write_luma = 1u << 1u;
 constexpr uint32_t k_tonemap_flag_bloom = 1u << 2u;
+constexpr uint32_t k_tonemap_flag_contact_shadow = 1u << 3u;
+constexpr uint32_t k_tonemap_flag_froxel_vol = 1u << 4u;
 constexpr uint32_t k_bloom_mip_count = 5u;
 
 constexpr uint32_t k_max_water_materials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
@@ -94,6 +96,7 @@ constexpr uint32_t k_froxel_z = 64u;
 constexpr uint32_t k_frame_meta_flag_reset_froxel = 1u << 0u;
 constexpr uint32_t k_frame_meta_flag_contact_shadow = 1u << 1u;
 constexpr uint32_t k_frame_meta_flag_static_vol = 1u << 2u;
+constexpr uint32_t k_frame_meta_flag_froxel_parity = 1u << 3u;
 
 // 96 bytes exact (matches ShadowSlotData in shaders/common/types.hlsli)
 struct ShadowSlotDataGpu {
@@ -647,8 +650,19 @@ struct TonemapPushConstants {
     float lut_size = 0.0f;
     float lut_strength = 0.0f;
     float vignette_strength = 0.0f;
+    uint32_t depth_tex_index = 0;
+    uint32_t pad_tone = 0;
+    glm::mat4 world_view_proj{ 1.0f };
 };
-static_assert(sizeof(TonemapPushConstants) == 48);
+static_assert(sizeof(TonemapPushConstants) == 120);
+
+struct DepthPyramidPushConstants {
+    uint32_t src_depth_tex_index = 0;
+    uint32_t out_froxel_max_depth_slot = 2;
+    uint32_t full_width = 0;
+    uint32_t full_height = 0;
+};
+static_assert(sizeof(DepthPyramidPushConstants) == 16);
 
 struct BloomPushConstants {
     uint32_t src_texture_index = 0;
@@ -658,8 +672,12 @@ struct BloomPushConstants {
     glm::vec2 inv_src_size{ 0.0f, 0.0f };
     float knee = 0.45f;
     float filter_radius = 1.0f;
+    uint32_t dst_rw_slot = 0;
+    uint32_t dst_width = 0;
+    uint32_t dst_height = 0;
+    uint32_t pad_bloom = 0;
 };
-static_assert(sizeof(BloomPushConstants) == 32);
+static_assert(sizeof(BloomPushConstants) == 48);
 
 // Builds a 2D-unwrapped 3D LUT strip ((size * size) x size RGBA8Unorm) from either:
 //  - an external .cube file,
@@ -946,7 +964,7 @@ struct PoseEvalJob {
     scene::AnimEvalParams eval{};
 };
 
-constexpr uint32_t k_parallel_pose_threshold = 16u;
+constexpr uint32_t k_parallel_pose_threshold = 4u;
 
 struct WorkerPoseScratch {
     scene::SkeletonPoseScratch pose;
@@ -965,6 +983,7 @@ struct WorldRenderer::Impl {
     // Retained SPIR-V bytecode for fast in-place MSAA pipeline recreation (via VkPipelineCache)
     std::vector<std::byte> world_vs_spv;
     std::vector<std::byte> world_ps_spv;
+    std::vector<std::byte> world_simple_ps_spv;
     std::vector<std::byte> world_alphatest_ps_spv;
     std::vector<std::byte> prop_vs_spv;
     std::vector<std::byte> prop_skinned_vs_spv;
@@ -981,6 +1000,7 @@ struct WorldRenderer::Impl {
     // Pipelines (handles + cached raw VkPipeline to avoid slot/generation lookup per draw)
     rhi::PipelineHandle skybox_pipe{};
     rhi::PipelineHandle world_opaque_cull_back_pipe{};
+    rhi::PipelineHandle world_simple_opaque_cull_back_pipe{};
     rhi::PipelineHandle world_opaque_no_cull_pipe{};
     rhi::PipelineHandle world_alpha_test_cull_back_pipe{};
     rhi::PipelineHandle world_alpha_test_no_cull_pipe{};
@@ -1006,10 +1026,14 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle cluster_build_pipe{};
     rhi::PipelineHandle cluster_cull_pipe{};
     rhi::PipelineHandle tonemap_pipe{};
+    rhi::PipelineHandle tonemap_1x_pipe{};
     rhi::PipelineHandle post_aa_pipe{};
     rhi::PipelineHandle bloom_prefilter_pipe{};
     rhi::PipelineHandle bloom_downsample_pipe{};
     rhi::PipelineHandle bloom_upsample_pipe{};
+    rhi::PipelineHandle bloom_prefilter_cs_pipe{};
+    rhi::PipelineHandle bloom_downsample_cs_pipe{};
+    rhi::PipelineHandle bloom_upsample_cs_pipe{};
     rhi::PipelineHandle refl_world_cull_back_pipe{};
     rhi::PipelineHandle refl_world_no_cull_pipe{};
     rhi::PipelineHandle refl_prop_cull_back_pipe{};
@@ -1031,8 +1055,12 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle vol_composite_1x_pipe{};
     rhi::PipelineHandle contact_shadow_pipe{};
     rhi::PipelineHandle contact_shadow_1x_pipe{};
+    rhi::PipelineHandle contact_shadow_cs_pipe{};
+    rhi::PipelineHandle depth_froxel_max_pipe{};
+    rhi::PipelineHandle depth_froxel_max_1x_pipe{};
     VkPipeline vk_skybox_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_simple_opaque_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_opaque_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
@@ -1058,10 +1086,14 @@ struct WorldRenderer::Impl {
     VkPipeline vk_cluster_build_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_tonemap_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_tonemap_1x_pipe = VK_NULL_HANDLE;
     VkPipeline vk_post_aa_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_prefilter_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_downsample_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_upsample_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_bloom_prefilter_cs_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_bloom_downsample_cs_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_bloom_upsample_cs_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_world_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_prop_cull_back_pipe = VK_NULL_HANDLE;
@@ -1083,6 +1115,9 @@ struct WorldRenderer::Impl {
     VkPipeline vk_vol_composite_1x_pipe = VK_NULL_HANDLE;
     VkPipeline vk_contact_shadow_pipe = VK_NULL_HANDLE;
     VkPipeline vk_contact_shadow_1x_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_contact_shadow_cs_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_depth_froxel_max_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_depth_froxel_max_1x_pipe = VK_NULL_HANDLE;
 
     // Fallback 1x1 white linear texture + persistent global buffers (prop lights, frame globals, exposure, water mats)
     rhi::TextureHandle white_fallback_tex{};
@@ -1125,15 +1160,37 @@ struct WorldRenderer::Impl {
     rhi::TextureHandle shadow_atlas_tex{};
     uint32_t shadow_atlas_size = 0u;
     bool shadow_atlas_initialized = false;
+    uint64_t last_shadow_hash = 0u;
+    struct ShadowCasterCmd {
+        uint32_t index_count = 0;
+        uint32_t first_index = 0;
+        uint32_t draw_idx = 0;
+        glm::vec3 bounds_min{ 0.0f };
+        glm::vec3 bounds_max{ 0.0f };
+        bool alpha_test = false;
+        glm::mat4 model{ 1.0f };
+    };
+    std::vector<ShadowCasterCmd> scratch_sw_opq;
+    std::vector<ShadowCasterCmd> scratch_sw_at;
+    std::vector<ShadowCasterCmd> scratch_sw_dyn;
+    std::vector<ShadowCasterCmd> scratch_sp_opq;
+    std::vector<ShadowCasterCmd> scratch_sp_at;
+    std::vector<ShadowCasterCmd> scratch_ssk_opq;
+    std::vector<ShadowCasterCmd> scratch_ssk_at;
     rhi::TextureHandle froxel_scatter_a{};
     rhi::TextureHandle froxel_scatter_b{};
     rhi::TextureHandle froxel_integrated_tex{};
     bool froxel_textures_initialized = false;
+    uint32_t froxel_parity = 0u;
     rhi::TextureHandle godray_tex{};
     uint32_t godray_bindless = 0u;
     uint32_t godray_width = 0u;
     uint32_t godray_height = 0u;
     bool godray_initialized = false;
+    // Exact conservative 160x90 froxel max-depth tile buffer (57 KB R32Float)
+    rhi::TextureHandle froxel_max_depth_tex{};
+    uint32_t froxel_max_depth_bindless = 0u;
+    bool froxel_max_depth_initialized = false;
     std::vector<ShadowSlotDataGpu> scratch_shadow_slots;
     std::optional<MapVisualOverride> map_override;
     glm::mat4 prev_world_view_proj{ 1.0f };
@@ -1414,6 +1471,7 @@ struct WorldRenderer::Impl {
         }
         shadow_atlas_size = 0u;
         shadow_atlas_initialized = false;
+        last_shadow_hash = 0u;
     }
 
     VoidResult ensure_shadow_resources() {
@@ -1440,6 +1498,7 @@ struct WorldRenderer::Impl {
         shadow_atlas_tex = *sr;
         shadow_atlas_size = want_size;
         shadow_atlas_initialized = false;
+        last_shadow_hash = 0u;
         rhi->bind_global_shadow_resources(shadow_slots_buffer, shadow_atlas_tex);
         return {};
     }
@@ -1501,10 +1560,10 @@ struct WorldRenderer::Impl {
                 froxel_scatter_b = *sb_res;
                 froxel_integrated_tex = *int_res;
                 froxel_textures_initialized = false;
+                froxel_parity = 0u;
                 froxel_history_reset_pending = true;
-                // Bind scatter_a to 17 (RW) & 21 (sampled), scatter_b to 20 (history), integrated to 18 (RW) & 19 (sampled).
-                rhi->bind_global_froxel_textures(froxel_scatter_a, froxel_integrated_tex, froxel_integrated_tex,
-                                                 froxel_scatter_b, froxel_scatter_a);
+                // Bind scatter_a/scatter_b ping-pong pair to 17 (RW[2]) & 20 (sampled[2]), integrated to 18/19.
+                rhi->bind_global_froxel_textures(froxel_scatter_a, froxel_scatter_b, froxel_integrated_tex);
             }
             if (godray_tex.is_valid()) {
                 rhi->destroy_texture(godray_tex);
@@ -1571,6 +1630,12 @@ struct WorldRenderer::Impl {
             bloom_height[i] = 0;
         }
         bloom_initialized = false;
+        if (froxel_max_depth_tex.is_valid()) {
+            rhi->destroy_texture(froxel_max_depth_tex);
+            froxel_max_depth_tex = {};
+        }
+        froxel_max_depth_bindless = 0u;
+        froxel_max_depth_initialized = false;
         destroy_water_targets();
         target_width = 0;
         target_height = 0;
@@ -1584,6 +1649,7 @@ struct WorldRenderer::Impl {
     void destroy_scene_resources() {
         if (!rhi) return;
         rhi->wait_idle();
+        last_shadow_hash = 0u;
         for (auto& t : scene_textures) {
             if (t.is_valid()) rhi->destroy_texture(t);
         }
@@ -1718,6 +1784,7 @@ struct WorldRenderer::Impl {
         };
         kill(skybox_pipe, vk_skybox_pipe);
         kill(world_opaque_cull_back_pipe, vk_world_opaque_cull_back_pipe);
+        kill(world_simple_opaque_cull_back_pipe, vk_world_simple_opaque_cull_back_pipe);
         kill(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe);
         kill(world_alpha_test_cull_back_pipe, vk_world_alpha_test_cull_back_pipe);
         kill(world_alpha_test_no_cull_pipe, vk_world_alpha_test_no_cull_pipe);
@@ -1855,6 +1922,26 @@ struct WorldRenderer::Impl {
                                  make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
             !r)
             return r;
+        {
+            rhi::GraphicsPipelineDesc sd{};
+            sd.vertex_spirv = world_vs_spv;
+            sd.fragment_spirv = world_simple_ps_spv;
+            sd.vertex_bindings = world_bindings;
+            sd.vertex_attributes = world_attrs;
+            sd.color_format = hdr_format;
+            sd.depth_format = rhi::TextureFormat::D32Float;
+            sd.samples = samples;
+            sd.cull_mode = rhi::CullMode::Back;
+            sd.front_face_ccw = true;
+            sd.depth_test_enable = true;
+            sd.depth_write_enable = true;
+            sd.depth_compare = rhi::DepthCompare::LessEqual;
+            sd.blend_mode = rhi::BlendMode::Opaque;
+            if (auto r = assign_pipe(world_simple_opaque_cull_back_pipe, vk_world_simple_opaque_cull_back_pipe,
+                                     rhi->create_graphics_pipeline(sd));
+                !r)
+                return r;
+        }
         if (auto r = assign_pipe(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe,
                                  make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
             !r)
@@ -2079,16 +2166,20 @@ struct WorldRenderer::Impl {
         depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         exposure_needs_reset = true;
 
-        // Allocate 5-level half-resolution RGBA16F bloom pyramid
+        // Allocate 5-level half-resolution HDR bloom pyramid (B10G11R11Float when supported as storage image = 2x less bandwidth)
+        const rhi::TextureFormat bloom_fmt =
+            rhi->supports_format_as_storage_image(rhi::TextureFormat::B10G11R11Float)
+                ? rhi::TextureFormat::B10G11R11Float
+                : rhi::TextureFormat::Rgba16Float;
         uint32_t bw = std::max(1u, width / 2u);
         uint32_t bh = std::max(1u, height / 2u);
         for (uint32_t i = 0; i < k_bloom_mip_count; ++i) {
             rhi::TextureDesc btd{};
             btd.width = bw;
             btd.height = bh;
-            btd.format = rhi::TextureFormat::Rgba16Float;
+            btd.format = bloom_fmt;
             btd.samples = rhi::SampleCount::Count1;
-            btd.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
+            btd.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_storage;
             btd.register_bindless = true;
             auto br = rhi->create_texture(btd);
             if (!br) {
@@ -2101,12 +2192,33 @@ struct WorldRenderer::Impl {
                 destroy_targets();
                 return make_error(ErrorCode::RhiError, "Bloom mip {} target missing bindless slot", i);
             }
+            rhi->bind_global_rw_texture_2d(i, *br);
             bloom_width[i] = bw;
             bloom_height[i] = bh;
             bw = std::max(1u, bw / 2u);
             bh = std::max(1u, bh / 2u);
         }
         bloom_initialized = false;
+
+        // Allocate 160x90 conservative froxel max-depth tile buffer (57 KB R32Float, zero full/half depth copies)
+        {
+            rhi::TextureDesc fmd{};
+            fmd.width = k_froxel_x;
+            fmd.height = k_froxel_y;
+            fmd.format = rhi::TextureFormat::R32Float;
+            fmd.samples = rhi::SampleCount::Count1;
+            fmd.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_storage;
+            fmd.register_bindless = true;
+            auto fm_res = rhi->create_texture(fmd);
+            if (!fm_res) {
+                destroy_targets();
+                return std::unexpected(fm_res.error());
+            }
+            froxel_max_depth_tex = *fm_res;
+            froxel_max_depth_bindless = rhi->get_bindless_index(*fm_res);
+            froxel_max_depth_initialized = false;
+            rhi->bind_global_rw_texture_2d_float(2u, froxel_max_depth_tex);
+        }
         froxel_history_reset_pending = true;
         if (auto vr = ensure_volumetric_resources(width, height); !vr) {
             destroy_targets();
@@ -2138,10 +2250,14 @@ struct WorldRenderer::Impl {
         kill(cluster_build_pipe, vk_cluster_build_pipe);
         kill(cluster_cull_pipe, vk_cluster_cull_pipe);
         kill(tonemap_pipe, vk_tonemap_pipe);
+        kill(tonemap_1x_pipe, vk_tonemap_1x_pipe);
         kill(post_aa_pipe, vk_post_aa_pipe);
         kill(bloom_prefilter_pipe, vk_bloom_prefilter_pipe);
         kill(bloom_downsample_pipe, vk_bloom_downsample_pipe);
         kill(bloom_upsample_pipe, vk_bloom_upsample_pipe);
+        kill(bloom_prefilter_cs_pipe, vk_bloom_prefilter_cs_pipe);
+        kill(bloom_downsample_cs_pipe, vk_bloom_downsample_cs_pipe);
+        kill(bloom_upsample_cs_pipe, vk_bloom_upsample_cs_pipe);
         kill(refl_world_cull_back_pipe, vk_refl_world_cull_back_pipe);
         kill(refl_world_no_cull_pipe, vk_refl_world_no_cull_pipe);
         kill(refl_prop_cull_back_pipe, vk_refl_prop_cull_back_pipe);
@@ -2163,6 +2279,9 @@ struct WorldRenderer::Impl {
         kill(vol_composite_1x_pipe, vk_vol_composite_1x_pipe);
         kill(contact_shadow_pipe, vk_contact_shadow_pipe);
         kill(contact_shadow_1x_pipe, vk_contact_shadow_1x_pipe);
+        kill(contact_shadow_cs_pipe, vk_contact_shadow_cs_pipe);
+        kill(depth_froxel_max_pipe, vk_depth_froxel_max_pipe);
+        kill(depth_froxel_max_1x_pipe, vk_depth_froxel_max_1x_pipe);
     }
 
     uint32_t alloc_world_draw(const WorldDrawDataGpu& wd) noexcept {
@@ -2344,11 +2463,19 @@ struct WorldRenderer::Impl {
             const auto& wb_pool = render_registry.storage<RenderWorldBatchComponent>();
             const auto& link_pool = render_registry.storage<DynamicEntityLinkComponent>();
             const auto& st_pool = render_registry.storage<DynamicEntityStateComponent>();
+            constexpr uint32_t k_complex_world_mask =
+                k_mat_flag_has_bump | k_mat_flag_has_env_map | k_mat_flag_has_detail | k_mat_flag_displacement |
+                k_mat_flag_seamless | k_mat_flag_refract | k_mat_flag_unlit_two_tex | k_mat_flag_self_illum;
             for (entt::entity e : batch_entities) {
                 const auto& cb = cb_pool.get(e);
-                const uint32_t mat_idx = wb_pool.get(e).material_index;
-                const bool no_cull =
-                    camera.debug_no_cull || (mat_idx < gpu_materials.size() && gpu_materials[mat_idx].no_cull);
+                const auto& wb = wb_pool.get(e);
+                const uint32_t mat_idx = wb.material_index;
+                const bool valid_mat = mat_idx < gpu_materials.size();
+                const bool no_cull = camera.debug_no_cull || (valid_mat && gpu_materials[mat_idx].no_cull);
+                const bool is_complex =
+                    use_refl_pipes || pass_kind != scene::RenderPassKind::Opaque || no_cull || wb.is_displacement ||
+                    wb.env_cubemap_bindless != rhi::k_invalid_bindless_index || !valid_mat ||
+                    ((gpu_materials[mat_idx].base_flags & k_complex_world_mask) != 0u);
                 glm::vec3 sc = cb.sort_center;
                 bool is_dynamic = false;
                 if (link_pool.contains(e)) {
@@ -2359,7 +2486,7 @@ struct WorldRenderer::Impl {
                     }
                 }
                 const glm::vec3 d = sc - sort_ref_pos;
-                const uint32_t sort_flags = (is_dynamic ? 2u : 0u) | (no_cull ? 1u : 0u);
+                const uint32_t sort_flags = (is_dynamic ? 4u : 0u) | (no_cull ? 2u : 0u) | (is_complex ? 1u : 0u);
                 scratch_sort_keys.push_back(SortDrawKey{ glm::dot(d, d), sort_flags, e });
             }
             std::sort(scratch_sort_keys.begin(), scratch_sort_keys.end(),
@@ -2393,7 +2520,17 @@ struct WorldRenderer::Impl {
             if (use_refl_pipes) {
                 desired_pipe = force_no_cull ? vk_refl_world_no_cull_pipe : vk_refl_world_cull_back_pipe;
             } else if (pass_kind == scene::RenderPassKind::Opaque) {
-                desired_pipe = force_no_cull ? vk_world_opaque_no_cull_pipe : vk_world_opaque_cull_back_pipe;
+                constexpr uint32_t k_complex_world_mask =
+                    k_mat_flag_has_bump | k_mat_flag_has_env_map | k_mat_flag_has_detail | k_mat_flag_displacement |
+                    k_mat_flag_seamless | k_mat_flag_refract | k_mat_flag_unlit_two_tex | k_mat_flag_self_illum;
+                const bool use_simple = !force_no_cull && !batch.is_displacement &&
+                                        batch.env_cubemap_bindless == rhi::k_invalid_bindless_index &&
+                                        ((mat.base_flags & k_complex_world_mask) == 0u) &&
+                                        vk_world_simple_opaque_cull_back_pipe != VK_NULL_HANDLE;
+                desired_pipe = force_no_cull
+                                   ? vk_world_opaque_no_cull_pipe
+                                   : (use_simple ? vk_world_simple_opaque_cull_back_pipe
+                                                 : vk_world_opaque_cull_back_pipe);
             } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
                 desired_pipe = force_no_cull ? vk_world_alpha_test_no_cull_pipe : vk_world_alpha_test_cull_back_pipe;
             } else {
@@ -3198,6 +3335,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     // 2. Load compiled SPIR-V shaders
     auto world_vs = rhi::vk::load_spirv_file(shader_dir / "world_vs.spv");
     auto world_ps = rhi::vk::load_spirv_file(shader_dir / "world_ps.spv");
+    auto world_simple_ps = rhi::vk::load_spirv_file(shader_dir / "world_simple_ps.spv");
     auto world_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "world_alphatest_ps.spv");
     auto prop_vs = rhi::vk::load_spirv_file(shader_dir / "prop_vs.spv");
     auto prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
@@ -3215,10 +3353,14 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto cluster_cull_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
     auto tone_vs = rhi::vk::load_spirv_file(shader_dir / "tonemap_vs.spv");
     auto tone_ps = rhi::vk::load_spirv_file(shader_dir / "tonemap_ps.spv");
+    auto tone_1x_ps = rhi::vk::load_spirv_file(shader_dir / "tonemap_1x_ps.spv");
     auto post_aa_ps = rhi::vk::load_spirv_file(shader_dir / "post_aa_ps.spv");
     auto bloom_prefilter_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_prefilter_ps.spv");
     auto bloom_downsample_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_downsample_ps.spv");
     auto bloom_upsample_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_upsample_ps.spv");
+    auto bloom_prefilter_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_prefilter_cs.spv");
+    auto bloom_downsample_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_downsample_cs.spv");
+    auto bloom_upsample_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_upsample_cs.spv");
     auto shadow_world_vs = rhi::vk::load_spirv_file(shader_dir / "shadow_world_vs.spv");
     auto shadow_prop_vs = rhi::vk::load_spirv_file(shader_dir / "shadow_prop_vs.spv");
     auto shadow_prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "shadow_prop_skinned_vs.spv");
@@ -3231,20 +3373,26 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto vol_composite_1x_ps = rhi::vk::load_spirv_file(shader_dir / "volumetric_composite_1x_ps.spv");
     auto contact_shadow_ps = rhi::vk::load_spirv_file(shader_dir / "contact_shadow_ps.spv");
     auto contact_shadow_1x_ps = rhi::vk::load_spirv_file(shader_dir / "contact_shadow_1x_ps.spv");
+    auto contact_shadow_cs = rhi::vk::load_spirv_file(shader_dir / "contact_shadow_cs.spv");
+    auto depth_froxel_max_cs = rhi::vk::load_spirv_file(shader_dir / "depth_froxel_max_cs.spv");
+    auto depth_froxel_max_1x_cs = rhi::vk::load_spirv_file(shader_dir / "depth_froxel_max_1x_cs.spv");
 
-    if (!world_vs || !world_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
+    if (!world_vs || !world_ps || !world_simple_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
         !prop_alphatest_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps || !sprite_vs ||
         !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs ||
-        !tone_vs || !tone_ps || !post_aa_ps || !bloom_prefilter_ps || !bloom_downsample_ps || !bloom_upsample_ps ||
+        !tone_vs || !tone_ps || !tone_1x_ps || !post_aa_ps || !bloom_prefilter_ps || !bloom_downsample_ps ||
+        !bloom_upsample_ps || !bloom_prefilter_cs || !bloom_downsample_cs || !bloom_upsample_cs ||
         !shadow_world_vs || !shadow_prop_vs || !shadow_prop_skinned_vs || !shadow_at_world_ps || !shadow_at_prop_ps ||
         !froxel_inject_cs || !froxel_integrate_cs || !godray_screen_ps || !vol_composite_ps || !vol_composite_1x_ps ||
-        !contact_shadow_ps || !contact_shadow_1x_ps) {
+        !contact_shadow_ps || !contact_shadow_1x_ps || !contact_shadow_cs || !depth_froxel_max_cs ||
+        !depth_froxel_max_1x_cs) {
         shutdown();
         return make_error(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shader_dir.string());
     }
 
     m_impl->world_vs_spv = std::move(*world_vs);
     m_impl->world_ps_spv = std::move(*world_ps);
+    m_impl->world_simple_ps_spv = std::move(*world_simple_ps);
     m_impl->world_alphatest_ps_spv = std::move(*world_alphatest_ps);
     m_impl->prop_vs_spv = std::move(*prop_vs);
     m_impl->prop_skinned_vs_spv = std::move(*prop_skinned_vs);
@@ -3470,6 +3618,12 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             shutdown();
             return r;
         }
+        d.fragment_spirv = *tone_1x_ps;
+        if (auto r = assign_pipe(m_impl->tonemap_1x_pipe, m_impl->vk_tonemap_1x_pipe, rhi.create_graphics_pipeline(d));
+            !r) {
+            shutdown();
+            return r;
+        }
         d.fragment_spirv = *post_aa_ps;
         if (auto r = assign_pipe(m_impl->post_aa_pipe, m_impl->vk_post_aa_pipe, rhi.create_graphics_pipeline(d)); !r) {
             shutdown();
@@ -3586,6 +3740,54 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         fn_desc.compute_spirv = *froxel_integrate_cs;
         if (auto r = assign_pipe(m_impl->froxel_integrate_pipe, m_impl->vk_froxel_integrate_pipe,
                                  rhi.create_compute_pipeline(fn_desc));
+            !r) {
+            shutdown();
+            return r;
+        }
+        rhi::ComputePipelineDesc csc_desc{};
+        csc_desc.compute_spirv = *contact_shadow_cs;
+        if (auto r = assign_pipe(m_impl->contact_shadow_cs_pipe, m_impl->vk_contact_shadow_cs_pipe,
+                                 rhi.create_compute_pipeline(csc_desc));
+            !r) {
+            shutdown();
+            return r;
+        }
+        rhi::ComputePipelineDesc dfm_desc{};
+        dfm_desc.compute_spirv = *depth_froxel_max_cs;
+        if (auto r = assign_pipe(m_impl->depth_froxel_max_pipe, m_impl->vk_depth_froxel_max_pipe,
+                                 rhi.create_compute_pipeline(dfm_desc));
+            !r) {
+            shutdown();
+            return r;
+        }
+        rhi::ComputePipelineDesc dfm1x_desc{};
+        dfm1x_desc.compute_spirv = *depth_froxel_max_1x_cs;
+        if (auto r = assign_pipe(m_impl->depth_froxel_max_1x_pipe, m_impl->vk_depth_froxel_max_1x_pipe,
+                                 rhi.create_compute_pipeline(dfm1x_desc));
+            !r) {
+            shutdown();
+            return r;
+        }
+        rhi::ComputePipelineDesc bp_cs{};
+        bp_cs.compute_spirv = *bloom_prefilter_cs;
+        if (auto r = assign_pipe(m_impl->bloom_prefilter_cs_pipe, m_impl->vk_bloom_prefilter_cs_pipe,
+                                 rhi.create_compute_pipeline(bp_cs));
+            !r) {
+            shutdown();
+            return r;
+        }
+        rhi::ComputePipelineDesc bd_cs{};
+        bd_cs.compute_spirv = *bloom_downsample_cs;
+        if (auto r = assign_pipe(m_impl->bloom_downsample_cs_pipe, m_impl->vk_bloom_downsample_cs_pipe,
+                                 rhi.create_compute_pipeline(bd_cs));
+            !r) {
+            shutdown();
+            return r;
+        }
+        rhi::ComputePipelineDesc bu_cs{};
+        bu_cs.compute_spirv = *bloom_upsample_cs;
+        if (auto r = assign_pipe(m_impl->bloom_upsample_cs_pipe, m_impl->vk_bloom_upsample_cs_pipe,
+                                 rhi.create_compute_pipeline(bu_cs));
             !r) {
             shutdown();
             return r;
@@ -5759,7 +5961,12 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     const float frame_dt = atmosphere ? atmosphere->delta_time_seconds : 0.016f;
     fg.cam_pos_and_time = glm::vec4(camera.origin, frame_time);
     fg.cam_forward_and_dt = glm::vec4(basis.forward, frame_dt);
-    fg.viewport_and_sky_scale = glm::vec4(static_cast<float>(rw), static_cast<float>(rh), sky_scale, 0.0f);
+    float froxel_max_depth_f = 0.0f;
+    if (gfx.volumetric_quality == VolumetricQuality::Froxel && m_impl->froxel_max_depth_tex.is_valid()) {
+        std::memcpy(&froxel_max_depth_f, &m_impl->froxel_max_depth_bindless, sizeof(froxel_max_depth_f));
+    }
+    fg.viewport_and_sky_scale =
+        glm::vec4(static_cast<float>(rw), static_cast<float>(rh), sky_scale, froxel_max_depth_f);
     fg.sky_cam_pos_and_flags = glm::vec4(sky_cam_pos, 0.0f);
 
     if (atmosphere && atmosphere->has_fog_override) {
@@ -5844,10 +6051,12 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         }
     }
     const bool ov_static_vol = m_impl->map_override ? m_impl->map_override->enable_static_light_volumetrics : true;
+    const uint32_t cur_froxel_parity = m_impl->froxel_parity & 1u;
     const uint32_t meta_flags =
         (reset_froxel_now ? k_frame_meta_flag_reset_froxel : 0u) |
         ((gfx.shadow_quality == ShadowQuality::Contact) ? k_frame_meta_flag_contact_shadow : 0u) |
-        (ov_static_vol ? k_frame_meta_flag_static_vol : 0u);
+        (ov_static_vol ? k_frame_meta_flag_static_vol : 0u) |
+        (cur_froxel_parity ? k_frame_meta_flag_froxel_parity : 0u);
     fg.volumetric_params = glm::vec4(ov_vol_density, ov_vol_aniso, ov_vol_max_dist, ov_godray_strength);
     fg.shadow_and_vol_meta = glm::uvec4(sun_cascade_count, sun_cascade_slot_offset,
                                         static_cast<uint32_t>(gfx.volumetric_quality), meta_flags);
@@ -6250,202 +6459,261 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     if (use_shadow_atlas && !shadow_slots.empty() && m_impl->shadow_slots_buffer.is_valid()) {
-
-        // Collect non-sky3d shadow caster commands once per frame (reused across all tiles).
-        struct ShadowCasterCmd {
-            uint32_t index_count = 0;
-            uint32_t first_index = 0;
-            uint32_t draw_idx = 0;
-            bool alpha_test = false;
-            bool is_skinned = false;
-            bool is_dynamic_world = false;
-            glm::mat4 model{ 1.0f };
-        };
-        std::vector<ShadowCasterCmd> sw_cmds;
-        std::vector<ShadowCasterCmd> sp_cmds;
-
-        auto collect_world_casters = [&](std::span<const entt::entity> ents, bool alpha_test) {
-            for (entt::entity e : ents) {
-                const auto& b = m_impl->render_registry.get<RenderWorldBatchComponent>(e);
-                const auto& cb = m_impl->render_registry.get<CullBoundsComponent>(e);
-                if (cb.is_3d_skybox || b.index_count == 0 || b.material_index >= m_impl->gpu_materials.size()) continue;
-                const auto& mat = m_impl->gpu_materials[b.material_index];
-                const uint32_t draw_idx = m_impl->alloc_world_draw(m_impl->build_world_draw_data(b, cb, mat, camera));
-                if (draw_idx == UINT32_MAX) break;
-                ShadowCasterCmd sc{};
-                sc.index_count = b.index_count;
-                sc.first_index = b.first_index;
-                sc.draw_idx = draw_idx;
-                sc.alpha_test = alpha_test;
-                if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(e);
-                    link && link->state_entity != entt::null) {
-                    sc.is_dynamic_world = true;
-                    sc.model = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity).active_model;
-                }
-                sw_cmds.push_back(sc);
-            }
-        };
-        collect_world_casters(vis.world_opaque, false);
-        collect_world_casters(vis.world_alpha_test, true);
-
-        auto prop_view = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, pb, cb] : prop_view.each()) {
-            if (cb.is_3d_skybox || pb.index_count == 0 || pb.material_index >= m_impl->gpu_materials.size()) continue;
-            if (pb.pass_kind == scene::RenderPassKind::Translucent) continue;
-            const auto& mat = m_impl->gpu_materials[pb.material_index];
-            PropDrawDataGpu pd{};
-            if (!m_impl->build_prop_draw_data(ent, pb, cb, mat, camera, pd)) continue;
-            const uint32_t draw_idx = m_impl->alloc_prop_draw(pd);
-            if (draw_idx == UINT32_MAX) break;
-            ShadowCasterCmd sc{};
-            sc.index_count = pb.index_count;
-            sc.first_index = pb.first_index;
-            sc.draw_idx = draw_idx;
-            sc.alpha_test = (pb.pass_kind == scene::RenderPassKind::AlphaTest);
-            sc.is_skinned = pb.is_skinned;
-            sp_cmds.push_back(sc);
-        }
-
-        const auto sa = rhi->get_vk_texture(m_impl->shadow_atlas_tex);
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, sa.image, VK_IMAGE_ASPECT_DEPTH_BIT,
-            m_impl->shadow_atlas_initialized ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            m_impl->shadow_atlas_initialized
-                ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
-                : VK_PIPELINE_STAGE_2_NONE,
-            m_impl->shadow_atlas_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-
-        VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        depth_att.imageView = sa.view;
-        depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
-        depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depth_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        depth_att.clearValue.depthStencil = { 1.0f, 0u };
-
-        VkRenderingInfo sri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        sri.renderArea = { { 0, 0 }, { m_impl->shadow_atlas_size, m_impl->shadow_atlas_size } };
-        sri.layerCount = 1u;
-        sri.pDepthAttachment = &depth_att;
-
-        vkCmdBeginRendering(cmd, &sri);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        const VkShaderStageFlags k_push_stages =
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-
         const uint32_t atlas_tile_count =
             std::min(static_cast<uint32_t>(shadow_slots.size()), k_shadow_atlas_capacity);
+
+        // Compute content hash to skip redundant static shadow atlas re-rasterization on stationary frames.
+        uint64_t sh_hash = 14695981039346656037ull;
+        auto hash_bytes = [&](const void* ptr, size_t n) {
+            sh_hash = util::fnv1a_64_update(sh_hash, std::span<const std::byte>(static_cast<const std::byte*>(ptr), n));
+        };
+        hash_bytes(&m_impl->shadow_atlas_size, sizeof(m_impl->shadow_atlas_size));
+        hash_bytes(&tile_size, sizeof(tile_size));
+        hash_bytes(&atlas_tile_count, sizeof(atlas_tile_count));
         for (uint32_t s_idx = 0; s_idx < atlas_tile_count; ++s_idx) {
-            if (shadow_slots[s_idx].uv_rect.z <= 0.0f) continue;
-            const uint32_t tx = (s_idx % k_shadow_atlas_tiles_x) * tile_size;
-            const uint32_t ty = (s_idx / k_shadow_atlas_tiles_x) * tile_size;
-            VkViewport svp{};
-            svp.x = static_cast<float>(tx);
-            svp.y = static_cast<float>(ty + tile_size);
-            svp.width = static_cast<float>(tile_size);
-            svp.height = -static_cast<float>(tile_size);
-            svp.minDepth = 0.0f;
-            svp.maxDepth = 1.0f;
-            vkCmdSetViewport(cmd, 0, 1, &svp);
+            hash_bytes(&shadow_slots[s_idx].light_view_proj, sizeof(shadow_slots[s_idx].light_view_proj));
+            hash_bytes(&shadow_slots[s_idx].uv_rect, sizeof(shadow_slots[s_idx].uv_rect));
+        }
+        const uint32_t dyn_count = static_cast<uint32_t>(dynamic_transforms.size());
+        hash_bytes(&dyn_count, sizeof(dyn_count));
+        for (const auto& dt : dynamic_transforms) {
+            hash_bytes(&dt.entity_id, sizeof(dt.entity_id));
+            hash_bytes(&dt.visible, sizeof(dt.visible));
+            hash_bytes(&dt.body_group, sizeof(dt.body_group));
+            hash_bytes(&dt.model_matrix, sizeof(dt.model_matrix));
+        }
+        const uint32_t anim_count = atmosphere ? static_cast<uint32_t>(atmosphere->anims.size()) : 0u;
+        hash_bytes(&anim_count, sizeof(anim_count));
+        if (atmosphere) {
+            for (const auto& a : atmosphere->anims) {
+                hash_bytes(&a.entity_id, sizeof(a.entity_id));
+                hash_bytes(&a.eval, sizeof(a.eval));
+            }
+        }
+        const bool shadow_atlas_dirty = !m_impl->shadow_atlas_initialized || (sh_hash != m_impl->last_shadow_hash);
 
-            VkRect2D ssc{};
-            ssc.offset = { static_cast<int32_t>(tx), static_cast<int32_t>(ty) };
-            ssc.extent = { tile_size, tile_size };
-            vkCmdSetScissor(cmd, 0, 1, &ssc);
+        if (shadow_atlas_dirty) {
+            m_impl->scratch_sw_opq.clear();
+            m_impl->scratch_sw_at.clear();
+            m_impl->scratch_sw_dyn.clear();
+            m_impl->scratch_sp_opq.clear();
+            m_impl->scratch_sp_at.clear();
+            m_impl->scratch_ssk_opq.clear();
+            m_impl->scratch_ssk_at.clear();
 
-            const ShadowPushConstants base_pc{ shadow_slots[s_idx].light_view_proj };
-
-            // World casters (static + dynamic brush entities; excludes SLW_MAT_SKY3D)
-            if (!sw_cmds.empty() && m_impl->vertex_buffer.is_valid() && m_impl->index_buffer.is_valid()) {
-                const VkBuffer vb = rhi->get_vk_buffer(m_impl->vertex_buffer);
-                const VkBuffer ib = rhi->get_vk_buffer(m_impl->index_buffer);
-                const VkDeviceSize vb_off = 0;
-                vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_off);
-                vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-                VkPipeline active = VK_NULL_HANDLE;
-                bool base_pushed = false;
-                for (const auto& sc : sw_cmds) {
-                    VkPipeline want = sc.alpha_test ? m_impl->vk_shadow_world_at_pipe : m_impl->vk_shadow_world_pipe;
-                    if (want == VK_NULL_HANDLE) continue;
-                    if (want != active) {
-                        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
-                        active = want;
-                        pipe_binds += 1u;
+            auto collect_world_casters = [&](std::span<const entt::entity> ents, bool alpha_test) {
+                for (entt::entity e : ents) {
+                    const auto& b = m_impl->render_registry.get<RenderWorldBatchComponent>(e);
+                    const auto& cb = m_impl->render_registry.get<CullBoundsComponent>(e);
+                    if (cb.is_3d_skybox || b.index_count == 0 || b.material_index >= m_impl->gpu_materials.size()) {
+                        continue;
                     }
-                    if (sc.is_dynamic_world) {
-                        const ShadowPushConstants dpc{ shadow_slots[s_idx].light_view_proj * sc.model };
-                        vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(dpc), &dpc);
-                        push_bytes += static_cast<uint32_t>(sizeof(dpc));
-                        base_pushed = false;
-                    } else if (!base_pushed) {
-                        vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(base_pc), &base_pc);
-                        push_bytes += static_cast<uint32_t>(sizeof(base_pc));
-                        base_pushed = true;
+                    const auto& mat = m_impl->gpu_materials[b.material_index];
+                    const uint32_t draw_idx =
+                        m_impl->alloc_world_draw(m_impl->build_world_draw_data(b, cb, mat, camera));
+                    if (draw_idx == UINT32_MAX) break;
+                    Impl::ShadowCasterCmd sc{};
+                    sc.index_count = b.index_count;
+                    sc.first_index = b.first_index;
+                    sc.draw_idx = draw_idx;
+                    sc.alpha_test = alpha_test;
+                    if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(e);
+                        link && link->state_entity != entt::null) {
+                        const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                        sc.model = st.active_model;
+                        math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, sc.bounds_min,
+                                             sc.bounds_max);
+                        m_impl->scratch_sw_dyn.push_back(sc);
+                    } else {
+                        sc.bounds_min = cb.bounds_min;
+                        sc.bounds_max = cb.bounds_max;
+                        (alpha_test ? m_impl->scratch_sw_at : m_impl->scratch_sw_opq).push_back(sc);
                     }
-                    vkCmdDrawIndexed(cmd, sc.index_count, 1u, sc.first_index, 0, sc.draw_idx);
-                    draw_calls += 1u;
+                }
+            };
+            collect_world_casters(vis.world_opaque, false);
+            collect_world_casters(vis.world_alpha_test, true);
+
+            auto prop_view = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
+            for (auto [ent, pb, cb] : prop_view.each()) {
+                if (cb.is_3d_skybox || pb.index_count == 0 || pb.material_index >= m_impl->gpu_materials.size()) {
+                    continue;
+                }
+                if (pb.pass_kind == scene::RenderPassKind::Translucent) continue;
+                const auto& mat = m_impl->gpu_materials[pb.material_index];
+                PropDrawDataGpu pd{};
+                if (!m_impl->build_prop_draw_data(ent, pb, cb, mat, camera, pd)) continue;
+                const uint32_t draw_idx = m_impl->alloc_prop_draw(pd);
+                if (draw_idx == UINT32_MAX) break;
+                Impl::ShadowCasterCmd sc{};
+                sc.index_count = pb.index_count;
+                sc.first_index = pb.first_index;
+                sc.draw_idx = draw_idx;
+                sc.alpha_test = (pb.pass_kind == scene::RenderPassKind::AlphaTest);
+                if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
+                    link && link->state_entity != entt::null) {
+                    const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                    math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, sc.bounds_min, sc.bounds_max);
+                } else {
+                    sc.bounds_min = cb.bounds_min;
+                    sc.bounds_max = cb.bounds_max;
+                }
+                if (pb.is_skinned) {
+                    (sc.alpha_test ? m_impl->scratch_ssk_at : m_impl->scratch_ssk_opq).push_back(sc);
+                } else {
+                    (sc.alpha_test ? m_impl->scratch_sp_at : m_impl->scratch_sp_opq).push_back(sc);
                 }
             }
 
-            // Static & skinned prop casters
-            if (!sp_cmds.empty()) {
+            const auto sa = rhi->get_vk_texture(m_impl->shadow_atlas_tex);
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, sa.image, VK_IMAGE_ASPECT_DEPTH_BIT,
+                m_impl->shadow_atlas_initialized ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                m_impl->shadow_atlas_initialized
+                    ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
+                    : VK_PIPELINE_STAGE_2_NONE,
+                m_impl->shadow_atlas_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+
+            VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+            depth_att.imageView = sa.view;
+            depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            depth_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            depth_att.clearValue.depthStencil = { 1.0f, 0u };
+
+            VkRenderingInfo sri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+            sri.renderArea = { { 0, 0 }, { m_impl->shadow_atlas_size, m_impl->shadow_atlas_size } };
+            sri.layerCount = 1u;
+            sri.pDepthAttachment = &depth_att;
+
+            vkCmdBeginRendering(cmd, &sri);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
+            const VkShaderStageFlags k_push_stages =
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+            auto emit_mdi_shadow_bucket = [&](const std::vector<Impl::ShadowCasterCmd>& bucket, VkPipeline pipe,
+                                              const scene::FrustumPlanes& frustum) {
+                if (bucket.empty() || pipe == VK_NULL_HANDLE) return;
+                uint32_t run_start = 0u;
+                uint32_t run_count = 0u;
+                for (const auto& sc : bucket) {
+                    if (!frustum.intersects_aabb(sc.bounds_min, sc.bounds_max)) continue;
+                    uint32_t cmd_idx = 0u;
+                    if (!m_impl->push_indirect_cmd(sc.index_count, sc.first_index, sc.draw_idx, cmd_idx)) break;
+                    if (run_count == 0u) run_start = cmd_idx;
+                    run_count += 1u;
+                }
+                if (run_count > 0u) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                    pipe_binds += 1u;
+                    m_impl->flush_indirect_run(cmd, run_start, run_count, draw_calls);
+                }
+            };
+
+            for (uint32_t s_idx = 0; s_idx < atlas_tile_count; ++s_idx) {
+                if (shadow_slots[s_idx].uv_rect.z <= 0.0f) continue;
+                const uint32_t tx = (s_idx % k_shadow_atlas_tiles_x) * tile_size;
+                const uint32_t ty = (s_idx / k_shadow_atlas_tiles_x) * tile_size;
+                VkViewport svp{};
+                svp.x = static_cast<float>(tx);
+                svp.y = static_cast<float>(ty + tile_size);
+                svp.width = static_cast<float>(tile_size);
+                svp.height = -static_cast<float>(tile_size);
+                svp.minDepth = 0.0f;
+                svp.maxDepth = 1.0f;
+                vkCmdSetViewport(cmd, 0, 1, &svp);
+
+                VkRect2D ssc{};
+                ssc.offset = { static_cast<int32_t>(tx), static_cast<int32_t>(ty) };
+                ssc.extent = { tile_size, tile_size };
+                vkCmdSetScissor(cmd, 0, 1, &ssc);
+
+                const scene::FrustumPlanes tile_frustum =
+                    scene::FrustumPlanes::from_view_proj_vulkan_zo(shadow_slots[s_idx].light_view_proj);
+                const ShadowPushConstants base_pc{ shadow_slots[s_idx].light_view_proj };
                 vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(base_pc), &base_pc);
                 push_bytes += static_cast<uint32_t>(sizeof(base_pc));
-                if (m_impl->prop_vertex_buffer.is_valid() && m_impl->prop_index_buffer.is_valid()) {
+
+                // 1. World casters (MDI for static world, direct for dynamic brush entities)
+                if (m_impl->vertex_buffer.is_valid() && m_impl->index_buffer.is_valid() &&
+                    (!m_impl->scratch_sw_opq.empty() || !m_impl->scratch_sw_at.empty() ||
+                     !m_impl->scratch_sw_dyn.empty())) {
+                    const VkBuffer vb = rhi->get_vk_buffer(m_impl->vertex_buffer);
+                    const VkBuffer ib = rhi->get_vk_buffer(m_impl->index_buffer);
+                    const VkDeviceSize vb_off = 0;
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_off);
+                    vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+
+                    emit_mdi_shadow_bucket(m_impl->scratch_sw_opq, m_impl->vk_shadow_world_pipe, tile_frustum);
+                    emit_mdi_shadow_bucket(m_impl->scratch_sw_at, m_impl->vk_shadow_world_at_pipe, tile_frustum);
+
+                    if (!m_impl->scratch_sw_dyn.empty()) {
+                        VkPipeline active = VK_NULL_HANDLE;
+                        bool pushed_dyn = false;
+                        for (const auto& sc : m_impl->scratch_sw_dyn) {
+                            if (!tile_frustum.intersects_aabb(sc.bounds_min, sc.bounds_max)) continue;
+                            VkPipeline want =
+                                sc.alpha_test ? m_impl->vk_shadow_world_at_pipe : m_impl->vk_shadow_world_pipe;
+                            if (want == VK_NULL_HANDLE) continue;
+                            if (want != active) {
+                                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
+                                active = want;
+                                pipe_binds += 1u;
+                            }
+                            const ShadowPushConstants dpc{ shadow_slots[s_idx].light_view_proj * sc.model };
+                            vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(dpc), &dpc);
+                            push_bytes += static_cast<uint32_t>(sizeof(dpc));
+                            pushed_dyn = true;
+                            vkCmdDrawIndexed(cmd, sc.index_count, 1u, sc.first_index, 0, sc.draw_idx);
+                            draw_calls += 1u;
+                        }
+                        if (pushed_dyn) {
+                            vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(base_pc), &base_pc);
+                            push_bytes += static_cast<uint32_t>(sizeof(base_pc));
+                        }
+                    }
+                }
+
+                // 2. Static prop casters (MDI)
+                if (m_impl->prop_vertex_buffer.is_valid() && m_impl->prop_index_buffer.is_valid() &&
+                    (!m_impl->scratch_sp_opq.empty() || !m_impl->scratch_sp_at.empty())) {
                     const VkBuffer vb = rhi->get_vk_buffer(m_impl->prop_vertex_buffer);
                     const VkBuffer ib = rhi->get_vk_buffer(m_impl->prop_index_buffer);
                     const VkDeviceSize vb_off = 0;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_off);
                     vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-                    VkPipeline active = VK_NULL_HANDLE;
-                    for (const auto& sc : sp_cmds) {
-                        if (sc.is_skinned) continue;
-                        VkPipeline want = sc.alpha_test ? m_impl->vk_shadow_prop_at_pipe : m_impl->vk_shadow_prop_pipe;
-                        if (want == VK_NULL_HANDLE) continue;
-                        if (want != active) {
-                            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
-                            active = want;
-                            pipe_binds += 1u;
-                        }
-                        vkCmdDrawIndexed(cmd, sc.index_count, 1u, sc.first_index, 0, sc.draw_idx);
-                        draw_calls += 1u;
-                    }
+                    emit_mdi_shadow_bucket(m_impl->scratch_sp_opq, m_impl->vk_shadow_prop_pipe, tile_frustum);
+                    emit_mdi_shadow_bucket(m_impl->scratch_sp_at, m_impl->vk_shadow_prop_at_pipe, tile_frustum);
                 }
-                if (m_impl->skinned_vertex_buffer.is_valid() && m_impl->skinned_index_buffer.is_valid()) {
+
+                // 3. Skinned prop casters (MDI)
+                if (m_impl->skinned_vertex_buffer.is_valid() && m_impl->skinned_index_buffer.is_valid() &&
+                    (!m_impl->scratch_ssk_opq.empty() || !m_impl->scratch_ssk_at.empty())) {
                     const VkBuffer vb = rhi->get_vk_buffer(m_impl->skinned_vertex_buffer);
                     const VkBuffer ib = rhi->get_vk_buffer(m_impl->skinned_index_buffer);
                     const VkDeviceSize vb_off = 0;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_off);
                     vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
-                    VkPipeline active = VK_NULL_HANDLE;
-                    for (const auto& sc : sp_cmds) {
-                        if (!sc.is_skinned) continue;
-                        VkPipeline want =
-                            sc.alpha_test ? m_impl->vk_shadow_prop_skinned_at_pipe : m_impl->vk_shadow_prop_skinned_pipe;
-                        if (want == VK_NULL_HANDLE) continue;
-                        if (want != active) {
-                            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
-                            active = want;
-                            pipe_binds += 1u;
-                        }
-                        vkCmdDrawIndexed(cmd, sc.index_count, 1u, sc.first_index, 0, sc.draw_idx);
-                        draw_calls += 1u;
-                    }
+                    emit_mdi_shadow_bucket(m_impl->scratch_ssk_opq, m_impl->vk_shadow_prop_skinned_pipe, tile_frustum);
+                    emit_mdi_shadow_bucket(m_impl->scratch_ssk_at, m_impl->vk_shadow_prop_skinned_at_pipe,
+                                           tile_frustum);
                 }
             }
-        }
-        vkCmdEndRendering(cmd);
+            vkCmdEndRendering(cmd);
 
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, sa.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        m_impl->shadow_atlas_initialized = true;
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, sa.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+                VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            m_impl->shadow_atlas_initialized = true;
+            m_impl->last_shadow_hash = sh_hash;
+        }
     }
 
     // Prepare attachments
@@ -6694,11 +6962,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                                                                           : VK_ATTACHMENT_LOAD_OP_CLEAR;
         color_att.clearValue.color = { { 0.04f, 0.06f, 0.10f, 1.0f } };
 
+        const bool need_post_depth_store =
+            has_water_draws ||
+            (m_impl->has_scene && (gfx.shadow_quality == ShadowQuality::Contact ||
+                                   gfx.volumetric_quality == VolumetricQuality::Froxel));
         VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         depth_att.imageView = depth_msaa.view;
         depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
         depth_att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depth_att.storeOp = has_water_draws ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth_att.storeOp = need_post_depth_store ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         depth_att.clearValue.depthStencil = { 1.0f, 0u };
 
         VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
@@ -7204,212 +7476,158 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     // -----------------------------------------------------------------------
-    // Pass 2b.2: Screen-Space Contact Shadows (ShadowQuality::Contact)
     // -----------------------------------------------------------------------
-    if (m_impl->has_scene && gfx.shadow_quality == ShadowQuality::Contact && has_active_sun) {
-        const bool can_run = use_msaa ? (m_impl->vk_contact_shadow_pipe != VK_NULL_HANDLE)
-                                      : (m_impl->vk_contact_shadow_1x_pipe != VK_NULL_HANDLE &&
-                                         m_impl->depth_1x_bindless != 0u);
-        if (can_run) {
-            const VkPipeline cs_pipe =
-                use_msaa ? m_impl->vk_contact_shadow_pipe : m_impl->vk_contact_shadow_1x_pipe;
-            if (m_impl->depth_msaa_layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL) {
-                const VkPipelineStageFlags2 src_st =
-                    (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
-                        ? (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
-                        : VK_PIPELINE_STAGE_2_NONE;
-                const VkAccessFlags2 src_ac =
-                    (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
-                        ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                        : 0;
-                rhi::vk::VkDeviceContext::cmd_transition_image(
-                    cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, m_impl->depth_msaa_layout,
-                    VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, src_st, src_ac,
-                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-                m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
-            }
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    // Pass 2b.1: Transition Depth for Fused Full-Res Contact Shadows & Froxel Volumetrics
+    //            + Single-Pass Exact Conservative 160x90 Froxel Max-Depth Tile Reduction
+    // -----------------------------------------------------------------------
+    const bool run_contact_fused =
+        m_impl->has_scene && gfx.shadow_quality == ShadowQuality::Contact && has_active_sun &&
+        (use_msaa || m_impl->depth_1x_bindless != 0u);
+    const bool run_froxel_vol =
+        m_impl->has_scene && gfx.volumetric_quality == VolumetricQuality::Froxel &&
+        m_impl->froxel_scatter_a.is_valid() && m_impl->froxel_scatter_b.is_valid() &&
+        m_impl->froxel_integrated_tex.is_valid() && m_impl->vk_froxel_inject_pipe != VK_NULL_HANDLE &&
+        m_impl->vk_froxel_integrate_pipe != VK_NULL_HANDLE;
 
-            VkRenderingAttachmentInfo cs_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            cs_att.imageView = hdr_resolve.view;
-            cs_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            cs_att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            cs_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    if ((run_contact_fused || run_froxel_vol) &&
+        m_impl->depth_msaa_layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL) {
+        const VkPipelineStageFlags2 src_st =
+            (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
+                ? (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
+                : VK_PIPELINE_STAGE_2_NONE;
+        const VkAccessFlags2 src_ac =
+            (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
+                ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                : 0;
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, m_impl->depth_msaa_layout,
+            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, src_st, src_ac,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    }
 
-            VkRenderingInfo cs_ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-            cs_ri.renderArea = { { 0, 0 }, { rw, rh } };
-            cs_ri.layerCount = 1u;
-            cs_ri.colorAttachmentCount = 1u;
-            cs_ri.pColorAttachments = &cs_att;
+    if (run_froxel_vol && m_impl->froxel_max_depth_tex.is_valid() &&
+        (use_msaa ? (m_impl->vk_depth_froxel_max_pipe != VK_NULL_HANDLE)
+                  : (m_impl->vk_depth_froxel_max_1x_pipe != VK_NULL_HANDLE && m_impl->depth_1x_bindless != 0u))) {
+        const auto fmd = rhi->get_vk_texture(m_impl->froxel_max_depth_tex);
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, fmd.image, VK_IMAGE_ASPECT_COLOR_BIT,
+            m_impl->froxel_max_depth_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_GENERAL,
+            m_impl->froxel_max_depth_initialized ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+            m_impl->froxel_max_depth_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
-            vkCmdBeginRendering(cmd, &cs_ri);
-            rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, rw, rh);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cs_pipe);
-            pipe_binds += 1u;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          use_msaa ? m_impl->vk_depth_froxel_max_pipe : m_impl->vk_depth_froxel_max_1x_pipe);
+        pipe_binds += 1u;
+        DepthPyramidPushConstants dpc{};
+        dpc.src_depth_tex_index = use_msaa ? 0u : m_impl->depth_1x_bindless;
+        dpc.out_froxel_max_depth_slot = 2u;
+        dpc.full_width = rw;
+        dpc.full_height = rh;
+        vkCmdPushConstants(cmd, layout,
+                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                           sizeof(dpc), &dpc);
+        push_bytes += static_cast<uint32_t>(sizeof(dpc));
+        vkCmdDispatch(cmd, k_froxel_x, k_froxel_y, 1u);
 
-            const uint32_t depth_idx_u32 = use_msaa ? 0u : m_impl->depth_1x_bindless;
-            float depth_idx_f = 0.0f;
-            std::memcpy(&depth_idx_f, &depth_idx_u32, sizeof(depth_idx_f));
-            ContactShadowPushConstants cspc{};
-            cspc.view_proj = world_view_proj;
-            cspc.params = glm::vec4(56.0f, 14.0f, 0.45f, depth_idx_f);
-            vkCmdPushConstants(cmd, layout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(cspc), &cspc);
-            push_bytes += static_cast<uint32_t>(sizeof(cspc));
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            draw_calls += 1u;
-            vkCmdEndRendering(cmd);
-
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        }
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, fmd.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        m_impl->froxel_max_depth_initialized = true;
     }
 
     // -----------------------------------------------------------------------
     // Pass 2b.5: Volumetric Lighting (Froxel 3D Scattering OR Screen-Space Godrays)
     // -----------------------------------------------------------------------
-    if (m_impl->has_scene && gfx.volumetric_quality == VolumetricQuality::Froxel &&
-        m_impl->froxel_scatter_a.is_valid() && m_impl->froxel_scatter_b.is_valid() &&
-        m_impl->froxel_integrated_tex.is_valid() && m_impl->vk_froxel_inject_pipe != VK_NULL_HANDLE &&
-        m_impl->vk_froxel_integrate_pipe != VK_NULL_HANDLE) {
+    const bool active_froxel_fused = run_froxel_vol && (use_msaa || m_impl->depth_1x_bindless != 0u);
+    if (run_froxel_vol) {
         const auto f_scat_a = rhi->get_vk_texture(m_impl->froxel_scatter_a);
         const auto f_scat_b = rhi->get_vk_texture(m_impl->froxel_scatter_b);
         const auto f_int = rhi->get_vk_texture(m_impl->froxel_integrated_tex);
+        const auto& f_cur = (cur_froxel_parity == 0u) ? f_scat_a : f_scat_b;
+        const auto& f_hist = (cur_froxel_parity == 0u) ? f_scat_b : f_scat_a;
 
-        // 1. Transition scatter_a -> GENERAL, ensure history scatter_b is SHADER_READ_ONLY, run froxel_inject (with temporal reprojection).
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, f_scat_a.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            m_impl->froxel_textures_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_GENERAL,
-            m_impl->froxel_textures_initialized ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
-            m_impl->froxel_textures_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+        // 1. Fused single-pass froxel injection + temporal reprojection + exact Beer-Lambert integration.
+        //    Transition active scatter + integrated -> GENERAL in one batched barrier.
+        VkImageMemoryBarrier2 pre_f[3]{};
+        uint32_t pre_f_cnt = 0u;
+        pre_f[pre_f_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        pre_f[pre_f_cnt].srcStageMask =
+            m_impl->froxel_textures_initialized ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
+        pre_f[pre_f_cnt].srcAccessMask = m_impl->froxel_textures_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
+        pre_f[pre_f_cnt].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        pre_f[pre_f_cnt].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        pre_f[pre_f_cnt].oldLayout =
+            m_impl->froxel_textures_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
+        pre_f[pre_f_cnt].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        pre_f[pre_f_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        pre_f[pre_f_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        pre_f[pre_f_cnt].image = f_cur.image;
+        pre_f[pre_f_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+        ++pre_f_cnt;
+
+        pre_f[pre_f_cnt] = pre_f[0];
+        pre_f[pre_f_cnt].srcStageMask =
+            m_impl->froxel_textures_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
+        pre_f[pre_f_cnt].image = f_int.image;
+        ++pre_f_cnt;
+
         if (!m_impl->froxel_textures_initialized) {
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, f_scat_b.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
-                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            pre_f[pre_f_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            pre_f[pre_f_cnt].srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+            pre_f[pre_f_cnt].srcAccessMask = 0;
+            pre_f[pre_f_cnt].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            pre_f[pre_f_cnt].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            pre_f[pre_f_cnt].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            pre_f[pre_f_cnt].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            pre_f[pre_f_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            pre_f[pre_f_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            pre_f[pre_f_cnt].image = f_hist.image;
+            pre_f[pre_f_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            ++pre_f_cnt;
         }
+        VkDependencyInfo dep_pre_f{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        dep_pre_f.imageMemoryBarrierCount = pre_f_cnt;
+        dep_pre_f.pImageMemoryBarriers = pre_f;
+        vkCmdPipelineBarrier2(cmd, &dep_pre_f);
 
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_froxel_inject_pipe);
         pipe_binds += 1u;
-        vkCmdDispatch(cmd, (k_froxel_x + 7u) / 8u, (k_froxel_y + 7u) / 8u, (k_froxel_z + 3u) / 4u);
-
-        // 2. Copy scatter_a -> scatter_b (race-free temporal scatter history update without mutating descriptors).
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, f_scat_a.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, f_scat_b.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        VkImageCopy copy_region{};
-        copy_region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u };
-        copy_region.dstSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u };
-        copy_region.extent = { k_froxel_x, k_froxel_y, k_froxel_z };
-        vkCmdCopyImage(cmd, f_scat_a.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, f_scat_b.image,
-                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &copy_region);
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, f_scat_b.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, f_scat_a.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-
-        // 3. Transition integrated -> GENERAL, run froxel_integrate (exact Beer-Lambert integration).
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, f_int.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            m_impl->froxel_textures_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_GENERAL,
-            m_impl->froxel_textures_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
-            m_impl->froxel_textures_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
-
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_froxel_integrate_pipe);
-        pipe_binds += 1u;
         vkCmdDispatch(cmd, (k_froxel_x + 7u) / 8u, (k_froxel_y + 7u) / 8u, 1u);
 
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, f_int.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        // 2. Transition active scatter (next frame's history) & integrated volume -> SHADER_READ_ONLY_OPTIMAL in one barrier.
+        VkImageMemoryBarrier2 post_f[2]{};
+        post_f[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+        post_f[0].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        post_f[0].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        post_f[0].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        post_f[0].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        post_f[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        post_f[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        post_f[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        post_f[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        post_f[0].image = f_cur.image;
+        post_f[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+
+        post_f[1] = post_f[0];
+        post_f[1].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        post_f[1].image = f_int.image;
+
+        VkDependencyInfo dep_post_f{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        dep_post_f.imageMemoryBarrierCount = 2u;
+        dep_post_f.pImageMemoryBarriers = post_f;
+        vkCmdPipelineBarrier2(cmd, &dep_post_f);
         m_impl->froxel_textures_initialized = true;
+        m_impl->froxel_parity ^= 1u;
 
-        // 4. Depth-aware premultiplied Beer-Lambert composite onto resolved 1x HDR buffer (dst = inScatter + dst * T).
-        const VkPipeline vc_pipe = use_msaa ? m_impl->vk_vol_composite_pipe : m_impl->vk_vol_composite_1x_pipe;
-        if (vc_pipe != VK_NULL_HANDLE) {
-            if (m_impl->depth_msaa_layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL) {
-                const VkPipelineStageFlags2 src_st =
-                    (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
-                        ? (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
-                        : VK_PIPELINE_STAGE_2_NONE;
-                const VkAccessFlags2 src_ac =
-                    (m_impl->depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
-                        ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                        : 0;
-                rhi::vk::VkDeviceContext::cmd_transition_image(
-                    cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, m_impl->depth_msaa_layout,
-                    VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, src_st, src_ac,
-                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-                m_impl->depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
-            }
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-
-            VkRenderingAttachmentInfo vatt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            vatt.imageView = hdr_resolve.view;
-            vatt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            vatt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            vatt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-
-            VkRenderingInfo vri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-            vri.renderArea = { { 0, 0 }, { rw, rh } };
-            vri.layerCount = 1u;
-            vri.colorAttachmentCount = 1u;
-            vri.pColorAttachments = &vatt;
-
-            vkCmdBeginRendering(cmd, &vri);
-            rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, rw, rh);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vc_pipe);
-            pipe_binds += 1u;
-            VolumetricCompositePushConstants vpc{};
-            vpc.depth_tex_index = (use_msaa || !m_impl->depth_1x_bindless) ? 0u : m_impl->depth_1x_bindless;
-            vkCmdPushConstants(cmd, layout,
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(vpc), &vpc);
-            push_bytes += static_cast<uint32_t>(sizeof(vpc));
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            draw_calls += 1u;
-            vkCmdEndRendering(cmd);
-
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        }
+        // 4. Composite is fused directly into Pass 3 Tonemap reading scene depth at full native resolution.
     } else if (m_impl->has_scene && gfx.volumetric_quality == VolumetricQuality::ScreenSpace &&
                m_impl->godray_tex.is_valid() && m_impl->vk_godray_screen_pipe != VK_NULL_HANDLE &&
                m_impl->vk_godray_composite_pipe != VK_NULL_HANDLE) {
@@ -7505,63 +7723,56 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     // -----------------------------------------------------------------------
-    // Pass 2c: 5-Level HDR Bloom Pyramid (Dual-Filter Downsample + Tent Upsample)
+    // Pass 2c: 5-Level Compute HDR Bloom Pyramid (zero graphics render passes)
     // -----------------------------------------------------------------------
     const float raw_bloom_scale =
         (m_impl->map_override && m_impl->map_override->bloom_scale.has_value())
             ? *m_impl->map_override->bloom_scale
             : (atmosphere ? std::max(0.0f, atmosphere->tonemap.bloom_scale) : 1.0f);
     const bool use_bloom = m_impl->has_scene && gfx.enable_bloom && raw_bloom_scale > 1e-3f &&
-                           m_impl->vk_bloom_prefilter_pipe != VK_NULL_HANDLE &&
-                           m_impl->vk_bloom_downsample_pipe != VK_NULL_HANDLE &&
-                           m_impl->vk_bloom_upsample_pipe != VK_NULL_HANDLE && m_impl->bloom_tex[0].is_valid();
+                           m_impl->vk_bloom_prefilter_cs_pipe != VK_NULL_HANDLE &&
+                           m_impl->vk_bloom_downsample_cs_pipe != VK_NULL_HANDLE &&
+                           m_impl->vk_bloom_upsample_cs_pipe != VK_NULL_HANDLE && m_impl->bloom_tex[0].is_valid();
     if (use_bloom) {
         const VkShaderStageFlags k_push_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
-        auto begin_bloom_pass = [&](uint32_t mip, VkAttachmentLoadOp load_op, VkImageLayout old_layout,
-                                    VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
-                                    VkAccessFlags2 dst_access) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
+
+        // Transition all 5 bloom mips -> GENERAL in a single batched barrier
+        std::array<VkImageMemoryBarrier2, k_bloom_mip_count> init_bars{};
+        for (uint32_t i = 0u; i < k_bloom_mip_count; ++i) {
+            const auto bt = rhi->get_vk_texture(m_impl->bloom_tex[i]);
+            init_bars[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            init_bars[i].srcStageMask = m_impl->bloom_initialized
+                                            ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                               VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
+                                            : VK_PIPELINE_STAGE_2_NONE;
+            init_bars[i].srcAccessMask = m_impl->bloom_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
+            init_bars[i].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            init_bars[i].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            init_bars[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            init_bars[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            init_bars[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            init_bars[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            init_bars[i].image = bt.image;
+            init_bars[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+        }
+        VkDependencyInfo dep_init{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+        dep_init.imageMemoryBarrierCount = k_bloom_mip_count;
+        dep_init.pImageMemoryBarriers = init_bars.data();
+        vkCmdPipelineBarrier2(cmd, &dep_init);
+
+        auto to_sampled = [&](uint32_t mip, VkPipelineStageFlags2 dst_stage) {
             const auto bt = rhi->get_vk_texture(m_impl->bloom_tex[mip]);
             rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, old_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                src_stage, src_access, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, dst_access);
-
-            VkRenderingAttachmentInfo att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-            att.imageView = bt.view;
-            att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            att.loadOp = load_op;
-            att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-
-            VkRenderingInfo bri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-            bri.renderArea = { { 0, 0 }, { m_impl->bloom_width[mip], m_impl->bloom_height[mip] } };
-            bri.layerCount = 1;
-            bri.colorAttachmentCount = 1;
-            bri.pColorAttachments = &att;
-
-            vkCmdBeginRendering(cmd, &bri);
-            rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, m_impl->bloom_width[mip],
-                                                                              m_impl->bloom_height[mip]);
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
+                cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, dst_stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         };
 
-        auto end_bloom_pass = [&](uint32_t mip) {
-            vkCmdEndRendering(cmd);
-            const auto bt = rhi->get_vk_texture(m_impl->bloom_tex[mip]);
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        };
-
-        const VkPipelineStageFlags2 prev_frame_stage =
-            m_impl->bloom_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
-
-        // 1. Prefilter: hdrResolveTex -> bloom[0] (half-res)
-        begin_bloom_pass(0u, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED, prev_frame_stage, 0,
-                         VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_bloom_prefilter_pipe);
+        // 1. Prefilter: hdrResolveTex -> bloom[0]
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_prefilter_cs_pipe);
         pipe_binds += 1u;
         {
             BloomPushConstants bpc{};
@@ -7572,50 +7783,59 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             bpc.inv_src_size = { 1.0f / static_cast<float>(rw), 1.0f / static_cast<float>(rh) };
             bpc.knee = 0.45f;
             bpc.filter_radius = 1.0f;
+            bpc.dst_rw_slot = 0u;
+            bpc.dst_width = m_impl->bloom_width[0];
+            bpc.dst_height = m_impl->bloom_height[0];
             vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
             push_bytes += static_cast<uint32_t>(sizeof(bpc));
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            draw_calls += 1u;
+            vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
         }
-        end_bloom_pass(0u);
+        to_sampled(0u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
 
         // 2. Downsample chain: bloom[i-1] -> bloom[i]
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_downsample_cs_pipe);
+        pipe_binds += 1u;
         for (uint32_t i = 1u; i < k_bloom_mip_count; ++i) {
-            begin_bloom_pass(i, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_IMAGE_LAYOUT_UNDEFINED, prev_frame_stage, 0,
-                             VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_bloom_downsample_pipe);
-            pipe_binds += 1u;
             BloomPushConstants bpc{};
             bpc.src_texture_index = m_impl->bloom_bindless[i - 1u];
             bpc.inv_src_size = { 1.0f / static_cast<float>(m_impl->bloom_width[i - 1u]),
                                  1.0f / static_cast<float>(m_impl->bloom_height[i - 1u]) };
+            bpc.dst_rw_slot = i;
+            bpc.dst_width = m_impl->bloom_width[i];
+            bpc.dst_height = m_impl->bloom_height[i];
             vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
             push_bytes += static_cast<uint32_t>(sizeof(bpc));
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            draw_calls += 1u;
-            end_bloom_pass(i);
+            vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
+            to_sampled(i, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
         }
 
-        // 3. Additive tent upsample chain: bloom[i+1] -> bloom[i]
+        // 3. In-place additive tent upsample chain: bloom[i+1] -> bloom[i]
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_impl->vk_bloom_upsample_cs_pipe);
+        pipe_binds += 1u;
         for (int i = static_cast<int>(k_bloom_mip_count) - 2; i >= 0; --i) {
             const uint32_t dst_mip = static_cast<uint32_t>(i);
             const uint32_t src_mip = dst_mip + 1u;
-            begin_bloom_pass(dst_mip, VK_ATTACHMENT_LOAD_OP_LOAD, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
-                             VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_bloom_upsample_pipe);
-            pipe_binds += 1u;
+            const auto bt = rhi->get_vk_texture(m_impl->bloom_tex[dst_mip]);
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+
             BloomPushConstants bpc{};
             bpc.src_texture_index = m_impl->bloom_bindless[src_mip];
             bpc.inv_src_size = { 1.0f / static_cast<float>(m_impl->bloom_width[src_mip]),
                                  1.0f / static_cast<float>(m_impl->bloom_height[src_mip]) };
-            bpc.knee = 0.72f; // Per-level additive weight for wide silky Source-style glow
-            bpc.filter_radius = 1.25f; // Slightly wide tent filter radius
+            bpc.knee = 0.72f;
+            bpc.filter_radius = 1.25f;
+            bpc.dst_rw_slot = dst_mip;
+            bpc.dst_width = m_impl->bloom_width[dst_mip];
+            bpc.dst_height = m_impl->bloom_height[dst_mip];
             vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
             push_bytes += static_cast<uint32_t>(sizeof(bpc));
-            vkCmdDraw(cmd, 3, 1, 0, 0);
-            draw_calls += 1u;
-            end_bloom_pass(dst_mip);
+            vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
+            to_sampled(dst_mip, (dst_mip == 0u) ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                                                : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
         }
         m_impl->bloom_initialized = true;
     }
@@ -7654,7 +7874,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         vkCmdBeginRendering(cmd, &ri);
         rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_tonemap_pipe);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          use_msaa ? m_impl->vk_tonemap_pipe : m_impl->vk_tonemap_1x_pipe);
         pipe_binds += 1u;
 
         const bool ss_x = (rw > target.width);
@@ -7664,7 +7885,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         tpc.exposure = exposure;
         tpc.mode = !m_impl->has_scene ? 1u : (use_auto_exposure ? 2u : 0u);
         tpc.flags = ((ss_x || ss_y) ? k_tonemap_flag_supersample : 0u) | k_tonemap_flag_write_luma |
-                    (use_bloom ? k_tonemap_flag_bloom : 0u);
+                    (use_bloom ? k_tonemap_flag_bloom : 0u) |
+                    (run_contact_fused ? k_tonemap_flag_contact_shadow : 0u) |
+                    (active_froxel_fused ? k_tonemap_flag_froxel_vol : 0u);
         tpc.inv_src_size = { ss_x ? (1.0f / static_cast<float>(rw)) : 0.0f,
                              ss_y ? (1.0f / static_cast<float>(rh)) : 0.0f };
         tpc.bloom_texture_index = use_bloom ? m_impl->bloom_bindless[0] : 0u;
@@ -7673,6 +7896,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         tpc.lut_size = m_impl->lut_size;
         tpc.lut_strength = gfx.lut_strength;
         tpc.vignette_strength = gfx.vignette_strength;
+        tpc.depth_tex_index = use_msaa ? 0u : m_impl->depth_1x_bindless;
+        tpc.world_view_proj = world_view_proj;
         vkCmdPushConstants(cmd, layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(tpc), &tpc);
@@ -7730,7 +7955,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         vkCmdBeginRendering(cmd, &ri);
         rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_tonemap_pipe);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          use_msaa ? m_impl->vk_tonemap_pipe : m_impl->vk_tonemap_1x_pipe);
         pipe_binds += 1u;
 
         const bool ss_x = (rw > target.width);
@@ -7739,7 +7965,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         tpc.hdr_texture_index = m_impl->hdr_resolve_bindless;
         tpc.exposure = exposure;
         tpc.mode = !m_impl->has_scene ? 1u : (use_auto_exposure ? 2u : 0u);
-        tpc.flags = ((ss_x || ss_y) ? k_tonemap_flag_supersample : 0u) | (use_bloom ? k_tonemap_flag_bloom : 0u);
+        tpc.flags = ((ss_x || ss_y) ? k_tonemap_flag_supersample : 0u) | (use_bloom ? k_tonemap_flag_bloom : 0u) |
+                    (run_contact_fused ? k_tonemap_flag_contact_shadow : 0u) |
+                    (active_froxel_fused ? k_tonemap_flag_froxel_vol : 0u);
         tpc.inv_src_size = { ss_x ? (1.0f / static_cast<float>(rw)) : 0.0f,
                              ss_y ? (1.0f / static_cast<float>(rh)) : 0.0f };
         tpc.bloom_texture_index = use_bloom ? m_impl->bloom_bindless[0] : 0u;
@@ -7748,6 +7976,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         tpc.lut_size = m_impl->lut_size;
         tpc.lut_strength = gfx.lut_strength;
         tpc.vignette_strength = gfx.vignette_strength;
+        tpc.depth_tex_index = use_msaa ? 0u : m_impl->depth_1x_bindless;
+        tpc.world_view_proj = world_view_proj;
         vkCmdPushConstants(cmd, layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(tpc), &tpc);

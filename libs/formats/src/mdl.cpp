@@ -284,10 +284,10 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
         model.body_part_model_counts.push_back(static_cast<uint32_t>(sub_model_count));
 
         for (int32_t sub = 0; sub < sub_model_count; ++sub) {
-            const int64_t mdl_model_off =
-                static_cast<int64_t>(mdl_bp_off) + mdl_model_off_rel + static_cast<int64_t>(sub) * k_mdl_model_size;
-            const int64_t vtx_model_off =
-                static_cast<int64_t>(vtx_bp_off) + vtx_model_off_rel + static_cast<int64_t>(sub) * k_vtx_model_size;
+            const int64_t mdl_model_off = static_cast<int64_t>(mdl_bp_off) + mdl_model_off_rel +
+                                          static_cast<int64_t>(sub) * static_cast<int64_t>(k_mdl_model_size);
+            const int64_t vtx_model_off = static_cast<int64_t>(vtx_bp_off) + vtx_model_off_rel +
+                                          static_cast<int64_t>(sub) * static_cast<int64_t>(k_vtx_model_size);
             if (mdl_model_off < 0 || vtx_model_off < 0 ||
                 !util::has_range(mdl_bytes, static_cast<size_t>(mdl_model_off), k_mdl_model_size) ||
                 !util::has_range(vtx_bytes, static_cast<size_t>(vtx_model_off), k_vtx_model_size)) {
@@ -317,9 +317,9 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
             for (int32_t m = 0; m < mesh_count; ++m) {
                 const uint32_t this_vhv_mesh_idx = (sub == 0) ? global_vhv_mesh_idx++ : UINT32_MAX;
                 const int64_t mdl_mesh_off =
-                    mdl_model_off + mdl_mesh_off_rel + static_cast<int64_t>(m) * k_mdl_mesh_size;
+                    mdl_model_off + mdl_mesh_off_rel + static_cast<int64_t>(m) * static_cast<int64_t>(k_mdl_mesh_size);
                 const int64_t vtx_mesh_off =
-                    vtx_lod0_off + vtx_mesh_off_rel + static_cast<int64_t>(m) * k_vtx_mesh_size;
+                    vtx_lod0_off + vtx_mesh_off_rel + static_cast<int64_t>(m) * static_cast<int64_t>(k_vtx_mesh_size);
                 if (mdl_mesh_off < 0 || vtx_mesh_off < 0 ||
                     !util::has_range(mdl_bytes, static_cast<size_t>(mdl_mesh_off), k_mdl_mesh_size) ||
                     !util::has_range(vtx_bytes, static_cast<size_t>(vtx_mesh_off), k_vtx_mesh_size)) {
@@ -339,8 +339,8 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
                 out_mesh.sub_model_index = static_cast<uint32_t>(sub);
 
                 for (int32_t sg = 0; sg < num_strip_groups; ++sg) {
-                    const int64_t sg_off =
-                        vtx_mesh_off + sg_off_rel + static_cast<int64_t>(sg) * k_vtx_strip_group_size;
+                    const int64_t sg_off = vtx_mesh_off + sg_off_rel +
+                                           static_cast<int64_t>(sg) * static_cast<int64_t>(k_vtx_strip_group_size);
                     if (sg_off < 0 ||
                         !util::has_range(vtx_bytes, static_cast<size_t>(sg_off), k_vtx_strip_group_size)) {
                         continue;

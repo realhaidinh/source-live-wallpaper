@@ -18,6 +18,15 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tonemap.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME tonemap_1x_ps
+    DEFINES SLW_WATER_DEPTH_1X=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
     STAGE ps
     ENTRY PSMain
@@ -44,6 +53,32 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME bloom_prefilter_cs
+    DEFINES SLW_BLOOM_PREFILTER=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME bloom_downsample_cs
+    DEFINES SLW_BLOOM_DOWNSAMPLE=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/bloom.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME bloom_upsample_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/post_aa.hlsl"
     STAGE ps
     ENTRY PSMain
@@ -64,6 +99,15 @@ slw_add_hlsl_shader(
     STAGE ps
     ENTRY PSMain
     OUT_NAME world_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_simple_ps
+    DEFINES SLW_WORLD_SIMPLE=1
 )
 
 slw_add_hlsl_shader(
@@ -309,6 +353,31 @@ slw_add_hlsl_shader(
     ENTRY PSMain
     OUT_NAME contact_shadow_1x_ps
     DEFINES SLW_WATER_DEPTH_1X=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/contact_shadow.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME contact_shadow_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/depth_pyramid.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME depth_froxel_max_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/depth_pyramid.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME depth_froxel_max_1x_cs
+    DEFINES SLW_DEPTH_1X=1
 )
 
 get_target_property(ALL_SPV slw_shaders SLW_COMPILED_SHADERS)

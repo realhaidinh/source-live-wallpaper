@@ -44,12 +44,12 @@ static const uint SLW_FROXEL_Z                = 64u;
 
 float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)
 {
-    return zNear * pow(max(zFar / max(zNear, 1e-3f), 1.001f), saturate(zNorm));
+    return zNear * exp2(saturate(zNorm) * log2(max(zFar / max(zNear, 1e-3f), 1.001f)));
 }
 
 float SlwFroxelDepthToSlice(float viewDepth, float zNear, float zFar)
 {
-    return saturate(log(max(viewDepth, zNear) / max(zNear, 1e-3f)) / max(log(zFar / max(zNear, 1e-3f)), 1e-4f));
+    return saturate(log2(max(viewDepth, zNear) / max(zNear, 1e-3f)) / max(log2(zFar / max(zNear, 1e-3f)), 1e-4f));
 }
 
 // 96 bytes exact (matches ShadowSlotDataGpu in world_renderer.cpp)
@@ -241,12 +241,13 @@ struct PropDrawData
 [[vk::binding(14, 0)]] StructuredBuffer<PropDrawData> g_propDraws;
 [[vk::binding(15, 0)]] StructuredBuffer<ShadowSlotData> g_shadowSlots;
 [[vk::binding(16, 0)]] Texture2D<float> g_shadowAtlas;
-[[vk::binding(17, 0)]] RWTexture3D<float4> g_froxelScatterRW;
+[[vk::binding(17, 0)]] RWTexture3D<float4> g_froxelScatterRW[2];
 [[vk::binding(18, 0)]] RWTexture3D<float4> g_froxelIntegratedRW;
 [[vk::binding(19, 0)]] Texture3D<float4> g_froxelIntegratedSampled;
-[[vk::binding(20, 0)]] Texture3D<float4> g_froxelHistorySampled;
-[[vk::binding(21, 0)]] Texture3D<float4> g_froxelScatterSampled;
+[[vk::binding(20, 0)]] Texture3D<float4> g_froxelScatterSampled[2];
+[[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[8];
 [[vk::binding(22, 0)]] StructuredBuffer<CubemapProbeData> g_cubemapProbes;
+[[vk::binding(23, 0)]] RWTexture2D<float> g_rwTex2DFloat[4];
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
@@ -427,23 +428,26 @@ struct SkyPushConstants
     float vScale;   // 2.0 for half-height (2:1) side skybox textures, 1.0 otherwise
 };
 
-// 48 bytes
+// 120 bytes (<= 128 byte budget; full-res tonemap + bloom + fused full-res contact shadow & froxel volumetric + 3D LUT)
 struct TonemapPushConstants
 {
-    uint   hdrTextureIndex;
-    float  exposure;
-    uint   mode;              // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
-    uint   flags;             // SLW_TONEMAP_FLAG_*
-    float2 invSrcSize;        // 1.0 / internal HDR target dimensions
-    uint   bloomTextureIndex; // Bindless index of bloom mip 0 when SLW_TONEMAP_FLAG_BLOOM is set
-    float  bloomStrength;     // Final bloom multiplier (already incorporates env_tonemap_controller bloomScale)
-    uint   lutTextureIndex;   // Bindless index of 2D-unwrapped 3D LUT strip (size*size x size)
-    float  lutSize;           // 0 = disabled, e.g. 32.0
-    float  lutStrength;       // Blend factor [0, 1]
-    float  vignetteStrength;  // Subtle edge vignette [0, 1]
+    uint     hdrTextureIndex;
+    float    exposure;
+    uint     mode;              // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
+    uint     flags;             // SLW_TONEMAP_FLAG_* (bit 3 = contact shadow, bit 4 = froxel vol)
+    float2   invSrcSize;        // 1.0 / internal HDR target dimensions
+    uint     bloomTextureIndex; // Bindless index of bloom mip 0 when SLW_TONEMAP_FLAG_BLOOM is set
+    float    bloomStrength;     // Final bloom multiplier (already incorporates env_tonemap_controller bloomScale)
+    uint     lutTextureIndex;   // Bindless index of 2D-unwrapped 3D LUT strip (size*size x size)
+    float    lutSize;           // 0 = disabled, e.g. 32.0
+    float    lutStrength;       // Blend factor [0, 1]
+    float    vignetteStrength;  // Subtle edge vignette [0, 1]
+    uint     depthTexIndex;     // 1x depth bindless index (0 when MSAA; uses g_depthMsaa)
+    uint     _padTone;
+    float4x4 worldViewProj;     // Current frame viewProj for fused full-res clip-space contact shadow raymarch
 };
 
-// 32 bytes
+// 48 bytes
 struct BloomPushConstants
 {
     uint   srcTextureIndex;
@@ -453,6 +457,10 @@ struct BloomPushConstants
     float2 invSrcSize;   // 1.0 / source texture dimensions
     float  knee;         // Soft-knee width (prefilter) or additive blend weight (upsample)
     float  filterRadius; // Tent filter radius in source texels (upsample)
+    uint   dstRwSlot;    // Slot in g_rwTex2D[] (compute bloom)
+    uint   dstWidth;
+    uint   dstHeight;
+    uint   _padBloom;
 };
 
 // 16 bytes

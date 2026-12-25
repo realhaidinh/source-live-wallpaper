@@ -20,6 +20,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/g-truc/glm.git
     GIT_TAG        1.0.3
     GIT_SHALLOW    TRUE
+    SYSTEM
 )
 
 # miniz (ZIP stored/deflate for BSP pakfile)
@@ -33,6 +34,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/richgel999/miniz.git
     GIT_TAG        3.0.2
     GIT_SHALLOW    TRUE
+    SYSTEM
 )
 
 # xz / liblzma (LZMA lumps & ZIP method 14 decoding)
@@ -48,6 +50,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/tukaani-project/xz.git
     GIT_TAG        v5.8.2
     GIT_SHALLOW    TRUE
+    SYSTEM
 )
 
 # toml++ (v0.1 configuration)
@@ -58,6 +61,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git
     GIT_TAG        v3.4.0
     GIT_SHALLOW    TRUE
+    SYSTEM
 )
 
 # EnTT (header-only sparse-set ECS)
@@ -71,6 +75,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/skypjack/entt.git
     GIT_TAG        v3.14.0
     GIT_SHALLOW    TRUE
+    SYSTEM
 )
 
 # LZ4 (fast chunked compression for SLWC scene disk cache)
@@ -169,6 +174,7 @@ if(SLW_BUILD_RUNTIME)
         GIT_REPOSITORY https://github.com/KhronosGroup/Vulkan-Headers.git
         GIT_TAG        vulkan-sdk-1.4.370.0
         GIT_SHALLOW    TRUE
+        SYSTEM
     )
     FetchContent_MakeAvailable(Vulkan-Headers)
 
@@ -183,6 +189,7 @@ if(SLW_BUILD_RUNTIME)
         GIT_REPOSITORY https://github.com/zeux/volk.git
         GIT_TAG        vulkan-sdk-1.4.370.0
         GIT_SHALLOW    TRUE
+        SYSTEM
     )
 
     set(VMA_BUILD_DOCUMENTATION OFF CACHE BOOL "" FORCE)
@@ -195,6 +202,7 @@ if(SLW_BUILD_RUNTIME)
         GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
         GIT_TAG        v3.5.0
         GIT_SHALLOW    TRUE
+        SYSTEM
     )
 
     FetchContent_MakeAvailable(volk VulkanMemoryAllocator)
@@ -245,6 +253,7 @@ if(SLW_BUILD_TESTS)
         GIT_REPOSITORY https://github.com/doctest/doctest.git
         GIT_TAG        v2.4.11
         GIT_SHALLOW    TRUE
+        SYSTEM
     )
     FetchContent_MakeAvailable(doctest)
 endif()

@@ -204,7 +204,7 @@ TEST_CASE("ThreadPool stack JobCounter lifetime stress test") {
             total.fetch_add(end - begin, std::memory_order_relaxed);
         });
     };
-    auto clobber_stack = [](volatile uint64_t seed) {
+    auto clobber_stack = [](uint64_t seed) {
         volatile uint64_t buf[64];
         for (size_t i = 0; i < 64; ++i) {
             buf[i] = seed ^ 0x8000000200000000ULL;

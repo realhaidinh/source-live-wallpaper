@@ -207,6 +207,10 @@ VkFormat to_vk_format(TextureFormat fmt) noexcept {
         return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     case TextureFormat::Rgba16Float:
         return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case TextureFormat::R16Float:
+        return VK_FORMAT_R16_SFLOAT;
+    case TextureFormat::R32Float:
+        return VK_FORMAT_R32_SFLOAT;
     case TextureFormat::Bc1RgbUnorm:
         return VK_FORMAT_BC1_RGB_UNORM_BLOCK;
     case TextureFormat::Bc1RgbSrgb:
@@ -274,6 +278,7 @@ struct VkDeviceContext::Impl {
     bool supports_sampled_msaa_depth = false;
     bool supports_demote_to_helper_invocation = false;
     bool supports_multi_draw_indirect = false;
+    bool supports_storage_image_write_without_format = false;
     bool prefer_mailbox_present = false;
     uint32_t graphics_queue_family = UINT32_MAX;
     VkQueue graphics_queue = VK_NULL_HANDLE;
@@ -825,6 +830,9 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
                          (supported2.features.drawIndirectFirstInstance != VK_FALSE) &&
                          (supported11.shaderDrawParameters != VK_FALSE);
     m_impl->supports_multi_draw_indirect = has_mdi;
+    m_impl->supports_storage_image_write_without_format =
+        (supported2.features.shaderStorageImageWriteWithoutFormat != VK_FALSE) &&
+        (supported2.features.shaderStorageImageReadWithoutFormat != VK_FALSE);
 
     VkPhysicalDeviceVulkan11Features feat11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
     feat11.shaderDrawParameters = supported11.shaderDrawParameters;
@@ -851,6 +859,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     feat2.features.samplerAnisotropy = VK_TRUE;
     feat2.features.multiDrawIndirect = has_mdi ? VK_TRUE : VK_FALSE;
     feat2.features.drawIndirectFirstInstance = has_mdi ? VK_TRUE : VK_FALSE;
+    feat2.features.shaderStorageImageWriteWithoutFormat =
+        m_impl->supports_storage_image_write_without_format ? VK_TRUE : VK_FALSE;
+    feat2.features.shaderStorageImageReadWithoutFormat =
+        m_impl->supports_storage_image_write_without_format ? VK_TRUE : VK_FALSE;
 
     const float queue_priority = 1.0f;
     VkDeviceQueueCreateInfo queue_info{ VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
@@ -1042,12 +1054,15 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 16: 1 sampled 2D depth image (shadow atlas, FS|CS)
     //   binding 17: 1 storage 3D image (froxel scatter RW, CS)
     //   binding 18: 1 storage 3D image (froxel integrated RW, CS)
+    //   binding 17: 2 storage 3D images (froxel scatter ping-pong RW, CS)
+    //   binding 18: 1 storage 3D image (froxel integrated RW, CS)
     //   binding 19: 1 sampled 3D image (froxel integrated sampled, FS|CS)
-    //   binding 20: 1 sampled 3D image (froxel history sampled, CS)
-    //   binding 21: 1 sampled 3D image (froxel scatter sampled, CS)
+    //   binding 20: 2 sampled 3D images (froxel scatter ping-pong sampled, CS)
+    //   binding 21: 8 storage 2D images (RWTexture2D<float4> for compute bloom/post, CS, UPDATE_AFTER_BIND)
     //   binding 22: 1 global storage buffer (CubemapProbeData[], FS)
+    //   binding 23: 4 storage 2D images (RWTexture2D<float> for Hi-Z/depth/contact shadow, CS, UPDATE_AFTER_BIND)
     {
-        constexpr uint32_t k_binding_count = 23u;
+        constexpr uint32_t k_binding_count = 24u;
         VkDescriptorSetLayoutBinding bindings[k_binding_count]{};
         constexpr VkShaderStageFlags k_all_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
@@ -1090,7 +1105,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[7].binding = 7;
         bindings[7].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
         bindings[7].descriptorCount = 1;
-        bindings[7].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[7].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[8].binding = 8;
         bindings[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1139,7 +1154,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
         bindings[17].binding = 17;
         bindings[17].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        bindings[17].descriptorCount = 1;
+        bindings[17].descriptorCount = 2;
         bindings[17].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[18].binding = 18;
@@ -1154,18 +1169,23 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
         bindings[20].binding = 20;
         bindings[20].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        bindings[20].descriptorCount = 1;
+        bindings[20].descriptorCount = 2;
         bindings[20].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[21].binding = 21;
-        bindings[21].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        bindings[21].descriptorCount = 1;
+        bindings[21].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[21].descriptorCount = 8;
         bindings[21].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[22].binding = 22;
         bindings[22].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[22].descriptorCount = 1;
         bindings[22].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+
+        bindings[23].binding = 23;
+        bindings[23].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[23].descriptorCount = 4;
+        bindings[23].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
         VkDescriptorBindingFlags bind_flags[k_binding_count]{};
         for (uint32_t i = 1; i < k_binding_count; ++i) {
@@ -1193,10 +1213,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
         VkDescriptorPoolSize pool_sizes[5] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, k_max_bindless_textures + k_max_bindless_cubemaps + 5u },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, k_max_bindless_textures + k_max_bindless_cubemaps + 6u },
             { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12 },
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 }
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 15 }
         };
         VkDescriptorPoolCreateInfo dp_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dp_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
@@ -2462,45 +2482,106 @@ void VkDeviceContext::bind_global_shadow_resources(BufferHandle slots_buf, Textu
     }
 }
 
-void VkDeviceContext::bind_global_froxel_textures(TextureHandle scatter, TextureHandle integrated_rw,
-                                                    TextureHandle integrated_sampled, TextureHandle history_sampled,
-                                                    TextureHandle scatter_sampled) {
+void VkDeviceContext::bind_global_froxel_textures(TextureHandle scatter_a, TextureHandle scatter_b,
+                                                  TextureHandle integrated) {
     if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindless_set == VK_NULL_HANDLE) return;
 
-    struct BindingSpec {
-        uint32_t binding;
-        TextureHandle handle;
-        VkDescriptorType type;
-        VkImageLayout layout;
-    };
-    const BindingSpec specs[5] = {
-        { 17u, scatter, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL },
-        { 18u, integrated_rw, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL },
-        { 19u, integrated_sampled, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-        { 20u, history_sampled, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-        { 21u, scatter_sampled, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
-    };
+    const VkImageView view_a = scatter_a.is_valid() ? get_vk_texture_view(scatter_a) : VK_NULL_HANDLE;
+    const VkImageView view_b = scatter_b.is_valid() ? get_vk_texture_view(scatter_b) : VK_NULL_HANDLE;
+    const VkImageView view_int = integrated.is_valid() ? get_vk_texture_view(integrated) : VK_NULL_HANDLE;
 
-    VkDescriptorImageInfo infos[5]{};
-    VkWriteDescriptorSet writes[5]{};
+    VkDescriptorImageInfo rw_scatter_infos[2]{};
+    VkDescriptorImageInfo sampled_scatter_infos[2]{};
+    VkDescriptorImageInfo int_rw_info{};
+    VkDescriptorImageInfo int_sampled_info{};
+    VkWriteDescriptorSet writes[4]{};
     uint32_t write_count = 0;
-    for (const auto& sp : specs) {
-        if (!sp.handle.is_valid()) continue;
-        const VkImageView view = get_vk_texture_view(sp.handle);
-        if (view == VK_NULL_HANDLE) continue;
-        infos[write_count].imageView = view;
-        infos[write_count].imageLayout = sp.layout;
+
+    if (view_a != VK_NULL_HANDLE && view_b != VK_NULL_HANDLE) {
+        rw_scatter_infos[0] = { VK_NULL_HANDLE, view_a, VK_IMAGE_LAYOUT_GENERAL };
+        rw_scatter_infos[1] = { VK_NULL_HANDLE, view_b, VK_IMAGE_LAYOUT_GENERAL };
         writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         writes[write_count].dstSet = m_impl->bindless_set;
-        writes[write_count].dstBinding = sp.binding;
-        writes[write_count].descriptorCount = 1;
-        writes[write_count].descriptorType = sp.type;
-        writes[write_count].pImageInfo = &infos[write_count];
+        writes[write_count].dstBinding = 17u;
+        writes[write_count].dstArrayElement = 0u;
+        writes[write_count].descriptorCount = 2u;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[write_count].pImageInfo = rw_scatter_infos;
+        ++write_count;
+
+        sampled_scatter_infos[0] = { VK_NULL_HANDLE, view_a, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        sampled_scatter_infos[1] = { VK_NULL_HANDLE, view_b, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 20u;
+        writes[write_count].dstArrayElement = 0u;
+        writes[write_count].descriptorCount = 2u;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[write_count].pImageInfo = sampled_scatter_infos;
         ++write_count;
     }
+
+    if (view_int != VK_NULL_HANDLE) {
+        int_rw_info = { VK_NULL_HANDLE, view_int, VK_IMAGE_LAYOUT_GENERAL };
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 18u;
+        writes[write_count].descriptorCount = 1u;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[write_count].pImageInfo = &int_rw_info;
+        ++write_count;
+
+        int_sampled_info = { VK_NULL_HANDLE, view_int, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 19u;
+        writes[write_count].descriptorCount = 1u;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        writes[write_count].pImageInfo = &int_sampled_info;
+        ++write_count;
+    }
+
     if (write_count > 0) {
         vkUpdateDescriptorSets(m_impl->device, write_count, writes, 0, nullptr);
     }
+}
+
+void VkDeviceContext::bind_global_rw_texture_2d(uint32_t slot, TextureHandle handle) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindless_set == VK_NULL_HANDLE) return;
+    if (slot >= 8u || !handle.is_valid()) return;
+    const VkImageView view = get_vk_texture_view(handle);
+    if (view == VK_NULL_HANDLE) return;
+
+    VkDescriptorImageInfo info{};
+    info.imageView = view;
+    info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindless_set;
+    write.dstBinding = 21u;
+    write.dstArrayElement = slot;
+    write.descriptorCount = 1u;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    write.pImageInfo = &info;
+    vkUpdateDescriptorSets(m_impl->device, 1u, &write, 0, nullptr);
+}
+
+void VkDeviceContext::bind_global_rw_texture_2d_float(uint32_t slot, TextureHandle handle) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindless_set == VK_NULL_HANDLE) return;
+    if (slot >= 4u || !handle.is_valid()) return;
+    const VkImageView view = get_vk_texture_view(handle);
+    if (view == VK_NULL_HANDLE) return;
+
+    VkDescriptorImageInfo info{};
+    info.imageView = view;
+    info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindless_set;
+    write.dstBinding = 23u;
+    write.dstArrayElement = slot;
+    write.descriptorCount = 1u;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    write.pImageInfo = &info;
+    vkUpdateDescriptorSets(m_impl->device, 1u, &write, 0, nullptr);
 }
 
 SampleCount VkDeviceContext::clamp_supported_msaa(SampleCount requested, TextureFormat color_fmt) const noexcept {
@@ -2575,6 +2656,20 @@ bool VkDeviceContext::supports_format_as_hdr_color_target(TextureFormat format) 
     constexpr VkFormatFeatureFlags k_required =
         VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return (props.optimalTilingFeatures & k_required) == k_required;
+}
+
+bool VkDeviceContext::supports_format_as_storage_image(TextureFormat format) const noexcept {
+    if (!m_impl || m_impl->physical_device == VK_NULL_HANDLE || !m_impl->supports_storage_image_write_without_format) {
+        return false;
+    }
+    const VkFormat vk_fmt = to_vk_format(format);
+    if (vk_fmt == VK_FORMAT_UNDEFINED) return false;
+    VkFormatProperties props{};
+    vkGetPhysicalDeviceFormatProperties(m_impl->physical_device, vk_fmt, &props);
+    constexpr VkFormatFeatureFlags k_required =
+        VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     return (props.optimalTilingFeatures & k_required) == k_required;
 }
 

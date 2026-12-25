@@ -3,6 +3,17 @@
 
 #include "common/types.hlsli"
 
+// Wave-scalarized bindless 2D texture sample: skips RDNA3 waterfall loop when all lanes share one texture.
+// WaveActiveAllEqual(texIdx) is wave-uniform, preserving exact quad ddx/ddy derivatives.
+float4 SampleBindless2D(uint texIdx, uint samplerIdx, float2 uv)
+{
+    if (WaveActiveAllEqual(texIdx))
+    {
+        return g_textures[WaveReadLaneFirst(texIdx)].Sample(g_samplers[samplerIdx], uv);
+    }
+    return g_textures[NonUniformResourceIndex(texIdx)].Sample(g_samplers[samplerIdx], uv);
+}
+
 // Source Engine $detail blend modes (0=Mod2x, 1=Additive, 2=AlphaAdditive, 3=BlendFactorFade, 5=SelfIllumAdd)
 void ApplyDetailTexture(
     inout float3 baseRgb,
@@ -16,8 +27,7 @@ void ApplyDetailTexture(
     {
         return;
     }
-    float4 detail = g_textures[NonUniformResourceIndex(detailTexIdx)].Sample(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv * detailScale);
+    float4 detail = SampleBindless2D(detailTexIdx, SLW_SAMPLER_LINEAR_WRAP_ANISO, baseUv * detailScale);
     float f = saturate(blendFactor);
     if (blendMode == 0u)
     {
