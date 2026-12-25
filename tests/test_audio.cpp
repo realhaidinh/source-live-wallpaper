@@ -2298,6 +2298,103 @@ TEST_CASE("Audio Engine: 4-category volume routing, event_seq dedup, footsteps, 
     auto [dl2, dr2] = compute_stereo_rms(buf);
     CHECK(dl2 < 1e-4f);
 
+    // 4. DiscreteEvent with soundlevel_db == 0 (SNDLVL_NONE) must play globally even at 5000 units away
+    slw::sim::SimSoundEvent global_pa{};
+    global_pa.event_seq = 4u;
+    global_pa.entity_id = UINT32_MAX;
+    global_pa.category = slw::sim::AudioCategory::Dialogue;
+    global_pa.pos = { 5000.0f, 5000.0f, 5000.0f };
+    global_pa.volume = 0.8f;
+    global_pa.soundlevel_db = 0.0f;
+    std::memcpy(global_pa.sound_name.data(), "Test.Dialogue", 14);
+    snap.sound_events.push_back(global_pa);
+    engine.sync_snapshot(snap, listener);
+    engine.mix_frames(buf.data(), 1024u, 48000u);
+    auto [gl, gr] = compute_stereo_rms(buf);
+    CHECK(gl > 0.15f);
+    CHECK(gr > 0.15f);
+    CHECK(gl == doctest::Approx(gr).epsilon(0.01f));
+
     engine.shutdown();
     std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST_CASE("Audio Engine: 480-frame WASAPI chunks with Steam Audio HRTF have no boundary clicks") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+    auto bsp_file = vfs.read_file("maps/background01.bsp");
+    REQUIRE(bsp_file.has_value());
+    auto bsp = slw::formats::parse_bsp(bsp_file->data);
+    REQUIRE(bsp.has_value());
+
+    slw::audio::AudioConfig cfg{};
+    cfg.enabled = true;
+    cfg.volume = 1.0f;
+    cfg.open_device = false;
+    cfg.acoustics_quality = slw::AcousticsQuality::Low;
+    cfg.output_mode = slw::AudioOutputMode::Headphones;
+    cfg.ambience_volume = 0.0f;
+    cfg.music_volume = 0.0f;
+    cfg.sfx_volume = 1.0f;
+    cfg.dialogue_volume = 1.0f;
+
+    slw::audio::AudioEngine engine;
+    REQUIRE(engine.init(cfg).has_value());
+    REQUIRE(engine.load_map_audio(vfs, bsp->entities, &*bsp, "background01").has_value());
+    if (!engine.stats().steam_audio_active) {
+        MESSAGE("Skipping Steam Audio HRTF boundary test (phonon.dll not loaded)");
+        return;
+    }
+
+    // Play 2 simultaneous spatial voices (Metrocop + Scanner loop) in 480-frame WASAPI chunks
+    slw::audio::ListenerState listener{ { -2856.0f, -1656.0f, 64.0f }, { 1.0f, 0.0f, 0.0f }, { 0.0f, -1.0f, 0.0f } };
+    slw::sim::SimSnapshot snap{};
+    slw::sim::SimSoundEvent ev1{};
+    ev1.event_seq = 1u;
+    ev1.entity_id = 100u;
+    ev1.category = slw::sim::AudioCategory::NpcSfx;
+    ev1.pos = { -2656.0f, -1556.0f, 120.0f };
+    ev1.volume = 0.8f;
+    ev1.soundlevel_db = 80.0f;
+    ev1.is_looping = true;
+    std::memcpy(ev1.sound_name.data(), "NPC_CScanner.FlyLoop", 21);
+    snap.sound_events.push_back(ev1);
+
+    slw::sim::SimSoundEvent ev2{};
+    ev2.event_seq = 2u;
+    ev2.entity_id = 101u;
+    ev2.category = slw::sim::AudioCategory::Dialogue;
+    ev2.pos = { -2656.0f, -1756.0f, 64.0f };
+    ev2.volume = 0.9f;
+    ev2.soundlevel_db = 80.0f;
+    std::memcpy(ev2.sound_name.data(), "npc_metropolice.warn", 21);
+    snap.sound_events.push_back(ev2);
+
+    engine.sync_snapshot(snap, listener);
+
+    // Mix 10 chunks of 480 frames (standard 10ms WASAPI callback size != 512)
+    constexpr uint32_t k_chunk = 480u;
+    std::vector<float> full_l;
+    std::vector<float> tmp(k_chunk * 2u, 0.0f);
+    for (int c = 0; c < 10; ++c) {
+        engine.mix_frames(tmp.data(), k_chunk, 48000u);
+        for (uint32_t f = 0; f < k_chunk; ++f) full_l.push_back(tmp[f * 2u]);
+    }
+
+    float max_boundary_jump = 0.0f;
+    float max_interior_jump = 0.0f;
+    for (size_t i = 520; i + 1 < full_l.size(); ++i) {
+        const float jump = std::abs(full_l[i] - full_l[i - 1]);
+        if ((i % k_chunk) == 0u) {
+            max_boundary_jump = std::max(max_boundary_jump, jump);
+        } else {
+            max_interior_jump = std::max(max_interior_jump, jump);
+        }
+    }
+    MESSAGE("480-frame HRTF: max_boundary_jump=" << max_boundary_jump << " max_interior_jump=" << max_interior_jump);
+    CHECK(max_interior_jump > 0.001f);
+    CHECK(max_boundary_jump <= max_interior_jump * 1.15f);
 }

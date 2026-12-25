@@ -501,13 +501,23 @@ struct AudioEngine::Impl {
     // Zero-alloc pre-allocated reverb delay lines driven by Steam Audio ray-traced reverbTimes (spatial voices only)
     static constexpr uint32_t k_reverb_buf_len = 4096u;
     static constexpr uint32_t k_ipl_frame_size = 512u;
+    static constexpr uint32_t k_max_binaural_slots = 16u;
     std::array<float, k_reverb_buf_len> reverb_buf_l{};
     std::array<float, k_reverb_buf_len> reverb_buf_r{};
     std::array<float, k_ipl_frame_size * 2u> spatial_wet_bus{};
     uint32_t reverb_write_idx = 0u;
 
+    // Zero-alloc 512-frame output FIFO so Steam Audio IPLBinauralEffect ALWAYS processes exact 512-frame blocks
+    // even when WASAPI/miniaudio requests 480-frame (10 ms) callbacks.
+    std::array<float, k_ipl_frame_size * 2u> mix_fifo{};
+    uint32_t mix_fifo_read = 0u;
+    uint32_t mix_fifo_avail = 0u;
+    uint32_t mix_fifo_sr = 0u;
+
 #ifdef SLW_HAS_STEAM_AUDIO_HEADERS
-    IPLBinauralEffect binaural_effect = nullptr;
+    std::array<IPLBinauralEffect, k_max_binaural_slots> binaural_effects{};
+    std::array<uint64_t, k_max_binaural_slots> binaural_owner_ids{};
+    uint32_t binaural_slot_count = 0u;
     IPLAudioBuffer ipl_mono_buf{};
     IPLAudioBuffer ipl_stereo_buf{};
     bool ipl_buffers_allocated = false;
@@ -560,10 +570,14 @@ struct AudioEngine::Impl {
     void release_ipl_dsp_locked() noexcept {
 #ifdef SLW_HAS_STEAM_AUDIO_HEADERS
         if (steam_audio_api.is_loaded()) {
-            if (binaural_effect) {
-                steam_audio_api.binaural_effect_release(&binaural_effect);
-                binaural_effect = nullptr;
+            for (uint32_t i = 0; i < k_max_binaural_slots; ++i) {
+                if (binaural_effects[i]) {
+                    steam_audio_api.binaural_effect_release(&binaural_effects[i]);
+                    binaural_effects[i] = nullptr;
+                }
+                binaural_owner_ids[i] = 0u;
             }
+            binaural_slot_count = 0u;
             if (ipl_buffers_allocated && active_acoustics && active_acoustics->context()) {
                 steam_audio_api.audio_buffer_free(active_acoustics->context(), &ipl_mono_buf);
                 steam_audio_api.audio_buffer_free(active_acoustics->context(), &ipl_stereo_buf);
@@ -583,23 +597,66 @@ struct AudioEngine::Impl {
         IPLAudioSettings as{};
         as.samplingRate = static_cast<IPLint32>(cfg.sample_rate);
         as.frameSize = static_cast<IPLint32>(k_ipl_frame_size);
+        if (steam_audio_api.audio_buffer_allocate(active_acoustics->context(), 1, static_cast<IPLint32>(k_ipl_frame_size),
+                                                  &ipl_mono_buf) != IPL_STATUS_SUCCESS) {
+            return;
+        }
+        if (steam_audio_api.audio_buffer_allocate(active_acoustics->context(), 2, static_cast<IPLint32>(k_ipl_frame_size),
+                                                  &ipl_stereo_buf) != IPL_STATUS_SUCCESS) {
+            steam_audio_api.audio_buffer_free(active_acoustics->context(), &ipl_mono_buf);
+            return;
+        }
+        ipl_buffers_allocated = true;
+
         IPLBinauralEffectSettings bs{};
         bs.hrtf = active_acoustics->hrtf();
-        if (steam_audio_api.binaural_effect_create(active_acoustics->context(), &as, &bs, &binaural_effect) ==
-                IPL_STATUS_SUCCESS &&
-            binaural_effect) {
-            if (steam_audio_api.audio_buffer_allocate(active_acoustics->context(), 1, static_cast<IPLint32>(k_ipl_frame_size),
-                                                      &ipl_mono_buf) == IPL_STATUS_SUCCESS &&
-                steam_audio_api.audio_buffer_allocate(active_acoustics->context(), 2, static_cast<IPLint32>(k_ipl_frame_size),
-                                                      &ipl_stereo_buf) == IPL_STATUS_SUCCESS) {
-                ipl_buffers_allocated = true;
+        binaural_slot_count = 0u;
+        for (uint32_t i = 0; i < k_max_binaural_slots; ++i) {
+            IPLBinauralEffect eff = nullptr;
+            if (steam_audio_api.binaural_effect_create(active_acoustics->context(), &as, &bs, &eff) ==
+                    IPL_STATUS_SUCCESS &&
+                eff) {
+                binaural_effects[binaural_slot_count] = eff;
+                binaural_owner_ids[binaural_slot_count] = 0u;
+                ++binaural_slot_count;
             } else {
-                steam_audio_api.binaural_effect_release(&binaural_effect);
-                binaural_effect = nullptr;
+                break;
             }
+        }
+        if (binaural_slot_count == 0u) {
+            release_ipl_dsp_locked();
         }
 #endif
     }
+
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+    IPLBinauralEffect acquire_binaural_slot_locked(uint64_t voice_id) noexcept {
+        if (binaural_slot_count == 0u || voice_id == 0u) return nullptr;
+        // 1. Reuse existing slot already dedicated to this voice_id
+        for (uint32_t i = 0; i < binaural_slot_count; ++i) {
+            if (binaural_owner_ids[i] == voice_id) {
+                return binaural_effects[i];
+            }
+        }
+        // 2. Claim an unused slot (owner == 0 or owner no longer in active voices)
+        for (uint32_t i = 0; i < binaural_slot_count; ++i) {
+            bool in_use = false;
+            if (binaural_owner_ids[i] != 0u) {
+                for (const auto& av : voices) {
+                    if (!av.finished && av.voice_id == binaural_owner_ids[i]) {
+                        in_use = true;
+                        break;
+                    }
+                }
+            }
+            if (!in_use) {
+                binaural_owner_ids[i] = voice_id;
+                return binaural_effects[i];
+            }
+        }
+        return nullptr;
+    }
+#endif
 
     uint32_t rng_state = 0x12345678u;
 
@@ -670,6 +727,9 @@ struct AudioEngine::Impl {
         reverb_buf_l.fill(0.0f);
         reverb_buf_r.fill(0.0f);
         reverb_write_idx = 0u;
+        mix_fifo.fill(0.0f);
+        mix_fifo_read = 0u;
+        mix_fifo_avail = 0u;
         missing_assets = 0u;
         missing_keys.clear();
         for (auto& [k, a] : asset_cache) {
@@ -800,6 +860,41 @@ struct AudioEngine::Impl {
 
     void mix_frames_locked(float* out, uint32_t frame_count, uint32_t sample_rate) {
         if (!out || frame_count == 0u || sample_rate == 0u) return;
+        const AcousticsQuality cur_acoustics_q = acoustics_quality.load(std::memory_order_relaxed);
+        const bool use_steam_audio = (cur_acoustics_q != AcousticsQuality::Off) && steam_audio_api.is_loaded() &&
+                                     active_acoustics && active_acoustics->is_initialized();
+        if (!use_steam_audio) {
+            mix_fifo_read = 0u;
+            mix_fifo_avail = 0u;
+            mix_fixed_block_locked(out, frame_count, sample_rate);
+            return;
+        }
+        if (mix_fifo_sr != sample_rate) {
+            mix_fifo_read = 0u;
+            mix_fifo_avail = 0u;
+            mix_fifo_sr = sample_rate;
+        }
+
+        uint32_t written = 0u;
+        while (written < frame_count) {
+            if (mix_fifo_avail > 0u) {
+                const uint32_t n = std::min(frame_count - written, mix_fifo_avail);
+                std::memcpy(out + static_cast<size_t>(written) * 2u, mix_fifo.data() + static_cast<size_t>(mix_fifo_read) * 2u,
+                            static_cast<size_t>(n) * 2u * sizeof(float));
+                written += n;
+                mix_fifo_read += n;
+                mix_fifo_avail -= n;
+                continue;
+            }
+            // Always mix exact k_ipl_frame_size (512) blocks so Steam Audio HRTF never sees partial zero-padded frames
+            mix_fixed_block_locked(mix_fifo.data(), k_ipl_frame_size, sample_rate);
+            mix_fifo_read = 0u;
+            mix_fifo_avail = k_ipl_frame_size;
+        }
+    }
+
+    void mix_fixed_block_locked(float* out, uint32_t frame_count, uint32_t sample_rate) {
+        if (!out || frame_count == 0u || sample_rate == 0u) return;
         std::memset(out, 0, static_cast<size_t>(frame_count) * 2u * sizeof(float));
 
         const float inv_sr = 1.0f / static_cast<float>(sample_rate);
@@ -905,9 +1000,12 @@ struct AudioEngine::Impl {
                 }
 
 #ifdef SLW_HAS_STEAM_AUDIO_HEADERS
-                const bool use_hrtf_this_voice = use_steam_audio && !v.is_global &&
-                                                 cur_output_mode == AudioOutputMode::Headphones &&
-                                                 binaural_effect != nullptr && ipl_buffers_allocated;
+                IPLBinauralEffect voice_binaural = nullptr;
+                if (use_steam_audio && !v.is_global && cur_output_mode == AudioOutputMode::Headphones &&
+                    binaural_slot_count > 0u && ipl_buffers_allocated && chunk_frames == k_ipl_frame_size) {
+                    voice_binaural = acquire_binaural_slot_locked(v.voice_id);
+                }
+                const bool use_hrtf_this_voice = (voice_binaural != nullptr);
                 const float mono_gain = std::hypot(gain_l, gain_r);
                 if (use_hrtf_this_voice) {
                     std::memset(ipl_mono_buf.data[0], 0, k_ipl_frame_size * sizeof(float));
@@ -1073,7 +1171,7 @@ struct AudioEngine::Impl {
                     bp.spatialBlend = 1.0f;
                     bp.hrtf = active_acoustics->hrtf();
                     bp.peakDelays = nullptr;
-                    steam_audio_api.binaural_effect_apply(binaural_effect, &bp, &ipl_mono_buf, &ipl_stereo_buf);
+                    steam_audio_api.binaural_effect_apply(voice_binaural, &bp, &ipl_mono_buf, &ipl_stereo_buf);
                     for (uint32_t f = 0; f < chunk_frames; ++f) {
                         const float bl = ipl_stereo_buf.data[0][f];
                         const float br = ipl_stereo_buf.data[1][f];
@@ -1188,6 +1286,7 @@ VoidResult AudioEngine::init(const AudioConfig& cfg) {
         dcfg.playback.format = ma_format_f32;
         dcfg.playback.channels = 2u;
         dcfg.sampleRate = cfg.sample_rate;
+        dcfg.periodSizeInFrames = Impl::k_ipl_frame_size;
         dcfg.dataCallback = &Impl::device_data_callback;
         dcfg.pUserData = m_impl.get();
 
@@ -1462,6 +1561,7 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         predecode_key_or_wave("npc_metropolice.customs.goright");
         predecode_key_or_wave("npc_metropolice.hidingspeech");
         predecode_key_or_wave("npc_metropolice.cupcop.intro");
+        predecode_key_or_wave("npc_metropolice.cupcop.goaway");
         predecode_key_or_wave("d1_trainstation.city_voice_misscount");
         predecode_key_or_wave("d1_trainstation.overwatch_scare_alyx_1");
         predecode_key_or_wave("sound/npc/overwatch/cityvoice/f_trainstation_assemble_spkr.wav");
@@ -1785,7 +1885,11 @@ void AudioEngine::sync_snapshot(const sim::SimSnapshot& snap, const ListenerStat
                         }
                         out_vol_mult = rand_range(m_impl->rng_state, entry.volume_min, entry.volume_max);
                         out_pitch = rand_range(m_impl->rng_state, entry.pitch_min, entry.pitch_max);
-                        if (entry.soundlevel_db > 0.0f) out_sl_db = entry.soundlevel_db;
+                        if (out_sl_db <= 0.0f || entry.soundlevel_db <= 0.0f) {
+                            out_sl_db = 0.0f;
+                        } else {
+                            out_sl_db = entry.soundlevel_db;
+                        }
                     }
                 }
                 if (!out_asset) {
@@ -1836,7 +1940,7 @@ void AudioEngine::sync_snapshot(const sim::SimSnapshot& snap, const ListenerStat
             v.target_fade = 1.0f;
             v.base_volume = std::clamp(ev.volume * vol_mult, 0.0f, 1.0f);
             v.pitch = pitch_val;
-            v.is_global = false;
+            v.is_global = (sl_db <= 0.0f);
             v.use_radius_attenuation = false;
             v.soundlevel_db = sl_db;
             v.pos = ev.pos;

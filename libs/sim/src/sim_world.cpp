@@ -2260,18 +2260,19 @@ void SimWorld::run_npc_ambient_audio_system() {
                 npc.next_ambient_sound_time = m_sim_time + 5.0 + 8.0 * r;
             } else if (m_sim_time >= npc.next_ambient_sound_time) {
                 constexpr std::string_view k_metro_lines[] = {
-                    "NPC_MetroPolice.Radio.On",       "NPC_MetroPolice.Radio.Off",
-                    "npc_metropolice.warn",           "npc_metropolice.customs.goleft",
-                    "npc_metropolice.customs.goright", "npc_metropolice.hidingspeech",
+                    "npc_metropolice.customs.goleft",
+                    "npc_metropolice.customs.goright",
                     "npc_metropolice.cupcop.intro",
+                    "npc_metropolice.cupcop.goaway",
+                    "npc_metropolice.warn",
                 };
                 const std::string_view line = k_metro_lines[next_random() % std::size(k_metro_lines)];
                 SimSoundEvent radio_ev{};
                 radio_ev.entity_id = id.value;
                 radio_ev.category = AudioCategory::Dialogue;
                 radio_ev.pos = wt.pos;
-                radio_ev.volume = 0.65f;
-                radio_ev.pitch = 98.0f + static_cast<float>(next_random() % 5u);
+                radio_ev.volume = 0.7f;
+                radio_ev.pitch = 100.0f;
                 radio_ev.soundlevel_db = 80.0f;
                 const size_t sn = std::min(line.size(), radio_ev.sound_name.size() - 1u);
                 std::memcpy(radio_ev.sound_name.data(), line.data(), sn);
@@ -2309,9 +2310,9 @@ void SimWorld::run_npc_ambient_audio_system() {
             pa_ev.entity_id = UINT32_MAX;
             pa_ev.category = AudioCategory::Dialogue;
             pa_ev.pos = pa_pos;
-            pa_ev.volume = 0.8f;
+            pa_ev.volume = 0.55f;
             pa_ev.pitch = 100.0f;
-            pa_ev.soundlevel_db = 95.0f;
+            pa_ev.soundlevel_db = 0.0f; // SNDLVL_NONE: global outdoor PA (clips already have _spkr reverb baked in)
             const size_t sn = std::min(pa_line.size(), pa_ev.sound_name.size() - 1u);
             std::memcpy(pa_ev.sound_name.data(), pa_line.data(), sn);
             pa_ev.sound_name[sn] = '\0';
