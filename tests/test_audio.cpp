@@ -3,10 +3,14 @@
 #include "slw/audio/audio_engine.hpp"
 #include "slw/core/binary_reader.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/formats/ani.hpp"
 #include "slw/formats/audio_scripts.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/formats/keyvalues.hpp"
+#include "slw/formats/surface_properties.hpp"
+#include "slw/formats/vcd.hpp"
+#include "slw/formats/vmt.hpp"
 #include "slw/sim/nav_collision.hpp"
 #include "slw/sim/sim_world.hpp"
 #include "slw/vfs/steam.hpp"
@@ -1240,3 +1244,322 @@ TEST_CASE("Audio Mute: zero-hardcode loopback detection via endpoint mix conserv
     }
 }
 #endif
+
+TEST_CASE("Audio Formats: VMT $surfaceprop and $surfaceprop2 parsing") {
+    constexpr std::string_view k_vmt = R"(
+"WorldVertexTransition"
+{
+    "$basetexture" "nature/dirtfloor006a"
+    "$basetexture2" "nature/grassfloor002a"
+    "$surfaceprop" "Concrete"
+    "$surfaceprop2" "Grass_Dry"
+}
+)";
+    auto mat = slw::formats::parse_vmt_raw(k_vmt, "materials/nature/blend_test.vmt");
+    REQUIRE(mat.has_value());
+    CHECK(mat->surface_prop == "concrete");
+    CHECK(mat->surface_prop2 == "grass_dry");
+}
+
+TEST_CASE("Audio Formats: SurfacePropertyTable parsing, inheritance, cycle guard, and presets") {
+    constexpr std::string_view k_surf = R"(
+"default"
+{
+    "stepleft" "Default.StepLeft"
+    "stepright" "Default.StepRight"
+    "impacthard" "Default.ImpactHard"
+    "impactsoft" "Default.ImpactSoft"
+}
+"concrete"
+{
+    "base" "default"
+    "stepleft" "Concrete.StepLeft"
+    "stepright" "Concrete.StepRight"
+}
+"concrete_wet"
+{
+    "base" "concrete"
+    "runleft" "Concrete.RunLeft"
+}
+"glass"
+{
+    "base" "default"
+    "stepleft" "Glass.StepLeft"
+}
+"cycle_a"
+{
+    "base" "cycle_b"
+    "stepleft" "CycleA.StepLeft"
+}
+"cycle_b"
+{
+    "base" "cycle_a"
+    "stepright" "CycleB.StepRight"
+}
+)";
+    slw::formats::SurfacePropertyTable table;
+    auto res = slw::formats::parse_surface_properties_file(k_surf, table);
+    REQUIRE(res.has_value());
+    table.resolve_inheritance();
+
+    const auto* wet = table.find("CONCRETE_WET");
+    REQUIRE(wet != nullptr);
+    CHECK(wet->step_left == "Concrete.StepLeft");
+    CHECK(wet->step_right == "Concrete.StepRight");
+    CHECK(wet->run_left == "Concrete.RunLeft");
+    CHECK(wet->impact_hard == "Default.ImpactHard");
+    CHECK(wet->acoustic_preset == slw::formats::AcousticMaterialPreset::Concrete);
+
+    const auto* glass = table.find("glass");
+    REQUIRE(glass != nullptr);
+    CHECK(glass->acoustic_preset == slw::formats::AcousticMaterialPreset::Glass);
+
+    // Cycle guard terminates cleanly without infinite loop
+    const auto* cyc = table.find("cycle_a");
+    REQUIRE(cyc != nullptr);
+    CHECK(cyc->step_left == "CycleA.StepLeft");
+    CHECK(cyc->step_right == "CycleB.StepRight");
+}
+
+TEST_CASE("Audio Formats: MDL SequenceEvent parsing (legacy, new-style, and bounds checks)") {
+    // Build a minimal synthetic MDL v44 header + 1 sequence + 2 mstudioevent_t entries
+    std::vector<std::byte> mdl(1024, std::byte{ 0 });
+    auto put_i32 = [&](size_t off, int32_t v) { std::memcpy(mdl.data() + off, &v, 4); };
+    auto put_f32 = [&](size_t off, float v) { std::memcpy(mdl.data() + off, &v, 4); };
+    auto put_str = [&](size_t off, std::string_view s) {
+        std::memcpy(mdl.data() + off, s.data(), s.size());
+        mdl[off + s.size()] = std::byte{ 0 };
+    };
+
+    std::memcpy(mdl.data(), "IDST", 4);
+    put_i32(4, 44);  // version
+    put_i32(188, 1); // num_local_seq
+    put_i32(192, 400); // local_seq_index
+
+    constexpr size_t k_so = 400;
+    constexpr size_t k_ev_base = 640; // 240 bytes after k_so (seqdesc is 212 bytes)
+    put_i32(k_so + 4, 212);  // label_off -> 612
+    put_str(k_so + 212, "walk_all");
+    put_i32(k_so + 24, 2);   // numevents
+    put_i32(k_so + 28, static_cast<int32_t>(k_ev_base - k_so)); // eventindex
+
+    // Event 0: legacy numeric ID 5004 (AE_CL_PLAYSOUND)
+    put_f32(k_ev_base + 0, 0.25f);
+    put_i32(k_ev_base + 4, 5004);
+    put_i32(k_ev_base + 8, 0);
+    put_str(k_ev_base + 12, "NPC_Crow.Flap");
+
+    // Event 1: new-style string event (1 << 10)
+    constexpr size_t k_ev1 = k_ev_base + 80;
+    put_f32(k_ev1 + 0, 0.75f);
+    put_i32(k_ev1 + 4, 0);
+    put_i32(k_ev1 + 8, 1 << 10);
+    put_str(k_ev1 + 12, "concrete");
+    put_i32(k_ev1 + 76, 80); // szeventindex -> k_ev1 + 80 = 800
+    put_str(k_ev1 + 80, "AE_NPC_LEFTFOOT");
+
+    auto skel = slw::formats::parse_model_skeleton("models/test.mdl", mdl);
+    REQUIRE(skel.has_value());
+    REQUIRE(skel->sequences.size() == 1u);
+    REQUIRE(skel->sequences[0].events.size() == 2u);
+    CHECK(skel->sequences[0].events[0].cycle == doctest::Approx(0.25f));
+    CHECK(skel->sequences[0].events[0].event == 5004);
+    CHECK(skel->sequences[0].events[0].options == "NPC_Crow.Flap");
+    CHECK(skel->sequences[0].events[1].cycle == doctest::Approx(0.75f));
+    CHECK(skel->sequences[0].events[1].event_name == "AE_NPC_LEFTFOOT");
+    CHECK(skel->sequences[0].events[1].options == "concrete");
+
+    // Out-of-bounds event count/index is safely ignored (0 events, no crash)
+    put_i32(k_so + 24, 99999);
+    auto skel_oob = slw::formats::parse_model_skeleton("models/test_oob.mdl", mdl);
+    REQUIRE(skel_oob.has_value());
+    REQUIRE(skel_oob->sequences.size() == 1u);
+    CHECK(skel_oob->sequences[0].events.empty());
+}
+
+TEST_CASE("Audio Formats: text .vcd and binary bvcd / scenes.image parsing") {
+    // 1. Text .vcd speak extraction
+    constexpr std::string_view k_vcd_text = R"(
+// Choreo version 1
+actor "citizen"
+{
+  channel "voice"
+  {
+    event speak "vo/trainyard/cit_hall_01.wav"
+    {
+      time 0.500000 2.750000
+      param "npc/citizen/hi01.wav"
+      fixedlength
+      cctype "cc_master"
+      cctoken ""
+    }
+    event gesture "g_nod"
+    {
+      time 1.000000 1.500000
+      param "g_nod"
+    }
+  }
+}
+)";
+    auto parsed_text = slw::formats::parse_vcd_text(k_vcd_text);
+    REQUIRE(parsed_text.has_value());
+    REQUIRE(parsed_text->speak_events.size() == 1u);
+    CHECK(parsed_text->speak_events[0].actor_name == "citizen");
+    CHECK(parsed_text->speak_events[0].sound_name == "npc/citizen/hi01.wav");
+    CHECK(parsed_text->speak_events[0].start_time == doctest::Approx(0.5f));
+    CHECK(parsed_text->speak_events[0].end_time == doctest::Approx(2.75f));
+    CHECK(parsed_text->duration >= 2.75f);
+
+    // 2. Synthetic VCCD v2 scenes.image with uncompressed bvcd entry
+    const std::vector<std::string> strings = { "gman", "voice", "ev_speak", "vo/gman_misc/gman_riseshine.wav" };
+    slw::util::BinaryWriter bvcd;
+    bvcd.write_bytes("bvcd", 4);
+    bvcd.write_pod<uint8_t>(4u);          // version
+    bvcd.write_pod<uint32_t>(0x12345678u); // crc
+    bvcd.write_pod<uint8_t>(0u);          // 0 global events
+    bvcd.write_pod<uint8_t>(1u);          // 1 actor
+    bvcd.write_pod<uint16_t>(0u);         // actor name string idx ("gman")
+    bvcd.write_pod<uint8_t>(1u);          // 1 channel
+    bvcd.write_pod<uint16_t>(1u);         // channel name string idx ("voice")
+    bvcd.write_pod<uint8_t>(1u);          // 1 event
+    bvcd.write_pod<uint8_t>(2u);          // event type = SPEAK (2)
+    bvcd.write_pod<uint16_t>(2u);         // event name idx
+    bvcd.write_pod<float>(1.25f);         // start time
+    bvcd.write_pod<float>(4.50f);         // end time
+    bvcd.write_pod<uint16_t>(3u);         // param1 (sound name idx)
+    bvcd.write_pod<uint16_t>(0xFFFFu);    // param2
+    bvcd.write_pod<uint16_t>(0xFFFFu);    // param3
+    bvcd.write_pod<uint8_t>(0u);          // ramp count
+    bvcd.write_pod<uint8_t>(0u);          // flags
+    bvcd.write_pod<float>(0.0f);          // dist_to_target
+    bvcd.write_pod<uint8_t>(0u);          // relative tags
+    bvcd.write_pod<uint8_t>(0u);          // flex timing tags
+    bvcd.write_pod<uint8_t>(0u);          // absolute tags (playback)
+    bvcd.write_pod<uint8_t>(0u);          // absolute tags (shifted)
+    bvcd.write_pod<uint8_t>(0u);          // using_rel_tag
+    bvcd.write_pod<uint8_t>(0u);          // flex animations
+    bvcd.write_pod<uint8_t>(0u);          // cc type
+    bvcd.write_pod<uint16_t>(0xFFFFu);    // cc token
+    bvcd.write_pod<uint8_t>(0u);          // cc flags
+    bvcd.write_pod<uint8_t>(1u);          // channel active
+    bvcd.write_pod<uint8_t>(1u);          // actor active
+    const auto bvcd_bytes = bvcd.take_bytes();
+
+    // Build VCCD v2 image
+    slw::util::BinaryWriter img;
+    const uint32_t num_scenes = 1u;
+    const uint32_t num_strings = static_cast<uint32_t>(strings.size());
+    const uint32_t scene_entry_offset = 20u + num_strings * 4u;
+    const uint32_t string_pool_offset = scene_entry_offset + num_scenes * 16u;
+    std::vector<uint32_t> str_offsets;
+    uint32_t cur_str_off = string_pool_offset;
+    for (const auto& s : strings) {
+        str_offsets.push_back(cur_str_off);
+        cur_str_off += static_cast<uint32_t>(s.size() + 1u);
+    }
+    const uint32_t data_offset = cur_str_off;
+
+    img.write_bytes("VSIF", 4);
+    img.write_pod<uint32_t>(2u);
+    img.write_pod<uint32_t>(num_scenes);
+    img.write_pod<uint32_t>(num_strings);
+    img.write_pod<uint32_t>(scene_entry_offset);
+    for (uint32_t off : str_offsets) img.write_pod<uint32_t>(off);
+
+    const uint32_t crc = slw::formats::valve_scene_crc32("scenes/test/intro.vcd");
+    img.write_pod<uint32_t>(crc);
+    img.write_pod<uint32_t>(data_offset);
+    img.write_pod<uint32_t>(static_cast<uint32_t>(bvcd_bytes.size()));
+    img.write_pod<uint32_t>(0u); // summary offset
+    for (const auto& s : strings) {
+        img.write_bytes(s.data(), s.size());
+        img.write_pod<uint8_t>(0u);
+    }
+    img.write_bytes(bvcd_bytes.data(), bvcd_bytes.size());
+
+    slw::formats::ScenesImage si;
+    auto load_res = si.load_from_bytes(img.take_bytes());
+    REQUIRE(load_res.has_value());
+    auto scene = si.find_and_parse("SCENES\\test\\intro.vcd");
+    REQUIRE(scene.has_value());
+    REQUIRE(scene->speak_events.size() == 1u);
+    CHECK(scene->speak_events[0].actor_name == "gman");
+    CHECK(scene->speak_events[0].sound_name == "vo/gman_misc/gman_riseshine.wav");
+    CHECK(scene->speak_events[0].start_time == doctest::Approx(1.25f));
+    CHECK(scene->speak_events[0].end_time == doctest::Approx(4.50f));
+
+    // Malformed scenes.image fails safely
+    std::vector<std::byte> junk(16, std::byte{ 0xAA });
+    slw::formats::ScenesImage bad_si;
+    CHECK(!bad_si.load_from_bytes(junk).has_value());
+}
+
+TEST_CASE("Audio Formats: Real HL2 surfaceproperties, MDL sequence events, and scenes.image") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
+        MESSAGE("Skipping real HL2 audio format integration test (HL2 not installed)");
+        return;
+    }
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+
+    // 1. surfaceproperties.txt
+    auto surf_res = slw::formats::load_surface_properties_from_vfs(vfs);
+    REQUIRE(surf_res.has_value());
+    CHECK(surf_res->size() > 20u);
+    CHECK(!surf_res->resolve_footstep_sound("concrete", true).empty());
+    CHECK(!surf_res->resolve_footstep_sound("metal", false).empty());
+    CHECK(surf_res->resolve_acoustic_preset("concrete") == slw::formats::AcousticMaterialPreset::Concrete);
+
+    // 2. MDL sequence events on crow.mdl and gman.mdl (with $includemodel)
+    auto crow_res = slw::formats::load_model_skeleton_from_vfs(vfs, "models/crow.mdl", true);
+    if (crow_res.has_value()) {
+        size_t total_events = 0;
+        for (const auto& seq : crow_res->sequences) total_events += seq.events.size();
+        MESSAGE("crow.mdl sequences=" << crow_res->sequences.size() << " total_events=" << total_events);
+        CHECK(total_events > 0u);
+    }
+
+    auto gman_res = slw::formats::load_model_skeleton_from_vfs(vfs, "models/gman.mdl", true);
+    if (gman_res.has_value()) {
+        size_t total_events = 0;
+        for (const auto& seq : gman_res->sequences) total_events += seq.events.size();
+        MESSAGE("gman.mdl sequences=" << gman_res->sequences.size() << " total_events=" << total_events);
+        CHECK(total_events > 0u);
+    }
+
+    // 3. scenes/scenes.image + real logic_choreographed_scene from background01.bsp
+    slw::formats::ScenesImage si;
+    auto si_res = si.load_from_vfs(vfs);
+    REQUIRE(si_res.has_value());
+    MESSAGE("scenes.image loaded: " << si.scene_count() << " scenes");
+    CHECK(si.scene_count() > 100u);
+
+    if (auto bsp_file = vfs.read_file("maps/background01.bsp")) {
+        if (auto bsp = slw::formats::parse_bsp(bsp_file->data)) {
+            size_t found_scenes = 0;
+            size_t parsed_scenes = 0;
+            size_t total_speaks = 0;
+            for (const auto& ent : bsp->entities.entities) {
+                if (slw::util::equals_ignore_case(ent.class_name(), "logic_choreographed_scene")) {
+                    if (auto sf = ent.find_string("SceneFile"); sf && !sf->empty()) {
+                        ++found_scenes;
+                        auto sc = si.find_and_parse(*sf);
+                        if (sc.has_value()) {
+                            ++parsed_scenes;
+                            total_speaks += sc->speak_events.size();
+                        } else {
+                            MESSAGE("Scene '" << *sf << "' failed in scenes.image: " << sc.error().message);
+                        }
+                    }
+                }
+            }
+            MESSAGE("background01 logic_choreographed_scene: found=" << found_scenes << " parsed=" << parsed_scenes
+                                                                     << " total_speaks=" << total_speaks);
+            if (found_scenes > 0u) {
+                CHECK(parsed_scenes > 0u);
+            }
+        }
+    }
+}

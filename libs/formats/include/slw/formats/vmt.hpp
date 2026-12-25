@@ -52,6 +52,8 @@ struct VmtMaterial {
     std::string refract_texture;
     std::string blend_modulate_texture;
     std::string phong_exponent_texture;
+    std::string surface_prop;  // Lowercase $surfaceprop (e.g. "concrete", "metal")
+    std::string surface_prop2; // Lowercase $surfaceprop2 (WorldVertexTransition secondary material)
 
     bool alpha_test = false;
     float alpha_test_reference = 0.5f;

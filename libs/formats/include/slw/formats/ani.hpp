@@ -45,6 +45,9 @@ inline constexpr uint32_t k_studio_al_no_blend = 0x0200u;
 inline constexpr uint32_t k_studio_al_local = 0x1000u;
 inline constexpr uint32_t k_studio_al_pose = 0x4000u;
 
+// MDL animation event flags (mstudioevent_t::type)
+inline constexpr int32_t k_ae_type_new_style = (1 << 10);
+
 // FlatBoneTrack channel flags
 inline constexpr uint8_t k_track_flag_delta = 1u << 0u;
 inline constexpr uint8_t k_track_flag_const_pos = 1u << 1u;
@@ -167,6 +170,14 @@ struct AutoLayerDesc {
     float end = 1.0f;
 };
 
+struct SequenceEvent {
+    float cycle = 0.0f;
+    int32_t event = 0;
+    int32_t type = 0;
+    std::string options;
+    std::string event_name;
+};
+
 struct SequenceDesc {
     std::string name;
     std::string activity_name;
@@ -186,6 +197,7 @@ struct SequenceDesc {
     std::vector<float> bone_weights;   // Empty = all 1.0f; else size == bones.size()
     std::vector<float> pose_keys;      // Optional non-uniform keys [group_size[0] + group_size[1]]
     std::vector<AutoLayerDesc> auto_layers;
+    std::vector<SequenceEvent> events;
     std::string source_model; // Owning or $includemodel path
 
     [[nodiscard]] bool is_looping() const noexcept { return (flags & k_studio_looping) != 0u; }

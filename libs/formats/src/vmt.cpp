@@ -103,6 +103,12 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     if (auto s = root.find_string("$phongexponenttexture")) {
         mat.phong_exponent_texture = normalize_texture_vtf_path(*s);
     }
+    if (auto s = root.find_string("$surfaceprop")) {
+        mat.surface_prop = util::to_lower_ascii(util::trim_ascii(*s));
+    }
+    if (auto s = root.find_string("$surfaceprop2")) {
+        mat.surface_prop2 = util::to_lower_ascii(util::trim_ascii(*s));
+    }
 
     mat.alpha_test = root.find_bool("$alphatest").value_or(false);
     mat.alpha_test_reference = std::clamp(root.find_float("$alphatestreference").value_or(0.5f), 0.0f, 1.0f);

@@ -790,6 +790,8 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
     constexpr size_t k_mdl_pose_param_size = 20;
     constexpr size_t k_mdl_anim_desc_size = 100;
     constexpr size_t k_mdl_seq_desc_size = 212;
+    constexpr size_t k_mdl_event_size = 80;
+    constexpr int32_t k_max_seq_events = 256;
     constexpr size_t k_mdl_auto_layer_size = 24;
     constexpr size_t k_mdl_include_model_size = 8;
     constexpr size_t k_mdl_anim_block_size = 8;
@@ -1097,6 +1099,34 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
         seq.flags = util::read_le<uint32_t>(mdl_bytes, so + 12);
         seq.activity = util::read_le<int32_t>(mdl_bytes, so + 16);
         seq.act_weight = util::read_le<int32_t>(mdl_bytes, so + 20);
+
+        // Sequence animation events (mstudioevent_t, 80 bytes each)
+        const int32_t num_events = util::read_le<int32_t>(mdl_bytes, so + 24);
+        const int32_t event_index = util::read_le<int32_t>(mdl_bytes, so + 28);
+        if (num_events > 0 && num_events <= k_max_seq_events && event_index > 0) {
+            const size_t ev_base = so + static_cast<size_t>(event_index);
+            if (util::has_array_range(mdl_bytes, ev_base, static_cast<size_t>(num_events), k_mdl_event_size)) {
+                seq.events.reserve(static_cast<size_t>(num_events));
+                for (int32_t e = 0; e < num_events; ++e) {
+                    const size_t eo = ev_base + static_cast<size_t>(e) * k_mdl_event_size;
+                    SequenceEvent ev{};
+                    const float raw_cycle = util::read_le<float>(mdl_bytes, eo + 0);
+                    ev.cycle = std::isfinite(raw_cycle) ? std::clamp(raw_cycle, 0.0f, 1.0f) : 0.0f;
+                    ev.event = util::read_le<int32_t>(mdl_bytes, eo + 4);
+                    ev.type = util::read_le<int32_t>(mdl_bytes, eo + 8);
+                    ev.options = util::read_cstr_bounded(mdl_bytes, eo + 12u, 64u);
+                    const int32_t ev_name_off = util::read_le<int32_t>(mdl_bytes, eo + 76);
+                    if (ev_name_off > 0) {
+                        const int64_t abs_ev_name = static_cast<int64_t>(eo) + ev_name_off;
+                        if (abs_ev_name >= 0 && static_cast<size_t>(abs_ev_name) < mdl_bytes.size()) {
+                            ev.event_name = util::read_cstr_bounded(mdl_bytes, static_cast<size_t>(abs_ev_name));
+                        }
+                    }
+                    seq.events.push_back(std::move(ev));
+                }
+            }
+        }
+
         seq.bb_min = glm::vec3(util::read_le<float>(mdl_bytes, so + 32), util::read_le<float>(mdl_bytes, so + 36),
                                util::read_le<float>(mdl_bytes, so + 40));
         seq.bb_max = glm::vec3(util::read_le<float>(mdl_bytes, so + 44), util::read_le<float>(mdl_bytes, so + 48),
