@@ -278,19 +278,19 @@ static_assert(sizeof(GpuWaterVertex) == 32);
 struct GpuPropVertex {
     glm::vec3 position{ 0.0f };
     int16_t oct_normal[2]{ 0, 0 };
-    uint16_t uv[2]{ 0, 0 };
+    glm::vec2 uv{ 0.0f };
     uint32_t rgb9e5_color = 0;
 };
-static_assert(sizeof(GpuPropVertex) == 24);
+static_assert(sizeof(GpuPropVertex) == 28);
 
 struct GpuSkinnedVertex {
     glm::vec3 position{ 0.0f };
     int16_t oct_normal[2]{ 0, 0 };
-    uint16_t uv[2]{ 0, 0 };
+    glm::vec2 uv{ 0.0f };
     uint8_t bone_weights[4]{ 0, 0, 0, 0 };
     uint8_t bone_indices[4]{ 0, 0, 0, 0 };
 };
-static_assert(sizeof(GpuSkinnedVertex) == 28);
+static_assert(sizeof(GpuSkinnedVertex) == 32);
 
 inline GpuWorldVertex pack_world_vertex(const scene::WorldVertex& v) noexcept {
     GpuWorldVertex g{};
@@ -318,8 +318,7 @@ inline GpuPropVertex pack_prop_vertex(const scene::PropVertex& v) noexcept {
     GpuPropVertex g{};
     g.position = v.position;
     encode_oct_snorm16(v.normal, g.oct_normal);
-    g.uv[0] = scene::float_to_half(v.uv.x);
-    g.uv[1] = scene::float_to_half(v.uv.y);
+    g.uv = v.uv;
     g.rgb9e5_color = pack_rgb9e5(v.vertex_color);
     return g;
 }
@@ -328,8 +327,7 @@ inline GpuSkinnedVertex pack_skinned_vertex(const scene::SkinnedVertex& v) noexc
     GpuSkinnedVertex g{};
     g.position = v.position;
     encode_oct_snorm16(v.normal, g.oct_normal);
-    g.uv[0] = scene::float_to_half(v.uv.x);
-    g.uv[1] = scene::float_to_half(v.uv.y);
+    g.uv = v.uv;
     const float w[4] = { std::max(0.0f, v.bone_weights.x), std::max(0.0f, v.bone_weights.y),
                          std::max(0.0f, v.bone_weights.z), std::max(0.0f, v.bone_weights.w) };
     const float w_sum = w[0] + w[1] + w[2] + w[3];
@@ -1159,7 +1157,7 @@ struct WorldRenderer::Impl {
         const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
             { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3 },
             { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-            { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float16x2 },
+            { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float2 },
             { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1 },
         };
         const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = {
@@ -1168,7 +1166,7 @@ struct WorldRenderer::Impl {
         const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
             { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3 },
             { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-            { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float16x2 },
+            { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float2 },
             { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4 },
             { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
         };
@@ -2465,7 +2463,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
         { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3 },
         { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float16x2 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float2 },
         { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1 },
     };
     const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = {
@@ -2474,7 +2472,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
         { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3 },
         { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float16x2 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float2 },
         { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4 },
         { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
     };
@@ -2716,6 +2714,21 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
         log::info("WorldRenderer switched AA in-place to {}x MSAA", static_cast<uint32_t>(effective));
     }
 
+    if (cfg.anti_aliasing == AntiAliasingMode::EdgeAa) {
+        const uint32_t out_w = m_impl->rhi->swapchain_width();
+        const uint32_t out_h = m_impl->rhi->swapchain_height();
+        if (out_w > 0 && out_h > 0) {
+            ensure_idle();
+            if (auto r = m_impl->ensure_post_aa_target(out_w, out_h); !r) {
+                log::warn("Failed to allocate Edge AA target ({}x{}): {}", out_w, out_h, r.error().message);
+                return r;
+            }
+        }
+    } else if (m_impl->post_aa_tex.is_valid()) {
+        ensure_idle();
+        m_impl->destroy_post_aa_target();
+    }
+
     m_impl->graphics = cfg;
     return {};
 }
@@ -2806,6 +2819,24 @@ VoidResult WorldRenderer::resize_targets(uint32_t width, uint32_t height) {
 
     m_impl->rhi->wait_idle();
     return m_impl->recreate_targets_locked(width, height);
+}
+
+VoidResult WorldRenderer::prepare_output_target(uint32_t width, uint32_t height) {
+    if (!m_impl || !m_impl->rhi) {
+        return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
+    }
+    if (m_impl->graphics.anti_aliasing != AntiAliasingMode::EdgeAa) {
+        if (m_impl->post_aa_tex.is_valid()) {
+            m_impl->rhi->wait_idle();
+            m_impl->destroy_post_aa_target();
+        }
+        return {};
+    }
+    if (width == 0 || height == 0) return {};
+    if (m_impl->post_aa_tex.is_valid() && m_impl->post_aa_width == width && m_impl->post_aa_height == height) {
+        return {};
+    }
+    return m_impl->ensure_post_aa_target(width, height);
 }
 
 VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
@@ -5355,11 +5386,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     // -----------------------------------------------------------------------
-    // Pass 3: ACES Filmic Tonemap -> Swapchain (or intermediate Post-AA target)
+    // Pass 3: ACES Filmic Tonemap -> Swapchain (or pre-allocated Post-AA target)
     // -----------------------------------------------------------------------
-    const bool use_post_aa =
-        (gfx.anti_aliasing == AntiAliasingMode::EdgeAa) && (m_impl->vk_post_aa_pipe != VK_NULL_HANDLE) &&
-        m_impl->ensure_post_aa_target(target.width, target.height).has_value();
+    const bool use_post_aa = (gfx.anti_aliasing == AntiAliasingMode::EdgeAa) &&
+                             (m_impl->vk_post_aa_pipe != VK_NULL_HANDLE) && m_impl->post_aa_tex.is_valid() &&
+                             m_impl->post_aa_width == target.width && m_impl->post_aa_height == target.height;
 
     if (use_post_aa) {
         const auto paa = rhi->get_vk_texture(m_impl->post_aa_tex);

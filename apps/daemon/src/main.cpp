@@ -504,6 +504,9 @@ struct RenderRuntime {
             if (auto r = renderer.resize_targets(iw, ih); !r) {
                 return r;
             }
+            if (auto r = renderer.prepare_output_target(rhi.swapchain_width(), rhi.swapchain_height()); !r) {
+                return r;
+            }
         }
         return {};
     }

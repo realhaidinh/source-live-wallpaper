@@ -504,7 +504,7 @@ void compute_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const 
     bool is_topo = true;
     for (size_t b = 0; b < n; ++b) {
         const int32_t parent = skel.bones[b].parent;
-        if (parent >= static_cast<int32_t>(b) && static_cast<size_t>(parent) < n) {
+        if (parent >= 0 && static_cast<size_t>(parent) >= b) {
             is_topo = false;
             break;
         }

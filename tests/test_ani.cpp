@@ -613,6 +613,21 @@ TEST_CASE("SkeletonPoseScratch matches un-scratched evaluation and retains capac
     }
 }
 
+TEST_CASE("compute_skin_matrices safely handles malformed out-of-bounds parent index") {
+    auto skel = make_synthetic_skeleton();
+    skel.bones[1].parent = 999; // OOB positive parent (>= bones.size())
+    std::vector<scene::BonePose> poses;
+    for (const auto& b : skel.bones) {
+        poses.push_back(scene::BonePose{ b.pos, b.quat });
+    }
+    scene::SkeletonPoseScratch scratch;
+    std::vector<scene::SkinMatrix3x4> mats;
+    scene::compute_skin_matrices(skel, poses, mats, &scratch);
+    REQUIRE(mats.size() == skel.bones.size());
+    // Must fall back to bounds-checked path (visit_state allocated) instead of OOB fast-path read.
+    CHECK(scratch.visit_state.capacity() >= skel.bones.size());
+}
+
 TEST_CASE("SIMD: LightmapAtlasPacker F16C parity on odd/even sizes and extreme exponents") {
     scene::LightmapAtlasPacker packer(64u, 256u);
     std::vector<formats::ColorRGBExp32> samples(19u); // Odd count (19 = 9*2 + 1) to exercise SIMD + tail

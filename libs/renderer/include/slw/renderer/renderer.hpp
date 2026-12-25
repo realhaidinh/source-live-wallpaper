@@ -179,6 +179,8 @@ public:
     [[nodiscard]] rhi::SampleCount effective_sample_count() const noexcept;
 
     [[nodiscard]] VoidResult resize_targets(uint32_t width, uint32_t height);
+    // Ensures optional post-process AA target matches the final output surface (call before record_frame()).
+    [[nodiscard]] VoidResult prepare_output_target(uint32_t width, uint32_t height);
 
     // Uploads a CPU-built WorldScene IR to GPU memory (unloads any previous scene cleanly).
     [[nodiscard]] VoidResult upload_scene(const scene::WorldScene& scene);

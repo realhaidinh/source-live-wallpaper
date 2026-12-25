@@ -936,6 +936,11 @@ int main(int argc, char** argv) {
                 rhi.destroy_texture(*cap_tex);
                 return 1;
             }
+            if (auto pr = renderer.prepare_output_target(opt.width, opt.height); !pr) {
+                slw::log::error("prepare_output_target({}x{}) failed: {}", opt.width, opt.height, pr.error().message);
+                rhi.destroy_texture(*cap_tex);
+                return 1;
+            }
             slw::renderer::AtmosphereParams atmo{};
             slw::VoidResult rec_res{};
             auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
@@ -1002,6 +1007,11 @@ int main(int argc, char** argv) {
             atmo.anims = dynamic_anims;
         }
 
+        if (auto pr = renderer.prepare_output_target(opt.width, opt.height); !pr) {
+            slw::log::error("prepare_output_target({}x{}) failed: {}", opt.width, opt.height, pr.error().message);
+            rhi.destroy_texture(*cap_tex);
+            return 1;
+        }
         slw::VoidResult record_status{};
         auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
             slw::renderer::RenderTargetView rtv{};
@@ -1115,6 +1125,10 @@ int main(int argc, char** argv) {
                 atmo.has_lights_override = true;
                 atmo.lights = dynamic_lights;
                 atmo.anims = dynamic_anims;
+            }
+            if (auto pr = renderer.prepare_output_target(opt.width, opt.height); !pr) {
+                slw::log::error("prepare_output_target({}x{}) failed: {}", opt.width, opt.height, pr.error().message);
+                break;
             }
             slw::VoidResult record_status{};
             const auto t0 = std::chrono::steady_clock::now();

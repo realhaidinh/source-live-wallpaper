@@ -780,6 +780,11 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     supported2.pNext = &supported13;
     vkGetPhysicalDeviceFeatures2(m_impl->physical_device, &supported2);
 
+    if (supported11.shaderDrawParameters == VK_FALSE) {
+        return make_error(ErrorCode::RhiError,
+                          "Vulkan device lacks required shaderDrawParameters feature (BaseInstance)");
+    }
+
     const bool has_mdi = (supported2.features.multiDrawIndirect != VK_FALSE) &&
                          (supported2.features.drawIndirectFirstInstance != VK_FALSE) &&
                          (supported11.shaderDrawParameters != VK_FALSE);
