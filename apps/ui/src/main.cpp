@@ -1,5 +1,6 @@
 #include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
+#include "slw/core/file_util.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/ipc/pipe_win32.hpp"
 #include "slw/ipc/protocol.hpp"

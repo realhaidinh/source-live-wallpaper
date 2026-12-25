@@ -19,3 +19,4 @@ target_link_libraries(slw_ecs
         slw_compiler_options
         slw_no_exceptions
 )
+slw_reuse_pch(slw_ecs slw_core)

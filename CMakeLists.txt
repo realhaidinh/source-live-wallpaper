@@ -5,6 +5,12 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
+
+if(MSVC)
+    # Use /Z7 (embedded debug info) instead of /Zi /FS to avoid mspdbsrv serialization in parallel builds.
+    set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+endif()
 
 option(SLW_BUILD_TESTS "Build unit tests" ON)
 option(SLW_BUILD_TOOLS "Build CLI tools (mapdump, viewer)" ON)
@@ -12,9 +18,34 @@ option(SLW_BUILD_RUNTIME "Build Windows host, Vulkan RHI, renderer, shaders, and
 option(SLW_ENABLE_ASAN "Enable AddressSanitizer (+ UBSan on GCC/Clang)" OFF)
 option(SLW_ENABLE_TSAN "Enable ThreadSanitizer (mutually exclusive with ASan)" OFF)
 option(SLW_ENABLE_FUZZ "Build libFuzzer parser targets (Clang)" OFF)
+option(SLW_USE_PCH "Use precompiled headers to accelerate C++ builds" ON)
+option(SLW_USE_CCACHE "Use ccache compiler launcher if available" ON)
+
+if(SLW_USE_CCACHE AND NOT CMAKE_C_COMPILER_LAUNCHER AND NOT CMAKE_CXX_COMPILER_LAUNCHER)
+    find_program(SLW_CCACHE_EXECUTABLE
+        NAMES ccache ccache.exe
+        HINTS "C:/ccache"
+    )
+    if(SLW_CCACHE_EXECUTABLE)
+        message(STATUS "Found ccache: ${SLW_CCACHE_EXECUTABLE}")
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND SLW_USE_PCH)
+            set(CMAKE_C_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env "CCACHE_SLOPPINESS=pch_defines,time_macros" "${SLW_CCACHE_EXECUTABLE}")
+            set(CMAKE_CXX_COMPILER_LAUNCHER "${CMAKE_COMMAND}" -E env "CCACHE_SLOPPINESS=pch_defines,time_macros" "${SLW_CCACHE_EXECUTABLE}")
+        else()
+            set(CMAKE_C_COMPILER_LAUNCHER "${SLW_CCACHE_EXECUTABLE}")
+            set(CMAKE_CXX_COMPILER_LAUNCHER "${SLW_CCACHE_EXECUTABLE}")
+        endif()
+    endif()
+endif()
+
+if(MSVC AND SLW_USE_PCH AND CMAKE_CXX_COMPILER_LAUNCHER MATCHES "ccache")
+    message(STATUS "Disabling PCH automatically because ccache does not cache MSVC /Yc//Yu PCH calls.")
+    set(SLW_USE_PCH OFF)
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(CompilerOptions)
+include(PchHeaders)
 include(Dependencies)
 
 # Portable core libraries (always built on Windows & Linux)

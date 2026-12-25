@@ -11,7 +11,7 @@
 #include "slw/sim/sim_components.hpp"
 #include "slw/sim/sim_snapshot.hpp"
 
-#include <entt/entt.hpp>
+#include <entt/entity/registry.hpp>
 #include <glm/vec3.hpp>
 
 #include <cstdint>

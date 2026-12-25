@@ -21,3 +21,4 @@ target_link_libraries(slw_formats
     PRIVATE
         slw_no_exceptions
 )
+slw_reuse_pch(slw_formats slw_core)

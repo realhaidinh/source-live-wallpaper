@@ -1,4 +1,5 @@
 #include "slw/core/log.hpp"
+#include "slw/core/log_file.hpp"
 
 #include <atomic>
 #include <chrono>

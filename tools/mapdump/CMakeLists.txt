@@ -10,3 +10,4 @@ target_link_libraries(slw-mapdump
         slw_vfs
         slw_formats
 )
+slw_reuse_pch(slw-mapdump slw_core)

@@ -20,3 +20,4 @@ target_link_libraries(slw_host_win32
         oleaut32
         uuid
 )
+slw_reuse_pch(slw_host_win32 slw_core)

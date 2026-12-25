@@ -19,3 +19,4 @@ target_link_libraries(slw_scene
         LZ4::lz4
         slw_no_exceptions
 )
+slw_reuse_pch(slw_scene slw_core)

@@ -14,6 +14,11 @@ message(STATUS "Found DXC: ${SLW_DXC_EXECUTABLE}")
 set(SLW_SHADER_OUTPUT_DIR "${CMAKE_BINARY_DIR}/shaders")
 file(MAKE_DIRECTORY "${SLW_SHADER_OUTPUT_DIR}")
 
+file(GENERATE
+    OUTPUT "${SLW_SHADER_OUTPUT_DIR}/slw_shader_dir.hpp"
+    CONTENT "#pragma once\ninline constexpr const char* k_slw_shader_dir = \"${SLW_SHADER_OUTPUT_DIR}\";\n"
+)
+
 function(slw_add_hlsl_shader)
     cmake_parse_arguments(ARG "" "TARGET;SOURCE;STAGE;ENTRY;OUT_NAME" "DEFINES" ${ARGN})
     if(NOT ARG_TARGET OR NOT ARG_SOURCE OR NOT ARG_STAGE OR NOT ARG_ENTRY OR NOT ARG_OUT_NAME)

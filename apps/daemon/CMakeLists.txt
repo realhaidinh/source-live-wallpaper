@@ -4,9 +4,9 @@ add_executable(slw-daemon WIN32
 
 add_dependencies(slw-daemon slw_shaders)
 
-target_compile_definitions(slw-daemon
+target_include_directories(slw-daemon
     PRIVATE
-        SLW_SHADER_DIR="${SLW_SHADER_OUTPUT_DIR}"
+        "${SLW_SHADER_OUTPUT_DIR}"
 )
 
 target_link_libraries(slw-daemon
@@ -27,3 +27,4 @@ target_link_libraries(slw-daemon
         shell32
         psapi
 )
+slw_reuse_pch(slw-daemon slw_rhi_vulkan)

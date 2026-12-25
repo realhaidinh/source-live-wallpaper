@@ -15,6 +15,7 @@
 #include "slw/sim/sim_world.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
+#include "slw_shader_dir.hpp"
 
 #include <windows.h>
 
@@ -852,7 +853,7 @@ int main(int argc, char** argv) {
     }
 
     slw::renderer::WorldRenderer renderer;
-    if (auto res = renderer.initialize(rhi, std::filesystem::path(SLW_SHADER_DIR)); !res) {
+    if (auto res = renderer.initialize(rhi, std::filesystem::path(k_slw_shader_dir)); !res) {
         slw::log::error("WorldRenderer init failed: {}", res.error().message);
         return 1;
     }

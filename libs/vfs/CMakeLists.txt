@@ -20,4 +20,4 @@ target_link_libraries(slw_vfs
         LibLZMA::LibLZMA
         $<$<BOOL:${WIN32}>:advapi32>
 )
-target_compile_definitions(slw_vfs PRIVATE MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+slw_reuse_pch(slw_vfs slw_core)

@@ -42,22 +42,30 @@ tests/           doctest unit & real-HL2 integration tests + libFuzzer targets i
 
 ---
 
-## Build & Test Commands (Windows / MSVC)
+## Build & Test Commands (Windows)
 
-Always initialize the Visual Studio 64-bit developer environment (`vcvars64.bat`) before running CMake/Ninja. When configuring with CMake 4.x, pass `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` (required by `miniz`).
+Always initialize the Visual Studio 64-bit developer environment (`vcvars64.bat`) before running CMake/Ninja (provides Windows SDK / MSVC STL headers and libraries).
+
+- **Build optimizations enabled by default:** `CMAKE_CXX_SCAN_FOR_MODULES OFF`, MSVC `/Z7` (`Embedded` debug info), shared precompiled headers (`SLW_USE_PCH=ON`, defined in `cmake/PchHeaders.cmake`), and automatic `ccache` detection (`SLW_USE_CCACHE=ON`, searches `PATH` and `C:/ccache`).
+  - Under **Clang GNU driver + `ccache`**, PCH stays enabled via `CCACHE_SLOPPINESS=pch_defines,time_macros`.
+  - Under **MSVC + `ccache`**, `SLW_USE_PCH` is automatically disabled because `ccache` cannot cache MSVC `/Yc`/`/Yu` PCH calls.
+- **Recommended (Clang GNU driver + LLD + ccache + PCH):** `win-clang-debug` / `win-clang-release` (includes `CMAKE_POLICY_VERSION_MINIMUM=3.5`).
+- **MSVC presets:** `win-msvc-debug` / `win-msvc-release` (pass `-DCMAKE_POLICY_VERSION_MINIMUM=3.5` with CMake 4.x, required by `miniz`).
 
 ```powershell
 $vsPath = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
 $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
 
-# Configure & build Debug + run unit/integration tests
-cmd /c "`"$vcvars`" && cmake --preset win-msvc-debug -DCMAKE_POLICY_VERSION_MINIMUM=3.5 && cmake --build --preset win-msvc-debug && ctest --preset win-msvc-debug --output-on-failure"
+# Recommended: Clang GNU driver + LLD + ccache + PCH
+cmd /c "`"$vcvars`" && cmake --preset win-clang-debug && cmake --build --preset win-clang-debug && ctest --preset win-clang-debug --output-on-failure"
+cmd /c "`"$vcvars`" && cmake --preset win-clang-release && cmake --build --preset win-clang-release && ctest --preset win-clang-release --output-on-failure"
 
-# Configure & build Release + run tests
+# MSVC Debug / Release + tests
+cmd /c "`"$vcvars`" && cmake --preset win-msvc-debug -DCMAKE_POLICY_VERSION_MINIMUM=3.5 && cmake --build --preset win-msvc-debug && ctest --preset win-msvc-debug --output-on-failure"
 cmd /c "`"$vcvars`" && cmake --preset win-msvc-release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 && cmake --build --preset win-msvc-release && ctest --preset win-msvc-release --output-on-failure"
 
-# Assemble portable Windows package (build/win-msvc-release/portable/)
-cmd /c "`"$vcvars`" && cmake --build --preset win-msvc-release --target slw-package"
+# Assemble portable Windows package (build/win-clang-release/portable/ or build/win-msvc-release/portable/)
+cmd /c "`"$vcvars`" && cmake --build --preset win-clang-release --target slw-package"
 ```
 
 ### Verification Tools
@@ -93,7 +101,9 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
      - Acronym rule: insert `_` between `[a-z0-9]` and `[A-Z]`, and between `[A-Z]` and `[A-Z][a-z]`, then lowercase (`QAngle` → `qangle`).
    - **Reuse shared `libs/core` utilities** instead of duplicating helpers locally:
      - `slw/core/binary_reader.hpp` (`slw::util`): `has_range`, `has_array_range`, `read_u16_le`, `read_u32_le`, `read_le`, `read_le_checked`, `read_cstr_bounded`, `BinaryReader`, `BinaryWriter`.
-     - `slw/core/string_util.hpp` (`slw::util`): `to_lower_ascii`, `to_lower_ascii_char`, `equals_ignore_case`, `starts_with_ignore_case`, `ends_with_ignore_case`, `trim_ascii`, `is_all_digits`, `parse_int`, `parse_uint32`, `parse_float`, `normalize_slashes_in_place`, `normalize_map_virtual_path`, `strip_map_path_to_stem`, `file_exists_nothrow`, `read_text_file`.
+     - `slw/core/string_util.hpp` (`slw::util`): `to_lower_ascii`, `to_lower_ascii_char`, `equals_ignore_case`, `starts_with_ignore_case`, `ends_with_ignore_case`, `trim_ascii`, `is_all_digits`, `parse_int`, `parse_uint32`, `parse_float`, `normalize_slashes_in_place`, `normalize_map_virtual_path`, `strip_map_path_to_stem`.
+     - `slw/core/file_util.hpp` (`slw::util`): `file_exists_nothrow`, `read_text_file` (kept out of `string_util.hpp` to avoid pulling `<filesystem>`/`<fstream>`/`<sstream>` transitively).
+     - `slw/core/log.hpp` / `slw/core/log_file.hpp` (`slw::log`): `set_log_file` lives in `log_file.hpp` so `log.hpp` stays free of `<filesystem>`.
      - `slw/core/hash.hpp` (`slw::util`): `fnv1a_32`/`fnv1a_32_update`, `fnv1a_64`/`fnv1a_64_update`/`fnv1a_64_update_u64`, `TransparentStringHash`.
      - `slw/core/math.hpp` (`slw::math`): `qangle_to_basis`, `wrap_angle_deg`, `move_yaw_toward`, `direction_to_qangle`, `qangle_to_quat`, `quat_to_qangle`, `lerp_qangle`, `srgb_to_linear`, `gamma22_byte_to_linear`, `transform_aabb`, `parse_vec3_ascii`.
    - Non-test targets link `slw_no_exceptions` (`_HAS_EXCEPTIONS=0`, `TOML_EXCEPTIONS=0`, `ENTT_NOEXCEPTION`, `/EHs-c-` / `-fno-exceptions`).
@@ -122,6 +132,6 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
      - Prefer SoA data layouts and 16/32-byte alignment for batched SIMD loops; avoid adding SIMD to driver/control-flow-bound paths (Vulkan command recording, `EntityIoQueue`, already-compressed DXT uploads).
      - Benchmark before and after (`slw-viewer --bench 60` or targeted microbenchmark) and verify bit-compatible or `< 1e-4` numerical parity in `ctest`.
 6. **Definition of Done for Changes:**
-   - Both `win-msvc-debug` and `win-msvc-release` build cleanly and pass `ctest` 100%.
+   - Both Debug and Release presets (`win-clang-*` and/or `win-msvc-*`) build cleanly and pass `ctest` 100%.
    - Any renderer/shader/RHI change must be verified with `VK_LAYER_VALIDATE_SYNC=1` (0 validation/sync errors) and visual screenshot inspection.
    - Keep `docs/plans/source_live_wallpaper_implementation_plan.md` updated when completing milestones.

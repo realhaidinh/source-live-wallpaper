@@ -1,4 +1,5 @@
 #include "slw/vfs/gameinfo.hpp"
+#include "slw/core/file_util.hpp"
 #include "slw/core/string_util.hpp"
 
 namespace slw::vfs {

@@ -16,3 +16,8 @@ target_link_libraries(slw_rhi_vulkan
         slw_no_exceptions
         GPUOpen::VulkanMemoryAllocator
 )
+
+if(SLW_USE_PCH)
+    set_source_files_properties(src/vma_impl.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_precompile_headers(slw_rhi_vulkan PRIVATE ${SLW_PCH_HEADERS})
+endif()

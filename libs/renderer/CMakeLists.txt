@@ -11,3 +11,4 @@ target_link_libraries(slw_renderer
     PRIVATE
         slw_no_exceptions
 )
+slw_reuse_pch(slw_renderer slw_rhi_vulkan)

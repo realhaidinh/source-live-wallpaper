@@ -22,3 +22,4 @@ target_link_libraries(slw_ipc
 if(WIN32)
     target_link_libraries(slw_ipc PRIVATE advapi32)
 endif()
+slw_reuse_pch(slw_ipc slw_core)

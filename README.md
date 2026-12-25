@@ -28,9 +28,20 @@ Extract the portable package (`source-live-wallpaper-v0.2-win64.zip`) to any wri
 
 ### Prerequisites
 
-- **CMake 3.28+**, **Ninja**, **Git**
-- **Windows:** MSVC 19.38+ (Visual Studio 2022/2026) or `clang-cl` 19+, Vulkan SDK (provides `dxc`)
+- **CMake 3.28+**, **Ninja**, **Git** (optional: **ccache** for fast warm rebuilds, auto-detected in `PATH` and `C:/ccache`)
+- **Windows:** Clang 19+ (GNU driver + `lld-link`, recommended) or MSVC 19.38+ (Visual Studio 2022/2026), Vulkan SDK (provides `dxc`)
 - **Linux (core libs + tests):** GCC 13+ or Clang 19+
+
+### Windows (Clang GNU driver + LLD, recommended)
+
+```powershell
+cmake --preset win-clang-release
+cmake --build --preset win-clang-release
+ctest --preset win-clang-release --output-on-failure
+
+# Assemble portable folder + .zip archive
+cmake --build --preset win-clang-release --target slw-package
+```
 
 ### Windows (MSVC)
 

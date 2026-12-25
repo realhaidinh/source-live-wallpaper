@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <entt/entity/registry.hpp>
 
 #include "slw/ecs/components.hpp"
 #include "slw/ecs/light_style.hpp"

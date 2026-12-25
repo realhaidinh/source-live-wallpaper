@@ -17,3 +17,7 @@ target_link_libraries(slw_core
         slw_no_exceptions
         tomlplusplus::tomlplusplus
 )
+
+if(SLW_USE_PCH)
+    target_precompile_headers(slw_core PRIVATE ${SLW_PCH_HEADERS})
+endif()

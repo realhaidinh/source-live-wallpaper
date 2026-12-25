@@ -19,3 +19,4 @@ target_link_libraries(slw_sim
     PRIVATE
         slw_no_exceptions
 )
+slw_reuse_pch(slw_sim slw_core)

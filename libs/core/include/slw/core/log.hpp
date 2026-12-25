@@ -1,6 +1,5 @@
 #pragma once
 
-#include <filesystem>
 #include <format>
 #include <string_view>
 
@@ -15,7 +14,6 @@ enum class Level {
 
 void set_level(Level level) noexcept;
 [[nodiscard]] bool is_enabled(Level level) noexcept;
-void set_log_file(const std::filesystem::path& path);
 void write(Level level, std::string_view message);
 
 template <typename... Args>

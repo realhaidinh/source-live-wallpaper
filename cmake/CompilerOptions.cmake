@@ -20,6 +20,15 @@ endif()
 add_library(slw_compiler_options INTERFACE)
 target_compile_features(slw_compiler_options INTERFACE cxx_std_23)
 
+if(WIN32)
+    target_compile_definitions(slw_compiler_options INTERFACE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        UNICODE
+        _UNICODE
+    )
+endif()
+
 if(MSVC)
     string(REGEX REPLACE "/W[0-4]" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
     string(REGEX REPLACE "/EH[a-z]+" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
@@ -29,12 +38,6 @@ if(MSVC)
         /utf-8
         /Zc:__cplusplus
         /Zc:preprocessor
-    )
-    target_compile_definitions(slw_compiler_options INTERFACE
-        WIN32_LEAN_AND_MEAN
-        NOMINMAX
-        UNICODE
-        _UNICODE
     )
     if(SLW_ENABLE_ASAN)
         target_compile_options(slw_compiler_options INTERFACE /fsanitize=address)
@@ -58,10 +61,13 @@ endif()
 
 # Applied PRIVATE to non-test targets so daemon & libs remain exception-free while tests can use exceptions.
 add_library(slw_no_exceptions INTERFACE)
-target_compile_definitions(slw_no_exceptions INTERFACE TOML_EXCEPTIONS=0)
+target_compile_definitions(slw_no_exceptions INTERFACE TOML_EXCEPTIONS=0 ENTT_NOEXCEPTION)
 if(MSVC)
     target_compile_options(slw_no_exceptions INTERFACE /EHs-c- /wd4530)
     target_compile_definitions(slw_no_exceptions INTERFACE _HAS_EXCEPTIONS=0)
 else()
     target_compile_options(slw_no_exceptions INTERFACE -fno-exceptions)
+    if(CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC")
+        target_compile_definitions(slw_no_exceptions INTERFACE _HAS_EXCEPTIONS=0)
+    endif()
 endif()

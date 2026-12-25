@@ -56,6 +56,42 @@
       }
     },
     {
+      "name": "win-clang-debug",
+      "inherits": "base",
+      "displayName": "Windows Clang GNU Debug",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_LINKER_TYPE": "LLD",
+        "CMAKE_POLICY_VERSION_MINIMUM": "3.5",
+        "SLW_BUILD_RUNTIME": "ON"
+      }
+    },
+    {
+      "name": "win-clang-release",
+      "inherits": "base",
+      "displayName": "Windows Clang GNU Release",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_LINKER_TYPE": "LLD",
+        "CMAKE_POLICY_VERSION_MINIMUM": "3.5",
+        "SLW_BUILD_RUNTIME": "ON"
+      }
+    },
+    {
       "name": "linux-gcc-debug",
       "inherits": "base",
       "displayName": "Linux GCC Debug (Core + Tests)",
@@ -112,6 +148,8 @@
     { "name": "win-msvc-debug", "configurePreset": "win-msvc-debug" },
     { "name": "win-msvc-release", "configurePreset": "win-msvc-release" },
     { "name": "win-msvc-asan", "configurePreset": "win-msvc-asan" },
+    { "name": "win-clang-debug", "configurePreset": "win-clang-debug" },
+    { "name": "win-clang-release", "configurePreset": "win-clang-release" },
     { "name": "linux-gcc-debug", "configurePreset": "linux-gcc-debug" },
     { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan" },
     { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" }
@@ -125,6 +163,16 @@
     {
       "name": "win-msvc-release",
       "configurePreset": "win-msvc-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "win-clang-debug",
+      "configurePreset": "win-clang-debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "win-clang-release",
+      "configurePreset": "win-clang-release",
       "output": { "outputOnFailure": true }
     },
     {

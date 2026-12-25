@@ -1,6 +1,8 @@
 #include "slw/audio/audio_engine.hpp"
 #include "slw/core/config.hpp"
+#include "slw/core/file_util.hpp"
 #include "slw/core/log.hpp"
+#include "slw/core/log_file.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/pause_state.hpp"
 #include "slw/core/string_util.hpp"
@@ -18,6 +20,7 @@
 #include "slw/sim/triple_buffer.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
+#include "slw_shader_dir.hpp"
 
 #include <windows.h>
 
@@ -106,7 +109,7 @@ std::filesystem::path resolve_shader_dir() {
     if (slw::util::file_exists_nothrow(portable / "world_vs.spv")) {
         return portable;
     }
-    return std::filesystem::path(SLW_SHADER_DIR);
+    return std::filesystem::path(k_slw_shader_dir);
 }
 
 std::wstring utf8_to_wide(std::string_view utf8) {

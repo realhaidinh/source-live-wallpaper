@@ -3,7 +3,7 @@
 #include "slw/formats/entity.hpp"
 #include "slw/sim/sim_snapshot.hpp"
 
-#include <entt/entt.hpp>
+#include <entt/entity/entity.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/vec3.hpp>
 

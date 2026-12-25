@@ -1,4 +1,5 @@
 #include "slw/core/map_override.hpp"
+#include "slw/core/file_util.hpp"
 #include "slw/core/hash.hpp"
 #include "slw/core/string_util.hpp"
 

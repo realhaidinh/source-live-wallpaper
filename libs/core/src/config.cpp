@@ -1,4 +1,5 @@
 #include "slw/core/config.hpp"
+#include "slw/core/file_util.hpp"
 #include "slw/core/string_util.hpp"
 
 #ifndef TOML_EXCEPTIONS

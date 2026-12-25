@@ -1,4 +1,5 @@
 add_executable(slw_tests
+    test_main.cpp
     test_core.cpp
     test_vfs.cpp
     test_bsp.cpp
@@ -40,5 +41,10 @@ target_link_libraries(slw_tests
         miniz::miniz
         LibLZMA::LibLZMA
 )
+
+if(SLW_USE_PCH)
+    set_source_files_properties(test_main.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_precompile_headers(slw_tests PRIVATE ${SLW_PCH_HEADERS} <doctest/doctest.h>)
+endif()
 
 add_test(NAME slw_tests COMMAND slw_tests)

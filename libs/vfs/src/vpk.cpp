@@ -3,6 +3,9 @@
 #include "slw/core/string_util.hpp"
 #include "slw/vfs/vfs.hpp"
 
+#ifndef MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#endif
 #include <miniz.h>
 
 #include <cstring>

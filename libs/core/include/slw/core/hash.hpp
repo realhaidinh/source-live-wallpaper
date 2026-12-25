@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -64,9 +63,11 @@ inline constexpr uint64_t k_fnv1a_64_prime = 1099511628211ull;
 struct TransparentStringHash {
     using is_transparent = void;
 
-    [[nodiscard]] size_t operator()(std::string_view sv) const noexcept { return std::hash<std::string_view>{}(sv); }
+    [[nodiscard]] size_t operator()(std::string_view sv) const noexcept { return static_cast<size_t>(fnv1a_64(sv)); }
 
-    [[nodiscard]] size_t operator()(const std::string& s) const noexcept { return std::hash<std::string_view>{}(s); }
+    [[nodiscard]] size_t operator()(const std::string& s) const noexcept {
+        return static_cast<size_t>(fnv1a_64(std::string_view(s)));
+    }
 };
 
 } // namespace slw::util

@@ -5,7 +5,7 @@
 #include "slw/renderer/renderer.hpp"
 #include "slw/scene/skeleton_pose.hpp"
 
-#include <entt/entt.hpp>
+#include <entt/entity/registry.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat3x3.hpp>

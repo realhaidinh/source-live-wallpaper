@@ -10,3 +10,4 @@ target_link_libraries(slw-mdldump
         slw_vfs
         slw_formats
 )
+slw_reuse_pch(slw-mdldump slw_core)

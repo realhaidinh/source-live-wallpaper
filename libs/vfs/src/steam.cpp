@@ -1,4 +1,5 @@
 #include "slw/vfs/steam.hpp"
+#include "slw/core/file_util.hpp"
 #include "slw/core/string_util.hpp"
 
 #include <algorithm>

@@ -4,9 +4,9 @@ add_executable(slw-viewer
 
 add_dependencies(slw-viewer slw_shaders)
 
-target_compile_definitions(slw-viewer
+target_include_directories(slw-viewer
     PRIVATE
-        SLW_SHADER_DIR="${SLW_SHADER_OUTPUT_DIR}"
+        "${SLW_SHADER_OUTPUT_DIR}"
 )
 
 target_link_libraries(slw-viewer
@@ -22,3 +22,4 @@ target_link_libraries(slw-viewer
         slw_audio
         user32
 )
+slw_reuse_pch(slw-viewer slw_rhi_vulkan)

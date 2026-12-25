@@ -14,3 +14,4 @@ target_link_libraries(slw-ui
         d3d11
         dxgi
 )
+slw_reuse_pch(slw-ui slw_core)
