@@ -23,15 +23,16 @@ apps/
 libs/
   core/          Error/std::expected, logging, TOML config, math (QAngle), thread pool, PauseState, slw::util (binary_reader, string_util, hash)
   vfs/           Steam discovery, gameinfo.txt, VPK v1/v2, BSP Pakfile (Stored/Deflate/LZMA), loose files
-  formats/       Bounds-checked binary parsers: bsp, vmt (recursive Patch), vtf, entity, mdl, vhv, ani
+  formats/       Bounds-checked binary parsers: bsp, vmt (recursive Patch, Refract/$detail/$halflambert/$envmapfresnel), vtf, entity, mdl, vhv, ani, ain
+  audio/         Portable miniaudio engine (soundscripts, soundscapes, streaming LRU, equal-power panning)
   ecs/           Shared EnTT (ENTT_NOEXCEPTION) components & Source lightstyle evaluator
-  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v4), skeleton_pose
+  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v9), skeleton_pose
   sim/           Portable 20 Hz SimWorld (pure EnTT SimRegistry), EntityIoQueue, TripleBuffer, SimThread
   ipc/           Framed Named Pipe protocol (\\.\pipe\slw_ipc, user-SID restricted)
   rhi/           interface/ (handles/types) + vulkan/ (Vulkan 1.3 dynamic rendering, Sync2, bindless Set 0)
   renderer/      WorldRenderer (pure EnTT RenderRegistry, clustered forward 16x9x24, water, GPU skinning)
   host/win32/    IDesktopHost (Classic WorkerW & Raised Progman), TrayWatcher, AutoPauseWatcher
-shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, skybox, water, sprite, cluster_*, exposure, tonemap)
+shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, skybox, water, sprite, dust_motes, shadow, contact_shadow, froxel_*, godray_screen, volumetric_composite, cluster_*, exposure, bloom, tonemap, post_aa; common/materials.hlsli)
 tools/
   mapdump/       CLI BSP/VMT/VTF inspection tool
   mdldump/       CLI MDL/.ani/$includemodel skeleton & math verification tool
@@ -107,7 +108,7 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
    - Worker pool jobs must **never** call `wait()` (deadlock-free rule).
 4. **Vulkan 1.3 / Shaders:**
    - Single graphics queue with explicit Synchronization2 barriers (`VkBufferMemoryBarrier2` / `VkImageMemoryBarrier2`); no async compute queue.
-   - Bindless Set 0 bindings `0..12` are defined in `shaders/common/types.hlsli` and `libs/rhi/vulkan/src/vk_device.cpp`—keep both in lockstep.
+   - Bindless Set 0 bindings `0..22` are defined in `shaders/common/types.hlsli` and `libs/rhi/vulkan/src/vk_device.cpp`—keep both in lockstep (`binding 1` 2D textures, `binding 3` cubemaps, `binding 22` O(1) `CubemapProbeData[]` indexed by cubemap slot).
    - Keep push constants `<= 128` bytes and `static_assert(sizeof(...))` every GPU struct against its HLSL layout.
    - Use negative-height viewport for Y-flip and Source right-handed Z-up coordinates (`QAngle` = `Rz(yaw) * Ry(pitch) * Rx(roll)`).
 5. **SIMD Optimization Guidelines (Apply Where Profiling Warrants):**

@@ -57,7 +57,7 @@ mute_when_paused = true
 [graphics]
 # native | 1440p | 1080p | 900p | 720p (supersamples when taller than display, stretches otherwise)
 resolution = "native"
-# none | msaa2x | msaa4x
+# none | msaa2x | msaa4x | edge_aa
 anti_aliasing = "msaa4x"
 # bilinear | trilinear | aniso4x | aniso8x | aniso16x
 texture_filtering = "aniso8x"
@@ -77,3 +77,15 @@ shadows = "off"
 volumetrics = "off"
 # Enable lightweight HDR bloom
 bloom = false
+# none | warm_cinematic | cold_teal | high_contrast | vintage_film
+color_grade = "none"
+# Optional external .cube or 32^3 Source .raw LUT file path
+# lut_path = ""
+# Color-grading LUT blend strength in [0.0, 1.0]
+lut_strength = 0.8
+# Subtle radial vignette strength in [0.0, 1.0]
+vignette_strength = 0.0
+# Perceptual RCAS sharpening strength in [0.0, 1.0] (applies when anti_aliasing = "edge_aa")
+rcas_strength = 0.25
+# Enable sunlit / dynamic-light-tinted floating dust mote particles
+dust_motes = true
