@@ -63,6 +63,8 @@ struct CliOptions {
     bool use_thread_pool = true;
     bool test_graphics_switch = false;
     bool enable_audio = false;
+    std::optional<slw::AcousticsQuality> acoustics_quality;
+    std::optional<slw::AudioOutputMode> audio_output_mode;
     std::filesystem::path override_file;
     slw::GraphicsConfig graphics{};
     float sim_time = 0.0f;
@@ -109,6 +111,8 @@ void print_usage() {
                "  --stress-lights <n>   Spawn N animated dynamic point/spot lights (0..1024)\n"
                "  --stress-entities <m> Spawn M animated stress ECS entities (0..4096)\n"
                "  --enable-audio        Enable live HL2 map audio during interactive playback\n"
+               "  --acoustics <tier>    Steam Audio acoustics quality: off | low | high\n"
+               "  --audio-output <mode> Spatial output mode: headphones | speakers\n"
                "  -h, --help            Show this help message and exit\n");
 }
 
@@ -246,6 +250,30 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             opt.test_graphics_switch = true;
         } else if (arg == "--enable-audio") {
             opt.enable_audio = true;
+        } else if (arg == "--acoustics") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "off"))
+                opt.acoustics_quality = slw::AcousticsQuality::Off;
+            else if (slw::util::equals_ignore_case(val, "low"))
+                opt.acoustics_quality = slw::AcousticsQuality::Low;
+            else if (slw::util::equals_ignore_case(val, "high"))
+                opt.acoustics_quality = slw::AcousticsQuality::High;
+            else {
+                std::println(stderr, "Invalid --acoustics value: '{}'", val);
+                return false;
+            }
+        } else if (arg == "--audio-output") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "headphones"))
+                opt.audio_output_mode = slw::AudioOutputMode::Headphones;
+            else if (slw::util::equals_ignore_case(val, "speakers"))
+                opt.audio_output_mode = slw::AudioOutputMode::Speakers;
+            else {
+                std::println(stderr, "Invalid --audio-output value: '{}'", val);
+                return false;
+            }
         } else if (arg == "--graphics-preset") {
             const char* val = require_value(i, arg);
             if (!val) return false;
@@ -875,6 +903,12 @@ int main(int argc, char** argv) {
         slw::audio::AudioConfig acfg{};
         acfg.enabled = true;
         acfg.volume = cfg.audio_volume;
+        acfg.ambience_volume = cfg.audio_ambience_volume;
+        acfg.music_volume = cfg.audio_music_volume;
+        acfg.sfx_volume = cfg.audio_sfx_volume;
+        acfg.dialogue_volume = cfg.audio_dialogue_volume;
+        acfg.output_mode = opt.audio_output_mode.value_or(cfg.audio_output_mode);
+        acfg.acoustics_quality = opt.acoustics_quality.value_or(cfg.audio_acoustics_quality);
         acfg.open_device = true;
         if (auto ar = audio_engine.init(acfg); ar) {
             audio_engine.set_game_mount_key(mount_dir.string());

@@ -195,6 +195,12 @@ struct UiAppState {
     bool enable_desktop_click = true;
     bool enable_audio = true;
     float audio_volume = 0.5f;
+    float audio_ambience_volume = 1.0f;
+    float audio_music_volume = 0.8f;
+    float audio_sfx_volume = 1.0f;
+    float audio_dialogue_volume = 1.0f;
+    slw::AudioOutputMode audio_output_mode = slw::AudioOutputMode::Headphones;
+    slw::AcousticsQuality audio_acoustics_quality = slw::AcousticsQuality::High;
     bool auto_mute_other_audio = true;
     bool mute_when_paused = true;
     std::string monitor_selector;
@@ -229,6 +235,12 @@ struct UiAppState {
         enable_desktop_click = config.enable_desktop_click;
         enable_audio = config.enable_audio;
         audio_volume = config.audio_volume;
+        audio_ambience_volume = config.audio_ambience_volume;
+        audio_music_volume = config.audio_music_volume;
+        audio_sfx_volume = config.audio_sfx_volume;
+        audio_dialogue_volume = config.audio_dialogue_volume;
+        audio_output_mode = config.audio_output_mode;
+        audio_acoustics_quality = config.audio_acoustics_quality;
         auto_mute_other_audio = config.auto_mute_other_audio;
         mute_when_paused = config.mute_when_paused;
         monitor_selector = config.monitor;
@@ -434,6 +446,12 @@ struct UiAppState {
         ap.audio_volume = std::clamp(audio_volume, 0.0f, 1.0f);
         ap.auto_mute_other_audio = auto_mute_other_audio;
         ap.mute_when_paused = mute_when_paused;
+        ap.audio_ambience_volume = std::clamp(audio_ambience_volume, 0.0f, 1.0f);
+        ap.audio_music_volume = std::clamp(audio_music_volume, 0.0f, 1.0f);
+        ap.audio_sfx_volume = std::clamp(audio_sfx_volume, 0.0f, 1.0f);
+        ap.audio_dialogue_volume = std::clamp(audio_dialogue_volume, 0.0f, 1.0f);
+        ap.audio_output_mode = audio_output_mode;
+        ap.audio_acoustics_quality = audio_acoustics_quality;
         ap.persist = true;
         const auto p = slw::ipc::serialize_set_audio(ap);
         const auto resp = client.send_request(slw::ipc::MsgType::SetAudio, p);
@@ -442,6 +460,12 @@ struct UiAppState {
             config.audio_volume = ap.audio_volume;
             config.auto_mute_other_audio = ap.auto_mute_other_audio;
             config.mute_when_paused = ap.mute_when_paused;
+            config.audio_ambience_volume = ap.audio_ambience_volume;
+            config.audio_music_volume = ap.audio_music_volume;
+            config.audio_sfx_volume = ap.audio_sfx_volume;
+            config.audio_dialogue_volume = ap.audio_dialogue_volume;
+            config.audio_output_mode = ap.audio_output_mode;
+            config.audio_acoustics_quality = ap.audio_acoustics_quality;
         }
         handle_ack_response(resp);
     }
@@ -1018,16 +1042,42 @@ void draw_ui(UiAppState& app) {
             if (ImGui::BeginTabItem("Audio")) {
                 ImGui::Spacing();
                 ImGui::TextColored(k_vgui_gold, "SOURCE MAP AUDIO");
-                ImGui::BeginChild("VguiAudioGroup", ImVec2(0, 185.0f), ImGuiChildFlags_Borders);
-                ImGui::Checkbox("Enable Audio (Half-Life 2 Soundscapes & Ambient Entities)", &app.enable_audio);
+                ImGui::BeginChild("VguiAudioGroup", ImVec2(0, 315.0f), ImGuiChildFlags_Borders);
+                ImGui::Checkbox("Enable Audio (Soundscapes, Ambient, NPCs & Dialogue)", &app.enable_audio);
 
                 if (!app.enable_audio) ImGui::BeginDisabled();
-                float vol_pct = app.audio_volume * 100.0f;
-                if (ImGui::SliderFloat("Master Volume", &vol_pct, 0.0f, 100.0f, "%.0f%%")) {
-                    app.audio_volume = std::clamp(vol_pct / 100.0f, 0.0f, 1.0f);
+                auto pct_slider = [](const char* label, float& val) {
+                    float pct = val * 100.0f;
+                    if (ImGui::SliderFloat(label, &pct, 0.0f, 100.0f, "%.0f%%")) {
+                        val = std::clamp(pct / 100.0f, 0.0f, 1.0f);
+                    }
+                };
+                pct_slider("Master Volume", app.audio_volume);
+                pct_slider("Ambience", app.audio_ambience_volume);
+                pct_slider("Music", app.audio_music_volume);
+                pct_slider("NPC / SFX", app.audio_sfx_volume);
+                pct_slider("Dialogue", app.audio_dialogue_volume);
+
+                ImGui::Spacing();
+                const char* output_modes[] = { "Headphones (Binaural HRTF)", "Speakers (Stereo)" };
+                int om_idx = static_cast<int>(app.audio_output_mode);
+                if (ImGui::Combo("Output Mode", &om_idx, output_modes, 2)) {
+                    app.audio_output_mode = static_cast<slw::AudioOutputMode>(om_idx);
                 }
+
+                const char* acoustics_modes[] = { "Off (Dry Stereo)", "Low (Direct + Reflections)",
+                                                  "High (Embree Direct + Reflections + Pathing)" };
+                int aq_idx = static_cast<int>(app.audio_acoustics_quality);
+                if (ImGui::Combo("Acoustics Quality", &aq_idx, acoustics_modes, 3)) {
+                    app.audio_acoustics_quality = static_cast<slw::AcousticsQuality>(aq_idx);
+                }
+
+                ImGui::Spacing();
                 ImGui::Checkbox("Auto-mute when other apps play audio (WASAPI)", &app.auto_mute_other_audio);
                 ImGui::Checkbox("Auto-mute when wallpaper is paused", &app.mute_when_paused);
+                ImGui::TextDisabled("Engine: Steam Audio (phonon.dll dynamic) | Backend: %s",
+                                    app.audio_acoustics_quality == slw::AcousticsQuality::Off ? "Dry Stereo"
+                                                                                              : "Embree / Default");
                 if (!app.enable_audio) ImGui::EndDisabled();
                 ImGui::EndChild();
 
@@ -1043,6 +1093,12 @@ void draw_ui(UiAppState& app) {
                 if (ImGui::Button("Use Defaults", ImVec2(130.0f, 28.0f))) {
                     app.enable_audio = true;
                     app.audio_volume = 0.5f;
+                    app.audio_ambience_volume = 1.0f;
+                    app.audio_music_volume = 0.8f;
+                    app.audio_sfx_volume = 1.0f;
+                    app.audio_dialogue_volume = 1.0f;
+                    app.audio_output_mode = slw::AudioOutputMode::Headphones;
+                    app.audio_acoustics_quality = slw::AcousticsQuality::High;
                     app.auto_mute_other_audio = true;
                     app.mute_when_paused = true;
                 }

@@ -341,6 +341,9 @@ public:
     AsyncMapLoader& operator=(const AsyncMapLoader&) = delete;
 
     uint64_t enqueue(const slw::Config& cfg) {
+        if (m_audio) {
+            m_audio->cancel_pending_map_prep();
+        }
         uint64_t gen = 0;
         {
             std::scoped_lock lock(m_mutex);
@@ -356,6 +359,9 @@ public:
     }
 
     void cancel() {
+        if (m_audio) {
+            m_audio->cancel_pending_map_prep();
+        }
         std::scoped_lock lock(m_mutex);
         ++m_generation;
         m_pending.reset();
@@ -467,7 +473,19 @@ private:
             slw::scene::extract_solid_world_triangles(*result.scene_res, col_pos, col_idx);
             result.nav_bvh.build(col_pos, col_idx);
             if (m_audio) {
-                auto prep = m_audio->prepare_map_audio(m_vfs, result.scene_res->entities, m_mounted_game_dir.string());
+                std::optional<slw::formats::BspFile> acoustic_bsp;
+                if (cfg.audio_acoustics_quality != slw::AcousticsQuality::Off) {
+                    const std::string bsp_vpath = slw::util::normalize_map_virtual_path(resolved_map_name);
+                    if (auto bsp_file = m_vfs.read_file(bsp_vpath)) {
+                        if (auto parsed = slw::formats::parse_bsp(bsp_file->data)) {
+                            acoustic_bsp = std::move(*parsed);
+                        }
+                    }
+                }
+                const std::string_view map_stem = slw::util::strip_map_path_to_stem(resolved_map_name);
+                auto prep = m_audio->prepare_map_audio(m_vfs, result.scene_res->entities, m_mounted_game_dir.string(),
+                                                       acoustic_bsp ? &*acoustic_bsp : nullptr, map_stem,
+                                                       resolve_cache_dir(cfg));
                 if (prep) {
                     result.prepared_audio = std::move(*prep);
                 } else {
@@ -1507,6 +1525,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         slw::audio::AudioConfig acfg{};
         acfg.enabled = config.enable_audio;
         acfg.volume = config.audio_volume;
+        acfg.ambience_volume = config.audio_ambience_volume;
+        acfg.music_volume = config.audio_music_volume;
+        acfg.sfx_volume = config.audio_sfx_volume;
+        acfg.dialogue_volume = config.audio_dialogue_volume;
+        acfg.output_mode = config.audio_output_mode;
+        acfg.acoustics_quality = config.audio_acoustics_quality;
+        acfg.cache_dir = resolve_cache_dir(config);
         acfg.open_device = true;
         if (auto ar = audio_engine.init(acfg); !ar) {
             slw::log::warn("AudioEngine init warning: {}", ar.error().message);
@@ -1536,17 +1561,32 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     auto sync_audio_settings = [&]() {
         bool en_audio = true;
         float vol = 0.5f;
+        float amb_v = 1.0f;
+        float mus_v = 0.8f;
+        float sfx_v = 1.0f;
+        float dlg_v = 1.0f;
+        slw::AudioOutputMode out_mode = slw::AudioOutputMode::Headphones;
+        slw::AcousticsQuality acq = slw::AcousticsQuality::High;
         bool auto_mute = true;
         bool mute_paused = true;
         {
             std::scoped_lock lock(shared.mutex);
             en_audio = shared.config.enable_audio;
             vol = shared.config.audio_volume;
+            amb_v = shared.config.audio_ambience_volume;
+            mus_v = shared.config.audio_music_volume;
+            sfx_v = shared.config.audio_sfx_volume;
+            dlg_v = shared.config.audio_dialogue_volume;
+            out_mode = shared.config.audio_output_mode;
+            acq = shared.config.audio_acoustics_quality;
             auto_mute = shared.config.auto_mute_other_audio;
             mute_paused = shared.config.mute_when_paused;
         }
         audio_engine.set_enabled(en_audio);
         audio_engine.set_volume(vol);
+        audio_engine.set_category_volumes(amb_v, mus_v, sfx_v, dlg_v);
+        audio_engine.set_output_mode(out_mode);
+        audio_engine.set_acoustics_quality(acq);
         audio_engine.set_paused_mute(mute_paused && shared.pause_state.is_paused());
         audio_mute_watcher.set_enabled(auto_mute);
         if (!auto_mute) {
@@ -1974,6 +2014,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 shared.config.audio_volume = p->audio_volume;
                 shared.config.auto_mute_other_audio = p->auto_mute_other_audio;
                 shared.config.mute_when_paused = p->mute_when_paused;
+                shared.config.audio_ambience_volume = p->audio_ambience_volume;
+                shared.config.audio_music_volume = p->audio_music_volume;
+                shared.config.audio_sfx_volume = p->audio_sfx_volume;
+                shared.config.audio_dialogue_volume = p->audio_dialogue_volume;
+                shared.config.audio_output_mode = p->audio_output_mode;
+                shared.config.audio_acoustics_quality = p->audio_acoustics_quality;
                 snap_cfg = shared.config;
             }
             sync_audio_settings();
