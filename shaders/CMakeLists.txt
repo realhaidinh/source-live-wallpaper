@@ -208,6 +208,92 @@ slw_add_hlsl_shader(
     OUT_NAME cluster_cull_cs
 )
 
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shadow.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME shadow_world_vs
+    DEFINES SLW_SHADOW_WORLD=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shadow.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME shadow_prop_vs
+    DEFINES SLW_SHADOW_PROP=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shadow.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME shadow_prop_skinned_vs
+    DEFINES SLW_SHADOW_PROP=1 SLW_SKINNED=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shadow.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME shadow_alphatest_world_ps
+    DEFINES SLW_SHADOW_ALPHATEST_WORLD=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/shadow.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME shadow_alphatest_prop_ps
+    DEFINES SLW_SHADOW_ALPHATEST_PROP=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/froxel_inject.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME froxel_inject_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/froxel_integrate.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME froxel_integrate_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/godray_screen.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME godray_screen_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/volumetric_composite.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME volumetric_composite_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/volumetric_composite.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME volumetric_composite_1x_ps
+    DEFINES SLW_WATER_DEPTH_1X=1
+)
+
 get_target_property(ALL_SPV slw_shaders SLW_COMPILED_SHADERS)
 add_custom_target(slw_shaders_build DEPENDS ${ALL_SPV})
 add_dependencies(slw_shaders slw_shaders_build)

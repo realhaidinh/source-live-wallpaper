@@ -140,6 +140,7 @@ VkImageUsageFlags to_vk_image_usage(uint32_t usage) noexcept {
     if (usage & k_texture_usage_depth_attachment) flags |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     if (usage & k_texture_usage_transfer_dst) flags |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (usage & k_texture_usage_transfer_src) flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (usage & k_texture_usage_storage) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     return flags;
 }
 
@@ -343,7 +344,7 @@ struct VkDeviceContext::Impl {
     VkDescriptorPool bindless_pool = VK_NULL_HANDLE;
     VkDescriptorSet bindless_set = VK_NULL_HANDLE;
     VkPipelineLayout shared_pipeline_layout = VK_NULL_HANDLE;
-    std::array<VkSampler, 3> samplers{};
+    std::array<VkSampler, 4> samplers{};
     std::vector<uint32_t> free_bindless_indices;
     uint32_t next_bindless_index = 0;
     std::vector<uint32_t> free_cubemap_indices;
@@ -937,7 +938,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         }
     }
 
-    // Create 3 shared samplers: LinearWrapAniso, LinearClamp, PointClamp
+    // Create 4 shared samplers: LinearWrapAniso, LinearClamp, PointClamp, ShadowCompare
     {
         VkSamplerCreateInfo s0{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
         s0.magFilter = VK_FILTER_LINEAR;
@@ -969,17 +970,32 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         if (vkCreateSampler(m_impl->device, &s2, nullptr, &m_impl->samplers[2]) != VK_SUCCESS) {
             return make_error(ErrorCode::RhiError, "Failed to create nearest clamp sampler");
         }
+
+        VkSamplerCreateInfo s3{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+        s3.magFilter = VK_FILTER_LINEAR;
+        s3.minFilter = VK_FILTER_LINEAR;
+        s3.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        s3.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        s3.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        s3.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
+        s3.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        s3.compareEnable = VK_TRUE;
+        s3.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+        s3.maxLod = VK_LOD_CLAMP_NONE;
+        if (vkCreateSampler(m_impl->device, &s3, nullptr, &m_impl->samplers[3]) != VK_SUCCESS) {
+            return make_error(ErrorCode::RhiError, "Failed to create shadow comparison sampler");
+        }
     }
 
     // Create Bindless Descriptor Set Layout (Set 0):
-    //   binding 0: 3 samplers
+    //   binding 0: 4 samplers (0=LinearWrapAniso, 1=LinearClamp, 2=PointClamp, 3=ShadowCompare)
     //   binding 1: k_max_bindless_textures sampled 2D images (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
     //   binding 2: 1 global storage buffer (prop lighting table, PARTIALLY_BOUND)
     //   binding 3: k_max_bindless_cubemaps sampled cube images (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
-    //   binding 4: 1 global uniform buffer (FrameGlobals: fog, time, camera, viewport, planar refl, sun, clip)
+    //   binding 4: 1 global uniform buffer (FrameGlobals)
     //   binding 5: 1 RW storage buffer (auto-exposure state float)
     //   binding 6: 1 global storage buffer (water material parameters table, full fp32)
-    //   binding 7: 1 multisampled depth image (4x MSAA D32F for direct water depth sampling, DEPTH_READ_ONLY_OPTIMAL)
+    //   binding 7: 1 multisampled depth image (4x MSAA D32F for direct water depth sampling)
     //   binding 8: 1 global storage buffer (GpuLightData array, VS|FS|CS)
     //   binding 9: 1 global storage buffer (ClusterAabb array, CS)
     //   binding 10: 1 global storage buffer (ClusterGridEntry array, FS|CS)
@@ -987,8 +1003,16 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 12: 1 global storage buffer (skeletal skinning bone matrices, VS)
     //   binding 13: 1 global storage buffer (per-draw WorldDrawData[], VS|FS)
     //   binding 14: 1 global storage buffer (per-draw PropDrawData[], VS|FS)
+    //   binding 15: 1 global storage buffer (ShadowSlotData[], VS|FS|CS)
+    //   binding 16: 1 sampled 2D depth image (shadow atlas, FS|CS)
+    //   binding 17: 1 storage 3D image (froxel scatter RW, CS)
+    //   binding 18: 1 storage 3D image (froxel integrated RW, CS)
+    //   binding 19: 1 sampled 3D image (froxel integrated sampled, FS|CS)
+    //   binding 20: 1 sampled 3D image (froxel history sampled, CS)
+    //   binding 21: 1 sampled 3D image (froxel scatter sampled, CS)
     {
-        VkDescriptorSetLayoutBinding bindings[15]{};
+        constexpr uint32_t k_binding_count = 22u;
+        VkDescriptorSetLayoutBinding bindings[k_binding_count]{};
         constexpr VkShaderStageFlags k_all_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -1067,34 +1091,58 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[14].descriptorCount = 1;
         bindings[14].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
-        VkDescriptorBindingFlags bind_flags[15] = {
-            0,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT,
-            VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
-        };
+        bindings[15].binding = 15;
+        bindings[15].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[15].descriptorCount = 1;
+        bindings[15].stageFlags = k_all_stages;
+
+        bindings[16].binding = 16;
+        bindings[16].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        bindings[16].descriptorCount = 1;
+        bindings[16].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bindings[17].binding = 17;
+        bindings[17].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[17].descriptorCount = 1;
+        bindings[17].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bindings[18].binding = 18;
+        bindings[18].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[18].descriptorCount = 1;
+        bindings[18].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bindings[19].binding = 19;
+        bindings[19].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        bindings[19].descriptorCount = 1;
+        bindings[19].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bindings[20].binding = 20;
+        bindings[20].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        bindings[20].descriptorCount = 1;
+        bindings[20].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        bindings[21].binding = 21;
+        bindings[21].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        bindings[21].descriptorCount = 1;
+        bindings[21].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        VkDescriptorBindingFlags bind_flags[k_binding_count]{};
+        for (uint32_t i = 1; i < k_binding_count; ++i) {
+            bind_flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+        }
+        bind_flags[1] |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+        bind_flags[3] |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
 
         VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
         };
-        flags_info.bindingCount = 15;
+        flags_info.bindingCount = k_binding_count;
         flags_info.pBindingFlags = bind_flags;
 
         VkDescriptorSetLayoutCreateInfo dsl_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         dsl_info.pNext = &flags_info;
         dsl_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        dsl_info.bindingCount = 15;
+        dsl_info.bindingCount = k_binding_count;
         dsl_info.pBindings = bindings;
 
         if (vkCreateDescriptorSetLayout(m_impl->device, &dsl_info, nullptr, &m_impl->bindless_set_layout) !=
@@ -1102,16 +1150,17 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
             return make_error(ErrorCode::RhiError, "Failed to create bindless descriptor set layout");
         }
 
-        VkDescriptorPoolSize pool_sizes[4] = {
+        VkDescriptorPoolSize pool_sizes[5] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, k_max_bindless_textures + k_max_bindless_cubemaps + 1u },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10 },
-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 }
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, k_max_bindless_textures + k_max_bindless_cubemaps + 5u },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 11 },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 }
         };
         VkDescriptorPoolCreateInfo dp_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dp_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         dp_info.maxSets = 1;
-        dp_info.poolSizeCount = 4;
+        dp_info.poolSizeCount = 5;
         dp_info.pPoolSizes = pool_sizes;
         if (vkCreateDescriptorPool(m_impl->device, &dp_info, nullptr, &m_impl->bindless_pool) != VK_SUCCESS) {
             return make_error(ErrorCode::RhiError, "Failed to create bindless descriptor pool");
@@ -1126,14 +1175,14 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         }
 
         // Write static samplers into binding 0
-        std::array<VkDescriptorImageInfo, 3> samp_infos{};
-        for (size_t i = 0; i < 3; ++i) {
+        std::array<VkDescriptorImageInfo, 4> samp_infos{};
+        for (size_t i = 0; i < samp_infos.size(); ++i) {
             samp_infos[i].sampler = m_impl->samplers[i];
         }
         VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         write.dstSet = m_impl->bindless_set;
         write.dstBinding = 0;
-        write.descriptorCount = 3;
+        write.descriptorCount = static_cast<uint32_t>(samp_infos.size());
         write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
         write.pImageInfo = samp_infos.data();
         vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
@@ -1731,11 +1780,20 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
         }
         img_info.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     }
-    img_info.imageType = VK_IMAGE_TYPE_2D;
     img_info.format = vk_fmt;
-    img_info.extent = { std::max(1u, desc.width), std::max(1u, desc.height), 1u };
     img_info.mipLevels = std::max(1u, desc.mip_levels);
-    img_info.arrayLayers = std::max(1u, desc.array_layers);
+    if (desc.is_3d) {
+        if (desc.is_cubemap) {
+            return make_error(ErrorCode::InvalidFormat, "3D texture cannot also be a cubemap");
+        }
+        img_info.imageType = VK_IMAGE_TYPE_3D;
+        img_info.extent = { std::max(1u, desc.width), std::max(1u, desc.height), std::max(1u, desc.depth) };
+        img_info.arrayLayers = 1u;
+    } else {
+        img_info.imageType = VK_IMAGE_TYPE_2D;
+        img_info.extent = { std::max(1u, desc.width), std::max(1u, desc.height), 1u };
+        img_info.arrayLayers = std::max(1u, desc.array_layers);
+    }
     img_info.samples = to_vk_samples(desc.samples);
     img_info.tiling = VK_IMAGE_TILING_OPTIMAL;
     img_info.usage = to_vk_image_usage(desc.usage);
@@ -1761,6 +1819,8 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
     view_info.image = vk_img;
     if (desc.is_cubemap) {
         view_info.viewType = VK_IMAGE_VIEW_TYPE_CUBE;
+    } else if (desc.is_3d) {
+        view_info.viewType = VK_IMAGE_VIEW_TYPE_3D;
     } else {
         view_info.viewType = (desc.array_layers > 1) ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     }
@@ -1978,6 +2038,9 @@ Result<PipelineHandle> VkDeviceContext::create_graphics_pipeline(const GraphicsP
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = to_vk_cull_mode(desc.cull_mode);
     rs.frontFace = desc.front_face_ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+    rs.depthBiasEnable = desc.depth_bias_enable ? VK_TRUE : VK_FALSE;
+    rs.depthBiasConstantFactor = desc.depth_bias_constant;
+    rs.depthBiasSlopeFactor = desc.depth_bias_slope;
     rs.lineWidth = 1.0f;
 
     VkPipelineMultisampleStateCreateInfo ms{ VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO };
@@ -2133,6 +2196,10 @@ VkTextureInfo VkDeviceContext::get_vk_texture(TextureHandle handle) const noexce
     const auto& s = m_impl->textures[handle.index];
     if (!s.alive || s.generation != handle.generation) return {};
     return VkTextureInfo{ s.image, s.view, s.format, s.width, s.height, s.mip_levels, s.bindless_index };
+}
+
+VkImageView VkDeviceContext::get_vk_texture_view(TextureHandle handle) const noexcept {
+    return get_vk_texture(handle).view;
 }
 
 uint32_t VkDeviceContext::get_bindless_index(TextureHandle handle) const noexcept {
@@ -2306,6 +2373,70 @@ void VkDeviceContext::bind_global_bone_matrices_buffer(BufferHandle handle) {
 void VkDeviceContext::bind_global_draw_data_buffers(BufferHandle world_draws, BufferHandle prop_draws) {
     bind_global_buffer(13u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, world_draws);
     bind_global_buffer(14u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, prop_draws);
+}
+
+void VkDeviceContext::bind_global_shadow_resources(BufferHandle slots_buf, TextureHandle atlas_tex) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindless_set == VK_NULL_HANDLE) return;
+    if (slots_buf.is_valid()) {
+        bind_global_buffer(15u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, slots_buf);
+    }
+    if (atlas_tex.is_valid()) {
+        const VkTextureInfo info = get_vk_texture(atlas_tex);
+        if (info.view != VK_NULL_HANDLE) {
+            VkDescriptorImageInfo img_info{};
+            img_info.imageView = info.view;
+            img_info.imageLayout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+
+            VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+            write.dstSet = m_impl->bindless_set;
+            write.dstBinding = 16u;
+            write.descriptorCount = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+            write.pImageInfo = &img_info;
+            vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+        }
+    }
+}
+
+void VkDeviceContext::bind_global_froxel_textures(TextureHandle scatter, TextureHandle integrated_rw,
+                                                    TextureHandle integrated_sampled, TextureHandle history_sampled,
+                                                    TextureHandle scatter_sampled) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindless_set == VK_NULL_HANDLE) return;
+
+    struct BindingSpec {
+        uint32_t binding;
+        TextureHandle handle;
+        VkDescriptorType type;
+        VkImageLayout layout;
+    };
+    const BindingSpec specs[5] = {
+        { 17u, scatter, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL },
+        { 18u, integrated_rw, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_IMAGE_LAYOUT_GENERAL },
+        { 19u, integrated_sampled, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { 20u, history_sampled, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+        { 21u, scatter_sampled, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
+    };
+
+    VkDescriptorImageInfo infos[5]{};
+    VkWriteDescriptorSet writes[5]{};
+    uint32_t write_count = 0;
+    for (const auto& sp : specs) {
+        if (!sp.handle.is_valid()) continue;
+        const VkImageView view = get_vk_texture_view(sp.handle);
+        if (view == VK_NULL_HANDLE) continue;
+        infos[write_count].imageView = view;
+        infos[write_count].imageLayout = sp.layout;
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = sp.binding;
+        writes[write_count].descriptorCount = 1;
+        writes[write_count].descriptorType = sp.type;
+        writes[write_count].pImageInfo = &infos[write_count];
+        ++write_count;
+    }
+    if (write_count > 0) {
+        vkUpdateDescriptorSets(m_impl->device, write_count, writes, 0, nullptr);
+    }
 }
 
 SampleCount VkDeviceContext::clamp_supported_msaa(SampleCount requested, TextureFormat color_fmt) const noexcept {

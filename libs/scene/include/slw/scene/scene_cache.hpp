@@ -27,6 +27,10 @@ struct SceneCacheStats {
 [[nodiscard]] std::filesystem::path scene_cache_path_for_map(const std::filesystem::path& cache_dir,
                                                              std::string_view map_name);
 
+// Returns the companion enhancement sidecar cache file path (<stem>.enh.slwcache) inside cache_dir.
+[[nodiscard]] std::filesystem::path enhancement_cache_path_for_map(const std::filesystem::path& cache_dir,
+                                                                   std::string_view map_name);
+
 // Serializes WorldScene IR to disk atomically (write .tmp then rename).
 [[nodiscard]] VoidResult save_scene_cache(const std::filesystem::path& cache_path, const WorldScene& scene,
                                           uint64_t source_fingerprint, const SceneBuildOptions& options = {});

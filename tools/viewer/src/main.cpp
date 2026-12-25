@@ -60,6 +60,7 @@ struct CliOptions {
     bool use_thread_pool = true;
     bool test_graphics_switch = false;
     bool enable_audio = false;
+    std::filesystem::path override_file;
     slw::GraphicsConfig graphics{};
     float sim_time = 0.0f;
     std::optional<glm::vec2> cursor_norm;
@@ -97,6 +98,10 @@ void print_usage() {
                 "  --model <lvl>         Model detail: low | medium | high\n"
                 "  --particles <lvl>     Particle/effect detail: low | medium | high\n"
                 "  --filter <mode>       Texture filter: bilinear | trilinear | aniso4x | aniso8x | aniso16x\n"
+                "  --shadows <mode>      Dynamic shadows: off | contact | dynamic | high\n"
+                "  --volumetrics <mode>  Volumetric light: off | screen_space | froxel\n"
+                "  --bloom               Enable lightweight HDR bloom\n"
+                "  --override-file <p>   Load per-map visual override TOML file\n"
                 "  --test-graphics-switch Exercise live in-place 4x->1x->2x->1440p switching offscreen\n"
                 "  --stress-lights <n>   Spawn N animated dynamic point/spot lights (0..1024)\n"
                 "  --stress-entities <m> Spawn M animated stress ECS entities (0..4096)\n"
@@ -356,6 +361,40 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 return false;
             }
             opt.stress_lights = *n;
+        } else if (arg == "--shadows") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "off"))
+                opt.graphics.shadow_quality = slw::ShadowQuality::Off;
+            else if (slw::util::equals_ignore_case(val, "contact"))
+                opt.graphics.shadow_quality = slw::ShadowQuality::Contact;
+            else if (slw::util::equals_ignore_case(val, "dynamic"))
+                opt.graphics.shadow_quality = slw::ShadowQuality::Dynamic;
+            else if (slw::util::equals_ignore_case(val, "high"))
+                opt.graphics.shadow_quality = slw::ShadowQuality::High;
+            else {
+                std::fprintf(stderr, "Invalid --shadows value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--volumetrics") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "off"))
+                opt.graphics.volumetric_quality = slw::VolumetricQuality::Off;
+            else if (slw::util::equals_ignore_case(val, "screen_space"))
+                opt.graphics.volumetric_quality = slw::VolumetricQuality::ScreenSpace;
+            else if (slw::util::equals_ignore_case(val, "froxel"))
+                opt.graphics.volumetric_quality = slw::VolumetricQuality::Froxel;
+            else {
+                std::fprintf(stderr, "Invalid --volumetrics value: '%s'\n", val);
+                return false;
+            }
+        } else if (arg == "--bloom") {
+            opt.graphics.enable_bloom = true;
+        } else if (arg == "--override-file") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            opt.override_file = val;
         } else if (arg == "--stress-entities") {
             const char* val = require_value(i, arg);
             if (!val) return false;
@@ -1048,6 +1087,14 @@ int main(int argc, char** argv) {
     if (auto gr = renderer.apply_graphics_config(opt.graphics); !gr) {
         slw::log::error("apply_graphics_config failed: {}", gr.error().message);
         return 1;
+    }
+    if (!opt.override_file.empty()) {
+        auto ov = slw::load_map_override_file(opt.override_file);
+        if (!ov) {
+            slw::log::error("Failed to load override file '{}': {}", opt.override_file.string(), ov.error().message);
+            return 1;
+        }
+        renderer.set_map_override(*ov);
     }
 
     // Offscreen screenshot verification mode

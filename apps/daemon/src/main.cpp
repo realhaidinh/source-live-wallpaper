@@ -691,6 +691,24 @@ struct RenderRuntime {
         if (auto up_res = renderer.upload_scene(scene); !up_res) {
             return up_res;
         }
+        {
+            const std::filesystem::path ov_dir = resolve_config_path().parent_path() / "overrides";
+            const std::filesystem::path ov_path = slw::map_override_path(ov_dir, loaded.config.map);
+            if (!ov_path.empty()) {
+                auto ov = slw::load_map_override_file(ov_path);
+                if (ov && ov->has_value()) {
+                    renderer.set_map_override(*ov);
+                    slw::log::info("Loaded map visual override '{}'", ov_path.string());
+                } else {
+                    if (!ov) {
+                        slw::log::warn("Invalid map override '{}': {}", ov_path.string(), ov.error().message);
+                    }
+                    renderer.set_map_override(std::nullopt);
+                }
+            } else {
+                renderer.set_map_override(std::nullopt);
+            }
+        }
         loaded_map = loaded.config.map;
         has_loaded_scene = true;
 
@@ -1083,8 +1101,9 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         const auto frame_start = std::chrono::steady_clock::now();
-        const uint32_t fps_cap = (cfg_copy.fps_cap == 60) ? 60u : 30u;
-        const auto frame_budget = std::chrono::nanoseconds(1'000'000'000LL / fps_cap);
+        const uint32_t fps_cap = (cfg_copy.fps_cap == 0u || cfg_copy.fps_cap == 60u) ? cfg_copy.fps_cap : 30u;
+        const auto frame_budget = (fps_cap > 0u) ? std::chrono::nanoseconds(1'000'000'000LL / fps_cap)
+                                                 : std::chrono::nanoseconds::zero();
 
         if (rt.rhi.swapchain_width() == 0 || rt.rhi.swapchain_height() == 0) {
             Sleep(50);
@@ -1119,7 +1138,9 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             continue;
         }
         if (!*acq) {
-            frame_timer.wait_until(frame_start + frame_budget);
+            if (fps_cap > 0u) {
+                frame_timer.wait_until(frame_start + frame_budget);
+            }
             continue;
         }
 
@@ -1356,7 +1377,9 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             reset_slo_window();
         }
 
-        frame_timer.wait_until(frame_start + frame_budget);
+        if (fps_cap > 0u) {
+            frame_timer.wait_until(frame_start + frame_budget);
+        }
     }
 
     rt.release_gpu();
@@ -1791,8 +1814,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         case slw::ipc::MsgType::SetFpsCap: {
             auto p = slw::ipc::deserialize_set_fps_cap(req.payload);
-            if (!p || (p->fps_cap != 30u && p->fps_cap != 60u)) {
-                return make_err(slw::ErrorCode::ConfigError, "fps_cap must be 30 or 60");
+            if (!p || (p->fps_cap != 0u && p->fps_cap != 30u && p->fps_cap != 60u)) {
+                return make_err(slw::ErrorCode::ConfigError, "fps_cap must be 0 (uncapped), 30, or 60");
             }
             slw::Config snap_cfg;
             {

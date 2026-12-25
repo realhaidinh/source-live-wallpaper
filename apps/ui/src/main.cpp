@@ -186,7 +186,7 @@ struct UiAppState {
     // Editable UI fields
     char map_filter[128]{};
     std::string selected_map;
-    int fps_cap_index = 0; // 0 = 30, 1 = 60
+    int fps_cap_index = 0; // 0 = 30, 1 = 60, 2 = uncapped (0)
     float exposure = 1.0f;
     bool pause_when_occluded = true;
     bool pause_on_battery = true;
@@ -220,7 +220,7 @@ struct UiAppState {
 
     void sync_editors_from_config() {
         selected_map = config.map;
-        fps_cap_index = (config.fps_cap == 60u) ? 1 : 0;
+        fps_cap_index = (config.fps_cap == 0u) ? 2 : (config.fps_cap == 60u ? 1 : 0);
         exposure = config.exposure;
         pause_when_occluded = config.pause_when_occluded;
         pause_on_battery = config.pause_on_battery;
@@ -371,7 +371,7 @@ struct UiAppState {
     }
 
     void send_apply_settings() {
-        const uint32_t fps = (fps_cap_index == 1) ? 60u : 30u;
+        const uint32_t fps = (fps_cap_index == 2) ? 0u : (fps_cap_index == 1 ? 60u : 30u);
         {
             const auto p = slw::ipc::serialize_set_fps_cap(slw::ipc::SetFpsCapPayload{ fps, true });
             handle_ack_response(client.send_request(slw::ipc::MsgType::SetFpsCap, p));
@@ -530,6 +530,8 @@ void draw_ui(UiAppState& app) {
     if (app.connected) {
         if (app.telemetry.paused) {
             ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.25f, 1.0f), "PAUSED (%s)", app.telemetry.pause_reasons.c_str());
+        } else if (app.telemetry.fps_cap == 0u) {
+            ImGui::TextColored(ImVec4(0.35f, 0.88f, 0.45f, 1.0f), "RUNNING  %.1f FPS (Uncapped)", app.telemetry.fps);
         } else {
             ImGui::TextColored(ImVec4(0.35f, 0.88f, 0.45f, 1.0f), "RUNNING  %.1f/%u FPS", app.telemetry.fps,
                                app.telemetry.fps_cap);
@@ -690,6 +692,8 @@ void draw_ui(UiAppState& app) {
                 ImGui::RadioButton("30 FPS", &app.fps_cap_index, 0);
                 ImGui::SameLine();
                 ImGui::RadioButton("60 FPS", &app.fps_cap_index, 1);
+                ImGui::SameLine();
+                ImGui::RadioButton("Uncapped", &app.fps_cap_index, 2);
 
                 ImGui::SliderFloat("Exposure", &app.exposure, 0.1f, 4.0f, "%.2f");
                 ImGui::SameLine();
@@ -1047,7 +1051,9 @@ void draw_ui(UiAppState& app) {
                     row("Current Map", app.telemetry.current_map);
                     row("Last Map Load", std::format("{:.1f} ms ({})", app.telemetry.last_load_ms,
                                                      app.telemetry.last_load_cache_hit ? "Cache HIT" : "Cache MISS"));
-                    row("Frame Rate", std::format("{:.1f} / {} FPS", app.telemetry.fps, app.telemetry.fps_cap));
+                    row("Frame Rate", app.telemetry.fps_cap == 0u
+                                          ? std::format("{:.1f} FPS (Uncapped)", app.telemetry.fps)
+                                          : std::format("{:.1f} / {} FPS", app.telemetry.fps, app.telemetry.fps_cap));
                     row("CPU Record / Wall",
                         std::format("{:.3f} ms / {:.2f} ms", app.telemetry.avg_rec_cpu_ms, app.telemetry.avg_wall_ms));
                     row("Draw Calls", std::format("{}", app.telemetry.draw_calls));

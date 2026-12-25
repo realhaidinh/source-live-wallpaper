@@ -46,6 +46,7 @@ enum TextureUsageFlags : uint32_t {
     k_texture_usage_depth_attachment = 1u << 2u,
     k_texture_usage_transfer_dst = 1u << 3u,
     k_texture_usage_transfer_src = 1u << 4u,
+    k_texture_usage_storage = 1u << 5u,
 };
 
 enum class SampleCount : uint8_t {
@@ -100,6 +101,7 @@ enum class SamplerSlot : uint32_t {
     LinearWrapAniso = 0,
     LinearClamp = 1,
     PointClamp = 2,
+    ShadowCompare = 3,
 };
 
 struct BufferDesc {
@@ -112,6 +114,7 @@ struct BufferDesc {
 struct TextureDesc {
     uint32_t width = 1;
     uint32_t height = 1;
+    uint32_t depth = 1;
     uint32_t mip_levels = 1;
     uint32_t array_layers = 1;
     TextureFormat format = TextureFormat::Rgba8Unorm;
@@ -119,6 +122,7 @@ struct TextureDesc {
     uint32_t usage = k_texture_usage_sampled | k_texture_usage_transfer_dst;
     bool register_bindless = true;
     bool is_cubemap = false; // When true, array_layers must be 6
+    bool is_3d = false;      // When true, creates VK_IMAGE_TYPE_3D / VK_IMAGE_VIEW_TYPE_3D
     std::string_view debug_name;
 };
 
@@ -157,6 +161,9 @@ struct GraphicsPipelineDesc {
     bool depth_test_enable = false;
     bool depth_write_enable = false;
     DepthCompare depth_compare = DepthCompare::LessEqual;
+    bool depth_bias_enable = false;
+    float depth_bias_constant = 0.0f;
+    float depth_bias_slope = 0.0f;
     BlendMode blend_mode = BlendMode::Opaque;
     bool alpha_to_coverage = false;
     std::string_view debug_name;

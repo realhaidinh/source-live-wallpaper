@@ -710,6 +710,11 @@ std::filesystem::path scene_cache_path_for_map(const std::filesystem::path& cach
     return cache_dir / (sanitize_map_cache_key(map_name) + ".slwcache");
 }
 
+std::filesystem::path enhancement_cache_path_for_map(const std::filesystem::path& cache_dir,
+                                                     std::string_view map_name) {
+    return cache_dir / (sanitize_map_cache_key(map_name) + ".enh.slwcache");
+}
+
 VoidResult save_scene_cache(const std::filesystem::path& cache_path, const WorldScene& scene,
                             uint64_t source_fingerprint, const SceneBuildOptions& options) {
     std::error_code ec;

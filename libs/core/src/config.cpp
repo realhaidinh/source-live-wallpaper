@@ -155,6 +155,47 @@ std::string_view to_toml_string(WaterReflectionQuality v) noexcept {
     return "high";
 }
 
+Result<ShadowQuality> parse_shadow_quality(std::string_view v) {
+    if (util::equals_ignore_case(v, "off")) return ShadowQuality::Off;
+    if (util::equals_ignore_case(v, "contact")) return ShadowQuality::Contact;
+    if (util::equals_ignore_case(v, "dynamic")) return ShadowQuality::Dynamic;
+    if (util::equals_ignore_case(v, "high")) return ShadowQuality::High;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.shadows '{}'", v);
+}
+
+std::string_view to_toml_string(ShadowQuality v) noexcept {
+    switch (v) {
+    case ShadowQuality::Off:
+        return "off";
+    case ShadowQuality::Contact:
+        return "contact";
+    case ShadowQuality::Dynamic:
+        return "dynamic";
+    case ShadowQuality::High:
+        return "high";
+    }
+    return "off";
+}
+
+Result<VolumetricQuality> parse_volumetric_quality(std::string_view v) {
+    if (util::equals_ignore_case(v, "off")) return VolumetricQuality::Off;
+    if (util::equals_ignore_case(v, "screen_space")) return VolumetricQuality::ScreenSpace;
+    if (util::equals_ignore_case(v, "froxel")) return VolumetricQuality::Froxel;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.volumetrics '{}'", v);
+}
+
+std::string_view to_toml_string(VolumetricQuality v) noexcept {
+    switch (v) {
+    case VolumetricQuality::Off:
+        return "off";
+    case VolumetricQuality::ScreenSpace:
+        return "screen_space";
+    case VolumetricQuality::Froxel:
+        return "froxel";
+    }
+    return "off";
+}
+
 } // namespace
 
 GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
@@ -169,6 +210,9 @@ GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
             WaterDetail::Simple,
             QualityLevel::Low,
             WaterReflectionQuality::Medium,
+            ShadowQuality::Off,
+            VolumetricQuality::Off,
+            false,
         };
     case QualityPreset::Medium:
         return GraphicsConfig{
@@ -180,6 +224,9 @@ GraphicsConfig graphics_preset_config(QualityPreset preset) noexcept {
             WaterDetail::ReflectWorld,
             QualityLevel::Medium,
             WaterReflectionQuality::Medium,
+            ShadowQuality::Off,
+            VolumetricQuality::Off,
+            false,
         };
     case QualityPreset::High:
     case QualityPreset::Custom:
@@ -220,7 +267,9 @@ bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept {
            static_cast<uint8_t>(cfg.lighting_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.water_detail) <= static_cast<uint8_t>(WaterDetail::ReflectAll) &&
            static_cast<uint8_t>(cfg.particle_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
-           static_cast<uint8_t>(cfg.water_reflection_quality) <= static_cast<uint8_t>(WaterReflectionQuality::High);
+           static_cast<uint8_t>(cfg.water_reflection_quality) <= static_cast<uint8_t>(WaterReflectionQuality::High) &&
+           static_cast<uint8_t>(cfg.shadow_quality) <= static_cast<uint8_t>(ShadowQuality::High) &&
+           static_cast<uint8_t>(cfg.volumetric_quality) <= static_cast<uint8_t>(VolumetricQuality::Froxel);
 }
 
 Result<Config> parse_config(std::string_view toml_text) {
@@ -244,8 +293,8 @@ Result<Config> parse_config(std::string_view toml_text) {
     }
 
     if (auto fps = tbl["fps_cap"].value<int64_t>()) {
-        if (*fps != 30 && *fps != 60) {
-            return make_error(ErrorCode::ConfigError, "'fps_cap' must be 30 or 60 (got {})", *fps);
+        if (*fps != 0 && *fps != 30 && *fps != 60) {
+            return make_error(ErrorCode::ConfigError, "'fps_cap' must be 0 (uncapped), 30, or 60 (got {})", *fps);
         }
         cfg.fps_cap = static_cast<uint32_t>(*fps);
     }
@@ -399,6 +448,27 @@ Result<Config> parse_config(std::string_view toml_text) {
             if (!r) return std::unexpected(r.error());
             cfg.graphics.water_reflection_quality = *r;
         }
+        if (auto sq = get_str("shadows"); !sq) {
+            return std::unexpected(sq.error());
+        } else if (*sq) {
+            auto r = parse_shadow_quality(**sq);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.shadow_quality = *r;
+        }
+        if (auto vq = get_str("volumetrics"); !vq) {
+            return std::unexpected(vq.error());
+        } else if (*vq) {
+            auto r = parse_volumetric_quality(**vq);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.volumetric_quality = *r;
+        }
+        if (const toml::node* bloom_node = gfx_tbl->get("bloom")) {
+            auto b = bloom_node->value_exact<bool>();
+            if (!b) {
+                return make_error(ErrorCode::ConfigError, "Field 'graphics.bloom' must be a boolean");
+            }
+            cfg.graphics.enable_bloom = *b;
+        }
     }
 
     return cfg;
@@ -416,7 +486,8 @@ std::string serialize_config(const Config& cfg) {
     toml::table root;
     root.insert("game_dir", cfg.game_dir.generic_string());
     root.insert("map", cfg.map);
-    root.insert("fps_cap", static_cast<int64_t>(cfg.fps_cap == 60 ? 60 : 30));
+    const int64_t out_fps_cap = (cfg.fps_cap == 0u || cfg.fps_cap == 60u) ? static_cast<int64_t>(cfg.fps_cap) : 30;
+    root.insert("fps_cap", out_fps_cap);
     root.insert("exposure", static_cast<double>(cfg.exposure));
     root.insert("pause_when_occluded", cfg.pause_when_occluded);
     root.insert("pause_on_battery", cfg.pause_on_battery);
@@ -460,6 +531,9 @@ std::string serialize_config(const Config& cfg) {
         gfx_tbl.insert("water_detail", to_toml_string(cfg.graphics.water_detail));
         gfx_tbl.insert("particle_detail", to_toml_string(cfg.graphics.particle_detail));
         gfx_tbl.insert("water_reflection_quality", to_toml_string(cfg.graphics.water_reflection_quality));
+        gfx_tbl.insert("shadows", to_toml_string(cfg.graphics.shadow_quality));
+        gfx_tbl.insert("volumetrics", to_toml_string(cfg.graphics.volumetric_quality));
+        gfx_tbl.insert("bloom", cfg.graphics.enable_bloom);
         root.insert("graphics", std::move(gfx_tbl));
     }
 

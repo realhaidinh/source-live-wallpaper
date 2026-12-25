@@ -6,7 +6,7 @@ game_dir = ""
 # Map name inside <game_dir>/maps (without .bsp extension)
 map = "background01"
 
-# Target framerate cap (30 or 60)
+# Target framerate cap (0 = uncapped, 30, or 60)
 fps_cap = 30
 
 # Exposure multiplier (used when auto-exposure is inactive or as user bias)
@@ -71,3 +71,9 @@ water_detail = "reflect_all"
 water_reflection_quality = "high"
 # low | medium | high
 particle_detail = "high"
+# off | contact | dynamic | high
+shadows = "off"
+# off | screen_space | froxel
+volumetrics = "off"
+# Enable lightweight HDR bloom
+bloom = false

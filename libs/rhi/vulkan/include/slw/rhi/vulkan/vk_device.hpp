@@ -100,6 +100,7 @@ public:
     [[nodiscard]] VkBuffer get_vk_buffer(BufferHandle handle) const noexcept;
     [[nodiscard]] void* get_buffer_mapped_ptr(BufferHandle handle) const noexcept;
     [[nodiscard]] VkTextureInfo get_vk_texture(TextureHandle handle) const noexcept;
+    [[nodiscard]] VkImageView get_vk_texture_view(TextureHandle handle) const noexcept;
     [[nodiscard]] uint32_t get_bindless_index(TextureHandle handle) const noexcept;
     [[nodiscard]] VkPipeline get_vk_pipeline(PipelineHandle handle) const noexcept;
 
@@ -127,6 +128,12 @@ public:
     void bind_global_cluster_buffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices);
     void bind_global_bone_matrices_buffer(BufferHandle handle);
     void bind_global_draw_data_buffers(BufferHandle world_draws, BufferHandle prop_draws);
+    // Updates Set 0 bindings 15..16 (shadow slots SSBO + shadow atlas sampled depth image); caller must ensure GPU is idle.
+    void bind_global_shadow_resources(BufferHandle slots_buf, TextureHandle atlas_tex);
+    // Updates Set 0 bindings 17..21 (froxel 3D storage & sampled images); caller must ensure GPU is idle.
+    void bind_global_froxel_textures(TextureHandle scatter, TextureHandle integrated_rw,
+                                     TextureHandle integrated_sampled, TextureHandle history_sampled,
+                                     TextureHandle scatter_sampled);
     [[nodiscard]] VkFormat swapchain_vk_format() const noexcept;
     [[nodiscard]] TextureFormat swapchain_format() const noexcept;
     [[nodiscard]] uint32_t swapchain_width() const noexcept;

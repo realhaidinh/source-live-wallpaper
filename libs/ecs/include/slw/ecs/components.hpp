@@ -16,6 +16,19 @@ inline constexpr uint32_t k_invalid_external_id = UINT32_MAX;
 inline constexpr uint32_t k_light_flag_enabled = 1u << 0u;
 inline constexpr uint32_t k_light_flag_baked_in_lightmap = 1u << 1u; // Skip in world.hlsl (baked into BSP lightmap)
 inline constexpr uint32_t k_light_flag_dynamic = 1u << 2u; // Eligible for dynamic specular glints in water.hlsl
+inline constexpr uint32_t k_light_flag_casts_shadow = 1u << 3u;
+inline constexpr uint32_t k_light_shadow_slot_shift = 16u;
+inline constexpr uint32_t k_light_shadow_slot_mask = 0xFFu << k_light_shadow_slot_shift;
+inline constexpr uint32_t k_invalid_shadow_slot = 0xFFu;
+
+[[nodiscard]] constexpr uint32_t pack_light_shadow_slot(uint32_t flags, uint32_t slot) noexcept {
+    const uint32_t clamped = (slot < k_invalid_shadow_slot) ? slot : k_invalid_shadow_slot;
+    return (flags & ~k_light_shadow_slot_mask) | (clamped << k_light_shadow_slot_shift);
+}
+
+[[nodiscard]] constexpr uint32_t unpack_light_shadow_slot(uint32_t flags) noexcept {
+    return (flags & k_light_shadow_slot_mask) >> k_light_shadow_slot_shift;
+}
 
 enum class LightKind : uint8_t {
     Point = 0,

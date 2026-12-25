@@ -2,6 +2,7 @@ add_library(slw_core STATIC
     src/log.cpp
     src/thread_pool.cpp
     src/config.cpp
+    src/map_override.cpp
 )
 
 target_include_directories(slw_core PUBLIC

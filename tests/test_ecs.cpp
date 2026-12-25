@@ -41,3 +41,31 @@ TEST_CASE("slw_ecs: Source lightstyle pattern evaluation") {
     CHECK(slw::ecs::evaluate_light_style(1, "", -5.0) ==
           doctest::Approx(1.0f)); // clamps negative time to frame 0 ('m')
 }
+
+TEST_CASE("slw_ecs: light shadow flag and slot bit-packing") {
+    const uint32_t base_flags =
+        slw::ecs::k_light_flag_enabled | slw::ecs::k_light_flag_dynamic | slw::ecs::k_light_flag_casts_shadow;
+    CHECK((slw::ecs::k_light_flag_casts_shadow) == (1u << 3u));
+    CHECK(slw::ecs::k_invalid_shadow_slot == 0xFFu);
+
+    const uint32_t packed_0 = slw::ecs::pack_light_shadow_slot(base_flags, 0u);
+    CHECK((packed_0 & 0xFu) == base_flags);
+    CHECK(slw::ecs::unpack_light_shadow_slot(packed_0) == 0u);
+
+    const uint32_t packed_42 = slw::ecs::pack_light_shadow_slot(base_flags, 42u);
+    CHECK((packed_42 & 0xFu) == base_flags);
+    CHECK(slw::ecs::unpack_light_shadow_slot(packed_42) == 42u);
+
+    // Repacking overwrites previous slot cleanly while preserving lower flags
+    const uint32_t repacked = slw::ecs::pack_light_shadow_slot(packed_42, 254u);
+    CHECK((repacked & 0xFu) == base_flags);
+    CHECK(slw::ecs::unpack_light_shadow_slot(repacked) == 254u);
+
+    const uint32_t packed_invalid = slw::ecs::pack_light_shadow_slot(packed_42, slw::ecs::k_invalid_shadow_slot);
+    CHECK((packed_invalid & 0xFu) == base_flags);
+    CHECK(slw::ecs::unpack_light_shadow_slot(packed_invalid) == slw::ecs::k_invalid_shadow_slot);
+
+    // Out-of-range slot clamps to k_invalid_shadow_slot
+    const uint32_t packed_oor = slw::ecs::pack_light_shadow_slot(base_flags, 999u);
+    CHECK(slw::ecs::unpack_light_shadow_slot(packed_oor) == slw::ecs::k_invalid_shadow_slot);
+}

@@ -29,9 +29,22 @@ static const uint SLW_LIGHT_POINT       = 0u;
 static const uint SLW_LIGHT_SPOT        = 1u;
 static const uint SLW_LIGHT_DIRECTIONAL = 2u;
 
-static const uint SLW_LIGHT_FLAG_ENABLED  = 1u << 0u;
-static const uint SLW_LIGHT_FLAG_BAKED_LM = 1u << 1u;
-static const uint SLW_LIGHT_FLAG_DYNAMIC  = 1u << 2u;
+static const uint SLW_LIGHT_FLAG_ENABLED      = 1u << 0u;
+static const uint SLW_LIGHT_FLAG_BAKED_LM     = 1u << 1u;
+static const uint SLW_LIGHT_FLAG_DYNAMIC      = 1u << 2u;
+static const uint SLW_LIGHT_FLAG_CASTS_SHADOW = 1u << 3u;
+static const uint SLW_LIGHT_SHADOW_SLOT_SHIFT = 16u;
+static const uint SLW_INVALID_SHADOW_SLOT     = 0xFFu;
+static const uint SLW_MAX_SHADOW_SLOTS        = 32u;
+static const uint SLW_SHADOW_FLAG_DYNAMIC_ONLY = 1u << 0u;
+
+// 96 bytes exact (matches ShadowSlotDataGpu in world_renderer.cpp)
+struct ShadowSlotData
+{
+    float4x4 lightViewProj;
+    float4   uvRect; // xy = atlas offset [0,1], zw = atlas size [0,1]
+    float4   params; // x = bias, y = normalOffset, z = texelSize, w = asfloat(flags)
+};
 
 // 96 bytes (shrunk from 352 B; point/spot lights now come from clustered forward grid)
 struct PropLightingEntry
@@ -80,7 +93,7 @@ struct WaterMaterialData
     uint   flags;                 // SLW_MAT_HAS_BUMP | SLW_MAT_BUMP_SNORM | SLW_MAT_HAS_NORMAL | SLW_MAT_WATER_ABOVE | SLW_MAT_WATER_FOG
 };
 
-// 448 bytes (exact 16-byte aligned)
+// 640 bytes (exact 16-byte aligned)
 struct FrameGlobalsData
 {
     float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
@@ -108,9 +121,16 @@ struct FrameGlobalsData
     uint4    clusterDimsAndCounts; // x = 16, y = 9, z = 24, w = debugClusters (0/1)
     float4   clusterZParams;       // x = zNear, y = zFar, z = scale, w = bias
     uint4    lightCountsAndFlags;  // x = totalLightCount, y = dirLightCount, z = dirLightOffset, w = nonBakedPointSpotCount
+    float4   volumetricParams;     // x = density, y = anisotropy, z = maxDist, w = godrayStrength
+    uint4    shadowAndVolMeta;     // x = sunCascadeCount, y = sunCascadeSlotOffset, z = volQualityMode, w = resetFroxelHistory
+    float4   csmSplits;            // x = split0, y = split1, z = split2, w = maxDist
+    float4x4 prevViewProj;         // Previous frame viewProj for temporal froxel reprojection
+    float4   screenGodrayParams;   // xy = sunScreenUV, z = sunInFront01, w = intensity
+    float4x4 invViewProj;          // Current frame inverse viewProj for froxel world reconstruction
 };
 
-[[vk::binding(0, 0)]] SamplerState g_samplers[3];
+[[vk::binding(0, 0)]] SamplerState g_samplers[4];
+[[vk::binding(0, 0)]] SamplerComparisonState g_shadowSamplers[4];
 [[vk::binding(1, 0)]] Texture2D g_textures[];
 [[vk::binding(2, 0)]] StructuredBuffer<PropLightingEntry> g_propLights;
 [[vk::binding(3, 0)]] TextureCube g_cubemaps[];
@@ -179,10 +199,18 @@ struct PropDrawData
 [[vk::binding(12, 0)]] StructuredBuffer<float4> g_boneMatrices;
 [[vk::binding(13, 0)]] StructuredBuffer<WorldDrawData> g_worldDraws;
 [[vk::binding(14, 0)]] StructuredBuffer<PropDrawData> g_propDraws;
+[[vk::binding(15, 0)]] StructuredBuffer<ShadowSlotData> g_shadowSlots;
+[[vk::binding(16, 0)]] Texture2D<float> g_shadowAtlas;
+[[vk::binding(17, 0)]] RWTexture3D<float4> g_froxelScatterRW;
+[[vk::binding(18, 0)]] RWTexture3D<float4> g_froxelIntegratedRW;
+[[vk::binding(19, 0)]] Texture3D<float4> g_froxelIntegratedSampled;
+[[vk::binding(20, 0)]] Texture3D<float4> g_froxelHistorySampled;
+[[vk::binding(21, 0)]] Texture3D<float4> g_froxelScatterSampled;
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
 static const uint SLW_SAMPLER_POINT_CLAMP       = 2u;
+static const uint SLW_SAMPLER_SHADOW_COMPARE    = 3u;
 
 // Material / draw flags
 static const uint SLW_MAT_UNLIT             = 1u << 0u;
@@ -395,6 +423,12 @@ struct ClusterBuildPushConstants
     float zFar;
     float screenWidth;
     float screenHeight;
+};
+
+// 64 bytes (depth-only shadow push constant)
+struct ShadowPushConstants
+{
+    float4x4 lightViewProj;
 };
 
 // 80 bytes

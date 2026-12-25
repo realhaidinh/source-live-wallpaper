@@ -97,6 +97,13 @@ TEST_CASE("TOML Config parsing") {
     auto bad_fps = slw::parse_config("fps_cap = 144");
     CHECK(!bad_fps.has_value());
     CHECK(bad_fps.error().code == slw::ErrorCode::ConfigError);
+
+    auto uncapped_fps = slw::parse_config("fps_cap = 0");
+    REQUIRE(uncapped_fps.has_value());
+    CHECK(uncapped_fps->fps_cap == 0u);
+    auto reparsed_uncapped = slw::parse_config(slw::serialize_config(*uncapped_fps));
+    REQUIRE(reparsed_uncapped.has_value());
+    CHECK(reparsed_uncapped->fps_cap == 0u);
 }
 
 TEST_CASE("Source coordinate system and 4:3 Hor+ FOV conversion") {
@@ -595,4 +602,58 @@ TEST_CASE("Config audio fields round-trip, defaults, and invalid value rejection
     CHECK(!slw::parse_config("audio_volume = -0.1\n").has_value());
     CHECK(!slw::parse_config("audio_volume = 1.5\n").has_value());
     CHECK(!slw::parse_config("audio_volume = nan\n").has_value());
+}
+
+TEST_CASE("GraphicsConfig shadows, volumetrics, and bloom defaults, round-trip, and validation") {
+    const slw::GraphicsConfig defaults{};
+    CHECK(defaults.shadow_quality == slw::ShadowQuality::Off);
+    CHECK(defaults.volumetric_quality == slw::VolumetricQuality::Off);
+    CHECK(defaults.enable_bloom == false);
+    CHECK(slw::is_valid_graphics_config(defaults));
+
+    slw::Config cfg{};
+    cfg.graphics.shadow_quality = slw::ShadowQuality::High;
+    cfg.graphics.volumetric_quality = slw::VolumetricQuality::Froxel;
+    cfg.graphics.enable_bloom = true;
+
+    const std::string text = slw::serialize_config(cfg);
+    auto reparsed = slw::parse_config(text);
+    REQUIRE(reparsed.has_value());
+    CHECK(reparsed->graphics.shadow_quality == slw::ShadowQuality::High);
+    CHECK(reparsed->graphics.volumetric_quality == slw::VolumetricQuality::Froxel);
+    CHECK(reparsed->graphics.enable_bloom == true);
+
+    auto contact = slw::parse_config("[graphics]\nshadows = \"contact\"\nvolumetrics = \"screen_space\"\nbloom = false\n");
+    REQUIRE(contact.has_value());
+    CHECK(contact->graphics.shadow_quality == slw::ShadowQuality::Contact);
+    CHECK(contact->graphics.volumetric_quality == slw::VolumetricQuality::ScreenSpace);
+    CHECK(contact->graphics.enable_bloom == false);
+
+    auto dynamic_s = slw::parse_config("[graphics]\nshadows = \"dynamic\"\nvolumetrics = \"off\"\n");
+    REQUIRE(dynamic_s.has_value());
+    CHECK(dynamic_s->graphics.shadow_quality == slw::ShadowQuality::Dynamic);
+    CHECK(dynamic_s->graphics.volumetric_quality == slw::VolumetricQuality::Off);
+
+    const std::string_view bad_configs[] = {
+        "[graphics]\nshadows = \"raytraced\"\n",
+        "[graphics]\nvolumetrics = \"raymarch\"\n",
+        "[graphics]\nshadows = 1\n",
+        "[graphics]\nvolumetrics = true\n",
+        "[graphics]\nbloom = \"yes\"\n",
+    };
+    for (const auto bad_toml : bad_configs) {
+        auto r = slw::parse_config(bad_toml);
+        CHECK(!r.has_value());
+        if (!r.has_value()) {
+            CHECK(r.error().code == slw::ErrorCode::ConfigError);
+        }
+    }
+
+    slw::GraphicsConfig bad_enum = defaults;
+    bad_enum.shadow_quality = static_cast<slw::ShadowQuality>(99);
+    CHECK(!slw::is_valid_graphics_config(bad_enum));
+
+    bad_enum = defaults;
+    bad_enum.volumetric_quality = static_cast<slw::VolumetricQuality>(99);
+    CHECK(!slw::is_valid_graphics_config(bad_enum));
 }

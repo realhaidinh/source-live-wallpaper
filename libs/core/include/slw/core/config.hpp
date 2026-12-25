@@ -60,6 +60,19 @@ enum class WaterReflectionQuality : uint8_t {
     High = 1,   // Full-resolution planar reflection target
 };
 
+enum class ShadowQuality : uint8_t {
+    Off = 0,
+    Contact = 1,
+    Dynamic = 2,
+    High = 3,
+};
+
+enum class VolumetricQuality : uint8_t {
+    Off = 0,
+    ScreenSpace = 1,
+    Froxel = 2,
+};
+
 struct GraphicsConfig {
     ResolutionTarget resolution = ResolutionTarget::Native;
     AntiAliasingMode anti_aliasing = AntiAliasingMode::Msaa4x;
@@ -69,6 +82,9 @@ struct GraphicsConfig {
     WaterDetail water_detail = WaterDetail::ReflectAll;
     QualityLevel particle_detail = QualityLevel::High;
     WaterReflectionQuality water_reflection_quality = WaterReflectionQuality::High;
+    ShadowQuality shadow_quality = ShadowQuality::Off;
+    VolumetricQuality volumetric_quality = VolumetricQuality::Off;
+    bool enable_bloom = false;
 
     bool operator==(const GraphicsConfig&) const noexcept = default;
 };

@@ -38,6 +38,76 @@ float ComputeLightAttenuation(float dist, float distSq, GpuLightData light)
     return atten;
 }
 
+uint UnpackLightShadowSlot(uint flags)
+{
+    return (flags >> SLW_LIGHT_SHADOW_SLOT_SHIFT) & 0xFFu;
+}
+
+// 4-tap rotated Poisson PCF sampling into the shared shadow atlas.
+float SampleShadowSlotPcf(uint slotIdx, float3 worldPos, float3 N)
+{
+    if (slotIdx >= SLW_MAX_SHADOW_SLOTS || slotIdx == SLW_INVALID_SHADOW_SLOT)
+    {
+        return 1.0f;
+    }
+    ShadowSlotData slot = g_shadowSlots[slotIdx];
+    float normalOffset = slot.params.y;
+    float bias = slot.params.x;
+    float texelSize = slot.params.z;
+
+    float3 biasedPos = worldPos + N * normalOffset;
+    float4 lp = mul(slot.lightViewProj, float4(biasedPos, 1.0f));
+    if (lp.w <= 1e-5f)
+    {
+        return 1.0f;
+    }
+    float3 ndc = lp.xyz / lp.w;
+    if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f)
+    {
+        return 1.0f;
+    }
+
+    // Vulkan clip Y maps to [0,1] via negative-height viewport:
+    float2 localUv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    float2 atlasUv = slot.uvRect.xy + localUv * slot.uvRect.zw;
+    float2 uvMin = slot.uvRect.xy + float2(texelSize, texelSize);
+    float2 uvMax = slot.uvRect.xy + slot.uvRect.zw - float2(texelSize, texelSize);
+    float cmpZ = saturate(ndc.z - bias);
+
+    static const float2 kOffsets[4] = {
+        float2(-0.375f, -0.875f),
+        float2( 0.875f, -0.375f),
+        float2(-0.875f,  0.375f),
+        float2( 0.375f,  0.875f)
+    };
+    float sum = 0.0f;
+    [unroll]
+    for (uint i = 0u; i < 4u; ++i)
+    {
+        float2 sampleUv = clamp(atlasUv + kOffsets[i] * texelSize, uvMin, uvMax);
+        sum += g_shadowAtlas.SampleCmpLevelZero(g_shadowSamplers[SLW_SAMPLER_SHADOW_COMPARE], sampleUv, cmpZ);
+    }
+    return sum * 0.25f;
+}
+
+float SampleSunCsmShadow(float3 worldPos, float3 N, float viewDepth)
+{
+    uint cascadeCount = g_frame.shadowAndVolMeta.x;
+    if (cascadeCount == 0u)
+    {
+        return 1.0f;
+    }
+    uint slotOffset = g_frame.shadowAndVolMeta.y;
+    uint c = 0u;
+    if (cascadeCount > 1u && viewDepth > g_frame.csmSplits.x) c = 1u;
+    if (cascadeCount > 2u && viewDepth > g_frame.csmSplits.y) c = 2u;
+    if (viewDepth > g_frame.csmSplits.w)
+    {
+        return 1.0f;
+    }
+    return SampleShadowSlotPcf(slotOffset + c, worldPos, N);
+}
+
 float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
 {
     if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) return float3(0.0f, 0.0f, 0.0f);
@@ -66,7 +136,16 @@ float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
         float cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
         atten *= cone;
     }
-    return light.color * (ndotl * atten);
+    float shadow = 1.0f;
+    if ((light.flags & SLW_LIGHT_FLAG_CASTS_SHADOW) != 0u)
+    {
+        uint slotIdx = UnpackLightShadowSlot(light.flags);
+        if (slotIdx != SLW_INVALID_SHADOW_SLOT)
+        {
+            shadow = SampleShadowSlotPcf(slotIdx, worldPos, N);
+        }
+    }
+    return light.color * (ndotl * atten * shadow);
 }
 
 float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
@@ -112,9 +191,11 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
     // Directional lights evaluated globally so props always receive sun/skylight.
     uint dirOffset = g_frame.lightCountsAndFlags.z;
     uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
+    float sunShadow = SampleSunCsmShadow(worldPos, N, viewDepth);
     for (uint d = 0u; d < dirCount; ++d)
     {
-        accum += EvalClusterLightDiffuse(g_lights[dirOffset + d], worldPos, N);
+        float s = (d == 0u) ? sunShadow : 1.0f;
+        accum += EvalClusterLightDiffuse(g_lights[dirOffset + d], worldPos, N) * s;
     }
 
     // Clustered point & spot lights (both baked BspWorldLights and dynamic/stress lights).

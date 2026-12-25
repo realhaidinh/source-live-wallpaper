@@ -2,6 +2,7 @@
 
 #include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
+#include "slw/core/map_override.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/scene/scene_ir.hpp"
@@ -180,6 +181,9 @@ public:
 
     // Optional non-owning thread pool used to parallelize High-priority NPC skeletal pose evaluation.
     void set_thread_pool(ThreadPool* pool) noexcept;
+
+    // Optional per-map visual override profile (sun, volumetrics, shadows, bloom, extra lights).
+    void set_map_override(std::optional<MapVisualOverride> ov);
 
     [[nodiscard]] VoidResult apply_graphics_config(const GraphicsConfig& cfg);
     [[nodiscard]] const GraphicsConfig& graphics_config() const noexcept;
