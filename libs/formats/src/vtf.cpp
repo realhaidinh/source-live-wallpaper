@@ -1,4 +1,5 @@
 #include "slw/formats/vtf.hpp"
+#include "slw/core/simd.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -117,6 +118,142 @@ uint64_t ComputeGpuSliceBytes(GpuTextureFormat fmt, uint32_t w, uint32_t h) noex
     return 0;
 }
 
+#if SLW_ARCH_X86_64
+SLW_SIMD_TARGET("avx2")
+void Swizzle4x8Avx2(
+    const uint8_t* s,
+    uint8_t* d,
+    uint32_t pixelCount,
+    int8_t m0, int8_t m1, int8_t m2, int8_t m3,
+    bool forceAlpha255) noexcept {
+
+    const auto c8 = [](int v) noexcept -> char { return static_cast<char>(v); };
+    const __m256i mask = _mm256_setr_epi8(
+        c8(m0), c8(m1), c8(m2), c8(m3), c8(m0 + 4), c8(m1 + 4), c8(m2 + 4), c8(m3 + 4),
+        c8(m0 + 8), c8(m1 + 8), c8(m2 + 8), c8(m3 + 8), c8(m0 + 12), c8(m1 + 12), c8(m2 + 12), c8(m3 + 12),
+        c8(m0), c8(m1), c8(m2), c8(m3), c8(m0 + 4), c8(m1 + 4), c8(m2 + 4), c8(m3 + 4),
+        c8(m0 + 8), c8(m1 + 8), c8(m2 + 8), c8(m3 + 8), c8(m0 + 12), c8(m1 + 12), c8(m2 + 12), c8(m3 + 12));
+    const __m256i alphaOr = forceAlpha255 ? _mm256_set1_epi32(static_cast<int>(0xFF000000u)) : _mm256_setzero_si256();
+
+    size_t i = 0;
+    const size_t n = pixelCount;
+    for (; i + 8u <= n; i += 8u) {
+        __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(s + i * 4u));
+        v = _mm256_shuffle_epi8(v, mask);
+        if (forceAlpha255) v = _mm256_or_si256(v, alphaOr);
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(d + i * 4u), v);
+    }
+    for (; i < n; ++i) {
+        d[i * 4u + 0u] = s[i * 4u + static_cast<size_t>(m0)];
+        d[i * 4u + 1u] = s[i * 4u + static_cast<size_t>(m1)];
+        d[i * 4u + 2u] = s[i * 4u + static_cast<size_t>(m2)];
+        d[i * 4u + 3u] = forceAlpha255 ? 255u : s[i * 4u + static_cast<size_t>(m3)];
+    }
+}
+
+SLW_SIMD_TARGET("ssse3")
+void Swizzle4x8Ssse3(
+    const uint8_t* s,
+    uint8_t* d,
+    uint32_t pixelCount,
+    int8_t m0, int8_t m1, int8_t m2, int8_t m3,
+    bool forceAlpha255) noexcept {
+
+    const auto c8 = [](int v) noexcept -> char { return static_cast<char>(v); };
+    const __m128i mask = _mm_setr_epi8(
+        c8(m0), c8(m1), c8(m2), c8(m3), c8(m0 + 4), c8(m1 + 4), c8(m2 + 4), c8(m3 + 4),
+        c8(m0 + 8), c8(m1 + 8), c8(m2 + 8), c8(m3 + 8), c8(m0 + 12), c8(m1 + 12), c8(m2 + 12), c8(m3 + 12));
+    const __m128i alphaOr = forceAlpha255 ? _mm_set1_epi32(static_cast<int>(0xFF000000u)) : _mm_setzero_si128();
+
+    size_t i = 0;
+    const size_t n = pixelCount;
+    for (; i + 4u <= n; i += 4u) {
+        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + i * 4u));
+        v = _mm_shuffle_epi8(v, mask);
+        if (forceAlpha255) v = _mm_or_si128(v, alphaOr);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + i * 4u), v);
+    }
+    for (; i < n; ++i) {
+        d[i * 4u + 0u] = s[i * 4u + static_cast<size_t>(m0)];
+        d[i * 4u + 1u] = s[i * 4u + static_cast<size_t>(m1)];
+        d[i * 4u + 2u] = s[i * 4u + static_cast<size_t>(m2)];
+        d[i * 4u + 3u] = forceAlpha255 ? 255u : s[i * 4u + static_cast<size_t>(m3)];
+    }
+}
+
+SLW_SIMD_TARGET("ssse3")
+void Expand3to4Ssse3(
+    const uint8_t* s,
+    uint8_t* d,
+    uint32_t pixelCount,
+    bool swapRB) noexcept {
+
+    const __m128i mask = swapRB
+        ? _mm_setr_epi8(2, 1, 0, -1, 5, 4, 3, -1, 8, 7, 6, -1, 11, 10, 9, -1)
+        : _mm_setr_epi8(0, 1, 2, -1, 3, 4, 5, -1, 6, 7, 8, -1, 9, 10, 11, -1);
+    const __m128i alphaOr = _mm_set1_epi32(static_cast<int>(0xFF000000u));
+
+    // Safe 16-byte load guard: i*3 + 16 <= pixelCount*3  <=>  i + 6 <= pixelCount
+    size_t i = 0;
+    const size_t n = pixelCount;
+    for (; i + 6u <= n; i += 4u) {
+        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(s + i * 3u));
+        v = _mm_or_si128(_mm_shuffle_epi8(v, mask), alphaOr);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(d + i * 4u), v);
+    }
+    for (; i < n; ++i) {
+        d[i * 4u + 0u] = s[i * 3u + (swapRB ? 2u : 0u)];
+        d[i * 4u + 1u] = s[i * 3u + 1u];
+        d[i * 4u + 2u] = s[i * 3u + (swapRB ? 0u : 2u)];
+        d[i * 4u + 3u] = 255u;
+    }
+}
+#endif
+
+void Swizzle4x8(
+    const uint8_t* s,
+    uint8_t* d,
+    uint32_t pixelCount,
+    int8_t m0, int8_t m1, int8_t m2, int8_t m3,
+    bool forceAlpha255) noexcept {
+#if SLW_ARCH_X86_64
+    const auto& cpu = simd::GetCpuFeatures();
+    if (cpu.avx2 && pixelCount >= 8u) {
+        Swizzle4x8Avx2(s, d, pixelCount, m0, m1, m2, m3, forceAlpha255);
+        return;
+    }
+    if (cpu.ssse3 && pixelCount >= 4u) {
+        Swizzle4x8Ssse3(s, d, pixelCount, m0, m1, m2, m3, forceAlpha255);
+        return;
+    }
+#endif
+    for (uint32_t i = 0; i < pixelCount; ++i) {
+        d[i * 4u + 0u] = s[i * 4u + static_cast<uint32_t>(m0)];
+        d[i * 4u + 1u] = s[i * 4u + static_cast<uint32_t>(m1)];
+        d[i * 4u + 2u] = s[i * 4u + static_cast<uint32_t>(m2)];
+        d[i * 4u + 3u] = forceAlpha255 ? 255u : s[i * 4u + static_cast<uint32_t>(m3)];
+    }
+}
+
+void Expand3to4(
+    const uint8_t* s,
+    uint8_t* d,
+    uint32_t pixelCount,
+    bool swapRB) noexcept {
+#if SLW_ARCH_X86_64
+    if (simd::GetCpuFeatures().ssse3 && pixelCount >= 6u) {
+        Expand3to4Ssse3(s, d, pixelCount, swapRB);
+        return;
+    }
+#endif
+    for (uint32_t i = 0; i < pixelCount; ++i) {
+        d[i * 4u + 0u] = s[i * 3u + (swapRB ? 2u : 0u)];
+        d[i * 4u + 1u] = s[i * 3u + 1u];
+        d[i * 4u + 2u] = s[i * 3u + (swapRB ? 0u : 2u)];
+        d[i * 4u + 3u] = 255u;
+    }
+}
+
 void ConvertSliceToGpu(
     VtfImageFormat srcFmt,
     std::span<const std::byte> src,
@@ -140,57 +277,27 @@ void ConvertSliceToGpu(
         return;
 
     case VtfImageFormat::Bgra8888:
-        for (uint32_t i = 0; i < pixelCount; ++i) {
-            d[i * 4 + 0] = s[i * 4 + 2];
-            d[i * 4 + 1] = s[i * 4 + 1];
-            d[i * 4 + 2] = s[i * 4 + 0];
-            d[i * 4 + 3] = s[i * 4 + 3];
-        }
+        Swizzle4x8(s, d, pixelCount, 2, 1, 0, 3, false);
         return;
 
     case VtfImageFormat::Bgrx8888:
-        for (uint32_t i = 0; i < pixelCount; ++i) {
-            d[i * 4 + 0] = s[i * 4 + 2];
-            d[i * 4 + 1] = s[i * 4 + 1];
-            d[i * 4 + 2] = s[i * 4 + 0];
-            d[i * 4 + 3] = 255u;
-        }
+        Swizzle4x8(s, d, pixelCount, 2, 1, 0, 3, true);
         return;
 
     case VtfImageFormat::Abgr8888:
-        for (uint32_t i = 0; i < pixelCount; ++i) {
-            d[i * 4 + 0] = s[i * 4 + 3];
-            d[i * 4 + 1] = s[i * 4 + 2];
-            d[i * 4 + 2] = s[i * 4 + 1];
-            d[i * 4 + 3] = s[i * 4 + 0];
-        }
+        Swizzle4x8(s, d, pixelCount, 3, 2, 1, 0, false);
         return;
 
     case VtfImageFormat::Argb8888:
-        for (uint32_t i = 0; i < pixelCount; ++i) {
-            d[i * 4 + 0] = s[i * 4 + 1];
-            d[i * 4 + 1] = s[i * 4 + 2];
-            d[i * 4 + 2] = s[i * 4 + 3];
-            d[i * 4 + 3] = s[i * 4 + 0];
-        }
+        Swizzle4x8(s, d, pixelCount, 1, 2, 3, 0, false);
         return;
 
     case VtfImageFormat::Rgb888:
-        for (uint32_t i = 0; i < pixelCount; ++i) {
-            d[i * 4 + 0] = s[i * 3 + 0];
-            d[i * 4 + 1] = s[i * 3 + 1];
-            d[i * 4 + 2] = s[i * 3 + 2];
-            d[i * 4 + 3] = 255u;
-        }
+        Expand3to4(s, d, pixelCount, false);
         return;
 
     case VtfImageFormat::Bgr888:
-        for (uint32_t i = 0; i < pixelCount; ++i) {
-            d[i * 4 + 0] = s[i * 3 + 2];
-            d[i * 4 + 1] = s[i * 3 + 1];
-            d[i * 4 + 2] = s[i * 3 + 0];
-            d[i * 4 + 3] = 255u;
-        }
+        Expand3to4(s, d, pixelCount, true);
         return;
 
     case VtfImageFormat::I8:

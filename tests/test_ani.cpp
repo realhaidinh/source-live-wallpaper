@@ -478,3 +478,107 @@ TEST_CASE("M9: Real HL2 models (.ani, $includemodel, pose params, skinning matri
         CHECK(maxDiff > 0.05f); // move_yaw pose parameter visibly changes walk pose
     }
 }
+
+TEST_CASE("SIMD: LightmapAtlasPacker F16C parity on odd/even sizes and extreme exponents") {
+    scene::LightmapAtlasPacker packer(64u, 256u);
+    std::vector<formats::ColorRGBExp32> samples(19u); // Odd count (19 = 9*2 + 1) to exercise SIMD + tail
+    for (size_t i = 0; i < samples.size(); ++i) {
+        samples[i].r = static_cast<uint8_t>((i * 37u) & 0xFFu);
+        samples[i].g = static_cast<uint8_t>((i * 73u + 11u) & 0xFFu);
+        samples[i].b = static_cast<uint8_t>((i * 19u + 200u) & 0xFFu);
+        samples[i].exponent = static_cast<int8_t>(static_cast<int>(i) - 9);
+    }
+    samples[18].r = 255u;
+    samples[18].g = 255u;
+    samples[18].b = 255u;
+    samples[18].exponent = 30; // Overflow clamp check (must stay finite <= 65504, not Inf)
+
+    auto res = packer.AddLightmap(19u, 1u, samples);
+    REQUIRE(res.has_value());
+    const auto atlas = packer.Finalize();
+    const auto rect = packer.FinalRect(*res);
+    REQUIRE(atlas.width >= 21u);
+
+    for (size_t i = 0; i < samples.size(); ++i) {
+        const size_t idx = (static_cast<size_t>(rect.y) * atlas.width + static_cast<size_t>(rect.x + i)) * 4u;
+        const float r = formats::DecodeFloat16(atlas.rgba16fData[idx + 0u]);
+        const float g = formats::DecodeFloat16(atlas.rgba16fData[idx + 1u]);
+        const float b = formats::DecodeFloat16(atlas.rgba16fData[idx + 2u]);
+        const float a = formats::DecodeFloat16(atlas.rgba16fData[idx + 3u]);
+        CHECK(std::isfinite(r));
+        CHECK(std::isfinite(g));
+        CHECK(std::isfinite(b));
+        CHECK(a == doctest::Approx(1.0f));
+        if (i < 18u) {
+            const glm::vec3 ref = formats::ColorRGBExp32ToLinear(samples[i]);
+            CHECK(r == doctest::Approx(ref.r).epsilon(2e-3f));
+            CHECK(g == doctest::Approx(ref.g).epsilon(2e-3f));
+            CHECK(b == doctest::Approx(ref.b).epsilon(2e-3f));
+        } else {
+            CHECK(r <= 65504.0f);
+            CHECK(r >= 65000.0f);
+        }
+    }
+}
+
+TEST_CASE("SIMD: VTF BGRA8888 and BGR888 swizzle parity on non-aligned sizes") {
+    auto makeMinimalVtf = [](uint16_t w, uint16_t h, formats::VtfImageFormat fmt, const std::vector<uint8_t>& raw) {
+        std::vector<std::byte> buf(64u + raw.size(), std::byte{ 0 });
+        std::memcpy(buf.data(), "VTF\0", 4);
+        auto writeU32 = [&](size_t off, uint32_t v) { std::memcpy(buf.data() + off, &v, 4); };
+        auto writeU16 = [&](size_t off, uint16_t v) { std::memcpy(buf.data() + off, &v, 2); };
+        writeU32(4, 7u);  // major
+        writeU32(8, 1u);  // minor (v7.1 = 64-byte header)
+        writeU32(12, 64u); // headerSize
+        writeU16(16, w);
+        writeU16(18, h);
+        writeU32(20, 0u); // flags
+        writeU16(24, 1u); // frames
+        writeU32(52, static_cast<uint32_t>(fmt));
+        buf[56] = std::byte{ 1 }; // mipmapCount = 1
+        writeU32(57, static_cast<uint32_t>(formats::VtfImageFormat::None));
+        std::memcpy(buf.data() + 64u, raw.data(), raw.size());
+        return buf;
+    };
+
+    // 19x1 BGRA8888 (exercises AVX2 8-wide x 2 + 3-pixel scalar tail)
+    {
+        std::vector<uint8_t> raw(19u * 4u);
+        for (uint32_t i = 0; i < 19u; ++i) {
+            raw[i * 4u + 0u] = static_cast<uint8_t>(i * 3u + 1u); // B
+            raw[i * 4u + 1u] = static_cast<uint8_t>(i * 5u + 2u); // G
+            raw[i * 4u + 2u] = static_cast<uint8_t>(i * 7u + 3u); // R
+            raw[i * 4u + 3u] = static_cast<uint8_t>(i * 9u + 4u); // A
+        }
+        auto vtfBytes = makeMinimalVtf(19u, 1u, formats::VtfImageFormat::Bgra8888, raw);
+        auto res = formats::ParseVtf(vtfBytes);
+        REQUIRE(res.has_value());
+        REQUIRE(res->pixelData.size() == 19u * 4u);
+        for (uint32_t i = 0; i < 19u; ++i) {
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 0u]) == raw[i * 4u + 2u]);
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 1u]) == raw[i * 4u + 1u]);
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 2u]) == raw[i * 4u + 0u]);
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 3u]) == raw[i * 4u + 3u]);
+        }
+    }
+
+    // 19x1 BGR888 (exercises SSSE3 4-pixel expand + 3-pixel safe tail)
+    {
+        std::vector<uint8_t> raw(19u * 3u);
+        for (uint32_t i = 0; i < 19u; ++i) {
+            raw[i * 3u + 0u] = static_cast<uint8_t>(i * 3u + 10u); // B
+            raw[i * 3u + 1u] = static_cast<uint8_t>(i * 5u + 20u); // G
+            raw[i * 3u + 2u] = static_cast<uint8_t>(i * 7u + 30u); // R
+        }
+        auto vtfBytes = makeMinimalVtf(19u, 1u, formats::VtfImageFormat::Bgr888, raw);
+        auto res = formats::ParseVtf(vtfBytes);
+        REQUIRE(res.has_value());
+        REQUIRE(res->pixelData.size() == 19u * 4u);
+        for (uint32_t i = 0; i < 19u; ++i) {
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 0u]) == raw[i * 3u + 2u]);
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 1u]) == raw[i * 3u + 1u]);
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 2u]) == raw[i * 3u + 0u]);
+            CHECK(std::to_integer<uint8_t>(res->pixelData[i * 4u + 3u]) == 255u);
+        }
+    }
+}

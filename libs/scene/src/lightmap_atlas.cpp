@@ -1,6 +1,8 @@
 #include "slw/scene/lightmap_atlas.hpp"
+#include "slw/core/simd.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 
@@ -53,6 +55,94 @@ uint16_t FloatToHalf(float value) noexcept {
     }
 
     return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10u) | halfMant);
+}
+
+// Precomputed table mapping int8 exponent [-128..127] -> ldexp(1.0f / 255.0f, exp)
+const std::array<float, 256>& GetExpScaleTable() noexcept {
+    static const std::array<float, 256> kTable = []() noexcept {
+        std::array<float, 256> t{};
+        for (int e = -128; e <= 127; ++e) {
+            t[static_cast<size_t>(e + 128)] = std::ldexp(1.0f / 255.0f, e);
+        }
+        return t;
+    }();
+    return kTable;
+}
+
+void ConvertRgbExp32BlockScalar(
+    std::span<const formats::ColorRGBExp32> src,
+    uint16_t* dstRgba16f,
+    size_t count) noexcept {
+
+    const auto& expTable = GetExpScaleTable();
+    const uint16_t oneHalf = FloatToHalf(1.0f);
+    for (size_t i = 0; i < count; ++i) {
+        const auto& c = src[i];
+        const float scale = expTable[static_cast<size_t>(static_cast<int>(c.exponent) + 128)];
+        dstRgba16f[i * 4u + 0u] = FloatToHalf(static_cast<float>(c.r) * scale);
+        dstRgba16f[i * 4u + 1u] = FloatToHalf(static_cast<float>(c.g) * scale);
+        dstRgba16f[i * 4u + 2u] = FloatToHalf(static_cast<float>(c.b) * scale);
+        dstRgba16f[i * 4u + 3u] = oneHalf;
+    }
+}
+
+#if SLW_ARCH_X86_64
+SLW_SIMD_TARGET("avx,f16c")
+void ConvertRgbExp32BlockF16c(
+    std::span<const formats::ColorRGBExp32> src,
+    uint16_t* dstRgba16f,
+    size_t count) noexcept {
+
+    const auto& expTable = GetExpScaleTable();
+    const __m256 vMaxHalf8 = _mm256_set1_ps(65504.0f);
+    const __m256 vZero8 = _mm256_setzero_ps();
+    size_t i = 0;
+    for (; i + 1u < count; i += 2u) {
+        const auto& c0 = src[i + 0u];
+        const auto& c1 = src[i + 1u];
+        const float s0 = expTable[static_cast<size_t>(static_cast<int>(c0.exponent) + 128)];
+        const float s1 = expTable[static_cast<size_t>(static_cast<int>(c1.exponent) + 128)];
+
+        __m256 v = _mm256_setr_ps(
+            static_cast<float>(c0.r) * s0,
+            static_cast<float>(c0.g) * s0,
+            static_cast<float>(c0.b) * s0,
+            1.0f,
+            static_cast<float>(c1.r) * s1,
+            static_cast<float>(c1.g) * s1,
+            static_cast<float>(c1.b) * s1,
+            1.0f);
+        v = _mm256_min_ps(_mm256_max_ps(v, vZero8), vMaxHalf8);
+        const __m128i h = _mm256_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dstRgba16f + i * 4u), h);
+    }
+    if (i < count) {
+        const auto& c0 = src[i];
+        const float s0 = expTable[static_cast<size_t>(static_cast<int>(c0.exponent) + 128)];
+        __m128 v = _mm_setr_ps(
+            static_cast<float>(c0.r) * s0,
+            static_cast<float>(c0.g) * s0,
+            static_cast<float>(c0.b) * s0,
+            1.0f);
+        v = _mm_min_ps(_mm_max_ps(v, _mm_setzero_ps()), _mm_set1_ps(65504.0f));
+        const __m128i h = _mm_cvtps_ph(v, _MM_FROUND_TO_NEAREST_INT);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(dstRgba16f + i * 4u), h);
+    }
+}
+#endif
+
+void ConvertRgbExp32Block(
+    std::span<const formats::ColorRGBExp32> src,
+    uint16_t* dstRgba16f,
+    size_t count) noexcept {
+    count = std::min(count, src.size());
+#if SLW_ARCH_X86_64
+    if (simd::GetCpuFeatures().f16c) {
+        ConvertRgbExp32BlockF16c(src, dstRgba16f, count);
+        return;
+    }
+#endif
+    ConvertRgbExp32BlockScalar(src, dstRgba16f, count);
 }
 
 float HalfToFloat(uint16_t h) noexcept {
@@ -220,15 +310,7 @@ Result<uint32_t> LightmapAtlasPacker::AddLightmap(
     entry.h = h;
     entry.blockCount = 1u;
     entry.rgba16f.resize(expectedSamples * 4u);
-
-    const uint16_t oneHalf = FloatToHalf(1.0f);
-    for (size_t i = 0; i < expectedSamples; ++i) {
-        const glm::vec3 lin = formats::ColorRGBExp32ToLinear(flatSamples[i]);
-        entry.rgba16f[i * 4u + 0u] = FloatToHalf(std::max(lin.r, 0.0f));
-        entry.rgba16f[i * 4u + 1u] = FloatToHalf(std::max(lin.g, 0.0f));
-        entry.rgba16f[i * 4u + 2u] = FloatToHalf(std::max(lin.b, 0.0f));
-        entry.rgba16f[i * 4u + 3u] = oneHalf;
-    }
+    ConvertRgbExp32Block(flatSamples, entry.rgba16f.data(), expectedSamples);
 
     const uint32_t idx = static_cast<uint32_t>(m_entries.size());
     m_entries.push_back(std::move(entry));
@@ -277,16 +359,9 @@ Result<uint32_t> LightmapAtlasPacker::AddBumpedLightmap(
     const std::span<const formats::ColorRGBExp32> blocks[4] = {
         flatSamples, bump1Samples, bump2Samples, bump3Samples
     };
-    const uint16_t oneHalf = FloatToHalf(1.0f);
     for (size_t b = 0; b < 4u; ++b) {
         const size_t dstBase = b * blockSamples * 4u;
-        for (size_t i = 0; i < blockSamples; ++i) {
-            const glm::vec3 lin = formats::ColorRGBExp32ToLinear(blocks[b][i]);
-            entry.rgba16f[dstBase + i * 4u + 0u] = FloatToHalf(std::max(lin.r, 0.0f));
-            entry.rgba16f[dstBase + i * 4u + 1u] = FloatToHalf(std::max(lin.g, 0.0f));
-            entry.rgba16f[dstBase + i * 4u + 2u] = FloatToHalf(std::max(lin.b, 0.0f));
-            entry.rgba16f[dstBase + i * 4u + 3u] = oneHalf;
-        }
+        ConvertRgbExp32Block(blocks[b], entry.rgba16f.data() + dstBase, blockSamples);
     }
 
     const uint32_t idx = static_cast<uint32_t>(m_entries.size());

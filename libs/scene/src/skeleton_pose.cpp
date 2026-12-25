@@ -1,4 +1,5 @@
 #include "slw/scene/skeleton_pose.hpp"
+#include "slw/core/simd.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -28,10 +29,41 @@ glm::quat SlerpShortest(const glm::quat& a, const glm::quat& b, float t) noexcep
     return SafeNormalize(glm::slerp(a, bAdj, t));
 }
 
-// Fast hemisphere-aligned nlerp for small per-frame steps.
+// Fast hemisphere-aligned nlerp for small per-frame steps (SSE2 accelerated on x86-64).
 glm::quat NlerpShortest(const glm::quat& a, const glm::quat& b, float t) noexcept {
+#if SLW_ARCH_X86_64
+    static_assert(sizeof(glm::quat) == 16u &&
+                  offsetof(glm::quat, x) == 0u &&
+                  offsetof(glm::quat, y) == 4u &&
+                  offsetof(glm::quat, z) == 8u &&
+                  offsetof(glm::quat, w) == 12u,
+                  "SSE2 NlerpShortest expects glm::quat {x,y,z,w} layout");
+    const __m128 qa = _mm_loadu_ps(&a.x);
+    __m128 qb = _mm_loadu_ps(&b.x);
+    const __m128 prod = _mm_mul_ps(qa, qb);
+    const __m128 shuf1 = _mm_shuffle_ps(prod, prod, _MM_SHUFFLE(2, 3, 0, 1));
+    const __m128 sum1 = _mm_add_ps(prod, shuf1);
+    const __m128 shuf2 = _mm_shuffle_ps(sum1, sum1, _MM_SHUFFLE(1, 0, 3, 2));
+    const float dotVal = _mm_cvtss_f32(_mm_add_ss(sum1, shuf2));
+    if (dotVal < 0.0f) {
+        qb = _mm_xor_ps(qb, _mm_set1_ps(-0.0f));
+    }
+    const __m128 vt = _mm_set1_ps(t);
+    const __m128 res = _mm_add_ps(qa, _mm_mul_ps(_mm_sub_ps(qb, qa), vt));
+    const __m128 sq = _mm_mul_ps(res, res);
+    const __m128 sq1 = _mm_add_ps(sq, _mm_shuffle_ps(sq, sq, _MM_SHUFFLE(2, 3, 0, 1)));
+    const float lenSq = _mm_cvtss_f32(_mm_add_ss(sq1, _mm_shuffle_ps(sq1, sq1, _MM_SHUFFLE(1, 0, 3, 2))));
+    if (lenSq <= 1e-12f) {
+        return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    const __m128 invLen = _mm_set1_ps(1.0f / std::sqrt(lenSq));
+    glm::quat out{};
+    _mm_storeu_ps(&out.x, _mm_mul_ps(res, invLen));
+    return out;
+#else
     glm::quat bAdj = (glm::dot(a, b) < 0.0f) ? -b : b;
     return SafeNormalize(glm::mix(a, bAdj, t));
+#endif
 }
 
 float WrapCycle(float cycle, bool looping) noexcept {
@@ -200,21 +232,47 @@ float EvalAutoLayerWeight(const formats::AutoLayerDesc& al, float cycle) noexcep
     return w;
 }
 
-glm::mat4 TrsToMat4(const glm::vec3& pos, const glm::quat& rot) noexcept {
-    glm::mat4 m = glm::mat4_cast(rot);
-    m[3] = glm::vec4(pos, 1.0f);
+// Builds a row-major 3x4 affine matrix directly from TRS (no 4x4 intermediate).
+SkinMatrix3x4 TrsToMat3x4(const glm::vec3& pos, const glm::quat& q) noexcept {
+    const float xx = q.x * q.x, yy = q.y * q.y, zz = q.z * q.z;
+    const float xy = q.x * q.y, xz = q.x * q.z, yz = q.y * q.z;
+    const float wx = q.w * q.x, wy = q.w * q.y, wz = q.w * q.z;
+
+    SkinMatrix3x4 m{};
+    m.rows[0] = glm::vec4(1.0f - 2.0f * (yy + zz), 2.0f * (xy - wz), 2.0f * (xz + wy), pos.x);
+    m.rows[1] = glm::vec4(2.0f * (xy + wz), 1.0f - 2.0f * (xx + zz), 2.0f * (yz - wx), pos.y);
+    m.rows[2] = glm::vec4(2.0f * (xz - wy), 2.0f * (yz + wx), 1.0f - 2.0f * (xx + yy), pos.z);
     return m;
 }
 
-glm::mat4 PoseToBoneToMat4(const std::array<glm::vec4, 3>& rows) noexcept {
-    glm::mat4 m(1.0f);
-    for (int col = 0; col < 4; ++col) {
-        m[col][0] = rows[0][col];
-        m[col][1] = rows[1][col];
-        m[col][2] = rows[2][col];
-        m[col][3] = (col == 3) ? 1.0f : 0.0f;
+// Multiplies two row-major 3x4 affine matrices (implicit 4th row [0, 0, 0, 1]) using SSE2 on x86-64.
+SkinMatrix3x4 Mul3x4(const SkinMatrix3x4& a, const std::array<glm::vec4, 3>& b) noexcept {
+    SkinMatrix3x4 out{};
+#if SLW_ARCH_X86_64
+    const __m128 b0 = _mm_loadu_ps(&b[0].x);
+    const __m128 b1 = _mm_loadu_ps(&b[1].x);
+    const __m128 b2 = _mm_loadu_ps(&b[2].x);
+    const __m128 wMaskBits = _mm_castsi128_ps(_mm_setr_epi32(0, 0, 0, -1));
+
+    for (size_t r = 0; r < 3u; ++r) {
+        const __m128 ar = _mm_loadu_ps(&a.rows[r].x);
+        const __m128 ax = _mm_shuffle_ps(ar, ar, _MM_SHUFFLE(0, 0, 0, 0));
+        const __m128 ay = _mm_shuffle_ps(ar, ar, _MM_SHUFFLE(1, 1, 1, 1));
+        const __m128 az = _mm_shuffle_ps(ar, ar, _MM_SHUFFLE(2, 2, 2, 2));
+        const __m128 aw = _mm_and_ps(ar, wMaskBits);
+        __m128 res = _mm_mul_ps(ax, b0);
+        res = _mm_add_ps(res, _mm_mul_ps(ay, b1));
+        res = _mm_add_ps(res, _mm_mul_ps(az, b2));
+        res = _mm_add_ps(res, aw);
+        _mm_storeu_ps(&out.rows[r].x, res);
     }
-    return m;
+#else
+    for (size_t r = 0; r < 3u; ++r) {
+        const glm::vec4& ar = a.rows[r];
+        out.rows[r] = ar.x * b[0] + ar.y * b[1] + ar.z * b[2] + glm::vec4(0.0f, 0.0f, 0.0f, ar.w);
+    }
+#endif
+    return out;
 }
 
 } // namespace
@@ -387,21 +445,20 @@ void ComputeSkinMatrices(
     outMatrices.resize(n);
     if (n == 0u) return;
 
-    std::vector<glm::mat4> worldMats(n, glm::mat4(1.0f));
+    std::vector<SkinMatrix3x4> worldMats(n);
     // 0 = unvisited, 1 = visiting (cycle guard), 2 = computed
     std::vector<uint8_t> state(n, 0u);
 
-    auto computeWorld = [&](auto& self, size_t b) -> const glm::mat4& {
-        if (state[b] == 2u) return worldMats[b];
-        if (state[b] == 1u) return worldMats[b]; // Cycle guard
+    auto computeWorld = [&](auto& self, size_t b) -> const SkinMatrix3x4& {
+        if (state[b] != 0u) return worldMats[b];
         state[b] = 1u;
         const BonePose& lp = (b < localPoses.size())
             ? localPoses[b]
             : BonePose{ skel.bones[b].pos, skel.bones[b].quat };
-        const glm::mat4 localM = TrsToMat4(lp.pos, lp.rot);
+        const SkinMatrix3x4 localM = TrsToMat3x4(lp.pos, lp.rot);
         const int32_t parent = skel.bones[b].parent;
         if (parent >= 0 && static_cast<size_t>(parent) < n && static_cast<size_t>(parent) != b) {
-            worldMats[b] = self(self, static_cast<size_t>(parent)) * localM;
+            worldMats[b] = Mul3x4(self(self, static_cast<size_t>(parent)), localM.rows);
         } else {
             worldMats[b] = localM;
         }
@@ -414,12 +471,7 @@ void ComputeSkinMatrices(
     }
 
     for (size_t b = 0; b < n; ++b) {
-        const glm::mat4 skin = worldMats[b] * PoseToBoneToMat4(skel.bones[b].poseToBone);
-        // Extract top 3 rows (glm::mat4 is column-major: skin[col][row])
-        SkinMatrix3x4& dst = outMatrices[b];
-        dst.rows[0] = glm::vec4(skin[0][0], skin[1][0], skin[2][0], skin[3][0]);
-        dst.rows[1] = glm::vec4(skin[0][1], skin[1][1], skin[2][1], skin[3][1]);
-        dst.rows[2] = glm::vec4(skin[0][2], skin[1][2], skin[2][2], skin[3][2]);
+        outMatrices[b] = Mul3x4(worldMats[b], skel.bones[b].poseToBone);
     }
 }
 
