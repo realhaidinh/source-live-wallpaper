@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -301,6 +302,63 @@ struct EntityBatchLists {
     std::vector<entt::entity> world_opaque;
     std::vector<entt::entity> world_alpha_test;
     std::vector<entt::entity> world_translucent;
+};
+
+// SoA static batch cull table wrapping scene::FrustumCullSoa (AVX2 runtime CPUID / SSE2 / scalar).
+// Separates static world/prop batches from DynamicEntityLinkComponent to remove per-batch try_get() overhead.
+struct StaticCullSoa {
+    scene::FrustumCullSoa bounds;
+    std::vector<int32_t> cluster;
+    std::vector<entt::entity> entities;
+    std::vector<uint8_t> pass_kind; // 0=Opaque, 1=AlphaTest, 2=Translucent, 3=Water
+
+    [[nodiscard]] size_t size() const noexcept { return bounds.count; }
+
+    void clear() noexcept {
+        bounds.clear();
+        cluster.clear();
+        entities.clear();
+        pass_kind.clear();
+    }
+
+    void push(entt::entity e, const glm::vec3& b_min, const glm::vec3& b_max, int32_t cl, uint8_t kind) {
+        bounds.push(b_min, b_max);
+        cluster.push_back(cl);
+        entities.push_back(e);
+        pass_kind.push_back(kind);
+    }
+
+    void finalize() {
+        bounds.finalize();
+        const size_t padded = bounds.min_x.size();
+        cluster.resize(padded, -1);
+        entities.resize(padded, entt::null);
+        pass_kind.resize(padded, 0u);
+    }
+
+    void cull(const scene::FrustumPlanes* frustum, std::vector<uint8_t>& out_bits) const {
+        if (frustum != nullptr) {
+            bounds.cull(*frustum, out_bits);
+            return;
+        }
+        const size_t chunks = (bounds.count + 7u) >> 3u;
+        out_bits.assign(chunks, 0xFFu);
+        if (const size_t tail = bounds.count & 7u; tail != 0u) {
+            out_bits[chunks - 1u] = static_cast<uint8_t>((1u << tail) - 1u);
+        }
+    }
+
+    template <typename Fn>
+    void for_each_visible(const std::vector<uint8_t>& cull_bits, Fn&& fn) const {
+        for (size_t base = 0; base < bounds.count; base += 8u) {
+            uint8_t m = cull_bits[base >> 3u];
+            while (m != 0u) {
+                const uint32_t lane = static_cast<uint32_t>(std::countr_zero(m));
+                m &= static_cast<uint8_t>(m - 1u);
+                fn(base + lane);
+            }
+        }
+    }
 };
 
 inline uint32_t pack_half2(float a, float b) noexcept {
@@ -1410,6 +1468,11 @@ struct WorldRenderer::Impl {
     std::vector<entt::entity> scratch_refl_sky3d_prop_alpha_test;
     std::vector<TranslucentDrawItem> scratch_translucent_items;
     std::vector<SortDrawKey> scratch_sort_keys;
+    StaticCullSoa static_world_cull;
+    StaticCullSoa static_sky3d_world_cull;
+    StaticCullSoa static_prop_cull;
+    StaticCullSoa static_sky3d_prop_cull;
+    std::vector<uint8_t> scratch_cull_bits;
 
     // Lightweight BSP visibility data (no duplicated batch/prop/sprite/light arrays)
     scene::WorldScene cull_scene;
@@ -1856,6 +1919,11 @@ struct WorldRenderer::Impl {
         has_scene = false;
         cull_scene = {};
         render_registry.clear();
+        static_world_cull.clear();
+        static_sky3d_world_cull.clear();
+        static_prop_cull.clear();
+        static_sky3d_prop_cull.clear();
+        scratch_cull_bits.clear();
         scratch_gpu_lights.clear();
         scratch_dir_lights.clear();
         scratch_vis.sky3d_opaque.clear();
@@ -5285,6 +5353,10 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     m_impl->cull_scene.visibility = scene.visibility;
 
     m_impl->render_registry.clear();
+    m_impl->static_world_cull.clear();
+    m_impl->static_sky3d_world_cull.clear();
+    m_impl->static_prop_cull.clear();
+    m_impl->static_sky3d_prop_cull.clear();
     m_impl->dynamic_entity_map.clear();
     m_impl->dirty_dynamic_entities.clear();
     m_impl->dirty_dynamic_entities.reserve(scene.dynamic_entities.size());
@@ -5345,13 +5417,28 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->render_registry.emplace<RenderWorldBatchComponent>(e, wb);
         m_impl->render_registry.emplace<CullBoundsComponent>(
             e, CullBoundsComponent{ b.bounds_min, b.bounds_max, b.sort_center, b.cluster, b.is_3d_skybox });
+        bool is_dynamic_world = false;
         if (b.entity_id != scene::k_invalid_index) {
             const auto it = m_impl->dynamic_entity_map.find(b.entity_id);
             if (it != m_impl->dynamic_entity_map.end()) {
                 m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, it->second);
+                is_dynamic_world = true;
+            }
+        }
+        if (!is_dynamic_world && b.index_count > 0) {
+            const uint8_t kind = b.is_water ? 3u
+                                 : (b.pass_kind == scene::RenderPassKind::Opaque)
+                                     ? 0u
+                                     : (b.pass_kind == scene::RenderPassKind::AlphaTest ? 1u : 2u);
+            if (b.is_3d_skybox) {
+                m_impl->static_sky3d_world_cull.push(e, b.bounds_min, b.bounds_max, b.cluster, kind);
+            } else {
+                m_impl->static_world_cull.push(e, b.bounds_min, b.bounds_max, b.cluster, kind);
             }
         }
     }
+    m_impl->static_world_cull.finalize();
+    m_impl->static_sky3d_world_cull.finalize();
 
     for (uint32_t i = 0; i < static_cast<uint32_t>(scene.prop_batches.size()); ++i) {
         const scene::PropBatch& pb = scene.prop_batches[i];
@@ -5391,14 +5478,28 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->render_registry.emplace<RenderPropBatchComponent>(e, pc);
         m_impl->render_registry.emplace<CullBoundsComponent>(
             e, CullBoundsComponent{ pb.bounds_min, pb.bounds_max, pb.sort_center, pb.cluster, pb.is_3d_skybox });
+        bool is_dynamic_prop = false;
         if (pb.entity_id != scene::k_invalid_index) {
             const auto it = m_impl->dynamic_entity_map.find(pb.entity_id);
             if (it != m_impl->dynamic_entity_map.end()) {
                 m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, it->second);
                 m_impl->template_prop_batches[pb.entity_id].push_back(e);
+                is_dynamic_prop = true;
+            }
+        }
+        if (!is_dynamic_prop && pb.index_count > 0) {
+            const uint8_t kind = (pb.pass_kind == scene::RenderPassKind::Opaque)
+                                     ? 0u
+                                     : (pb.pass_kind == scene::RenderPassKind::AlphaTest ? 1u : 2u);
+            if (pb.is_3d_skybox) {
+                m_impl->static_sky3d_prop_cull.push(e, pb.bounds_min, pb.bounds_max, pb.cluster, kind);
+            } else {
+                m_impl->static_prop_cull.push(e, pb.bounds_min, pb.bounds_max, pb.cluster, kind);
             }
         }
     }
+    m_impl->static_prop_cull.finalize();
+    m_impl->static_sky3d_prop_cull.finalize();
 
     m_impl->sprite_entity_map.clear();
     m_impl->dirty_sprites.clear();
@@ -5765,35 +5866,41 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         const int32_t cam_cluster = camera.debug_no_pvs ? -1 : cs.find_cluster_for_point(camera.origin);
         const bool use_pvs = !camera.debug_no_pvs && cam_cluster >= 0 && !cs.visibility.is_empty();
 
-        // Collect static world batches via pure EnTT RenderRegistry (zero heap allocations per frame).
-        auto static_world_view =
-            m_impl->render_registry.view<const RenderWorldBatchComponent, const CullBoundsComponent>(
-                entt::exclude<DynamicEntityLinkComponent>);
-        for (auto [ent, b, cb] : static_world_view.each()) {
-            if (b.index_count == 0) continue;
-            if (cb.is_3d_skybox) {
-                if (!cs.skybox_3d.has_value() || camera.debug_no_sky3d) continue;
-                if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(cb.bounds_min, cb.bounds_max)) continue;
-                if (b.is_water)
+        // Collect static world batches via SoA SIMD frustum culling (zero try_get/allocations per frame).
+        auto& cull_bits = m_impl->scratch_cull_bits;
+        if (cs.skybox_3d.has_value() && !camera.debug_no_sky3d && m_impl->static_sky3d_world_cull.size() > 0) {
+            const auto& soa = m_impl->static_sky3d_world_cull;
+            soa.cull(sky3d_frustum_ptr, cull_bits);
+            soa.for_each_visible(cull_bits, [&](size_t idx) {
+                const entt::entity ent = soa.entities[idx];
+                const uint8_t kind = soa.pass_kind[idx];
+                if (kind == 3u)
                     sky3d_water.push_back(ent);
-                else if (b.pass_kind == scene::RenderPassKind::Opaque)
+                else if (kind == 0u)
                     vis.sky3d_opaque.push_back(ent);
-                else if (b.pass_kind == scene::RenderPassKind::AlphaTest)
+                else if (kind == 1u)
                     vis.sky3d_alpha_test.push_back(ent);
                 else
                     vis.sky3d_translucent.push_back(ent);
-                continue;
-            }
-            if (use_pvs && cb.cluster >= 0 && !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster)) continue;
-            if (!world_frustum.intersects_aabb(cb.bounds_min, cb.bounds_max)) continue;
-            if (b.is_water)
-                world_water.push_back(ent);
-            else if (b.pass_kind == scene::RenderPassKind::Opaque)
-                vis.world_opaque.push_back(ent);
-            else if (b.pass_kind == scene::RenderPassKind::AlphaTest)
-                vis.world_alpha_test.push_back(ent);
-            else
-                vis.world_translucent.push_back(ent);
+            });
+        }
+        if (m_impl->static_world_cull.size() > 0) {
+            const auto& soa = m_impl->static_world_cull;
+            soa.cull(&world_frustum, cull_bits);
+            soa.for_each_visible(cull_bits, [&](size_t idx) {
+                const int32_t cl = soa.cluster[idx];
+                if (use_pvs && cl >= 0 && !cs.visibility.is_cluster_visible(cam_cluster, cl)) return;
+                const entt::entity ent = soa.entities[idx];
+                const uint8_t kind = soa.pass_kind[idx];
+                if (kind == 3u)
+                    world_water.push_back(ent);
+                else if (kind == 0u)
+                    vis.world_opaque.push_back(ent);
+                else if (kind == 1u)
+                    vis.world_alpha_test.push_back(ent);
+                else
+                    vis.world_translucent.push_back(ent);
+            });
         }
 
         // Restore only previously modified dynamic entity components, then apply current SimWorld snapshot.
@@ -5933,26 +6040,61 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             }
         }
 
-        // Collect visible static and dynamic prop batches via pure EnTT RenderRegistry (PVS + frustum + SetBodyGroup + Model Detail)
-        auto prop_view = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, pb, cb] : prop_view.each()) {
-            if (pb.index_count == 0) continue;
+        // Collect visible static prop batches via SoA SIMD frustum culling (no try_get<DynamicEntityLinkComponent>).
+        if (!camera.debug_no_sky3d && m_impl->static_sky3d_prop_cull.size() > 0) {
+            const auto& soa = m_impl->static_sky3d_prop_cull;
+            soa.cull(sky3d_frustum_ptr, cull_bits);
+            soa.for_each_visible(cull_bits, [&](size_t idx) {
+                const glm::vec3 b_min(soa.bounds.min_x[idx], soa.bounds.min_y[idx], soa.bounds.min_z[idx]);
+                const glm::vec3 b_max(soa.bounds.max_x[idx], soa.bounds.max_y[idx], soa.bounds.max_z[idx]);
+                if (prop_culled_by_model_detail(true, false, b_min, b_max)) return;
+                const entt::entity ent = soa.entities[idx];
+                const uint8_t kind = soa.pass_kind[idx];
+                if (kind == 0u)
+                    sky3d_prop_opaque.push_back(ent);
+                else if (kind == 1u)
+                    sky3d_prop_alpha_test.push_back(ent);
+                else if (gfx.particle_detail != QualityLevel::Low)
+                    sky3d_prop_translucent.push_back(ent);
+            });
+        }
+        if (m_impl->static_prop_cull.size() > 0) {
+            const auto& soa = m_impl->static_prop_cull;
+            soa.cull(&world_frustum, cull_bits);
+            soa.for_each_visible(cull_bits, [&](size_t idx) {
+                const int32_t cl = soa.cluster[idx];
+                if (use_pvs && cl >= 0 && !cs.visibility.is_cluster_visible(cam_cluster, cl)) return;
+                const glm::vec3 b_min(soa.bounds.min_x[idx], soa.bounds.min_y[idx], soa.bounds.min_z[idx]);
+                const glm::vec3 b_max(soa.bounds.max_x[idx], soa.bounds.max_y[idx], soa.bounds.max_z[idx]);
+                if (prop_culled_by_model_detail(false, false, b_min, b_max)) return;
+                const entt::entity ent = soa.entities[idx];
+                const uint8_t kind = soa.pass_kind[idx];
+                if (kind == 0u)
+                    world_prop_opaque.push_back(ent);
+                else if (kind == 1u)
+                    world_prop_alpha_test.push_back(ent);
+                else
+                    world_prop_translucent.push_back(ent);
+            });
+        }
+        // Collect visible dynamic prop batches via dedicated DynamicEntityLinkComponent view.
+        auto dyn_prop_view =
+            m_impl->render_registry
+                .view<const RenderPropBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
+        for (auto [ent, pb, cb, link] : dyn_prop_view.each()) {
+            if (pb.index_count == 0 || link.state_entity == entt::null) continue;
+            const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link.state_entity);
+            if (!st.active_visible) continue;
+            if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
+                pb.body_part_base > 0u) {
+                const uint32_t active_sub = (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
+                if (active_sub != pb.sub_model_index) continue;
+            }
             glm::vec3 b_min = cb.bounds_min;
             glm::vec3 b_max = cb.bounds_max;
-            const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
-            const bool is_dynamic = (link && link->state_entity != entt::null);
-            if (is_dynamic) {
-                const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
-                if (!st.active_visible) continue;
-                if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
-                    pb.body_part_base > 0u) {
-                    const uint32_t active_sub = (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
-                    if (active_sub != pb.sub_model_index) continue;
-                }
-                math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
-            }
+            math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
             if (cb.is_3d_skybox) {
-                if (camera.debug_no_sky3d || prop_culled_by_model_detail(true, is_dynamic, b_min, b_max)) continue;
+                if (camera.debug_no_sky3d || prop_culled_by_model_detail(true, true, b_min, b_max)) continue;
                 if (sky3d_frustum_ptr && !sky3d_frustum_ptr->intersects_aabb(b_min, b_max)) continue;
                 if (pb.pass_kind == scene::RenderPassKind::Opaque)
                     sky3d_prop_opaque.push_back(ent);
@@ -5961,10 +6103,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 else if (gfx.particle_detail != QualityLevel::Low)
                     sky3d_prop_translucent.push_back(ent);
             } else {
-                if (!is_dynamic && use_pvs && cb.cluster >= 0 &&
-                    !cs.visibility.is_cluster_visible(cam_cluster, cb.cluster))
-                    continue;
-                if (prop_culled_by_model_detail(false, is_dynamic, b_min, b_max)) continue;
+                if (prop_culled_by_model_detail(false, true, b_min, b_max)) continue;
                 if (!world_frustum.intersects_aabb(b_min, b_max)) continue;
                 if (pb.pass_kind == scene::RenderPassKind::Opaque)
                     world_prop_opaque.push_back(ent);
@@ -6119,20 +6258,47 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             refl_sky3d_frustum = scene::FrustumPlanes::from_view_proj_vulkan_zo(refl_sky3d_view_proj);
         }
 
-        // Cull world batches for reflection pass via pure EnTT RenderRegistry (PVS + frustum + above dominantPlaneZ)
-        auto refl_world_view =
-            m_impl->render_registry.view<const RenderWorldBatchComponent, const CullBoundsComponent>();
-        for (auto [ent, b, cb] : refl_world_view.each()) {
-            if (b.index_count == 0 || b.is_water || b.pass_kind == scene::RenderPassKind::Translucent) continue;
+        // Cull static world batches for reflection pass via SoA SIMD frustum culling.
+        auto& cull_bits = m_impl->scratch_cull_bits;
+        if (has_sky3d && m_impl->static_sky3d_world_cull.size() > 0) {
+            const auto& soa = m_impl->static_sky3d_world_cull;
+            soa.cull(&refl_sky3d_frustum, cull_bits);
+            soa.for_each_visible(cull_bits, [&](size_t idx) {
+                const uint8_t kind = soa.pass_kind[idx];
+                if (kind > 1u || soa.bounds.max_z[idx] < refl_sky_plane_z - 2.0f) return;
+                if (kind == 0u)
+                    refl_sky3d_opaque.push_back(soa.entities[idx]);
+                else
+                    refl_sky3d_alpha_test.push_back(soa.entities[idx]);
+            });
+        }
+        if (m_impl->static_world_cull.size() > 0) {
+            const auto& soa = m_impl->static_world_cull;
+            soa.cull(&refl_frustum, cull_bits);
+            soa.for_each_visible(cull_bits, [&](size_t idx) {
+                const uint8_t kind = soa.pass_kind[idx];
+                if (kind > 1u || soa.bounds.max_z[idx] < dominant_plane_z - 2.0f) return;
+                const int32_t cl = soa.cluster[idx];
+                if (use_refl_pvs && cl >= 0 && !cs.visibility.is_cluster_visible(refl_cluster, cl)) return;
+                if (kind == 0u)
+                    refl_world_opaque.push_back(soa.entities[idx]);
+                else
+                    refl_world_alpha_test.push_back(soa.entities[idx]);
+            });
+        }
+        auto refl_dyn_world_view =
+            m_impl->render_registry
+                .view<const RenderWorldBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
+        for (auto [ent, b, cb, link] : refl_dyn_world_view.each()) {
+            if (b.index_count == 0 || b.is_water || b.pass_kind == scene::RenderPassKind::Translucent ||
+                link.state_entity == entt::null) {
+                continue;
+            }
+            const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link.state_entity);
+            if (!st.active_visible) continue;
             glm::vec3 b_min = cb.bounds_min;
             glm::vec3 b_max = cb.bounds_max;
-            const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
-            const bool is_dynamic = (link && link->state_entity != entt::null);
-            if (is_dynamic) {
-                const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
-                if (!st.active_visible) continue;
-                math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
-            }
+            math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
             if (cb.is_3d_skybox) {
                 if (!has_sky3d || !refl_sky3d_frustum.intersects_aabb(b_min, b_max)) continue;
                 if (b_max.z < refl_sky_plane_z - 2.0f) continue;
@@ -6142,9 +6308,6 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     refl_sky3d_alpha_test.push_back(ent);
             } else {
                 if (b_max.z < dominant_plane_z - 2.0f) continue;
-                if (!is_dynamic && use_refl_pvs && cb.cluster >= 0 &&
-                    !cs.visibility.is_cluster_visible(refl_cluster, cb.cluster))
-                    continue;
                 if (!refl_frustum.intersects_aabb(b_min, b_max)) continue;
                 if (b.pass_kind == scene::RenderPassKind::Opaque)
                     refl_world_opaque.push_back(ent);
@@ -6153,27 +6316,59 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             }
         }
         if (gfx.water_detail == WaterDetail::ReflectAll) {
-            auto refl_prop_view =
-                m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
-            for (auto [ent, pb, cb] : refl_prop_view.each()) {
-                if (pb.index_count == 0 || pb.pass_kind == scene::RenderPassKind::Translucent) continue;
+            if (has_sky3d && m_impl->static_sky3d_prop_cull.size() > 0) {
+                const auto& soa = m_impl->static_sky3d_prop_cull;
+                soa.cull(&refl_sky3d_frustum, cull_bits);
+                soa.for_each_visible(cull_bits, [&](size_t idx) {
+                    const uint8_t kind = soa.pass_kind[idx];
+                    if (kind > 1u || soa.bounds.max_z[idx] < refl_sky_plane_z - 2.0f) return;
+                    const glm::vec3 b_min(soa.bounds.min_x[idx], soa.bounds.min_y[idx], soa.bounds.min_z[idx]);
+                    const glm::vec3 b_max(soa.bounds.max_x[idx], soa.bounds.max_y[idx], soa.bounds.max_z[idx]);
+                    if (prop_culled_by_model_detail(true, false, b_min, b_max)) return;
+                    if (kind == 0u)
+                        refl_sky3d_prop_opaque.push_back(soa.entities[idx]);
+                    else
+                        refl_sky3d_prop_alpha_test.push_back(soa.entities[idx]);
+                });
+            }
+            if (m_impl->static_prop_cull.size() > 0) {
+                const auto& soa = m_impl->static_prop_cull;
+                soa.cull(&refl_frustum, cull_bits);
+                soa.for_each_visible(cull_bits, [&](size_t idx) {
+                    const uint8_t kind = soa.pass_kind[idx];
+                    if (kind > 1u || soa.bounds.max_z[idx] < dominant_plane_z - 2.0f) return;
+                    const int32_t cl = soa.cluster[idx];
+                    if (use_refl_pvs && cl >= 0 && !cs.visibility.is_cluster_visible(refl_cluster, cl)) return;
+                    const glm::vec3 b_min(soa.bounds.min_x[idx], soa.bounds.min_y[idx], soa.bounds.min_z[idx]);
+                    const glm::vec3 b_max(soa.bounds.max_x[idx], soa.bounds.max_y[idx], soa.bounds.max_z[idx]);
+                    if (prop_culled_by_model_detail(false, false, b_min, b_max)) return;
+                    if (kind == 0u)
+                        refl_prop_opaque.push_back(soa.entities[idx]);
+                    else
+                        refl_prop_alpha_test.push_back(soa.entities[idx]);
+                });
+            }
+            auto refl_dyn_prop_view =
+                m_impl->render_registry
+                    .view<const RenderPropBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
+            for (auto [ent, pb, cb, link] : refl_dyn_prop_view.each()) {
+                if (pb.index_count == 0 || pb.pass_kind == scene::RenderPassKind::Translucent ||
+                    link.state_entity == entt::null) {
+                    continue;
+                }
+                const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link.state_entity);
+                if (!st.active_visible) continue;
+                if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
+                    pb.body_part_base > 0u) {
+                    const uint32_t active_sub =
+                        (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
+                    if (active_sub != pb.sub_model_index) continue;
+                }
                 glm::vec3 b_min = cb.bounds_min;
                 glm::vec3 b_max = cb.bounds_max;
-                const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
-                const bool is_dynamic = (link && link->state_entity != entt::null);
-                if (is_dynamic) {
-                    const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
-                    if (!st.active_visible) continue;
-                    if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
-                        pb.body_part_base > 0u) {
-                        const uint32_t active_sub =
-                            (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
-                        if (active_sub != pb.sub_model_index) continue;
-                    }
-                    math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
-                }
+                math::transform_aabb(st.active_model, cb.bounds_min, cb.bounds_max, b_min, b_max);
                 if (cb.is_3d_skybox) {
-                    if (!has_sky3d || prop_culled_by_model_detail(true, is_dynamic, b_min, b_max) ||
+                    if (!has_sky3d || prop_culled_by_model_detail(true, true, b_min, b_max) ||
                         !refl_sky3d_frustum.intersects_aabb(b_min, b_max))
                         continue;
                     if (b_max.z < refl_sky_plane_z - 2.0f) continue;
@@ -6183,10 +6378,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                         refl_sky3d_prop_alpha_test.push_back(ent);
                 } else {
                     if (b_max.z < dominant_plane_z - 2.0f) continue;
-                    if (!is_dynamic && use_refl_pvs && cb.cluster >= 0 &&
-                        !cs.visibility.is_cluster_visible(refl_cluster, cb.cluster))
-                        continue;
-                    if (prop_culled_by_model_detail(false, is_dynamic, b_min, b_max)) continue;
+                    if (prop_culled_by_model_detail(false, true, b_min, b_max)) continue;
                     if (!refl_frustum.intersects_aabb(b_min, b_max)) continue;
                     if (pb.pass_kind == scene::RenderPassKind::Opaque)
                         refl_prop_opaque.push_back(ent);

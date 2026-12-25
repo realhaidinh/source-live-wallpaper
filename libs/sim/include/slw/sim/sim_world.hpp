@@ -134,6 +134,7 @@ private:
     void run_anim_system(float fdt);
     void run_stress_motion_system(double dt);
     void run_light_style_system();
+    uint32_t intern_light_style_pattern(std::string_view pattern);
     void run_npc_maker_system();
     void run_act_busy_system();
     void run_scripted_sequence_system();
@@ -209,6 +210,8 @@ private:
 
     // Reusable per-tick / per-event scratch buffers (zero steady-state heap allocations).
     mutable std::string m_scratch_lower;
+    std::vector<std::string> m_light_style_patterns;
+    std::vector<float> m_scratch_style_multipliers;
     std::vector<entt::entity> m_scratch_targets;
     std::vector<entt::entity> m_scratch_ready_makers;
     std::vector<entt::entity> m_scratch_matching_hints;

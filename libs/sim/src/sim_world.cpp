@@ -169,6 +169,8 @@ void SimWorld::clear() {
     m_alt_foot_toggle = false;
     m_next_overwatch_pa_time = 0.0;
     m_scratch_lower.clear();
+    m_light_style_patterns.clear();
+    m_scratch_style_multipliers.clear();
     m_scratch_targets.clear();
     m_scratch_ready_makers.clear();
     m_scratch_matching_hints.clear();
@@ -246,7 +248,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         m_registry.emplace<EntityIoComponent>(h, EntityIoComponent{ src.properties, src.outputs });
         m_registry.emplace<ecs::LocalTransform>(h, ecs::LocalTransform{ origin, angles, init_rot, false });
         m_registry.emplace<ecs::WorldTransform>(
-            h, ecs::WorldTransform{ origin, angles, origin, init_rot, init_rot, glm::mat4(1.0f) });
+            h, ecs::WorldTransform{ origin, angles, origin, init_rot, init_rot });
         m_registry.emplace<ecs::Visibility>(h, ecs::Visibility{ true, enabled, visible, render_tracked, body_group });
         m_registry.emplace<HierarchyVisit>(h);
         if (render_tracked) {
@@ -535,7 +537,8 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
                 lc.on = true;
                 lc.flags = ecs::k_light_flag_enabled | ecs::k_light_flag_dynamic;
                 m_registry.emplace<ecs::LightComponent>(light_ent, lc);
-                m_registry.emplace<ecs::LightStyle>(light_ent, ecs::LightStyle{ 0, {}, 1.0f, lc.intensity });
+                m_registry.emplace<ecs::LightStyle>(
+                    light_ent, ecs::LightStyle{ 0, ecs::k_invalid_light_style_pattern, 1.0f, lc.intensity });
                 m_entity_handles[light_id] = light_ent;
             }
             break;
@@ -695,8 +698,8 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         }
         ecs::LightStyle ls{};
         ls.style_index = ml.style_index;
-        ls.custom_pattern = ml.custom_pattern;
-        ls.current_multiplier = ecs::evaluate_light_style(ls.style_index, ls.custom_pattern, 0.0);
+        ls.custom_pattern_id = intern_light_style_pattern(ml.custom_pattern);
+        ls.current_multiplier = ecs::evaluate_light_style(ls.style_index, ml.custom_pattern, 0.0);
         ls.prev_effective_intensity = lc.on ? (lc.intensity * ls.current_multiplier) : 0.0f;
         m_registry.emplace_or_replace<ecs::LightStyle>(handle, ls);
     }
@@ -1453,10 +1456,10 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         } else if (util::equals_ignore_case(ev.input, "SetLightStyle") && ls) {
             if (auto v = util::parse_int(ev.parameter)) {
                 ls->style_index = *v;
-                ls->custom_pattern.clear();
+                ls->custom_pattern_id = ecs::k_invalid_light_style_pattern;
             }
         } else if (util::equals_ignore_case(ev.input, "SetPattern") && ls) {
-            ls->custom_pattern = std::string(ev.parameter);
+            ls->custom_pattern_id = intern_light_style_pattern(ev.parameter);
         } else if (util::equals_ignore_case(ev.input, "Color")) {
             if (auto c = math::parse_vec3_ascii(ev.parameter)) {
                 const glm::vec3 srgb = glm::clamp((*c) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f));
@@ -3183,32 +3186,74 @@ void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
     }
 }
 
+uint32_t SimWorld::intern_light_style_pattern(std::string_view pattern) {
+    if (pattern.empty()) {
+        return ecs::k_invalid_light_style_pattern;
+    }
+    for (uint32_t i = 0; i < static_cast<uint32_t>(m_light_style_patterns.size()); ++i) {
+        if (m_light_style_patterns[i] == pattern) {
+            return i;
+        }
+    }
+    const uint32_t id = static_cast<uint32_t>(m_light_style_patterns.size());
+    m_light_style_patterns.emplace_back(pattern);
+    return id;
+}
+
 void SimWorld::run_light_style_system() {
-    auto view = m_registry.view<const ecs::LightComponent, ecs::LightStyle>();
-    for (auto [handle, lc, ls] : view.each()) {
+    // Pre-evaluate built-in (0..11) and interned custom patterns once per tick.
+    std::array<float, 12> builtin_mult{};
+    for (int32_t i = 0; i < 12; ++i) {
+        builtin_mult[static_cast<size_t>(i)] = ecs::evaluate_light_style(i, {}, m_sim_time);
+    }
+    m_scratch_style_multipliers.resize(m_light_style_patterns.size());
+    for (size_t i = 0; i < m_light_style_patterns.size(); ++i) {
+        m_scratch_style_multipliers[i] = ecs::evaluate_light_style(0, m_light_style_patterns[i], m_sim_time);
+    }
+
+    const float t = static_cast<float>(m_sim_time);
+    auto view = m_registry.view<ecs::LightStyle>();
+    for (auto [handle, ls] : view.each()) {
         if (const auto* orbit = m_registry.try_get<ecs::StressOrbitComponent>(handle); orbit && orbit->flicker) {
-            const float wave = 0.65f + 0.35f * std::sin(static_cast<float>(m_sim_time) * 6.5f + orbit->phase * 3.0f);
-            ls.current_multiplier = wave;
+            ls.current_multiplier = 0.65f + 0.35f * std::sin(t * 6.5f + orbit->phase * 3.0f);
             continue;
         }
-        ls.current_multiplier = ecs::evaluate_light_style(ls.style_index, ls.custom_pattern, m_sim_time);
-        (void)lc;
+        if (ls.custom_pattern_id < m_scratch_style_multipliers.size()) {
+            ls.current_multiplier = m_scratch_style_multipliers[ls.custom_pattern_id];
+        } else if (ls.style_index >= 0 && ls.style_index < 12) {
+            ls.current_multiplier = builtin_mult[static_cast<size_t>(ls.style_index)];
+        } else {
+            ls.current_multiplier = 1.0f;
+        }
     }
 }
 
 void SimWorld::run_stress_motion_system(double dt) {
     (void)dt;
+    // Constant pitch quaternion for tangent = (-sin(a), cos(a), -0.25f) with roll = 0.
+    // Eliminates the per-entity direction_to_qangle -> qangle_to_quat Euler round-trip.
+    constexpr float k_half_pi = 1.5707963267948966f;
+    // pitch = asin(0.25 / sqrt(1.0625)) = 0.24497866312686414 rad
+    constexpr float k_cp2 = 0.9925077030059216f; // cos(pitch / 2)
+    constexpr float k_sp2 = 0.12218207510068808f; // sin(pitch / 2)
+    const float t = static_cast<float>(m_sim_time);
+
     auto view = m_registry.view<ecs::LocalTransform, ecs::WorldTransform, const ecs::StressOrbitComponent>();
     for (auto [handle, lt, wt, orbit] : view.each()) {
-        const float angle = orbit.phase + static_cast<float>(m_sim_time) * orbit.angular_speed;
+        const float angle = orbit.phase + t * orbit.angular_speed;
         const float c = std::cos(angle);
         const float s = std::sin(angle);
-        const glm::vec3 new_pos = orbit.center + glm::vec3(c * orbit.orbit_radius, s * orbit.orbit_radius,
-                                                           std::sin(angle * 2.1f + orbit.phase) * orbit.vertical_amp);
+        const float vz = std::sin(angle * 2.1f + orbit.phase) * orbit.vertical_amp;
+        const glm::vec3 new_pos(orbit.center.x + c * orbit.orbit_radius, orbit.center.y + s * orbit.orbit_radius,
+                                orbit.center.z + vz);
         lt.origin = new_pos;
         wt.pos = new_pos;
-        const glm::vec3 tangent(-s, c, -0.25f);
-        const glm::quat q = qangle_to_quat(math::direction_to_qangle(tangent));
+
+        // Exact Rz(angle + pi/2) * Ry(k_pitch_rad) unit quaternion (no atan2/asin/mat3/normalize).
+        const float half_yaw = 0.5f * (angle + k_half_pi);
+        const float cy2 = std::cos(half_yaw);
+        const float sy2 = std::sin(half_yaw);
+        const glm::quat q(k_cp2 * cy2, -k_sp2 * sy2, k_sp2 * cy2, k_cp2 * sy2);
         lt.local_quat = q;
         lt.use_local_quat = true;
         wt.rot = q;
@@ -3259,7 +3304,7 @@ void SimWorld::spawn_stress_lights(uint32_t count, const glm::vec3& center) {
         const glm::quat init_rot = qangle_to_quat(math::direction_to_qangle(init_tangent));
         m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ init_pos, glm::vec3(0.0f), init_rot, true });
         m_registry.emplace<ecs::WorldTransform>(
-            e, ecs::WorldTransform{ init_pos, glm::vec3(0.0f), init_pos, init_rot, init_rot, glm::mat4(1.0f) });
+            e, ecs::WorldTransform{ init_pos, glm::vec3(0.0f), init_pos, init_rot, init_rot });
         m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, false, 0u });
         m_registry.emplace<HierarchyVisit>(e);
 
@@ -3277,7 +3322,8 @@ void SimWorld::spawn_stress_lights(uint32_t count, const glm::vec3& center) {
         lc.flags = ecs::k_light_flag_enabled | ecs::k_light_flag_dynamic;
         lc.on = true;
         m_registry.emplace<ecs::LightComponent>(e, lc);
-        m_registry.emplace<ecs::LightStyle>(e, ecs::LightStyle{ 0, {}, 1.0f, lc.intensity });
+        m_registry.emplace<ecs::LightStyle>(
+            e, ecs::LightStyle{ 0, ecs::k_invalid_light_style_pattern, 1.0f, lc.intensity });
         m_entity_handles[id] = e;
     }
 }
@@ -3303,7 +3349,7 @@ void SimWorld::spawn_stress_entities(uint32_t count, const glm::vec3& center) {
         const glm::quat init_rot = qangle_to_quat(math::direction_to_qangle(init_tangent));
         m_registry.emplace<ecs::LocalTransform>(e, ecs::LocalTransform{ init_pos, glm::vec3(0.0f), init_rot, true });
         m_registry.emplace<ecs::WorldTransform>(
-            e, ecs::WorldTransform{ init_pos, glm::vec3(0.0f), init_pos, init_rot, init_rot, glm::mat4(1.0f) });
+            e, ecs::WorldTransform{ init_pos, glm::vec3(0.0f), init_pos, init_rot, init_rot });
         m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, true, 0u });
         m_registry.emplace<RenderTrackedTag>(e);
         m_registry.emplace<HierarchyVisit>(e);

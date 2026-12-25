@@ -1650,3 +1650,74 @@ TEST_CASE("move_rope emits outward CCW catenary tube geometry and sanitizes NaN 
     }
     CHECK(outward_count == pb.index_count / 3u);
 }
+
+TEST_CASE("FrustumCullSoa matches FrustumPlanes::intersects_aabb across sizes, boundaries, and NaN") {
+    const glm::mat4 proj = slw::math::make_perspective_vulkan_zo(75.0f, 16.0f / 9.0f, 4.0f, 2000.0f);
+    const glm::mat4 view =
+        glm::lookAtRH(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    const slw::scene::FrustumPlanes frustum = slw::scene::FrustumPlanes::from_view_proj_vulkan_zo(proj * view);
+
+    // Empty input
+    {
+        slw::scene::FrustumCullSoa soa;
+        soa.finalize();
+        std::vector<uint8_t> bits;
+        soa.cull(frustum, bits);
+        CHECK(bits.empty());
+    }
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const std::array<size_t, 8> test_counts = { 1u, 2u, 7u, 8u, 9u, 15u, 16u, 17u };
+    for (size_t n : test_counts) {
+        slw::scene::FrustumCullSoa soa;
+        std::vector<std::pair<glm::vec3, glm::vec3>> boxes;
+        boxes.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            glm::vec3 b_min{};
+            glm::vec3 b_max{};
+            switch (i % 6u) {
+            case 0: // clearly inside
+                b_min = glm::vec3(50.0f, -10.0f, -10.0f);
+                b_max = glm::vec3(80.0f, 10.0f, 10.0f);
+                break;
+            case 1: // behind camera
+                b_min = glm::vec3(-100.0f, -10.0f, -10.0f);
+                b_max = glm::vec3(-20.0f, 10.0f, 10.0f);
+                break;
+            case 2: // far beyond z_far
+                b_min = glm::vec3(2100.0f, -10.0f, -10.0f);
+                b_max = glm::vec3(2200.0f, 10.0f, 10.0f);
+                break;
+            case 3: // straddling near plane
+                b_min = glm::vec3(1.0f, -5.0f, -5.0f);
+                b_max = glm::vec3(10.0f, 5.0f, 5.0f);
+                break;
+            case 4: // off to the side
+                b_min = glm::vec3(20.0f, 500.0f, -10.0f);
+                b_max = glm::vec3(30.0f, 600.0f, 10.0f);
+                break;
+            default: // NaN parity (must match intersects_aabb: visible)
+                b_min = glm::vec3(nan, -10.0f, -10.0f);
+                b_max = glm::vec3(nan, 10.0f, 10.0f);
+                break;
+            }
+            boxes.emplace_back(b_min, b_max);
+            soa.push(b_min, b_max);
+        }
+        soa.finalize();
+
+        std::vector<uint8_t> bits;
+        soa.cull(frustum, bits);
+        REQUIRE(bits.size() == ((n + 7u) >> 3u));
+
+        for (size_t i = 0; i < n; ++i) {
+            const bool expected = frustum.intersects_aabb(boxes[i].first, boxes[i].second);
+            const bool actual = ((bits[i >> 3u] >> (i & 7u)) & 1u) != 0u;
+            CHECK(actual == expected);
+        }
+        // Tail padding bits must be zeroed.
+        if (const size_t tail = n & 7u; tail != 0u) {
+            CHECK((bits.back() & static_cast<uint8_t>(~((1u << tail) - 1u))) == 0u);
+        }
+    }
+}

@@ -1331,3 +1331,77 @@ TEST_CASE("SimWorld helicopter rotor wash pushes and rocks nearby buoyant props"
     CHECK(bc.offset_xy.x > 0.5f);
     CHECK(std::abs(bc.cur_pitch) > 0.1f);
 }
+
+TEST_CASE("SimWorld LightStyle pattern interning, override, fallback, and clear reset") {
+    constexpr std::string_view k_ent =
+        "{\n"
+        "\"classname\" \"light\"\n"
+        "\"targetname\" \"lamp\"\n"
+        "\"origin\" \"0 0 0\"\n"
+        "\"_light\" \"255 255 255 200\"\n"
+        "\"style\" \"9\"\n"
+        "}\n";
+    const auto list_res = slw::formats::parse_entity_lump(k_ent);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+
+    const entt::entity lamp = world.find_first_handle_by_target("lamp");
+    REQUIRE((lamp != entt::null));
+    REQUIRE(world.registry().any_of<slw::ecs::LightStyle>(lamp));
+
+    // Built-in style 9: 'a' at t=0.0..0.7 (0.0), 'z' at t=0.8 (25/12)
+    world.step(0.05);
+    CHECK(world.registry().get<slw::ecs::LightStyle>(lamp).current_multiplier == doctest::Approx(0.0f));
+
+    // Custom pattern overrides style_index via interned pattern table
+    world.dispatch_input("lamp", "SetPattern", "zma");
+    world.step(0.05); // t = 0.10 -> index 1 ('m') = 1.0
+    CHECK(world.registry().get<slw::ecs::LightStyle>(lamp).current_multiplier == doctest::Approx(1.0f));
+    const uint32_t pat_id = world.registry().get<slw::ecs::LightStyle>(lamp).custom_pattern_id;
+    CHECK(pat_id != slw::ecs::k_invalid_light_style_pattern);
+
+    // Same pattern string reuses the existing interned ID
+    world.dispatch_input("lamp", "SetPattern", "zma");
+    world.step(0.05);
+    CHECK(world.registry().get<slw::ecs::LightStyle>(lamp).custom_pattern_id == pat_id);
+
+    // SetLightStyle clears custom_pattern_id and falls back to 1.0 for out-of-range style
+    world.dispatch_input("lamp", "SetLightStyle", "99");
+    world.step(0.05);
+    const auto& ls_after = world.registry().get<slw::ecs::LightStyle>(lamp);
+    CHECK(ls_after.custom_pattern_id == slw::ecs::k_invalid_light_style_pattern);
+    CHECK(ls_after.current_multiplier == doctest::Approx(1.0f));
+
+    // clear() resets interned pattern table cleanly
+    world.clear();
+    world.load(*list_res);
+    const entt::entity lamp2 = world.find_first_handle_by_target("lamp");
+    REQUIRE((lamp2 != entt::null));
+    world.dispatch_input("lamp", "SetPattern", "zzz");
+    world.step(0.05);
+    CHECK(world.registry().get<slw::ecs::LightStyle>(lamp2).custom_pattern_id == 0u);
+    CHECK(world.registry().get<slw::ecs::LightStyle>(lamp2).current_multiplier == doctest::Approx(25.0f / 12.0f));
+}
+
+TEST_CASE("SimWorld stress motion analytical quaternion matches direction_to_qangle") {
+    slw::sim::SimWorld world;
+    world.spawn_stress_entities(8u, glm::vec3(0.0f));
+    for (int i = 0; i < 5; ++i) {
+        world.step(0.05);
+    }
+
+    const float t = static_cast<float>(world.sim_time());
+    auto view = world.registry().view<const slw::ecs::WorldTransform, const slw::ecs::StressOrbitComponent>();
+    size_t checked = 0u;
+    for (auto [h, wt, orbit] : view.each()) {
+        const float angle = orbit.phase + t * orbit.angular_speed;
+        const glm::vec3 tangent(-std::sin(angle), std::cos(angle), -0.25f);
+        const glm::quat expected = slw::sim::qangle_to_quat(slw::math::direction_to_qangle(tangent));
+        const float abs_dot = std::abs(glm::dot(wt.rot, expected));
+        CHECK(abs_dot > 0.99999f);
+        ++checked;
+    }
+    CHECK(checked == 8u);
+}

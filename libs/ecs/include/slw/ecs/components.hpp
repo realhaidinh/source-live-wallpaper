@@ -11,6 +11,7 @@
 namespace slw::ecs {
 
 inline constexpr uint32_t k_invalid_external_id = UINT32_MAX;
+inline constexpr uint32_t k_invalid_light_style_pattern = UINT32_MAX;
 
 // Light flags shared between CPU ECS, Scene IR, and HLSL shaders (types.hlsli).
 inline constexpr uint32_t k_light_flag_enabled = 1u << 0u;
@@ -61,7 +62,6 @@ struct WorldTransform {
     glm::vec3 prev_pos{ 0.0f };
     glm::quat rot{ 1.0f, 0.0f, 0.0f, 0.0f };
     glm::quat prev_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
-    glm::mat4 matrix{ 1.0f };
 };
 
 struct ParentLink {
@@ -101,10 +101,11 @@ struct LightComponent {
 
 struct LightStyle {
     int32_t style_index = 0;
-    std::string custom_pattern;
+    uint32_t custom_pattern_id = k_invalid_light_style_pattern;
     float current_multiplier = 1.0f;
     float prev_effective_intensity = 0.0f;
 };
+static_assert(sizeof(LightStyle) == 16u);
 
 // Optional motion/flicker component for --stress-lights / --stress-entities benchmarking.
 struct StressOrbitComponent {

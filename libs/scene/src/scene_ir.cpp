@@ -65,6 +65,122 @@ bool FrustumPlanes::intersects_aabb(const glm::vec3& b_min, const glm::vec3& b_m
 #endif
 }
 
+namespace {
+
+#if SLW_ARCH_X86_64
+SLW_SIMD_TARGET("avx2")
+void cull_frustum_avx2(const FrustumCullSoa& soa, const FrustumPlanes& frustum, size_t chunks,
+                       std::vector<uint8_t>& out_bits) noexcept {
+    __m256 pnx[6], pny[6], pnz[6], pw[6];
+    for (size_t p = 0; p < 6; ++p) {
+        pnx[p] = _mm256_set1_ps(frustum.planes[p].x);
+        pny[p] = _mm256_set1_ps(frustum.planes[p].y);
+        pnz[p] = _mm256_set1_ps(frustum.planes[p].z);
+        pw[p] = _mm256_set1_ps(frustum.planes[p].w);
+    }
+    const __m256 zero = _mm256_setzero_ps();
+    for (size_t c = 0; c < chunks; ++c) {
+        const size_t i = c << 3u;
+        const __m256 minx = _mm256_loadu_ps(soa.min_x.data() + i);
+        const __m256 miny = _mm256_loadu_ps(soa.min_y.data() + i);
+        const __m256 minz = _mm256_loadu_ps(soa.min_z.data() + i);
+        const __m256 maxx = _mm256_loadu_ps(soa.max_x.data() + i);
+        const __m256 maxy = _mm256_loadu_ps(soa.max_y.data() + i);
+        const __m256 maxz = _mm256_loadu_ps(soa.max_z.data() + i);
+        int mask = 0xFF;
+        for (size_t p = 0; p < 6 && mask != 0; ++p) {
+            const __m256 px = _mm256_blendv_ps(minx, maxx, _mm256_cmp_ps(pnx[p], zero, _CMP_GE_OQ));
+            const __m256 py = _mm256_blendv_ps(miny, maxy, _mm256_cmp_ps(pny[p], zero, _CMP_GE_OQ));
+            const __m256 pz = _mm256_blendv_ps(minz, maxz, _mm256_cmp_ps(pnz[p], zero, _CMP_GE_OQ));
+            const __m256 dist = _mm256_add_ps(
+                _mm256_add_ps(_mm256_mul_ps(pnx[p], px), _mm256_mul_ps(pny[p], py)),
+                _mm256_add_ps(_mm256_mul_ps(pnz[p], pz), pw[p]));
+            // Exact parity with `if (dist < 0.0f) return false;` (NaN stays visible).
+            mask &= ~_mm256_movemask_ps(_mm256_cmp_ps(dist, zero, _CMP_LT_OQ));
+        }
+        out_bits[c] = static_cast<uint8_t>(mask);
+    }
+}
+
+void cull_frustum_sse2(const FrustumCullSoa& soa, const FrustumPlanes& frustum, size_t chunks,
+                       std::vector<uint8_t>& out_bits) noexcept {
+    __m128 pnx[6], pny[6], pnz[6], pw[6];
+    for (size_t p = 0; p < 6; ++p) {
+        pnx[p] = _mm_set1_ps(frustum.planes[p].x);
+        pny[p] = _mm_set1_ps(frustum.planes[p].y);
+        pnz[p] = _mm_set1_ps(frustum.planes[p].z);
+        pw[p] = _mm_set1_ps(frustum.planes[p].w);
+    }
+    const __m128 zero = _mm_setzero_ps();
+    for (size_t c = 0; c < chunks; ++c) {
+        const size_t base = c << 3u;
+        int byte_mask = 0;
+        for (int half = 0; half < 2; ++half) {
+            const size_t i = base + static_cast<size_t>(half) * 4u;
+            const __m128 minx = _mm_loadu_ps(soa.min_x.data() + i);
+            const __m128 miny = _mm_loadu_ps(soa.min_y.data() + i);
+            const __m128 minz = _mm_loadu_ps(soa.min_z.data() + i);
+            const __m128 maxx = _mm_loadu_ps(soa.max_x.data() + i);
+            const __m128 maxy = _mm_loadu_ps(soa.max_y.data() + i);
+            const __m128 maxz = _mm_loadu_ps(soa.max_z.data() + i);
+            int m = 0xF;
+            for (size_t p = 0; p < 6 && m != 0; ++p) {
+                const __m128 sx = _mm_cmpge_ps(pnx[p], zero);
+                const __m128 sy = _mm_cmpge_ps(pny[p], zero);
+                const __m128 sz = _mm_cmpge_ps(pnz[p], zero);
+                const __m128 px = _mm_or_ps(_mm_and_ps(sx, maxx), _mm_andnot_ps(sx, minx));
+                const __m128 py = _mm_or_ps(_mm_and_ps(sy, maxy), _mm_andnot_ps(sy, miny));
+                const __m128 pz = _mm_or_ps(_mm_and_ps(sz, maxz), _mm_andnot_ps(sz, minz));
+                const __m128 dist = _mm_add_ps(
+                    _mm_add_ps(_mm_mul_ps(pnx[p], px), _mm_mul_ps(pny[p], py)),
+                    _mm_add_ps(_mm_mul_ps(pnz[p], pz), pw[p]));
+                // Exact parity with `if (dist < 0.0f) return false;` (NaN stays visible).
+                m &= ~_mm_movemask_ps(_mm_cmplt_ps(dist, zero));
+            }
+            byte_mask |= (m << (half * 4));
+        }
+        out_bits[c] = static_cast<uint8_t>(byte_mask);
+    }
+}
+#endif
+
+} // namespace
+
+void FrustumCullSoa::cull(const FrustumPlanes& frustum, std::vector<uint8_t>& out_bits) const {
+    const size_t n = count;
+    const size_t chunks = (n + 7u) >> 3u;
+    out_bits.resize(chunks);
+    if (n == 0) return;
+
+#if SLW_ARCH_X86_64
+    if (simd::get_cpu_features().avx2) {
+        cull_frustum_avx2(*this, frustum, chunks, out_bits);
+    } else {
+        cull_frustum_sse2(*this, frustum, chunks, out_bits);
+    }
+#else
+    for (size_t c = 0; c < chunks; ++c) {
+        const size_t base = c << 3u;
+        uint8_t byte_mask = 0;
+        for (size_t lane = 0; lane < 8u && (base + lane) < n; ++lane) {
+            const size_t i = base + lane;
+            const glm::vec3 b_min(min_x[i], min_y[i], min_z[i]);
+            const glm::vec3 b_max(max_x[i], max_y[i], max_z[i]);
+            if (frustum.intersects_aabb(b_min, b_max)) {
+                byte_mask |= static_cast<uint8_t>(1u << lane);
+            }
+        }
+        out_bits[c] = byte_mask;
+    }
+#endif
+
+    // Mask off any trailing padding lanes in the final chunk.
+    const size_t tail = n & 7u;
+    if (tail != 0u) {
+        out_bits[chunks - 1u] &= static_cast<uint8_t>((1u << tail) - 1u);
+    }
+}
+
 int32_t WorldScene::find_cluster_for_point(const glm::vec3& world_point) const noexcept {
     if (leaf_clusters.empty()) return -1;
 

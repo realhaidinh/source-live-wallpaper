@@ -297,6 +297,51 @@ struct FrustumPlanes {
     [[nodiscard]] bool intersects_aabb(const glm::vec3& b_min, const glm::vec3& b_max) const noexcept;
 };
 
+// SoA AABB storage padded to a multiple of 8 for branchless AVX2 (runtime CPUID) / SSE2 / scalar frustum culling.
+struct FrustumCullSoa {
+    std::vector<float> min_x;
+    std::vector<float> min_y;
+    std::vector<float> min_z;
+    std::vector<float> max_x;
+    std::vector<float> max_y;
+    std::vector<float> max_z;
+    size_t count = 0;
+
+    void clear() noexcept {
+        min_x.clear();
+        min_y.clear();
+        min_z.clear();
+        max_x.clear();
+        max_y.clear();
+        max_z.clear();
+        count = 0;
+    }
+
+    void push(const glm::vec3& b_min, const glm::vec3& b_max) {
+        min_x.push_back(b_min.x);
+        min_y.push_back(b_min.y);
+        min_z.push_back(b_min.z);
+        max_x.push_back(b_max.x);
+        max_y.push_back(b_max.y);
+        max_z.push_back(b_max.z);
+        ++count;
+    }
+
+    void finalize() {
+        const size_t padded = (count + 7u) & ~size_t(7u);
+        min_x.resize(padded, 0.0f);
+        min_y.resize(padded, 0.0f);
+        min_z.resize(padded, 0.0f);
+        max_x.resize(padded, 0.0f);
+        max_y.resize(padded, 0.0f);
+        max_z.resize(padded, 0.0f);
+    }
+
+    // Writes one 8-bit visibility mask byte per 8-AABB chunk (exact parity with FrustumPlanes::intersects_aabb,
+    // including NaN semantics: an AABB is culled only when dist < 0.0f).
+    void cull(const FrustumPlanes& frustum, std::vector<uint8_t>& out_bits) const;
+};
+
 struct VisibleBatchLists {
     std::vector<uint32_t> sky3d_opaque;
     std::vector<uint32_t> sky3d_alpha_test;

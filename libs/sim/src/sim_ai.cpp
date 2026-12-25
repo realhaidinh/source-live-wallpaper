@@ -510,7 +510,7 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
     m_registry.emplace<EntityIoComponent>(h, std::move(tpl_io_copy));
     m_registry.emplace<ecs::LocalTransform>(h, ecs::LocalTransform{ spawn_pos, spawn_angles, spawn_rot, false });
     m_registry.emplace<ecs::WorldTransform>(
-        h, ecs::WorldTransform{ spawn_pos, spawn_angles, spawn_pos, spawn_rot, spawn_rot, glm::mat4(1.0f) });
+        h, ecs::WorldTransform{ spawn_pos, spawn_angles, spawn_pos, spawn_rot, spawn_rot });
     m_registry.emplace<ecs::Visibility>(h, ecs::Visibility{ true, true, true, true, tpl_vis.body_group });
     m_registry.emplace<RenderTrackedTag>(h);
     m_registry.emplace<HierarchyVisit>(h);
