@@ -847,7 +847,7 @@ void draw_ui(UiAppState& app) {
 
                 // Group 2: Detail Levels
                 ImGui::TextColored(k_vgui_gold, "DETAIL LEVELS");
-                ImGui::BeginChild("VguiDetailGroup", ImVec2(0, 192.0f), ImGuiChildFlags_Borders);
+                ImGui::BeginChild("VguiDetailGroup", ImVec2(0, 294.0f), ImGuiChildFlags_Borders);
                 if (ImGui::BeginTable("VguiDetailTable", 2, ImGuiTableFlags_SizingStretchProp)) {
                     ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 210.0f);
                     ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
@@ -920,6 +920,59 @@ void draw_ui(UiAppState& app) {
                     }
 
                     draw_level_row("Particle / effect detail", "##ParticleDetail", app.edit_graphics.particle_detail);
+
+                    static constexpr const char* k_shadow_labels[] = {
+                        "Off",
+                        "Contact",
+                        "Dynamic (2-Cascade CSM)",
+                        "High (3-Cascade CSM 4K)",
+                    };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Shadow detail");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##ShadowDetail",
+                                          k_shadow_labels[static_cast<size_t>(app.edit_graphics.shadow_quality)])) {
+                        for (int i = 0; i < 4; ++i) {
+                            const auto val = static_cast<slw::ShadowQuality>(i);
+                            if (ImGui::Selectable(k_shadow_labels[i], app.edit_graphics.shadow_quality == val)) {
+                                app.edit_graphics.shadow_quality = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    static constexpr const char* k_vol_labels[] = {
+                        "Off",
+                        "Screen-space godrays",
+                        "Froxel 3D volumetrics",
+                    };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Volumetric lighting");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##VolumetricQuality",
+                                          k_vol_labels[static_cast<size_t>(app.edit_graphics.volumetric_quality)])) {
+                        for (int i = 0; i < 3; ++i) {
+                            const auto val = static_cast<slw::VolumetricQuality>(i);
+                            if (ImGui::Selectable(k_vol_labels[i], app.edit_graphics.volumetric_quality == val)) {
+                                app.edit_graphics.volumetric_quality = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("HDR bloom");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::Checkbox("##EnableBloom", &app.edit_graphics.enable_bloom);
+
                     ImGui::EndTable();
                 }
                 ImGui::EndChild();

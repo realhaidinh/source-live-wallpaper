@@ -220,9 +220,29 @@ Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> b
     return p;
 }
 
+void write_graphics_enhancements(util::BinaryWriter& w, const GraphicsConfig& g) {
+    w.write_pod(static_cast<uint8_t>(g.shadow_quality));
+    w.write_pod(static_cast<uint8_t>(g.volumetric_quality));
+    w.write_bool(g.enable_bloom);
+}
+
+bool read_graphics_enhancements(util::BinaryReader& r, GraphicsConfig& g) {
+    uint8_t sq = 0;
+    uint8_t vq = 0;
+    bool bloom = false;
+    if (!r.read_pod(sq) || !r.read_pod(vq) || !r.read_bool(bloom)) {
+        return false;
+    }
+    g.shadow_quality = static_cast<ShadowQuality>(sq);
+    g.volumetric_quality = static_cast<VolumetricQuality>(vq);
+    g.enable_bloom = bloom;
+    return is_valid_graphics_config(g);
+}
+
 std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
-    util::BinaryWriter w(9u);
+    util::BinaryWriter w(12u);
     write_graphics_config(w, p.graphics);
+    write_graphics_enhancements(w, p.graphics);
     w.write_bool(p.persist);
     return w.take_bytes();
 }
@@ -230,11 +250,17 @@ std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
 Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     SetGraphicsPayload p{};
-    const bool has_ext = (bytes.size() == 9u);
-    if (!has_ext && bytes.size() != 8u) {
+    if (bytes.size() != 8u && bytes.size() != 9u && bytes.size() != 12u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
     }
-    if (!read_graphics_config(r, p.graphics, has_ext) || !r.read_bool(p.persist) || !r.at_end()) {
+    const bool has_ext = (bytes.size() >= 9u);
+    if (!read_graphics_config(r, p.graphics, has_ext)) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
+    }
+    if (bytes.size() == 12u && !read_graphics_enhancements(r, p.graphics)) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics enhancement payload");
+    }
+    if (!r.read_bool(p.persist) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
     }
     return p;
@@ -321,6 +347,7 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     w.write_bool(cfg.auto_mute_other_audio);
     w.write_bool(cfg.mute_when_paused);
     w.write_bool(cfg.pause_when_occluded);
+    write_graphics_enhancements(w, cfg.graphics);
     return w.take_bytes();
 }
 
@@ -363,8 +390,14 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
                     return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in ConfigData");
                 }
                 if (!r.at_end()) {
-                    if (!r.read_bool(cfg.pause_when_occluded) || !r.at_end()) {
+                    if (!r.read_bool(cfg.pause_when_occluded)) {
                         return make_error(ErrorCode::InvalidFormat, "Invalid pause_when_occluded in ConfigData");
+                    }
+                    if (!r.at_end()) {
+                        if (!read_graphics_enhancements(r, cfg.graphics) || !r.at_end()) {
+                            return make_error(ErrorCode::InvalidFormat,
+                                              "Invalid graphics enhancements in ConfigData");
+                        }
                     }
                 }
             }

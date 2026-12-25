@@ -88,8 +88,8 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
 
-    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte
-    constexpr size_t k_post_gfx_tail = 7u + 1u;
+    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte + 3 enh bytes
+    constexpr size_t k_post_gfx_tail = 7u + 1u + 3u;
     REQUIRE(cfg_bytes.size() > 8u + k_post_gfx_tail);
     auto legacy_cfg = slw::ipc::deserialize_config_data(
         std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (8u + k_post_gfx_tail)));
@@ -120,8 +120,12 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     sg.graphics = slw::graphics_preset_config(slw::QualityPreset::Medium);
     sg.graphics.texture_filtering = slw::TextureFilterMode::Aniso16x;
     sg.graphics.water_reflection_quality = slw::WaterReflectionQuality::High;
+    sg.graphics.shadow_quality = slw::ShadowQuality::High;
+    sg.graphics.volumetric_quality = slw::VolumetricQuality::Froxel;
+    sg.graphics.enable_bloom = true;
     sg.persist = true;
     const auto sg_bytes = slw::ipc::serialize_set_graphics(sg);
+    REQUIRE(sg_bytes.size() == 12u);
     auto sg_frame = slw::ipc::encode_frame(slw::ipc::MsgType::SetGraphics, sg_bytes, slw::ipc::k_flag_none);
     REQUIRE(sg_frame.has_value());
     auto sg_dec = slw::ipc::decode_frame(*sg_frame);
@@ -132,6 +136,16 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(sg_out->graphics == sg.graphics);
     CHECK(sg_out->persist == true);
 
+    // Legacy 9-byte SetGraphics payload (no shadows/volumetrics/bloom) defaults those to Off/Off/false
+    std::vector<std::byte> legacy9_sg(sg_bytes.begin(), sg_bytes.begin() + 8);
+    legacy9_sg.push_back(sg_bytes.back());
+    auto legacy9_sg_out = slw::ipc::deserialize_set_graphics(legacy9_sg);
+    REQUIRE(legacy9_sg_out.has_value());
+    CHECK(legacy9_sg_out->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
+    CHECK(legacy9_sg_out->graphics.shadow_quality == slw::ShadowQuality::Off);
+    CHECK(legacy9_sg_out->graphics.volumetric_quality == slw::VolumetricQuality::Off);
+    CHECK(legacy9_sg_out->graphics.enable_bloom == false);
+
     // Legacy 8-byte SetGraphics payload defaults water_reflection_quality to High
     std::vector<std::byte> legacy_sg(sg_bytes.begin(), sg_bytes.begin() + 7);
     legacy_sg.push_back(sg_bytes.back());
@@ -140,7 +154,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(legacy_sg_out->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
     CHECK(legacy_sg_out->persist == true);
 
-    for (size_t i = 0; i < 8u; ++i) {
+    for (size_t i = 0; i < 11u; ++i) {
         auto mutated = sg_bytes;
         mutated[i] = std::byte{ 99 };
         auto res = slw::ipc::deserialize_set_graphics(mutated);
@@ -274,7 +288,7 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     // Truncated payload rejected
     CHECK(!slw::ipc::deserialize_set_audio(std::span<const std::byte>(encoded.data(), 3)).has_value());
 
-    // Full ConfigData round-trip with audio and pause_when_occluded fields
+    // Full ConfigData round-trip with audio, pause_when_occluded, and graphics enhancements
     slw::Config cfg{};
     cfg.map = "background02";
     cfg.enable_audio = false;
@@ -282,6 +296,9 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     cfg.auto_mute_other_audio = false;
     cfg.mute_when_paused = false;
     cfg.pause_when_occluded = false;
+    cfg.graphics.shadow_quality = slw::ShadowQuality::Dynamic;
+    cfg.graphics.volumetric_quality = slw::VolumetricQuality::Froxel;
+    cfg.graphics.enable_bloom = true;
     auto cfg_bytes = slw::ipc::serialize_config_data(cfg);
     auto cfg_dec = slw::ipc::deserialize_config_data(cfg_bytes);
     REQUIRE(cfg_dec.has_value());
@@ -290,18 +307,31 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(cfg_dec->auto_mute_other_audio == false);
     CHECK(cfg_dec->mute_when_paused == false);
     CHECK(cfg_dec->pause_when_occluded == false);
+    CHECK(cfg_dec->graphics.shadow_quality == slw::ShadowQuality::Dynamic);
+    CHECK(cfg_dec->graphics.volumetric_quality == slw::VolumetricQuality::Froxel);
+    CHECK(cfg_dec->graphics.enable_bloom == true);
 
-    // Backward-compatible ConfigData without trailing 1-byte pause_when_occluded defaults to true
-    REQUIRE(cfg_bytes.size() > 1u);
+    // Backward-compatible ConfigData without trailing 3-byte graphics enhancement block defaults to Off/Off/false
+    REQUIRE(cfg_bytes.size() > 3u);
+    auto pre_enh_dec = slw::ipc::deserialize_config_data(
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 3u));
+    REQUIRE(pre_enh_dec.has_value());
+    CHECK(pre_enh_dec->pause_when_occluded == false);
+    CHECK(pre_enh_dec->graphics.shadow_quality == slw::ShadowQuality::Off);
+    CHECK(pre_enh_dec->graphics.volumetric_quality == slw::VolumetricQuality::Off);
+    CHECK(pre_enh_dec->graphics.enable_bloom == false);
+
+    // Backward-compatible ConfigData without trailing 1-byte pause_when_occluded + 3-byte enh defaults to true
+    REQUIRE(cfg_bytes.size() > 4u);
     auto pre_pwo_dec = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 1u));
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 4u));
     REQUIRE(pre_pwo_dec.has_value());
     CHECK(pre_pwo_dec->enable_audio == false);
     CHECK(pre_pwo_dec->pause_when_occluded == true);
 
-    // Backward-compatible legacy ConfigData without trailing 7-byte audio + 1-byte pause_when_occluded section
-    REQUIRE(cfg_bytes.size() > 8u);
-    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 8u);
+    // Backward-compatible legacy ConfigData without trailing 7-byte audio + 1-byte pause_when_occluded + 3-byte enh
+    REQUIRE(cfg_bytes.size() > 11u);
+    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 11u);
     auto legacy_dec = slw::ipc::deserialize_config_data(legacy_span);
     REQUIRE(legacy_dec.has_value());
     CHECK(legacy_dec->map == "background02");
