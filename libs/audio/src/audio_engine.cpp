@@ -1439,8 +1439,22 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         predecode_key_or_wave("NPC_Crow.Alert");
         predecode_key_or_wave("NPC_Crow.Pain");
         predecode_key_or_wave("NPC_Crow.Flap");
+        predecode_key_or_wave("NPC_Crow.Idle");
+        predecode_key_or_wave("NPC_Crow.Hop");
         predecode_key_or_wave("NPC_Pigeon.Idle");
+        predecode_key_or_wave("NPC_Seagull.Idle");
         predecode_key_or_wave("NPC_Seagull.Pain");
+        predecode_key_or_wave("NPC_Citizen.FootstepLeft");
+        predecode_key_or_wave("NPC_Citizen.FootstepRight");
+        predecode_key_or_wave("NPC_Citizen.RunFootstepLeft");
+        predecode_key_or_wave("NPC_Citizen.RunFootstepRight");
+        predecode_key_or_wave("NPC_MetroPolice.FootstepLeft");
+        predecode_key_or_wave("NPC_MetroPolice.FootstepRight");
+        predecode_key_or_wave("NPC_MetroPolice.RunFootstepLeft");
+        predecode_key_or_wave("NPC_MetroPolice.RunFootstepRight");
+        predecode_key_or_wave("NPC_CScanner.FlyLoop");
+        predecode_key_or_wave("NPC_CScanner.Idle");
+        predecode_key_or_wave("NPC_CScanner.TakePhoto");
         for (const auto& extra : extra_sound_keys) {
             if (eff_cancel.load(std::memory_order_relaxed)) break;
             predecode_key_or_wave(extra);
@@ -1734,39 +1748,65 @@ void AudioEngine::sync_snapshot(const sim::SimSnapshot& snap, const ListenerStat
             std::string_view lookup_name(ev.sound_name.data());
             if (ev.is_footstep && m_impl->surface_props) {
                 std::string_view surf(ev.surface_prop.data());
-                auto resolved = m_impl->surface_props->resolve_footstep_sound(surf, ev.is_left_foot, false);
-                if (!resolved.empty()) lookup_name = resolved;
+                const bool has_specific_surf =
+                    !surf.empty() && !util::equals_ignore_case(surf, "default");
+                if (has_specific_surf || lookup_name.empty()) {
+                    auto resolved = m_impl->surface_props->resolve_footstep_sound(surf, ev.is_left_foot, false);
+                    if (!resolved.empty()) lookup_name = resolved;
+                }
             }
             if (lookup_name.empty()) continue;
+
+            auto resolve_discrete_asset = [&](std::string_view name, std::shared_ptr<AudioAsset>& out_asset,
+                                              float& out_vol_mult, float& out_pitch, float& out_sl_db) {
+                const std::string lk = util::to_lower_ascii(name);
+                if (m_impl->soundscripts) {
+                    if (auto ss_it = m_impl->soundscripts->find(lk); ss_it != m_impl->soundscripts->end()) {
+                        const auto& entry = ss_it->second;
+                        if (!entry.waves.empty()) {
+                            const size_t wi = xorshift32(m_impl->rng_state) % entry.waves.size();
+                            if (auto ait = m_impl->asset_cache.find(entry.waves[wi]);
+                                ait != m_impl->asset_cache.end()) {
+                                out_asset = ait->second;
+                            }
+                        }
+                        out_vol_mult = rand_range(m_impl->rng_state, entry.volume_min, entry.volume_max);
+                        out_pitch = rand_range(m_impl->rng_state, entry.pitch_min, entry.pitch_max);
+                        if (entry.soundlevel_db > 0.0f) out_sl_db = entry.soundlevel_db;
+                    }
+                }
+                if (!out_asset) {
+                    if (auto norm = formats::normalize_sound_path(name)) {
+                        if (auto ait = m_impl->asset_cache.find(*norm); ait != m_impl->asset_cache.end()) {
+                            out_asset = ait->second;
+                        }
+                    }
+                }
+            };
 
             std::shared_ptr<AudioAsset> chosen_asset;
             float vol_mult = 1.0f;
             float pitch_val = ev.pitch;
             float sl_db = ev.soundlevel_db;
-
-            const std::string lower_key = util::to_lower_ascii(lookup_name);
-            if (m_impl->soundscripts) {
-                if (auto ss_it = m_impl->soundscripts->find(lower_key); ss_it != m_impl->soundscripts->end()) {
-                    const auto& entry = ss_it->second;
-                    if (!entry.waves.empty()) {
-                        const size_t wi = xorshift32(m_impl->rng_state) % entry.waves.size();
-                        if (auto ait = m_impl->asset_cache.find(entry.waves[wi]); ait != m_impl->asset_cache.end()) {
-                            chosen_asset = ait->second;
-                        }
-                    }
-                    vol_mult = rand_range(m_impl->rng_state, entry.volume_min, entry.volume_max);
-                    pitch_val = rand_range(m_impl->rng_state, entry.pitch_min, entry.pitch_max);
-                    if (entry.soundlevel_db > 0.0f) sl_db = entry.soundlevel_db;
-                }
-            }
-            if (!chosen_asset) {
-                if (auto norm = formats::normalize_sound_path(lookup_name)) {
-                    if (auto ait = m_impl->asset_cache.find(*norm); ait != m_impl->asset_cache.end()) {
-                        chosen_asset = ait->second;
-                    }
+            resolve_discrete_asset(lookup_name, chosen_asset, vol_mult, pitch_val, sl_db);
+            if (!chosen_asset && ev.is_footstep && m_impl->surface_props) {
+                if (auto fallback = m_impl->surface_props->resolve_footstep_sound("default", ev.is_left_foot, false);
+                    !fallback.empty() && fallback != lookup_name) {
+                    resolve_discrete_asset(fallback, chosen_asset, vol_mult, pitch_val, sl_db);
                 }
             }
             if (!chosen_asset) continue;
+
+            if (ev.is_looping) {
+                for (auto& existing : m_impl->voices) {
+                    if (existing.owner == VoiceOwner::DiscreteEvent && existing.entity_id == ev.entity_id &&
+                        existing.looping && existing.asset == chosen_asset) {
+                        existing.target_fade = 0.0f;
+                        existing.fade_rate = 1.0f / 0.05f;
+                        existing.stop_on_zero = true;
+                    }
+                }
+            }
 
             ActiveVoice v{};
             v.voice_id = m_impl->next_voice_id++;
@@ -1774,7 +1814,7 @@ void AudioEngine::sync_snapshot(const sim::SimSnapshot& snap, const ListenerStat
             v.category = ev.category;
             v.entity_id = ev.entity_id;
             v.asset = chosen_asset;
-            v.looping = false;
+            v.looping = ev.is_looping;
             if (chosen_asset->is_stream) {
                 v.stream = create_stream_state(*chosen_asset);
                 if (!v.stream) continue;
@@ -1788,6 +1828,32 @@ void AudioEngine::sync_snapshot(const sim::SimSnapshot& snap, const ListenerStat
             v.soundlevel_db = sl_db;
             v.pos = ev.pos;
             m_impl->push_voice_locked(std::move(v));
+        }
+
+        // 3b. Track moving entity positions for active DiscreteEvent voices (and fade out loops if entity vanishes)
+        if (!snap.transforms.empty()) {
+            for (auto& v : m_impl->voices) {
+                if (v.owner != VoiceOwner::DiscreteEvent || v.stop_on_zero) continue;
+                bool found = false;
+                for (const auto& t : snap.transforms) {
+                    if (t.entity_id == v.entity_id) {
+                        found = true;
+                        if (t.visible) {
+                            v.pos = t.curr_pos;
+                        } else if (v.looping) {
+                            v.target_fade = 0.0f;
+                            v.fade_rate = 1.0f / 0.05f;
+                            v.stop_on_zero = true;
+                        }
+                        break;
+                    }
+                }
+                if (!found && v.looping) {
+                    v.target_fade = 0.0f;
+                    v.fade_rate = 1.0f / 0.05f;
+                    v.stop_on_zero = true;
+                }
+            }
         }
 
         // 4. Submit active spatial voices to async Steam Audio AcousticWorker (non-blocking)

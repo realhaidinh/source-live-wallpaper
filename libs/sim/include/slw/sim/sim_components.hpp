@@ -326,6 +326,10 @@ struct NpcComponent {
     int8_t aim_pitch_param = -1;
     float head_yaw_cur = 0.0f;
     float head_pitch_cur = 0.0f;
+
+    // Periodic / looping NPC AI ambient audio state (e.g. npc_cscanner FlyLoop + scan chirps)
+    bool ambient_loop_started = false;
+    double next_ambient_sound_time = 0.0;
 };
 
 struct NpcMakerComponent {

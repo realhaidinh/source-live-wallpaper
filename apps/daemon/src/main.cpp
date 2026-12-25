@@ -579,8 +579,14 @@ private:
                             if (!ev.options.empty() &&
                                 (slw::util::equals_ignore_case(ev.event_name, "AE_CL_PLAYSOUND") ||
                                  slw::util::equals_ignore_case(ev.event_name, "AE_SV_PLAYSOUND") ||
-                                 ev.event == 5004 || ev.event == 1008)) {
+                                 slw::util::equals_ignore_case(ev.event_name, "AE_CL_PLAYSOUND_LOOPING") ||
+                                 ev.event == 5004 || ev.event == 1008 || ev.event == 1004)) {
                                 extra_sound_keys.push_back(ev.options);
+                            } else if (!ev.options.empty() && ev.event >= 6004 && ev.event <= 6007) {
+                                extra_sound_keys.push_back(ev.options + ".FootstepLeft");
+                                extra_sound_keys.push_back(ev.options + ".FootstepRight");
+                                extra_sound_keys.push_back(ev.options + ".RunFootstepLeft");
+                                extra_sound_keys.push_back(ev.options + ".RunFootstepRight");
                             }
                         }
                     }

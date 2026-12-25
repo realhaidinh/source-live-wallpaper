@@ -1747,6 +1747,33 @@ void SimWorld::run_bird_system(float fdt) {
                     bc.state_end_time = m_sim_time + 2.5 + 3.5 * (static_cast<double>(next_random()) / 4294967296.0);
                 }
             }
+            // Periodic ambient bird idle vocalization (pigeon coos, crow caws, seagull calls)
+            if (npc.next_ambient_sound_time <= 0.0) {
+                const double r = static_cast<double>(next_random()) / 4294967296.0;
+                npc.next_ambient_sound_time = m_sim_time + 1.5 + 3.5 * r;
+            } else if (m_sim_time >= npc.next_ambient_sound_time) {
+                std::string_view idle_snd = "NPC_Crow.Idle";
+                if (const auto* names = m_registry.try_get<ecs::NameTag>(h)) {
+                    if (util::equals_ignore_case(names->class_name, "npc_pigeon")) {
+                        idle_snd = "NPC_Pigeon.Idle";
+                    } else if (util::equals_ignore_case(names->class_name, "npc_seagull")) {
+                        idle_snd = "NPC_Seagull.Idle";
+                    }
+                }
+                SimSoundEvent b_ev{};
+                b_ev.entity_id = id.value;
+                b_ev.category = AudioCategory::NpcSfx;
+                b_ev.pos = wt.pos;
+                b_ev.volume = 0.7f;
+                b_ev.pitch = 95.0f + static_cast<float>(next_random() % 11u);
+                b_ev.soundlevel_db = 70.0f;
+                const size_t sn = std::min(idle_snd.size(), b_ev.sound_name.size() - 1u);
+                std::memcpy(b_ev.sound_name.data(), idle_snd.data(), sn);
+                b_ev.sound_name[sn] = '\0';
+                (void)emit_sound_event(b_ev);
+                const double r = static_cast<double>(next_random()) / 4294967296.0;
+                npc.next_ambient_sound_time = m_sim_time + 4.5 + 6.5 * r;
+            }
             break;
         }
 

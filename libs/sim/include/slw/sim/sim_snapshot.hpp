@@ -34,6 +34,7 @@ struct SimSoundEvent {
     bool is_footstep = false;
     bool is_left_foot = true;
     bool is_stop_entity = false;
+    bool is_looping = false;
     std::array<char, 128> sound_name{};
     std::array<char, 32> surface_prop{};
 };

@@ -1588,6 +1588,200 @@ TEST_CASE("Audio Formats: Real HL2 surfaceproperties, MDL sequence events, and s
     }
 }
 
+TEST_CASE("Audio Sim: HL2 numeric MDL events (6004..6007, 1004), bird events, and npc_cscanner AI audio") {
+    slw::formats::EntityList list;
+    {
+        slw::formats::Entity cit;
+        cit.properties.push_back({ "classname", "npc_citizen" });
+        cit.properties.push_back({ "targetname", "cit1" });
+        cit.properties.push_back({ "origin", "100 0 0" });
+        list.entities.push_back(std::move(cit));
+
+        slw::formats::Entity scan;
+        scan.properties.push_back({ "classname", "npc_cscanner" });
+        scan.properties.push_back({ "targetname", "scan1" });
+        scan.properties.push_back({ "origin", "150 0 80" });
+        list.entities.push_back(std::move(scan));
+
+        slw::formats::Entity bird;
+        bird.properties.push_back({ "classname", "npc_pigeon" });
+        bird.properties.push_back({ "targetname", "pigeon1" });
+        bird.properties.push_back({ "origin", "120 20 0" });
+        list.entities.push_back(std::move(bird));
+    }
+
+    slw::sim::SimWorld world;
+    world.load(list, {});
+
+    // Attach a skeleton with HL2 numeric events 6004, 6005, 6006, 6007 and 1004
+    slw::formats::ParsedSkeleton skel;
+    skel.bones.push_back({});
+    slw::formats::AnimClip clip;
+    clip.name = "walk_clip";
+    clip.fps = 30.0f;
+    clip.flags = slw::formats::k_studio_looping;
+    clip.num_frames = 31u; // 1.0 s
+    skel.anims.push_back(clip);
+    slw::formats::SequenceDesc seq;
+    seq.name = "walk_all";
+    seq.flags = slw::formats::k_studio_looping;
+    seq.anim_indices = { 0 };
+    seq.events.push_back(slw::formats::SequenceEvent{ 0.20f, 6006, 0, "NPC_Citizen", "" });
+    seq.events.push_back(slw::formats::SequenceEvent{ 0.40f, 6007, 0, "NPC_Citizen", "" });
+    seq.events.push_back(slw::formats::SequenceEvent{ 0.60f, 6004, 0, "NPC_MetroPolice", "" });
+    seq.events.push_back(slw::formats::SequenceEvent{ 0.80f, 1004, 0, "npc_citizen.uhoh", "" });
+    skel.sequences.push_back(std::move(seq));
+
+    slw::formats::ParsedSkeleton bird_skel;
+    bird_skel.bones.push_back({});
+    bird_skel.anims.push_back(clip);
+    slw::formats::SequenceDesc bseq;
+    bseq.name = "hop";
+    bseq.flags = slw::formats::k_studio_looping;
+    bseq.anim_indices = { 0 };
+    bseq.events.push_back(slw::formats::SequenceEvent{ 0.25f, 0, slw::formats::k_ae_type_new_style, "", "AE_CROW_HOP" });
+    bseq.events.push_back(
+        slw::formats::SequenceEvent{ 0.75f, 0, slw::formats::k_ae_type_new_style, "", "AE_CROW_TAKEOFF" });
+    bird_skel.sequences.push_back(std::move(bseq));
+
+    std::vector<slw::formats::ParsedSkeleton> skels = { skel, bird_skel };
+    std::vector<slw::sim::EntitySkeletonBinding> bindings = {
+        { 0u, 0u, 0, false, false, 1.0f },
+        { 2u, 1u, 0, false, false, 1.0f },
+    };
+    world.set_skeleton_data(skels, bindings);
+
+    uint32_t footstep_count = 0;
+    bool saw_1004 = false;
+    bool saw_scanner_loop = false;
+    bool saw_scanner_chirp = false;
+    bool saw_bird_hop = false;
+    bool saw_bird_flap = false;
+    bool saw_pigeon_idle = false;
+    uint64_t last_seq = 0;
+    slw::sim::SimSnapshot snap;
+
+    for (int i = 0; i < 200; ++i) { // 10 seconds @ 20 Hz
+        world.step(0.05);
+        world.write_snapshot(snap);
+        for (const auto& ev : snap.sound_events) {
+            if (ev.event_seq <= last_seq) continue;
+            last_seq = ev.event_seq;
+            std::string_view sn(ev.sound_name.data());
+            if (ev.is_footstep) ++footstep_count;
+            if (slw::util::equals_ignore_case(sn, "npc_citizen.uhoh")) saw_1004 = true;
+            if (slw::util::equals_ignore_case(sn, "NPC_CScanner.FlyLoop") && ev.is_looping) saw_scanner_loop = true;
+            if (slw::util::equals_ignore_case(sn, "NPC_CScanner.Idle") ||
+                slw::util::equals_ignore_case(sn, "NPC_CScanner.TakePhoto")) {
+                saw_scanner_chirp = true;
+            }
+            if (slw::util::equals_ignore_case(sn, "NPC_Crow.Hop")) saw_bird_hop = true;
+            if (slw::util::equals_ignore_case(sn, "NPC_Crow.Flap")) saw_bird_flap = true;
+            if (slw::util::equals_ignore_case(sn, "NPC_Pigeon.Idle")) saw_pigeon_idle = true;
+        }
+    }
+
+    CHECK(footstep_count >= 3u);
+    CHECK(saw_1004);
+    CHECK(saw_scanner_loop);
+    CHECK(saw_scanner_chirp);
+    CHECK(saw_bird_hop);
+    CHECK(saw_bird_flap);
+    CHECK(saw_pigeon_idle);
+}
+
+TEST_CASE("Audio End-to-End: Real HL2 background01 produces audible NpcSfx audio") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
+        MESSAGE("Skipping real HL2 background01 NPC audio test (HL2 not installed)");
+        return;
+    }
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+    auto bsp_file = vfs.read_file("maps/background01.bsp");
+    REQUIRE(bsp_file.has_value());
+    auto bsp = slw::formats::parse_bsp(bsp_file->data);
+    REQUIRE(bsp.has_value());
+
+    // Load skeletons for citizen, metropolice, pigeon, scanner entities
+    std::vector<slw::formats::ParsedSkeleton> skels;
+    std::vector<slw::sim::EntitySkeletonBinding> bindings;
+    std::vector<std::string> extra_keys;
+    for (uint32_t i = 0; i < bsp->entities.entities.size(); ++i) {
+        const auto& ent = bsp->entities.entities[i];
+        const auto cls = ent.class_name();
+        if (!slw::util::starts_with_ignore_case(cls, "npc_")) continue;
+        std::string mdl(ent.find_string("model").value_or(""));
+        if (mdl.empty()) {
+            if (slw::util::equals_ignore_case(cls, "npc_metropolice"))
+                mdl = "models/police.mdl";
+            else if (slw::util::equals_ignore_case(cls, "npc_cscanner"))
+                mdl = "models/combine_scanner.mdl";
+            else if (slw::util::equals_ignore_case(cls, "npc_pigeon"))
+                mdl = "models/pigeon.mdl";
+            else if (slw::util::equals_ignore_case(cls, "npc_crow"))
+                mdl = "models/crow.mdl";
+        }
+        if (mdl.empty()) continue;
+        auto sk = slw::formats::load_model_skeleton_from_vfs(vfs, mdl, true);
+        if (!sk) continue;
+        const uint32_t sidx = static_cast<uint32_t>(skels.size());
+        skels.push_back(std::move(*sk));
+        bindings.push_back({ i, sidx, 0, false, false, 1.0f });
+    }
+
+    slw::sim::SimWorld world;
+    world.load(bsp->entities, {});
+    world.set_skeleton_data(skels, bindings);
+
+    slw::audio::AudioEngine engine;
+    slw::audio::AudioConfig acfg{};
+    acfg.open_device = false;
+    acfg.enabled = true;
+    acfg.volume = 1.0f;
+    // Mute Ambience and Music so we strictly verify NpcSfx + Dialogue!
+    acfg.ambience_volume = 0.0f;
+    acfg.music_volume = 0.0f;
+    acfg.sfx_volume = 1.0f;
+    acfg.dialogue_volume = 1.0f;
+    acfg.acoustics_quality = slw::AcousticsQuality::Off;
+    REQUIRE(engine.init(acfg).has_value());
+    REQUIRE(engine.load_map_audio(vfs, bsp->entities, &*bsp, "background01", {}, extra_keys).has_value());
+
+    slw::sim::SimSnapshot snap;
+    std::vector<float> mix_buf(2400u * 2u, 0.0f); // 50 ms @ 48 kHz
+    double max_chunk_rms = 0.0;
+    uint32_t npc_events_seen = 0;
+    uint64_t last_seq = 0;
+
+    for (int tick = 0; tick < 200; ++tick) { // 10 seconds @ 20 Hz
+        world.step(0.05);
+        world.write_snapshot(snap);
+        for (const auto& ev : snap.sound_events) {
+            if (ev.event_seq > last_seq) {
+                last_seq = ev.event_seq;
+                if (ev.category == slw::sim::AudioCategory::NpcSfx ||
+                    ev.category == slw::sim::AudioCategory::Dialogue) {
+                    ++npc_events_seen;
+                }
+            }
+        }
+        const auto basis = slw::math::qangle_to_basis(snap.camera.curr_angles);
+        slw::audio::ListenerState listener{ snap.camera.curr_origin, basis.forward, -basis.left };
+        engine.sync_snapshot(snap, listener);
+        engine.mix_frames(mix_buf.data(), 2400u, 48000u);
+        double sum_sq = 0.0;
+        for (float s : mix_buf) sum_sq += static_cast<double>(s) * static_cast<double>(s);
+        const double rms = std::sqrt(sum_sq / static_cast<double>(mix_buf.size()));
+        if (rms > max_chunk_rms) max_chunk_rms = rms;
+    }
+
+    MESSAGE("background01 pure NpcSfx: events=" << npc_events_seen << " max_chunk_rms=" << max_chunk_rms);
+    CHECK(npc_events_seen >= 5u);
+    CHECK(max_chunk_rms > 0.005);
+}
+
 TEST_CASE("Audio Sim: NavCollisionBvh surface_index and SimWorld MDL event crossings + footsteps") {
     // 1. Build a floor quad with surface_index = 2 ("metal")
     const std::vector<glm::vec3> verts = {

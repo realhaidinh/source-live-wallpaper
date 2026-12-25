@@ -2199,6 +2199,54 @@ void SimWorld::emit_bird_vocal(entt::entity bird_handle, uint32_t* stimulus_burs
     }
 }
 
+void SimWorld::run_npc_ambient_audio_system() {
+    auto view = m_registry.view<const ecs::EntityId, const ecs::NameTag, const ecs::WorldTransform,
+                                const ecs::Visibility, NpcComponent>();
+    for (auto [h, id, names, wt, vis, npc] : view.each()) {
+        if (!vis.alive || !vis.visible || npc.is_template) continue;
+
+        const bool is_scanner = util::equals_ignore_case(names.class_name, "npc_cscanner") ||
+                                util::equals_ignore_case(names.class_name, "npc_clawscanner");
+        if (is_scanner) {
+            if (!npc.ambient_loop_started) {
+                SimSoundEvent loop_ev{};
+                loop_ev.entity_id = id.value;
+                loop_ev.category = AudioCategory::NpcSfx;
+                loop_ev.pos = wt.pos;
+                loop_ev.volume = 0.75f;
+                loop_ev.pitch = 100.0f;
+                loop_ev.soundlevel_db = 80.0f;
+                loop_ev.is_looping = true;
+                constexpr std::string_view k_fly = "NPC_CScanner.FlyLoop";
+                std::memcpy(loop_ev.sound_name.data(), k_fly.data(), k_fly.size());
+                loop_ev.sound_name[k_fly.size()] = '\0';
+                if (emit_sound_event(loop_ev)) {
+                    npc.ambient_loop_started = true;
+                    const double r = static_cast<double>(next_random()) / 4294967296.0;
+                    npc.next_ambient_sound_time = m_sim_time + 1.5 + 3.5 * r;
+                }
+            }
+            if (npc.ambient_loop_started && m_sim_time >= npc.next_ambient_sound_time) {
+                const bool take_photo = (next_random() % 4u) == 0u;
+                const std::string_view snd = take_photo ? "NPC_CScanner.TakePhoto" : "NPC_CScanner.Idle";
+                SimSoundEvent chirp{};
+                chirp.entity_id = id.value;
+                chirp.category = AudioCategory::NpcSfx;
+                chirp.pos = wt.pos;
+                chirp.volume = take_photo ? 0.65f : 0.7f;
+                chirp.pitch = 96.0f + static_cast<float>(next_random() % 9u);
+                chirp.soundlevel_db = 75.0f;
+                const size_t sn = std::min(snd.size(), chirp.sound_name.size() - 1u);
+                std::memcpy(chirp.sound_name.data(), snd.data(), sn);
+                chirp.sound_name[sn] = '\0';
+                (void)emit_sound_event(chirp);
+                const double r = static_cast<double>(next_random()) / 4294967296.0;
+                npc.next_ambient_sound_time = m_sim_time + 4.0 + 6.0 * r;
+            }
+        }
+    }
+}
+
 void SimWorld::run_choreographed_scene_system(float fdt) {
     auto view = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility,
                                 ChoreographedSceneComponent>();
@@ -2306,10 +2354,14 @@ void SimWorld::run_anim_system(float fdt) {
                                                 (prev_c == 0.0f && ac.cycle > 0.0f && ec == 0.0f));
                     if (!crossed) continue;
 
+                    const bool is_left_run_foot = (sev.event == 6004);
+                    const bool is_right_run_foot = (sev.event == 6005);
+                    const bool is_left_walk_foot = (sev.event == 6006);
+                    const bool is_right_walk_foot = (sev.event == 6007);
                     const bool is_left_foot = util::equals_ignore_case(sev.event_name, "AE_NPC_LEFTFOOT") ||
-                                              sev.event == 2050;
+                                              sev.event == 2050 || is_left_run_foot || is_left_walk_foot;
                     const bool is_right_foot = util::equals_ignore_case(sev.event_name, "AE_NPC_RIGHTFOOT") ||
-                                               sev.event == 2051;
+                                               sev.event == 2051 || is_right_run_foot || is_right_walk_foot;
                     const bool is_generic_foot = util::equals_ignore_case(sev.event_name, "AE_CL_FOOTSTEP") ||
                                                  util::equals_ignore_case(sev.event_name, "AE_SV_FOOTSTEP");
                     if (is_left_foot || is_right_foot || is_generic_foot) {
@@ -2317,10 +2369,25 @@ void SimWorld::run_anim_system(float fdt) {
                         out_ev.entity_id = id.value;
                         out_ev.category = AudioCategory::NpcSfx;
                         out_ev.pos = ev_pos;
-                        out_ev.volume = 0.7f;
-                        out_ev.soundlevel_db = 70.0f;
+                        out_ev.volume = 0.8f;
+                        out_ev.soundlevel_db = 75.0f;
                         out_ev.is_footstep = true;
-                        out_ev.is_left_foot = is_left_foot ? true : (is_right_foot ? false : (m_alt_foot_toggle = !m_alt_foot_toggle));
+                        out_ev.is_left_foot =
+                            is_left_foot ? true : (is_right_foot ? false : (m_alt_foot_toggle = !m_alt_foot_toggle));
+                        if (!sev.options.empty()) {
+                            const bool is_running_seq = (is_left_run_foot || is_right_run_foot) &&
+                                                        util::starts_with_ignore_case(seq_meta.name, "run");
+                            const std::string_view suffix =
+                                is_running_seq ? (out_ev.is_left_foot ? ".RunFootstepLeft" : ".RunFootstepRight")
+                                               : (out_ev.is_left_foot ? ".FootstepLeft" : ".FootstepRight");
+                            std::string fallback_name;
+                            fallback_name.reserve(sev.options.size() + suffix.size());
+                            fallback_name.append(sev.options);
+                            fallback_name.append(suffix);
+                            const size_t fn = std::min(fallback_name.size(), out_ev.sound_name.size() - 1u);
+                            std::memcpy(out_ev.sound_name.data(), fallback_name.data(), fn);
+                            out_ev.sound_name[fn] = '\0';
+                        }
                         std::string_view surf = "default";
                         if (!m_collision_bvh.empty()) {
                             if (auto ghit = m_collision_bvh.trace_ground(ev_pos, 32.0f, 96.0f)) {
@@ -2337,10 +2404,28 @@ void SimWorld::run_anim_system(float fdt) {
                         continue;
                     }
 
+                    if (util::equals_ignore_case(sev.event_name, "AE_CROW_HOP") ||
+                        util::equals_ignore_case(sev.event_name, "AE_CROW_TAKEOFF")) {
+                        const std::string_view bird_snd =
+                            util::equals_ignore_case(sev.event_name, "AE_CROW_HOP") ? "NPC_Crow.Hop" : "NPC_Crow.Flap";
+                        SimSoundEvent out_ev{};
+                        out_ev.entity_id = id.value;
+                        out_ev.category = AudioCategory::NpcSfx;
+                        out_ev.pos = ev_pos;
+                        out_ev.volume = 0.7f;
+                        out_ev.soundlevel_db = 70.0f;
+                        const size_t sn = std::min(bird_snd.size(), out_ev.sound_name.size() - 1u);
+                        std::memcpy(out_ev.sound_name.data(), bird_snd.data(), sn);
+                        out_ev.sound_name[sn] = '\0';
+                        emit_sound_event(out_ev);
+                        continue;
+                    }
+
+                    const bool is_looping_play = util::equals_ignore_case(sev.event_name, "AE_CL_PLAYSOUND_LOOPING");
                     const bool is_play_sound = util::equals_ignore_case(sev.event_name, "AE_CL_PLAYSOUND") ||
                                                util::equals_ignore_case(sev.event_name, "AE_SV_PLAYSOUND") ||
-                                               util::equals_ignore_case(sev.event_name, "AE_CL_PLAYSOUND_LOOPING") ||
-                                               sev.event == 5004 || sev.event == 1008;
+                                               is_looping_play || sev.event == 5004 || sev.event == 1008 ||
+                                               sev.event == 1004;
                     if (is_play_sound && !sev.options.empty()) {
                         SimSoundEvent out_ev{};
                         out_ev.entity_id = id.value;
@@ -2348,6 +2433,7 @@ void SimWorld::run_anim_system(float fdt) {
                         out_ev.pos = ev_pos;
                         out_ev.volume = 0.85f;
                         out_ev.soundlevel_db = 75.0f;
+                        out_ev.is_looping = is_looping_play;
                         const size_t sn = std::min(sev.options.size(), out_ev.sound_name.size() - 1u);
                         std::memcpy(out_ev.sound_name.data(), sev.options.data(), sn);
                         out_ev.sound_name[sn] = '\0';
@@ -2441,6 +2527,7 @@ void SimWorld::step(double dt) {
     run_npc_navigation_system(fdt);
     run_head_tracking_system(fdt);
     run_anim_system(fdt);
+    run_npc_ambient_audio_system();
     run_choreographed_scene_system(fdt);
 
     // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick

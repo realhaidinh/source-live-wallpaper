@@ -131,6 +131,7 @@ private:
     void run_bird_system(float fdt);
     void run_npc_navigation_system(float fdt);
     void run_head_tracking_system(float fdt);
+    void run_npc_ambient_audio_system();
     void run_choreographed_scene_system(float fdt);
     void run_audio_system();
     bool emit_sound_event(SimSoundEvent ev);

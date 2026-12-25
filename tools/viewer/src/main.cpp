@@ -925,9 +925,15 @@ int main(int argc, char** argv) {
                     for (const auto& ev : seq.events) {
                         if (!ev.options.empty() &&
                             (slw::util::equals_ignore_case(ev.event_name, "AE_CL_PLAYSOUND") ||
-                             slw::util::equals_ignore_case(ev.event_name, "AE_SV_PLAYSOUND") || ev.event == 5004 ||
-                             ev.event == 1008)) {
+                             slw::util::equals_ignore_case(ev.event_name, "AE_SV_PLAYSOUND") ||
+                             slw::util::equals_ignore_case(ev.event_name, "AE_CL_PLAYSOUND_LOOPING") ||
+                             ev.event == 5004 || ev.event == 1008 || ev.event == 1004)) {
                             extra_keys.push_back(ev.options);
+                        } else if (!ev.options.empty() && ev.event >= 6004 && ev.event <= 6007) {
+                            extra_keys.push_back(ev.options + ".FootstepLeft");
+                            extra_keys.push_back(ev.options + ".FootstepRight");
+                            extra_keys.push_back(ev.options + ".RunFootstepLeft");
+                            extra_keys.push_back(ev.options + ".RunFootstepRight");
                         }
                     }
                 }
