@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(source_live_wallpaper VERSION 0.1.0 LANGUAGES C CXX)
+project(source_live_wallpaper VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,6 +24,7 @@ add_subdirectory(libs/formats)
 add_subdirectory(libs/ecs)
 add_subdirectory(libs/scene)
 add_subdirectory(libs/sim)
+add_subdirectory(libs/ipc)
 
 if(SLW_BUILD_TOOLS)
     add_subdirectory(tools/mapdump)
@@ -42,10 +43,28 @@ if(SLW_BUILD_RUNTIME)
     add_subdirectory(libs/renderer)
     add_subdirectory(libs/host/win32)
     add_subdirectory(apps/daemon)
+    add_subdirectory(apps/ui)
 
     if(SLW_BUILD_TOOLS)
         add_subdirectory(tools/viewer)
     endif()
+
+    set(SLW_PORTABLE_DIR "${CMAKE_BINARY_DIR}/portable/source-live-wallpaper-v${PROJECT_VERSION}-win64")
+    set(SLW_PORTABLE_ZIP "${CMAKE_BINARY_DIR}/portable/source-live-wallpaper-v${PROJECT_VERSION}-win64.zip")
+    add_custom_target(slw-package
+        COMMAND "${CMAKE_COMMAND}"
+            "-DDAEMON_EXE=$<TARGET_FILE:slw-daemon>"
+            "-DUI_EXE=$<TARGET_FILE:slw-ui>"
+            "-DSHADER_DIR=${SLW_SHADER_OUTPUT_DIR}"
+            "-DEXAMPLE_TOML=${CMAKE_SOURCE_DIR}/config/slw.example.toml"
+            "-DREADME_FILE=${CMAKE_SOURCE_DIR}/README.md"
+            "-DOUT_DIR=${SLW_PORTABLE_DIR}"
+            "-DZIP_FILE=${SLW_PORTABLE_ZIP}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/PackagePortable.cmake"
+        DEPENDS slw-daemon slw-ui slw_shaders
+        COMMENT "Assembling portable Windows package (${SLW_PORTABLE_ZIP})"
+        VERBATIM
+    )
 endif()
 
 if(SLW_BUILD_TESTS)

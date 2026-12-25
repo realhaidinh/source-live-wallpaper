@@ -566,3 +566,28 @@ TEST_CASE("Optional real HL2 background05 & background01 full material + Patch +
         vfs.UnmountPakfile();
     }
 }
+
+TEST_CASE("VMT parses $nofog flag (Citadel 3D skybox regression)") {
+    constexpr std::string_view kCitadelVmt = R"(
+"VertexLitGeneric"
+{
+    "$basetexture" "Models/props_combine/Combine_Citadel001b"
+    "$translucent" 1
+    "$nofog" 1
+}
+)";
+    auto mat = slw::formats::ParseVmtRaw(kCitadelVmt);
+    REQUIRE(mat.has_value());
+    CHECK(mat->translucent == true);
+    CHECK(mat->noFog == true);
+
+    constexpr std::string_view kDefaultVmt = R"(
+"LightmappedGeneric"
+{
+    "$basetexture" "brick/brickwall001a"
+}
+)";
+    auto mat2 = slw::formats::ParseVmtRaw(kDefaultVmt);
+    REQUIRE(mat2.has_value());
+    CHECK(mat2->noFog == false);
+}

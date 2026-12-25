@@ -218,6 +218,8 @@ struct VkDeviceContext::Impl {
     uint32_t graphicsQueueFamily = UINT32_MAX;
     VkQueue graphicsQueue = VK_NULL_HANDLE;
     VmaAllocator allocator = VK_NULL_HANDLE;
+    VkPipelineCache pipelineCache = VK_NULL_HANDLE;
+    std::filesystem::path pipelineCachePath;
 
     // Swapchain
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
@@ -1018,6 +1020,45 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
         }
     }
 
+    // Create VkPipelineCache (optionally seeded from persistent disk cache)
+    {
+        m_impl->pipelineCachePath = info.pipelineCachePath;
+        std::vector<std::byte> initialCacheData;
+        if (!m_impl->pipelineCachePath.empty()) {
+            std::ifstream ifs(m_impl->pipelineCachePath, std::ios::in | std::ios::binary | std::ios::ate);
+            if (ifs.is_open()) {
+                const std::streamoff sz = ifs.tellg();
+                if (sz > 0 && static_cast<uint64_t>(sz) <= 64ull * 1024ull * 1024ull) {
+                    initialCacheData.resize(static_cast<size_t>(sz));
+                    ifs.seekg(0, std::ios::beg);
+                    if (!ifs.read(reinterpret_cast<char*>(initialCacheData.data()), sz)) {
+                        initialCacheData.clear();
+                    }
+                }
+            }
+        }
+        VkPipelineCacheCreateInfo pcInfo{ VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO };
+        pcInfo.initialDataSize = initialCacheData.size();
+        pcInfo.pInitialData = initialCacheData.empty() ? nullptr : initialCacheData.data();
+        if (vkCreatePipelineCache(m_impl->device, &pcInfo, nullptr, &m_impl->pipelineCache) != VK_SUCCESS) {
+            if (!initialCacheData.empty()) {
+                log::Warn("vkCreatePipelineCache failed with disk data; retrying with empty cache");
+                pcInfo.initialDataSize = 0;
+                pcInfo.pInitialData = nullptr;
+                if (vkCreatePipelineCache(m_impl->device, &pcInfo, nullptr, &m_impl->pipelineCache) != VK_SUCCESS) {
+                    m_impl->pipelineCache = VK_NULL_HANDLE;
+                }
+            } else {
+                log::Warn("vkCreatePipelineCache failed; continuing without pipeline cache");
+                m_impl->pipelineCache = VK_NULL_HANDLE;
+            }
+        } else if (!initialCacheData.empty()) {
+            log::Info("Loaded VkPipelineCache ({:.1f} KB) from '{}'",
+                      static_cast<double>(initialCacheData.size()) / 1024.0,
+                      m_impl->pipelineCachePath.string());
+        }
+    }
+
     // Create initial swapchain
     if (auto scRes = m_impl->CreateSwapchain(info.width, info.height); !scRes) {
         return scRes;
@@ -1029,6 +1070,49 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
               useValidation ? "ON" : "OFF");
     cleanupGuard.armed = false;
     return {};
+}
+
+void VkDeviceContext::SavePipelineCache() const {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE ||
+        m_impl->pipelineCache == VK_NULL_HANDLE ||
+        m_impl->pipelineCachePath.empty()) {
+        return;
+    }
+
+    size_t dataSize = 0;
+    if (vkGetPipelineCacheData(m_impl->device, m_impl->pipelineCache, &dataSize, nullptr) != VK_SUCCESS ||
+        dataSize == 0 || dataSize > 64ull * 1024ull * 1024ull) {
+        return;
+    }
+    std::vector<std::byte> bytes(dataSize);
+    if (vkGetPipelineCacheData(m_impl->device, m_impl->pipelineCache, &dataSize, bytes.data()) != VK_SUCCESS ||
+        dataSize == 0) {
+        return;
+    }
+    bytes.resize(dataSize);
+
+    std::error_code ec;
+    if (m_impl->pipelineCachePath.has_parent_path()) {
+        std::filesystem::create_directories(m_impl->pipelineCachePath.parent_path(), ec);
+        if (ec) return;
+    }
+
+    const std::filesystem::path tmpPath = m_impl->pipelineCachePath.string() + ".tmp";
+    {
+        std::ofstream ofs(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return;
+        ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        ofs.flush();
+        if (!ofs.good()) return;
+    }
+
+    std::filesystem::rename(tmpPath, m_impl->pipelineCachePath, ec);
+    if (ec) {
+        std::error_code ec2;
+        std::filesystem::copy_file(tmpPath, m_impl->pipelineCachePath,
+                                   std::filesystem::copy_options::overwrite_existing, ec2);
+        std::filesystem::remove(tmpPath, ec);
+    }
 }
 
 void VkDeviceContext::Shutdown() {
@@ -1072,6 +1156,11 @@ void VkDeviceContext::Shutdown() {
     }
     m_impl->buffers.clear();
 
+    if (m_impl->pipelineCache != VK_NULL_HANDLE) {
+        SavePipelineCache();
+        vkDestroyPipelineCache(m_impl->device, m_impl->pipelineCache, nullptr);
+        m_impl->pipelineCache = VK_NULL_HANDLE;
+    }
     if (m_impl->sharedPipelineLayout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(m_impl->device, m_impl->sharedPipelineLayout, nullptr);
     }
@@ -1829,7 +1918,7 @@ Result<PipelineHandle> VkDeviceContext::CreateGraphicsPipeline(const GraphicsPip
     gpInfo.layout = m_impl->sharedPipelineLayout;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    VkResult res = vkCreateGraphicsPipelines(m_impl->device, VK_NULL_HANDLE, 1, &gpInfo, nullptr, &pipeline);
+    VkResult res = vkCreateGraphicsPipelines(m_impl->device, m_impl->pipelineCache, 1, &gpInfo, nullptr, &pipeline);
 
     vkDestroyShaderModule(m_impl->device, vsMod, nullptr);
     if (fsMod != VK_NULL_HANDLE) vkDestroyShaderModule(m_impl->device, fsMod, nullptr);
@@ -1873,7 +1962,7 @@ Result<PipelineHandle> VkDeviceContext::CreateComputePipeline(const ComputePipel
     cpInfo.layout = m_impl->sharedPipelineLayout;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
-    const VkResult res = vkCreateComputePipelines(m_impl->device, VK_NULL_HANDLE, 1, &cpInfo, nullptr, &pipeline);
+    const VkResult res = vkCreateComputePipelines(m_impl->device, m_impl->pipelineCache, 1, &cpInfo, nullptr, &pipeline);
     vkDestroyShaderModule(m_impl->device, csMod, nullptr);
     if (res != VK_SUCCESS) {
         return MakeError(ErrorCode::RhiError, "vkCreateComputePipelines failed (VkResult {})", static_cast<int>(res));

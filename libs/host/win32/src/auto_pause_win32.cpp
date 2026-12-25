@@ -97,7 +97,7 @@ bool QueryOnBattery() noexcept {
     return sps.ACLineStatus == 0;
 }
 
-bool QueryOccluded(MonitorRect targetMonitor) {
+bool QueryOccludedSingle(MonitorRect targetMonitor) {
     if (targetMonitor.width == 0 || targetMonitor.height == 0) return false;
     CoverageEnumCtx ctx{};
     ctx.monitorRect = {
@@ -111,6 +111,23 @@ bool QueryOccluded(MonitorRect targetMonitor) {
     return ctx.covered;
 }
 
+bool QueryOccluded(MonitorRect targetMonitor, bool spanAllMonitors) {
+    if (!spanAllMonitors) {
+        return QueryOccludedSingle(targetMonitor);
+    }
+    const auto monitors = EnumerateMonitors();
+    if (monitors.empty()) {
+        return QueryOccludedSingle(targetMonitor);
+    }
+    // In span mode, pause only when EVERY monitor is covered by a maximized/fullscreen window.
+    for (const auto& m : monitors) {
+        if (!QueryOccludedSingle(m.rect)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 // Note: AutoPauseWatcher::Start() and Stop() must be called on the same message-pumping thread.
@@ -118,6 +135,7 @@ struct AutoPauseWatcher::Impl {
     static inline thread_local Impl* s_tlsCurrent = nullptr;
 
     MonitorRect monitor{};
+    bool spanAllMonitors = false;
     SnapshotCallback callback;
     DWORD ownerThreadId = 0;
     ULONGLONG lastEventEvalMs = 0;
@@ -126,7 +144,7 @@ struct AutoPauseWatcher::Impl {
 
     void EvaluateFull() {
         if (!callback) return;
-        lastSnapshot = AutoPauseWatcher::QueryCurrentSnapshot(monitor);
+        lastSnapshot = AutoPauseWatcher::QueryCurrentSnapshot(monitor, spanAllMonitors);
         lastEventEvalMs = GetTickCount64();
         callback(lastSnapshot);
     }
@@ -138,7 +156,7 @@ struct AutoPauseWatcher::Impl {
             return;
         }
         lastEventEvalMs = now;
-        lastSnapshot.occludedOrFullscreen = QueryOccluded(monitor);
+        lastSnapshot.occludedOrFullscreen = QueryOccluded(monitor, spanAllMonitors);
         callback(lastSnapshot);
     }
 
@@ -168,18 +186,19 @@ AutoPauseWatcher::~AutoPauseWatcher() {
     Stop();
 }
 
-AutoPauseSnapshot AutoPauseWatcher::QueryCurrentSnapshot(MonitorRect targetMonitor) {
+AutoPauseSnapshot AutoPauseWatcher::QueryCurrentSnapshot(MonitorRect targetMonitor, bool spanAllMonitors) {
     AutoPauseSnapshot snap{};
     snap.notificationStateBusy = QueryNotificationStateBusy();
     snap.onBattery = QueryOnBattery();
-    snap.occludedOrFullscreen = QueryOccluded(targetMonitor);
+    snap.occludedOrFullscreen = QueryOccluded(targetMonitor, spanAllMonitors);
     return snap;
 }
 
-VoidResult AutoPauseWatcher::Start(MonitorRect targetMonitor, SnapshotCallback callback) {
+VoidResult AutoPauseWatcher::Start(MonitorRect targetMonitor, SnapshotCallback callback, bool spanAllMonitors) {
     Stop();
     m_impl = new Impl();
     m_impl->monitor = targetMonitor;
+    m_impl->spanAllMonitors = spanAllMonitors;
     m_impl->callback = std::move(callback);
     m_impl->ownerThreadId = GetCurrentThreadId();
     Impl::s_tlsCurrent = m_impl;
@@ -225,9 +244,10 @@ void AutoPauseWatcher::Stop() {
     m_impl = nullptr;
 }
 
-void AutoPauseWatcher::SetTargetMonitor(MonitorRect targetMonitor) {
+void AutoPauseWatcher::SetTargetMonitor(MonitorRect targetMonitor, bool spanAllMonitors) {
     if (!m_impl) return;
     m_impl->monitor = targetMonitor;
+    m_impl->spanAllMonitors = spanAllMonitors;
     m_impl->EvaluateFull();
 }
 

@@ -68,6 +68,17 @@ public:
     [[nodiscard]] bool Exists(std::string_view virtualPath) const;
     [[nodiscard]] Result<ReadFileResult> ReadFile(std::string_view virtualPath) const;
 
+    // Enumerates sorted, deduplicated normalized virtual paths matching prefix and optional extension
+    // (e.g. ListFiles("maps/", ".bsp")). Scans override dirs and game mounts (VPK + loose dirs).
+    [[nodiscard]] std::vector<std::string> ListFiles(
+        std::string_view prefix,
+        std::string_view extension = {},
+        bool includePakfile = false) const;
+
+    // Computes a deterministic 64-bit fingerprint covering mount sources (VPK sizes/mtimes,
+    // override dirs, and targetVirtualPath size/mtime) for disk cache invalidation (Spec Section 6.5).
+    [[nodiscard]] uint64_t ComputeMountFingerprint(std::string_view targetVirtualPath) const;
+
     [[nodiscard]] size_t GameMountCount() const noexcept;
 
 private:

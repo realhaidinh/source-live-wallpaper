@@ -67,6 +67,18 @@ Result<Config> ParseConfig(std::string_view tomlText) {
         cfg.pauseOnBattery = *pob;
     }
 
+    if (auto mon = tbl["monitor"].value<std::string_view>()) {
+        cfg.monitor = std::string(*mon);
+    }
+
+    if (auto cacheEnabled = tbl["enable_disk_cache"].value<bool>()) {
+        cfg.enableDiskCache = *cacheEnabled;
+    }
+
+    if (auto cacheDir = tbl["cache_dir"].value<std::string_view>()) {
+        cfg.cacheDir = std::filesystem::path(*cacheDir);
+    }
+
     if (const toml::table* camTbl = tbl["camera_override"].as_table()) {
         CameraOverride cam{};
         auto origin = ParseVec3((*camTbl)["origin"].as_array(), "camera_override.origin");
@@ -97,6 +109,80 @@ Result<Config> LoadConfigFile(const std::filesystem::path& path) {
     std::ostringstream ss;
     ss << ifs.rdbuf();
     return ParseConfig(ss.str());
+}
+
+std::string SerializeConfig(const Config& cfg) {
+    toml::table root;
+    root.insert("game_dir", cfg.gameDir.generic_string());
+    root.insert("map", cfg.map);
+    root.insert("fps_cap", static_cast<int64_t>(cfg.fpsCap == 60 ? 60 : 30));
+    root.insert("exposure", static_cast<double>(cfg.exposure));
+    root.insert("pause_on_battery", cfg.pauseOnBattery);
+    root.insert("monitor", cfg.monitor);
+    root.insert("enable_disk_cache", cfg.enableDiskCache);
+    if (!cfg.cacheDir.empty()) {
+        root.insert("cache_dir", cfg.cacheDir.generic_string());
+    }
+
+    if (cfg.cameraOverride.has_value()) {
+        toml::table camTbl;
+        toml::array originArr;
+        originArr.push_back(static_cast<double>(cfg.cameraOverride->origin.x));
+        originArr.push_back(static_cast<double>(cfg.cameraOverride->origin.y));
+        originArr.push_back(static_cast<double>(cfg.cameraOverride->origin.z));
+        camTbl.insert("origin", std::move(originArr));
+
+        toml::array anglesArr;
+        anglesArr.push_back(static_cast<double>(cfg.cameraOverride->angles.x));
+        anglesArr.push_back(static_cast<double>(cfg.cameraOverride->angles.y));
+        anglesArr.push_back(static_cast<double>(cfg.cameraOverride->angles.z));
+        camTbl.insert("angles", std::move(anglesArr));
+
+        camTbl.insert("fov", static_cast<double>(cfg.cameraOverride->fov));
+        root.insert("camera_override", std::move(camTbl));
+    }
+
+    std::ostringstream ss;
+    ss << "# Source Live Wallpaper Engine configuration\n\n";
+    ss << root << "\n";
+    return ss.str();
+}
+
+VoidResult SaveConfigFile(const std::filesystem::path& path, const Config& cfg) {
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return MakeError(ErrorCode::IoError, "Unable to create config directory '{}': {}",
+                             path.parent_path().string(), ec.message());
+        }
+    }
+
+    const std::string text = SerializeConfig(cfg);
+    const std::filesystem::path tmpPath = path.string() + ".tmp";
+    {
+        std::ofstream ofs(tmpPath, std::ios::out | std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            return MakeError(ErrorCode::IoError, "Unable to open temp config file for write: {}", tmpPath.string());
+        }
+        ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+        ofs.flush();
+        if (!ofs.good()) {
+            return MakeError(ErrorCode::IoError, "Failed while writing temp config file: {}", tmpPath.string());
+        }
+    }
+
+    std::filesystem::rename(tmpPath, path, ec);
+    if (ec) {
+        // Windows rename may fail if target exists on some filesystems; fall back to copy+remove.
+        std::error_code ec2;
+        std::filesystem::copy_file(tmpPath, path, std::filesystem::copy_options::overwrite_existing, ec2);
+        std::filesystem::remove(tmpPath, ec);
+        if (ec2) {
+            return MakeError(ErrorCode::IoError, "Unable to commit config file '{}': {}", path.string(), ec2.message());
+        }
+    }
+    return {};
 }
 
 } // namespace slw

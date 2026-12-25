@@ -135,6 +135,32 @@ if(SLW_BUILD_RUNTIME)
     if(TARGET VulkanMemoryAllocator AND NOT TARGET GPUOpen::VulkanMemoryAllocator)
         add_library(GPUOpen::VulkanMemoryAllocator ALIAS VulkanMemoryAllocator)
     endif()
+
+    # Dear ImGui (v0.2 slw-ui settings window)
+    FetchContent_Declare(
+        imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG        v1.91.8
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(imgui)
+
+    if(NOT TARGET imgui::win32_dx11)
+        add_library(slw_imgui_win32_dx11 STATIC
+            "${imgui_SOURCE_DIR}/imgui.cpp"
+            "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+            "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+            "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+            "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
+            "${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp"
+        )
+        target_include_directories(slw_imgui_win32_dx11 SYSTEM PUBLIC
+            "${imgui_SOURCE_DIR}"
+            "${imgui_SOURCE_DIR}/backends"
+        )
+        target_link_libraries(slw_imgui_win32_dx11 PUBLIC d3d11 dxgi dwmapi)
+        add_library(imgui::win32_dx11 ALIAS slw_imgui_win32_dx11)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

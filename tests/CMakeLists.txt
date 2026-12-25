@@ -6,6 +6,7 @@ add_executable(slw_tests
     test_scene.cpp
     test_sim.cpp
     test_ecs.cpp
+    test_ipc.cpp
 )
 
 target_compile_options(slw_tests
@@ -27,6 +28,7 @@ target_link_libraries(slw_tests
         slw_formats
         slw_scene
         slw_sim
+        slw_ipc
         doctest::doctest
         miniz::miniz
         LibLZMA::LibLZMA

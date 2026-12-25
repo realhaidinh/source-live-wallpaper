@@ -59,6 +59,7 @@ struct VmtMaterial {
     bool noDraw = false;
     bool mod2x = false;
     bool noSrgb = false;
+    bool noFog = false;
     bool baseAlphaEnvMapMask = false;
     bool normalMapAlphaEnvMapMask = false;
     float alpha = 1.0f;

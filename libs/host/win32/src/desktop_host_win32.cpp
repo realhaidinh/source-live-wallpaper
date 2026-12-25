@@ -4,7 +4,11 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <format>
+#include <string>
+#include <vector>
 
 namespace slw::host {
 
@@ -60,6 +64,55 @@ bool EnsureWallpaperClassRegistered(HINSTANCE hInst) {
     return RegisterClassExW(&wc) != 0;
 }
 
+std::string WideToUtf8(const wchar_t* ws) {
+    if (!ws || ws[0] == L'\0') return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, ws, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, ws, -1, out.data(), needed, nullptr, nullptr);
+    return out;
+}
+
+std::string ToLowerAscii(std::string_view sv) {
+    std::string out(sv);
+    std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return out;
+}
+
+BOOL CALLBACK EnumMonitorsProc(HMONITOR hMon, HDC, LPRECT, LPARAM lParam) {
+    auto* list = reinterpret_cast<std::vector<MonitorInfo>*>(lParam);
+    MONITORINFOEXW mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMon, &mi)) {
+        return TRUE;
+    }
+    MonitorInfo info{};
+    info.index = static_cast<uint32_t>(list->size());
+    info.deviceName = WideToUtf8(mi.szDevice);
+    info.isPrimary = (mi.dwFlags & MONITORINFOF_PRIMARY) != 0;
+    const int32_t w = std::max<int32_t>(0, mi.rcMonitor.right - mi.rcMonitor.left);
+    const int32_t h = std::max<int32_t>(0, mi.rcMonitor.bottom - mi.rcMonitor.top);
+    info.rect = MonitorRect{
+        mi.rcMonitor.left,
+        mi.rcMonitor.top,
+        static_cast<uint32_t>(w),
+        static_cast<uint32_t>(h),
+    };
+
+    std::string shortName = info.deviceName;
+    if (const size_t slash = shortName.find_last_of('\\'); slash != std::string::npos) {
+        shortName = shortName.substr(slash + 1);
+    }
+    info.friendlyName = std::format("{} ({}x{}){}",
+                                    shortName.empty() ? std::format("Monitor {}", info.index + 1) : shortName,
+                                    info.rect.width, info.rect.height,
+                                    info.isPrimary ? " [Primary]" : "");
+    list->push_back(std::move(info));
+    return TRUE;
+}
+
 MonitorRect QueryPrimaryMonitorRect() {
     POINT origin{ 0, 0 };
     HMONITOR mon = MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY);
@@ -79,12 +132,71 @@ MonitorRect QueryPrimaryMonitorRect() {
     };
 }
 
+MonitorRect ResolveTargetMonitorRect(
+    std::string_view selector,
+    bool& outIsSpan,
+    std::string& outActiveName) {
+    outIsSpan = false;
+    const std::string lower = ToLowerAscii(selector);
+
+    if (lower == "span" || lower == "all") {
+        const int32_t vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int32_t vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int32_t vw = std::max<int32_t>(0, GetSystemMetrics(SM_CXVIRTUALSCREEN));
+        const int32_t vh = std::max<int32_t>(0, GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        if (vw > 0 && vh > 0) {
+            outIsSpan = true;
+            outActiveName = "span";
+            return MonitorRect{ vx, vy, static_cast<uint32_t>(vw), static_cast<uint32_t>(vh) };
+        }
+    }
+
+    const auto monitors = EnumerateMonitors();
+    if (!lower.empty() && lower != "primary") {
+        // Match by exact deviceName (case-insensitive)
+        for (const auto& m : monitors) {
+            if (ToLowerAscii(m.deviceName) == lower) {
+                outActiveName = m.deviceName;
+                return m.rect;
+            }
+        }
+        // Match by 0-based index
+        bool allDigits = true;
+        for (char c : lower) {
+            if (c < '0' || c > '9') { allDigits = false; break; }
+        }
+        if (allDigits) {
+            const unsigned long idx = std::strtoul(lower.c_str(), nullptr, 10);
+            if (idx < monitors.size()) {
+                outActiveName = monitors[idx].deviceName;
+                return monitors[idx].rect;
+            }
+        }
+        log::Warn("Requested monitor '{}' not found among {} display(s); falling back to primary",
+                  selector, monitors.size());
+    }
+
+    for (const auto& m : monitors) {
+        if (m.isPrimary) {
+            outActiveName = m.deviceName;
+            return m.rect;
+        }
+    }
+    outActiveName = "primary";
+    return QueryPrimaryMonitorRect();
+}
+
 class Win32DesktopHost final : public IDesktopHost {
 public:
     ~Win32DesktopHost() override { Detach(); }
 
     VoidResult AttachPrimaryMonitor() override {
+        return AttachMonitor("");
+    }
+
+    VoidResult AttachMonitor(std::string_view monitorSelector) override {
         Detach();
+        m_requestedSelector = std::string(monitorSelector);
 
         const uint32_t build = QueryWindowsBuildNumber();
         HWND progman = FindWindowW(L"Progman", nullptr);
@@ -144,23 +256,23 @@ public:
             return MakeError(ErrorCode::HostError, "RegisterClassExW failed for wallpaper surface");
         }
 
-        m_primaryRect = QueryPrimaryMonitorRect();
-        if (m_primaryRect.width == 0 || m_primaryRect.height == 0) {
-            return MakeError(ErrorCode::HostError, "Primary monitor reported zero dimensions");
+        m_targetRect = ResolveTargetMonitorRect(m_requestedSelector, m_isSpan, m_activeMonitorName);
+        if (m_targetRect.width == 0 || m_targetRect.height == 0) {
+            return MakeError(ErrorCode::HostError, "Target monitor reported zero dimensions");
         }
 
         RECT mapped{
-            m_primaryRect.x,
-            m_primaryRect.y,
-            m_primaryRect.x + static_cast<LONG>(m_primaryRect.width),
-            m_primaryRect.y + static_cast<LONG>(m_primaryRect.height),
+            m_targetRect.x,
+            m_targetRect.y,
+            m_targetRect.x + static_cast<LONG>(m_targetRect.width),
+            m_targetRect.y + static_cast<LONG>(m_targetRect.height),
         };
         MapWindowPoints(nullptr, parentHwnd, reinterpret_cast<LPPOINT>(&mapped), 2);
 
         const int localX = mapped.left;
         const int localY = mapped.top;
-        const int localW = static_cast<int>(m_primaryRect.width);
-        const int localH = static_cast<int>(m_primaryRect.height);
+        const int localW = static_cast<int>(m_targetRect.width);
+        const int localH = static_cast<int>(m_targetRect.height);
 
         HWND hwnd = CreateWindowExW(
             exStyle,
@@ -192,9 +304,10 @@ public:
         m_parentHwnd = parentHwnd;
         m_hwnd = hwnd;
 
-        log::Info("Desktop host attached: mode={} (build={}, progman_ex=0x{:X}), primary={}x{} at ({},{}), local=({},{})",
+        log::Info("Desktop host attached: mode={} (build={}, progman_ex=0x{:X}), monitor='{}', rect={}x{} at ({},{}), local=({},{})",
                   DesktopModeName(m_mode), build, static_cast<unsigned long long>(progmanExStyle),
-                  m_primaryRect.width, m_primaryRect.height, m_primaryRect.x, m_primaryRect.y,
+                  m_activeMonitorName,
+                  m_targetRect.width, m_targetRect.height, m_targetRect.x, m_targetRect.y,
                   localX, localY);
         return {};
     }
@@ -204,16 +317,16 @@ public:
             return MakeError(ErrorCode::HostError, "Desktop host window invalid during UpdateBounds");
         }
 
-        m_primaryRect = QueryPrimaryMonitorRect();
-        if (m_primaryRect.width == 0 || m_primaryRect.height == 0) {
+        m_targetRect = ResolveTargetMonitorRect(m_requestedSelector, m_isSpan, m_activeMonitorName);
+        if (m_targetRect.width == 0 || m_targetRect.height == 0) {
             return {};
         }
 
         RECT mapped{
-            m_primaryRect.x,
-            m_primaryRect.y,
-            m_primaryRect.x + static_cast<LONG>(m_primaryRect.width),
-            m_primaryRect.y + static_cast<LONG>(m_primaryRect.height),
+            m_targetRect.x,
+            m_targetRect.y,
+            m_targetRect.x + static_cast<LONG>(m_targetRect.width),
+            m_targetRect.y + static_cast<LONG>(m_targetRect.height),
         };
         MapWindowPoints(nullptr, m_parentHwnd, reinterpret_cast<LPPOINT>(&mapped), 2);
 
@@ -225,14 +338,14 @@ public:
 
         if (!SetWindowPos(m_hwnd, insertAfter,
                           mapped.left, mapped.top,
-                          static_cast<int>(m_primaryRect.width),
-                          static_cast<int>(m_primaryRect.height),
+                          static_cast<int>(m_targetRect.width),
+                          static_cast<int>(m_targetRect.height),
                           SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
             log::Warn("SetWindowPos during UpdateBounds failed (Win32 error {})", GetLastError());
         }
 
-        log::Info("Desktop host bounds updated: {}x{} at screen ({},{})",
-                  m_primaryRect.width, m_primaryRect.height, m_primaryRect.x, m_primaryRect.y);
+        log::Info("Desktop host bounds updated (monitor='{}'): {}x{} at screen ({},{})",
+                  m_activeMonitorName, m_targetRect.width, m_targetRect.height, m_targetRect.x, m_targetRect.y);
         return {};
     }
 
@@ -250,7 +363,7 @@ public:
         }
         m_hwnd = nullptr;
         m_parentHwnd = nullptr;
-        m_primaryRect = {};
+        m_targetRect = {};
         if (wasValid) {
             RestoreDesktopWallpaper();
             log::Info("Desktop host detached and original wallpaper restored");
@@ -258,17 +371,28 @@ public:
     }
 
     HWND WallpaperHwnd() const noexcept override { return m_hwnd; }
-    MonitorRect PrimaryMonitorScreenRect() const noexcept override { return m_primaryRect; }
+    MonitorRect PrimaryMonitorScreenRect() const noexcept override { return m_targetRect; }
     DesktopMode Mode() const noexcept override { return m_mode; }
+    std::string ActiveMonitorName() const override { return m_activeMonitorName; }
+    bool IsSpanningAllMonitors() const noexcept override { return m_isSpan; }
 
 private:
     HWND m_parentHwnd = nullptr;
     HWND m_hwnd = nullptr;
-    MonitorRect m_primaryRect{};
+    MonitorRect m_targetRect{};
     DesktopMode m_mode = DesktopMode::ClassicWorkerW;
+    std::string m_requestedSelector;
+    std::string m_activeMonitorName;
+    bool m_isSpan = false;
 };
 
 } // namespace
+
+std::vector<MonitorInfo> EnumerateMonitors() {
+    std::vector<MonitorInfo> list;
+    EnumDisplayMonitors(nullptr, nullptr, &EnumMonitorsProc, reinterpret_cast<LPARAM>(&list));
+    return list;
+}
 
 std::unique_ptr<IDesktopHost> CreateWin32DesktopHost() {
     return std::make_unique<Win32DesktopHost>();

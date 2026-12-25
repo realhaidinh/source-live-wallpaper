@@ -160,6 +160,7 @@ static const uint SLW_MAT_WATER_FOG         = 1u << 18u;
 static const uint SLW_MAT_HAS_NORMAL        = 1u << 19u;
 static const uint SLW_MAT_HAS_DEPTH_TEX     = 1u << 20u;
 static const uint SLW_MAT_NORMAL_SNORM      = 1u << 21u;
+static const uint SLW_MAT_NO_FOG            = 1u << 22u;
 
 float2 UnpackHalf2(uint packed)
 {
@@ -168,6 +169,10 @@ float2 UnpackHalf2(uint packed)
 
 float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
 {
+    if ((flags & SLW_MAT_NO_FOG) != 0u)
+    {
+        return color;
+    }
     bool isSky3D = (flags & SLW_MAT_SKY3D) != 0u;
     float enable = isSky3D ? g_frame.skyFogFlags.x : g_frame.fogFlags.x;
     if (enable < 0.5f)

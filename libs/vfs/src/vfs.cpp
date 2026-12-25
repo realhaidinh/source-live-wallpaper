@@ -383,4 +383,172 @@ Result<ReadFileResult> FileSystem::ReadFile(std::string_view virtualPath) const 
     return MakeError(ErrorCode::IoError, "File not found in VFS: {}", norm);
 }
 
+namespace {
+
+void HashBytesFnv64(uint64_t& hash, const void* data, size_t len) noexcept {
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < len; ++i) {
+        hash ^= static_cast<uint64_t>(bytes[i]);
+        hash *= 1099511628211ull;
+    }
+}
+
+void HashStringFnv64(uint64_t& hash, std::string_view s) noexcept {
+    const uint64_t len = s.size();
+    HashBytesFnv64(hash, &len, sizeof(len));
+    HashBytesFnv64(hash, s.data(), s.size());
+}
+
+void HashFileStatFnv64(uint64_t& hash, const std::filesystem::path& fullPath) noexcept {
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(fullPath, ec);
+    const uint64_t sizeVal = ec ? UINT64_MAX : static_cast<uint64_t>(size);
+    HashBytesFnv64(hash, &sizeVal, sizeof(sizeVal));
+
+    ec.clear();
+    const auto ftime = std::filesystem::last_write_time(fullPath, ec);
+    const int64_t mtimeVal = ec ? INT64_MIN : ftime.time_since_epoch().count();
+    HashBytesFnv64(hash, &mtimeVal, sizeof(mtimeVal));
+}
+
+void CollectLooseFiles(
+    const std::filesystem::path& root,
+    std::string_view normPrefix,
+    std::string_view lowerExt,
+    std::unordered_set<std::string>& outSet) {
+    std::error_code ec;
+    std::filesystem::path scanRoot = root;
+    if (!normPrefix.empty()) {
+        std::string prefixDir(normPrefix);
+        while (!prefixDir.empty() && prefixDir.back() == '/') {
+            prefixDir.pop_back();
+        }
+        if (!prefixDir.empty()) {
+            scanRoot = root / std::filesystem::path(prefixDir);
+        }
+    }
+    if (!std::filesystem::is_directory(scanRoot, ec)) {
+        return;
+    }
+
+    for (std::filesystem::recursive_directory_iterator it(scanRoot, ec), end; it != end && !ec; it.increment(ec)) {
+        if (!it->is_regular_file(ec)) continue;
+        const auto rel = std::filesystem::relative(it->path(), root, ec);
+        if (ec) {
+            ec.clear();
+            continue;
+        }
+        auto normRes = NormalizeVirtualPath(rel.generic_string());
+        if (!normRes) continue;
+        const std::string& norm = *normRes;
+        if (!normPrefix.empty() && !norm.starts_with(normPrefix)) continue;
+        if (!lowerExt.empty() && !norm.ends_with(lowerExt)) continue;
+        outSet.insert(norm);
+    }
+}
+
+} // namespace
+
+std::vector<std::string> FileSystem::ListFiles(
+    std::string_view prefix,
+    std::string_view extension,
+    bool includePakfile) const {
+    std::string normPrefix = ToLowerAscii(prefix);
+    std::replace(normPrefix.begin(), normPrefix.end(), '\\', '/');
+    const std::string lowerExt = ToLowerAscii(extension);
+
+    std::unordered_set<std::string> found;
+    auto consider = [&](std::string_view path) {
+        if (!normPrefix.empty() && !path.starts_with(normPrefix)) return;
+        if (!lowerExt.empty() && !path.ends_with(lowerExt)) return;
+        found.emplace(path);
+    };
+
+    std::vector<std::filesystem::path> looseRoots;
+    std::vector<std::shared_ptr<VpkArchive>> vpks;
+    std::shared_ptr<PakfileArchive> pak;
+    {
+        std::shared_lock lock(m_mutex);
+        for (const auto& ov : m_overrideDirs) {
+            looseRoots.push_back(ov.root);
+        }
+        if (includePakfile && m_activePak.archive) {
+            pak = m_activePak.archive;
+        }
+        for (const auto& gm : m_gameMounts) {
+            if (gm.kind == MountLayerKind::GameVpk && gm.vpk) {
+                vpks.push_back(gm.vpk);
+            } else if (gm.kind == MountLayerKind::GameLooseDir) {
+                looseRoots.push_back(gm.dirRoot);
+            }
+        }
+    }
+
+    for (const auto& root : looseRoots) {
+        CollectLooseFiles(root, normPrefix, lowerExt, found);
+    }
+    if (pak) {
+        pak->ForEachFile(consider);
+    }
+    for (const auto& vpk : vpks) {
+        vpk->ForEachFile(consider);
+    }
+
+    std::vector<std::string> sorted(found.begin(), found.end());
+    std::sort(sorted.begin(), sorted.end());
+    return sorted;
+}
+
+uint64_t FileSystem::ComputeMountFingerprint(std::string_view targetVirtualPath) const {
+    uint64_t hash = 14695981039346656037ull; // FNV-1a 64-bit offset basis
+
+    std::string normTarget;
+    if (auto normRes = NormalizeVirtualPath(targetVirtualPath)) {
+        normTarget = std::move(*normRes);
+    } else {
+        normTarget = ToLowerAscii(targetVirtualPath);
+    }
+    HashStringFnv64(hash, normTarget);
+
+    std::vector<std::filesystem::path> overrideRoots;
+    std::vector<std::pair<MountLayerKind, std::filesystem::path>> gamePaths;
+    {
+        std::shared_lock lock(m_mutex);
+        for (const auto& ov : m_overrideDirs) {
+            overrideRoots.push_back(ov.root);
+        }
+        for (const auto& gm : m_gameMounts) {
+            if (gm.kind == MountLayerKind::GameVpk && gm.vpk) {
+                gamePaths.emplace_back(MountLayerKind::GameVpk, gm.vpk->Path());
+            } else if (gm.kind == MountLayerKind::GameLooseDir) {
+                gamePaths.emplace_back(MountLayerKind::GameLooseDir, gm.dirRoot);
+            }
+        }
+    }
+
+    const uint64_t ovCount = overrideRoots.size();
+    HashBytesFnv64(hash, &ovCount, sizeof(ovCount));
+    for (const auto& root : overrideRoots) {
+        HashStringFnv64(hash, ToLowerAscii(root.lexically_normal().generic_string()));
+        if (!normTarget.empty() && LooseFileExists(root, normTarget)) {
+            HashFileStatFnv64(hash, root / std::filesystem::path(normTarget));
+        }
+    }
+
+    const uint64_t gmCount = gamePaths.size();
+    HashBytesFnv64(hash, &gmCount, sizeof(gmCount));
+    for (const auto& [kind, path] : gamePaths) {
+        const uint8_t k = static_cast<uint8_t>(kind);
+        HashBytesFnv64(hash, &k, sizeof(k));
+        HashStringFnv64(hash, ToLowerAscii(path.lexically_normal().generic_string()));
+        if (kind == MountLayerKind::GameVpk) {
+            HashFileStatFnv64(hash, path);
+        } else if (!normTarget.empty() && LooseFileExists(path, normTarget)) {
+            HashFileStatFnv64(hash, path / std::filesystem::path(normTarget));
+        }
+    }
+
+    return hash;
+}
+
 } // namespace slw::vfs

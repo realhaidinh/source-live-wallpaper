@@ -44,6 +44,7 @@ constexpr uint32_t kMatFlagWaterFog        = 1u << 18u;
 constexpr uint32_t kMatFlagHasNormal       = 1u << 19u;
 constexpr uint32_t kMatFlagHasDepthTex     = 1u << 20u;
 constexpr uint32_t kMatFlagNormalSnorm     = 1u << 21u;
+constexpr uint32_t kMatFlagNoFog           = 1u << 22u;
 
 constexpr uint32_t kMaxWaterMaterials = 64u; // 64 * 80 B = 5120 B (<< 65536 B vkCmdUpdateBuffer limit)
 
@@ -2105,6 +2106,9 @@ VoidResult WorldRenderer::UploadScene(const scene::WorldScene& scene) {
         }
         if (m.selfIllum) {
             gm.baseFlags |= kMatFlagSelfIllum;
+        }
+        if (m.noFog) {
+            gm.baseFlags |= kMatFlagNoFog;
         }
         if (m.shader == formats::ShaderKind::Water) {
             gm.isWater = true;

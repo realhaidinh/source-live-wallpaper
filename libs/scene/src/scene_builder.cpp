@@ -287,6 +287,7 @@ struct BuilderContext {
         sm.selfIllum = vmt.selfIllum;
         sm.mod2x = vmt.mod2x;
         sm.noSrgb = vmt.noSrgb;
+        sm.noFog = vmt.noFog;
         sm.baseAlphaEnvMapMask = vmt.baseAlphaEnvMapMask;
         sm.normalMapAlphaEnvMapMask = vmt.normalMapAlphaEnvMapMask;
         sm.alpha = vmt.alpha;

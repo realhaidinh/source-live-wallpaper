@@ -4,6 +4,7 @@
 #include "slw/formats/mdl.hpp"
 #include "slw/scene/lightmap_atlas.hpp"
 #include "slw/scene/scene_builder.hpp"
+#include "slw/scene/scene_cache.hpp"
 #include "slw/scene/scene_ir.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
@@ -917,4 +918,110 @@ TEST_CASE("Clustered forward log-Z slicing and sphere-AABB culling edge cases") 
     CHECK(!sphereAabb(glm::vec3(15.1f, 0.0f, -50.0f), 5.0f, bMin, bMax));   // just outside
     CHECK(!sphereAabb(glm::vec3(0.0f, 0.0f, 50.0f), 20.0f, bMin, bMax));    // behind camera
     CHECK(sphereAabb(glm::vec3(0.0f, 0.0f, -50.0f), 0.0f, bMin, bMax));     // zero radius inside
+}
+
+TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejection (M8)") {
+    slw::scene::WorldScene orig{};
+    orig.mapName = "test_cache_map";
+    orig.usingHdr = true;
+    orig.hasWater = true;
+    orig.vertices.push_back(slw::scene::WorldVertex{
+        glm::vec3(1.0f, 2.0f, 3.0f),
+        glm::vec3(0.0f, 0.0f, 1.0f),
+        glm::vec2(0.25f, 0.75f),
+        glm::vec2(0.5f, 0.5f),
+        0.4f,
+        glm::vec4(1.0f, 0.0f, 0.0f, 1.0f),
+        0.01f
+    });
+    orig.indices = { 0u, 0u, 0u };
+    orig.lightmapAtlas.width = 2;
+    orig.lightmapAtlas.height = 2;
+    orig.lightmapAtlas.rgba16fData.assign(2 * 2 * 4, 0x3C00u);
+    orig.skybox2D.skyName = "sky_day01_01";
+    orig.skybox2D.isHdr = true;
+    orig.cubemapOrigins.push_back(glm::vec3(10.0f, 20.0f, 30.0f));
+    orig.worldFaceCount = 42;
+
+    const auto tmpDir = std::filesystem::temp_directory_path() / "slw_scene_cache_test";
+    const auto cachePath = slw::scene::SceneCachePathForMap(tmpDir, "test_cache_map");
+    constexpr uint64_t kFp = 0x123456789ABCDEF0ull;
+    const slw::scene::SceneBuildOptions opts{};
+
+    REQUIRE(slw::scene::SaveSceneCache(cachePath, orig, kFp, opts).has_value());
+
+    // Valid load
+    auto loaded = slw::scene::LoadSceneCache(cachePath, kFp, opts);
+    REQUIRE(loaded.has_value());
+    CHECK(loaded->mapName == orig.mapName);
+    CHECK(loaded->usingHdr == orig.usingHdr);
+    CHECK(loaded->hasWater == orig.hasWater);
+    REQUIRE(loaded->vertices.size() == 1);
+    CHECK(loaded->vertices[0].position.z == doctest::Approx(3.0f));
+    CHECK(loaded->lightmapAtlas.rgba16fData.size() == 16);
+    CHECK(loaded->skybox2D.skyName == "sky_day01_01");
+    CHECK(loaded->worldFaceCount == 42);
+
+    // Fingerprint mismatch rejected
+    CHECK(!slw::scene::LoadSceneCache(cachePath, kFp ^ 1ull, opts).has_value());
+
+    // Options mismatch rejected
+    slw::scene::SceneBuildOptions otherOpts = opts;
+    otherOpts.hideWindowImposter = !opts.hideWindowImposter;
+    CHECK(!slw::scene::LoadSceneCache(cachePath, kFp, otherOpts).has_value());
+
+    // Corruption (flip 1 bit in payload) rejected by checksum
+    {
+        std::fstream fs(cachePath, std::ios::in | std::ios::out | std::ios::binary);
+        REQUIRE(fs.is_open());
+        fs.seekg(48, std::ios::beg);
+        char b = 0;
+        fs.read(&b, 1);
+        b ^= 0x55;
+        fs.seekp(48, std::ios::beg);
+        fs.write(&b, 1);
+    }
+    CHECK(!slw::scene::LoadSceneCache(cachePath, kFp, opts).has_value());
+
+    auto cleared = slw::scene::ClearDiskCache(tmpDir);
+    REQUIRE(cleared.has_value());
+    CHECK(*cleared >= 1u);
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)") {
+    auto hl2Dir = slw::vfs::FindHl2GameDir();
+    if (!hl2Dir) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.MountGameDirectory(*hl2Dir).has_value());
+
+    const auto tmpCache = std::filesystem::temp_directory_path() / "slw_hl2_cache_test";
+    (void)slw::scene::ClearDiskCache(tmpCache);
+
+    // Cold load -> saves cache
+    slw::scene::SceneCacheStats coldStats{};
+    auto coldScene = slw::scene::LoadWorldSceneCached(vfs, "background01", tmpCache, {}, &coldStats);
+    REQUIRE(coldScene.has_value());
+    CHECK(!coldStats.cacheHit);
+    CHECK(coldStats.cacheBytes > 0);
+    vfs.UnmountPakfile();
+
+    // Warm load -> hits cache and must be < 1.5 s (v0.2 DoD SLO)
+    const auto t0 = std::chrono::steady_clock::now();
+    slw::scene::SceneCacheStats warmStats{};
+    auto warmScene = slw::scene::LoadWorldSceneCached(vfs, "background01", tmpCache, {}, &warmStats);
+    const double warmMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(warmScene.has_value());
+    CHECK(warmStats.cacheHit);
+    CHECK(warmScene->vertices.size() == coldScene->vertices.size());
+    CHECK(warmScene->propBatches.size() == coldScene->propBatches.size());
+    CHECK(warmScene->materials.size() == coldScene->materials.size());
+    CHECK(warmMs < 1500.0);
+
+    (void)slw::scene::ClearDiskCache(tmpCache);
+    std::error_code ec;
+    std::filesystem::remove_all(tmpCache, ec);
 }

@@ -36,6 +36,7 @@ struct DeviceCreateInfo {
     bool enableValidation = false;
     bool lowPriorityQueue = false;     // Request VK_QUEUE_GLOBAL_PRIORITY_LOW when supported (yields to DWM)
     bool preferMailboxPresent = false; // Prefer MAILBOX over FIFO to prevent DWM/VSync stalls under fps_cap
+    std::filesystem::path pipelineCachePath; // Optional persistent VkPipelineCache file path
 };
 
 struct FrameContext {
@@ -72,6 +73,7 @@ public:
 
     [[nodiscard]] VoidResult Initialize(const DeviceCreateInfo& info);
     void Shutdown();
+    void SavePipelineCache() const;
 
     [[nodiscard]] VoidResult ResizeSwapchain(uint32_t width, uint32_t height);
     void WaitIdle() const;

@@ -109,6 +109,7 @@ struct SceneMaterial {
     bool selfIllum = false;
     bool mod2x = false;
     bool noSrgb = false;
+    bool noFog = false;
     bool baseAlphaEnvMapMask = false;
     bool normalMapAlphaEnvMapMask = false;
     bool wantsNearestCubemap = false; // True when VMT specified "$envmap" "env_cubemap"

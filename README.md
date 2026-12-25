@@ -1,29 +1,50 @@
-# Source Live Wallpaper Engine — v0.1 M1 Scaffold (FetchContent)
+# Source Live Wallpaper Engine (v0.2)
 
-C++23 / CMake 3.28+ project scaffold aligned with **Spec v3.1** and **Plan v3.1**, using **CMake `FetchContent`** for all third-party dependencies (no vcpkg required).
+A live desktop wallpaper engine that directly renders Source Engine maps (e.g. Half-Life 2 `background01..07`) from your local game installation, built with **C++23**, **Vulkan 1.3**, **EnTT**, and **Dear ImGui**.
 
-## Prerequisites
+> **Assets & Licensing:** Maps, textures, and models are read strictly from your locally installed game (auto-detected via Steam or configured via `game_dir`). No Valve assets are bundled or redistributed.
+
+## Features (v0.2)
+
+- **Vulkan 1.3 Renderer:** Dynamic rendering, Synchronization2, bindless descriptors, 4× MSAA HDR (`B10G11R11F`), clustered forward dynamic lighting (`16×9×24` log-Z, up to 1,024 lights), ACES tonemapping + auto-exposure, 2D/3D skybox, planar-reflection + refraction water, volumetric fog, bumped RNM lightmaps, static & dynamic props, and pure EnTT ECS.
+- **Simulation & Entities:** Fixed 20 Hz simulation (`logic_*`, `func_door`, `func_rotating`, `func_tracktrain`, `prop_dynamic` bind pose + `SetBodyGroup`, `env_fog_controller`, `env_tonemap_controller`, `env_sprite`, dynamic light styles, scripted `point_viewcontrol` + `env_zoom` camera).
+- **Desktop Integration:** Classic (`WorkerW`) and Raised (`Progman` Win11 24H2+) desktop attachment, multi-monitor selection (primary, specific display, or span all), event-driven auto-pause (fullscreen/maximized/lock/sleep/battery), clean wallpaper restore on exit.
+- **Disk Cache:** Persistent Scene IR cache (`*.slwcache`) and `VkPipelineCache` (`vk_pipeline_cache.bin`) under `<exe_dir>/cache`, invalidated automatically on BSP/VPK/override changes.
+- **Settings UI (`slw-ui`) & IPC:** On-demand ImGui settings app communicating with `slw-daemon` over a current-user-restricted Named Pipe (`\\.\pipe\slw_ipc`). Launch via the system tray menu (**Settings...**); closes completely to free 100% of UI RAM.
+
+### Known Limitations (v0.2)
+
+- `prop_physics` / `phys_hinge` / `phys_motor` are rendered statically or skipped (no physics simulation).
+- `prop_dynamic` skeletal animation and NPC navigation/AI are planned for v0.3.
+
+## Portable Usage (Windows)
+
+Extract the portable package (`source-live-wallpaper-v0.2-win64.zip`) to any writable folder and run `slw-daemon.exe`:
+
+- Right-click the system tray icon and choose **Settings...** to launch `slw-ui.exe`, browse maps, change display/FPS/camera settings, and monitor live telemetry.
+- All runtime files (`slw.toml`, `slw.log`, `cache/`, `shaders/`) resolve relative to the folder containing `slw-daemon.exe`.
+
+## Building from Source
+
+### Prerequisites
 
 - **CMake 3.28+**, **Ninja**, **Git**
-- **Windows:** MSVC 19.38+ (Visual Studio 2022 17.8+) or `clang-cl` 19+, Vulkan SDK (provides `dxc`)
+- **Windows:** MSVC 19.38+ (Visual Studio 2022/2026) or `clang-cl` 19+, Vulkan SDK (provides `dxc`)
 - **Linux (core libs + tests):** GCC 13+ or Clang 19+
 
-## Dependencies (`cmake/Dependencies.cmake`)
-
-- Cross-platform: `glm` (1.0.3), `miniz` (3.0.2), `xz/liblzma` (v5.8.2), `tomlplusplus` (v3.4.0), `doctest` (v2.4.11)
-- Windows runtime (`SLW_BUILD_RUNTIME=ON`): `Vulkan-Headers` (`vulkan-sdk-1.4.370.0`), `volk` (`vulkan-sdk-1.4.370.0`), `VulkanMemoryAllocator` (`v3.5.0`)
-
-## Quick Start
-
 ### Windows (MSVC)
+
 ```powershell
-cmake --preset win-msvc-debug
-cmake --build --preset win-msvc-debug
-ctest --preset win-msvc-debug
-.\build\win-msvc-debug\apps\daemon\slw-daemon.exe
+cmake --preset win-msvc-release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build --preset win-msvc-release
+ctest --preset win-msvc-release --output-on-failure
+
+# Assemble portable folder + .zip archive
+cmake --build --preset win-msvc-release --target slw-package
 ```
 
 ### Linux (GCC ASan / Clang 19+ TSan)
+
 ```bash
 cmake --preset linux-gcc-debug
 cmake --build --preset linux-gcc-debug

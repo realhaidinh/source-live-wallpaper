@@ -19,11 +19,13 @@ constexpr UINT kMsgTrayIcon    = WM_APP + 1;
 constexpr UINT kMsgTrayUpdate  = WM_APP + 2;
 constexpr UINT kMsgTrayBalloon = WM_APP + 3;
 constexpr UINT kMsgRequestQuit = WM_APP + 4;
+constexpr UINT kMsgWakeMain    = WM_APP + 5;
 constexpr UINT_PTR kTimerCheck = 42;
 constexpr UINT kTimerMs        = 1000;
 constexpr UINT kCmdPause       = 1001;
 constexpr UINT kCmdReload      = 1002;
 constexpr UINT kCmdExit        = 1003;
+constexpr UINT kCmdSettings    = 1004;
 constexpr wchar_t kClassName[] = L"SlwHiddenWatcherClass";
 
 // GUID_CONSOLE_DISPLAY_STATE ({6fe69556-704a-47a0-8f24-c28d936fda47})
@@ -133,6 +135,8 @@ struct TrayWatcherWindow::Impl {
         if (!menu) return;
 
         const bool isPaused = paused.load(std::memory_order_acquire);
+        AppendMenuW(menu, MF_STRING, kCmdSettings, L"Settings...");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(menu, MF_STRING | (isPaused ? MF_CHECKED : 0), kCmdPause, L"Pause");
         AppendMenuW(menu, MF_STRING, kCmdReload, L"Reload Config");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -179,8 +183,15 @@ struct TrayWatcherWindow::Impl {
             PostQuitMessage(static_cast<int>(wParam));
             return 0;
 
+        case kMsgWakeMain:
+            if (callbacks.onWake) callbacks.onWake();
+            return 0;
+
         case WM_COMMAND:
             switch (LOWORD(wParam)) {
+            case kCmdSettings:
+                if (callbacks.onSettingsRequested) callbacks.onSettingsRequested();
+                return 0;
             case kCmdPause:
                 if (callbacks.onPauseToggled) {
                     callbacks.onPauseToggled(!paused.load(std::memory_order_acquire));
@@ -380,6 +391,11 @@ void TrayWatcherWindow::ShowBalloon(std::wstring_view title, std::wstring_view m
     if (IsWindow(m_impl->hwnd)) {
         PostMessageW(m_impl->hwnd, kMsgTrayBalloon, 0, 0);
     }
+}
+
+void TrayWatcherWindow::WakeMainThread() {
+    if (!m_impl || !IsWindow(m_impl->hwnd)) return;
+    PostMessageW(m_impl->hwnd, kMsgWakeMain, 0, 0);
 }
 
 void TrayWatcherWindow::RequestQuit(int exitCode) {

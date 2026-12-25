@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <vector>
 
 struct HWND__;
 using HWND = HWND__*;
@@ -32,6 +34,17 @@ struct MonitorRect {
     uint32_t height = 0;
 };
 
+struct MonitorInfo {
+    uint32_t index = 0;
+    std::string deviceName;   // e.g. "\\\\.\\DISPLAY1"
+    std::string friendlyName; // e.g. "DISPLAY1 (1920x1080) [Primary]"
+    MonitorRect rect{};
+    bool isPrimary = false;
+};
+
+// Enumerates all currently active display monitors on Windows.
+[[nodiscard]] std::vector<MonitorInfo> EnumerateMonitors();
+
 // Abstraction over Windows desktop wallpaper window attachment (Spec v3.1 Section 5.1).
 // Supports both Classic Desktop (WorkerW) and Raised Desktop (Progman with WS_EX_NOREDIRECTIONBITMAP).
 class IDesktopHost {
@@ -42,7 +55,14 @@ public:
     // and positions it behind desktop icons.
     [[nodiscard]] virtual VoidResult AttachPrimaryMonitor() = 0;
 
-    // Recomputes primary monitor bounds in parent coordinates and updates child window size/position.
+    // Attaches to a specific monitor selector:
+    //   "" or "primary" -> primary monitor
+    //   "span" or "all" -> full virtual desktop spanning all monitors
+    //   device name (e.g. "\\\\.\\DISPLAY2") or 0-based index ("0", "1", ...)
+    // Falls back to primary monitor if the requested display is not connected.
+    [[nodiscard]] virtual VoidResult AttachMonitor(std::string_view monitorSelector) = 0;
+
+    // Recomputes target monitor bounds in parent coordinates and updates child window size/position.
     [[nodiscard]] virtual VoidResult UpdateBounds() = 0;
 
     // Hides, unparents, and destroys the wallpaper window, then restores the user's original wallpaper.
@@ -51,6 +71,8 @@ public:
     [[nodiscard]] virtual HWND WallpaperHwnd() const noexcept = 0;
     [[nodiscard]] virtual MonitorRect PrimaryMonitorScreenRect() const noexcept = 0;
     [[nodiscard]] virtual DesktopMode Mode() const noexcept = 0;
+    [[nodiscard]] virtual std::string ActiveMonitorName() const = 0;
+    [[nodiscard]] virtual bool IsSpanningAllMonitors() const noexcept = 0;
 };
 
 [[nodiscard]] std::unique_ptr<IDesktopHost> CreateWin32DesktopHost();
@@ -60,6 +82,7 @@ public:
 
 struct TrayCallbacks {
     std::function<void(bool paused)> onPauseToggled;
+    std::function<void()> onSettingsRequested;
     std::function<void()> onReloadRequested;
     std::function<void()> onExitRequested;
     std::function<void()> onTaskbarCreated;
@@ -70,6 +93,7 @@ struct TrayCallbacks {
     std::function<void(bool suspended)> onSuspendChanged;
     std::function<void()> onPowerStatusChanged;
     std::function<void()> onPeriodicCheck;
+    std::function<void()> onWake;
     std::function<void()> onEndSession;
 };
 
@@ -89,6 +113,7 @@ public:
     void Destroy();
     void SetPausedState(bool paused, std::wstring_view reasonText = {});
     void ShowBalloon(std::wstring_view title, std::wstring_view message, bool isError = false);
+    void WakeMainThread();
     void RequestQuit(int exitCode = 0);
     [[nodiscard]] HWND Hwnd() const noexcept;
 
@@ -119,12 +144,12 @@ public:
     AutoPauseWatcher(const AutoPauseWatcher&) = delete;
     AutoPauseWatcher& operator=(const AutoPauseWatcher&) = delete;
 
-    [[nodiscard]] VoidResult Start(MonitorRect targetMonitor, SnapshotCallback callback);
+    [[nodiscard]] VoidResult Start(MonitorRect targetMonitor, SnapshotCallback callback, bool spanAllMonitors = false);
     void Stop();
-    void SetTargetMonitor(MonitorRect targetMonitor);
+    void SetTargetMonitor(MonitorRect targetMonitor, bool spanAllMonitors = false);
     void EvaluateNow();
 
-    [[nodiscard]] static AutoPauseSnapshot QueryCurrentSnapshot(MonitorRect targetMonitor);
+    [[nodiscard]] static AutoPauseSnapshot QueryCurrentSnapshot(MonitorRect targetMonitor, bool spanAllMonitors = false);
 
 private:
     struct Impl;

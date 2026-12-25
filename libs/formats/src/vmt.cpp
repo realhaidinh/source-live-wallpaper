@@ -145,6 +145,7 @@ VmtMaterial BuildMaterialFromKv(
                  root.FindBool("%compileskip").value_or(false);
     mat.mod2x = root.FindBool("$mod2x").value_or(false);
     mat.noSrgb = root.FindBool("$nosrgb").value_or(false);
+    mat.noFog = root.FindBool("$nofog").value_or(false);
     mat.baseAlphaEnvMapMask = root.FindBool("$basealphaenvmapmask").value_or(false);
     mat.normalMapAlphaEnvMapMask = root.FindBool("$normalmapalphaenvmapmask").value_or(false);
     mat.alpha = std::clamp(root.FindFloat("$alpha").value_or(1.0f), 0.0f, 1.0f);

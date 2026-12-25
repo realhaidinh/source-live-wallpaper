@@ -173,3 +173,47 @@ TEST_CASE("ThreadPool stress test (TSan target)") {
     CHECK(hiSum.load() == kJobs);
     CHECK(bgSum.load() == kJobs);
 }
+
+TEST_CASE("Config serialization and atomic SaveConfigFile round-trip (M8)") {
+    slw::Config orig{};
+    orig.gameDir = std::filesystem::path("E:/SteamLibrary/steamapps/common/Half-Life 2/hl2");
+    orig.map = "background02";
+    orig.fpsCap = 60;
+    orig.exposure = 1.35f;
+    orig.pauseOnBattery = false;
+    orig.monitor = "\\\\.\\DISPLAY2";
+    orig.enableDiskCache = false;
+    orig.cacheDir = std::filesystem::path("C:/slw_cache");
+    orig.cameraOverride = slw::CameraOverride{
+        glm::vec3(10.5f, -20.25f, 300.0f),
+        glm::vec3(5.0f, 180.0f, 0.0f),
+        90.0f
+    };
+
+    const std::string tomlText = slw::SerializeConfig(orig);
+    auto parsed = slw::ParseConfig(tomlText);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->gameDir == orig.gameDir);
+    CHECK(parsed->map == orig.map);
+    CHECK(parsed->fpsCap == orig.fpsCap);
+    CHECK(parsed->exposure == doctest::Approx(orig.exposure));
+    CHECK(parsed->pauseOnBattery == orig.pauseOnBattery);
+    CHECK(parsed->monitor == orig.monitor);
+    CHECK(parsed->enableDiskCache == orig.enableDiskCache);
+    CHECK(parsed->cacheDir == orig.cacheDir);
+    REQUIRE(parsed->cameraOverride.has_value());
+    CHECK(parsed->cameraOverride->origin.x == doctest::Approx(orig.cameraOverride->origin.x));
+    CHECK(parsed->cameraOverride->angles.y == doctest::Approx(orig.cameraOverride->angles.y));
+    CHECK(parsed->cameraOverride->fov == doctest::Approx(orig.cameraOverride->fov));
+
+    const auto tmpFile = std::filesystem::temp_directory_path() / "slw_test_config_roundtrip.toml";
+    auto saveRes = slw::SaveConfigFile(tmpFile, orig);
+    REQUIRE(saveRes.has_value());
+    auto loaded = slw::LoadConfigFile(tmpFile);
+    REQUIRE(loaded.has_value());
+    CHECK(loaded->map == "background02");
+    CHECK(loaded->monitor == "\\\\.\\DISPLAY2");
+    CHECK(loaded->enableDiskCache == false);
+    std::error_code ec;
+    std::filesystem::remove(tmpFile, ec);
+}

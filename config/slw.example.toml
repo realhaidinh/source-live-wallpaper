@@ -1,19 +1,29 @@
-# Source Live Wallpaper Engine configuration (v0.1)
+# Source Live Wallpaper Engine configuration (v0.2)
 
 # Optional: leave empty to auto-detect Half-Life 2 via Steam registry + libraryfolders.vdf
 game_dir = ""
 
 # Map name inside <game_dir>/maps (without .bsp extension)
-map = "background05"
+map = "background01"
 
 # Target framerate cap (30 or 60)
 fps_cap = 30
 
-# Fixed exposure multiplier for v0.1 tonemapping
+# Exposure multiplier (used when auto-exposure is inactive or as user bias)
 exposure = 1.0
 
 # Pause rendering automatically when running on battery power
 pause_on_battery = true
+
+# Target display: "" or "primary" = primary monitor, "span" = all monitors,
+# or a specific Windows display device name (e.g. "\\\\.\\DISPLAY1") / 0-based index ("0", "1").
+monitor = ""
+
+# Enable persistent disk cache for processed Scene IR and VkPipelineCache (<exe_dir>/cache)
+enable_disk_cache = true
+
+# Optional custom cache directory (leave empty for portable <exe_dir>/cache)
+# cache_dir = ""
 
 # Optional static camera override (comment out to use point_viewcontrol + env_zoom from map)
 # [camera_override]

@@ -520,4 +520,16 @@ TEST_CASE("Optional real HL2 installation smoke test (skipped if HL2 not install
     REQUIRE(vtf.has_value());
     CHECK(vtf->layerKind == slw::vfs::MountLayerKind::GameVpk);
     CHECK(vtf->data.size() >= 64);
+
+    // M8: Verify ListFiles discovers HL2 background maps and ComputeMountFingerprint is deterministic
+    auto maps = vfs.ListFiles("maps/", ".bsp");
+    CHECK(maps.size() >= 7);
+    CHECK(std::find(maps.begin(), maps.end(), "maps/background01.bsp") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "maps/background07.bsp") != maps.end());
+
+    const uint64_t fp1 = vfs.ComputeMountFingerprint("maps/background01.bsp");
+    const uint64_t fp2 = vfs.ComputeMountFingerprint("maps/background01.bsp");
+    const uint64_t fp3 = vfs.ComputeMountFingerprint("maps/background02.bsp");
+    CHECK(fp1 == fp2);
+    CHECK(fp1 != fp3);
 }
