@@ -222,10 +222,23 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
         mat.has_water_scroll = true;
     }
 
-    // Parse TextureScroll proxies for animated UV scrolling (UnlitTwoTexture, Water)
+    // Parse TextureScroll and AnimatedTexture proxies for animated water / UnlitTwoTexture materials
     if (const KvNode* proxies = root.find_child("Proxies"); proxies && proxies->is_section) {
         for (const auto& p : proxies->children) {
-            if (!p.is_section || !util::equals_ignore_case(p.key, "TextureScroll")) continue;
+            if (!p.is_section) continue;
+            if (util::equals_ignore_case(p.key, "AnimatedTexture")) {
+                const auto var_opt = p.find_string("animatedtexturevar");
+                if (!var_opt) continue;
+                const std::string var_lower = util::to_lower_ascii(util::trim_ascii(*var_opt));
+                if (var_lower == "$normalmap" || var_lower == "$bumpmap") {
+                    const float fps = p.find_float("animatedtextureframerate").value_or(0.0f);
+                    if (std::isfinite(fps) && fps > 0.0f) {
+                        mat.water_normal_fps = std::clamp(fps, 0.5f, 120.0f);
+                    }
+                }
+                continue;
+            }
+            if (!util::equals_ignore_case(p.key, "TextureScroll")) continue;
             const auto var_opt = p.find_string("texturescrollvar");
             if (!var_opt) continue;
             const float rate = p.find_float("texturescrollrate").value_or(0.0f);

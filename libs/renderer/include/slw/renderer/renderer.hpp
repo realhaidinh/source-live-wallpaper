@@ -110,6 +110,14 @@ struct DynamicAnimState {
     scene::AnimEvalParams eval{};
 };
 
+struct RotorWashRenderState {
+    bool active = false;
+    glm::vec3 water_pos{ 0.0f };
+    float radius = 220.0f;
+    float strength = 0.0f;
+    glm::vec2 velocity_xy{ 0.0f };
+};
+
 struct AtmosphereParams {
     float time_seconds = 0.0f;
     float delta_time_seconds = 0.0f;
@@ -120,6 +128,7 @@ struct AtmosphereParams {
     bool has_lights_override = false; // When true, replaces scene.dynamic_lights even if lights is empty
     std::span<const DynamicLightState> lights{};
     std::span<const DynamicAnimState> anims{};
+    RotorWashRenderState rotor_wash{};
     bool debug_clusters = false;
 };
 

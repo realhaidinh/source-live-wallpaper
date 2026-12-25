@@ -380,6 +380,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_pod(m.water_reflect_tint);
     w.write_pod(m.water_scroll1);
     w.write_pod(m.water_scroll2);
+    w.write_pod(m.water_normal_fps);
     w.write_pod(m.base_tex_scroll);
     w.write_pod(m.tex2_scroll);
     w.write_pod(m.bump_tex_scroll);
@@ -387,7 +388,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
 }
 
 bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
-    return r.read_string(m.vmt_path) && r.read_pod(m.shader) && r.read_pod(m.pass_kind) &&
+    const bool ok = r.read_string(m.vmt_path) && r.read_pod(m.shader) && r.read_pod(m.pass_kind) &&
            r.read_bool(m.used_fallback) && r.read_pod(m.base_texture_idx) && r.read_pod(m.base_texture2_idx) &&
            r.read_pod(m.bump_texture_idx) && r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
            r.read_pod(m.env_map_mask_idx) && r.read_pod(m.blend_modulate_idx) && r.read_pod(m.phong_exponent_idx) &&
@@ -411,8 +412,16 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
            r.read_bool(m.is_water_above) &&
            r.read_bool(m.water_fog_enable) && r.read_pod(m.water_refract_amount) &&
            r.read_pod(m.water_reflect_amount) && r.read_pod(m.water_fog_start) && r.read_pod(m.water_fog_end) &&
-           r.read_pod(m.water_fog_color) && r.read_pod(m.water_refract_tint) && r.read_pod(m.water_reflect_tint) &&
-           r.read_pod(m.water_scroll1) && r.read_pod(m.water_scroll2) && r.read_pod(m.base_tex_scroll) &&
+           r.read_pod(m.water_fog_color) && r.read_pod(m.water_refract_tint) && r.read_pod(m.water_reflect_tint);
+    if (!ok || !r.read_pod(m.water_scroll1) || !r.read_pod(m.water_scroll2) || !r.read_pod(m.water_normal_fps)) {
+        return false;
+    }
+    if (!std::isfinite(m.water_normal_fps) || m.water_normal_fps < 0.0f) {
+        m.water_normal_fps = 0.0f;
+    } else if (m.water_normal_fps > 120.0f) {
+        m.water_normal_fps = 120.0f;
+    }
+    return r.read_pod(m.base_tex_scroll) &&
            r.read_pod(m.tex2_scroll) && r.read_pod(m.bump_tex_scroll) && r.read_pod_vector(m.source_ids);
 }
 

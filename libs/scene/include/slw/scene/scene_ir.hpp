@@ -192,6 +192,7 @@ struct SceneMaterial {
     glm::vec3 water_reflect_tint{ 1.0f, 1.0f, 1.0f };
     glm::vec2 water_scroll1{ 0.0f, 0.0f };
     glm::vec2 water_scroll2{ 0.0f, 0.0f };
+    float water_normal_fps = 0.0f;
 
     // TextureScroll proxy velocities (UV/s)
     glm::vec2 base_tex_scroll{ 0.0f, 0.0f };

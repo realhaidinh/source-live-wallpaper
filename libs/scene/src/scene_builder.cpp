@@ -81,6 +81,7 @@ struct BuilderContext {
         std::string vtf_path;
         bool want_srgb = false;
         bool is_cubemap = false;
+        bool decode_all_frames = false;
     };
     std::vector<PendingTextureDecode> pending_textures;
 
@@ -93,10 +94,12 @@ struct BuilderContext {
         : bsp(b), vfs(v), options(o), scene(s), lm_packer(o.initial_lightmap_atlas_size, o.max_lightmap_atlas_size),
           pool((o.thread_pool != nullptr && !ThreadPool::is_current_thread_worker()) ? o.thread_pool : nullptr) {}
 
-    uint32_t get_or_load_texture(const std::string& vtf_path, bool want_srgb) {
+    uint32_t get_or_load_texture(const std::string& vtf_path, bool want_srgb, bool decode_all_frames = false) {
         if (vtf_path.empty()) return k_invalid_index;
 
-        const std::string cache_key = (want_srgb ? "S:" : "L:") + vtf_path;
+        const std::string cache_key =
+            std::string(want_srgb ? (decode_all_frames ? "SA:" : "S:") : (decode_all_frames ? "LA:" : "L:")) +
+            vtf_path;
         if (auto it = texture_cache.find(cache_key); it != texture_cache.end()) {
             return it->second;
         }
@@ -113,7 +116,7 @@ struct BuilderContext {
             st.decoded = false;
             const uint32_t idx = static_cast<uint32_t>(scene.textures.size());
             scene.textures.push_back(std::move(st));
-            pending_textures.push_back(PendingTextureDecode{ idx, vtf_path, want_srgb, false });
+            pending_textures.push_back(PendingTextureDecode{ idx, vtf_path, want_srgb, false, decode_all_frames });
             texture_cache.emplace(cache_key, idx);
             return idx;
         }
@@ -130,7 +133,9 @@ struct BuilderContext {
         st.source_id = raw_res->source_id;
 
         if (options.decode_textures) {
-            auto parsed = formats::parse_vtf(raw_res->data);
+            formats::VtfDecodeOptions decode_opts{};
+            decode_opts.decode_all_frames = decode_all_frames;
+            auto parsed = formats::parse_vtf(raw_res->data, decode_opts);
             if (!parsed) {
                 log::warn("Failed to decode VTF '{}': {}", vtf_path, parsed.error().message);
                 texture_cache.emplace(cache_key, k_invalid_index);
@@ -274,7 +279,9 @@ struct BuilderContext {
                 st.is_cubemap = req.is_cubemap;
 
                 if (options.decode_textures) {
-                    auto parsed = formats::parse_vtf(raw_res->data);
+                    formats::VtfDecodeOptions decode_opts{};
+                    decode_opts.decode_all_frames = req.decode_all_frames;
+                    auto parsed = formats::parse_vtf(raw_res->data, decode_opts);
                     if (!parsed) {
                         if (!req.is_cubemap) {
                             out.warn_msg = "Failed to decode VTF '" + req.vtf_path + "': " + parsed.error().message;
@@ -568,6 +575,7 @@ struct BuilderContext {
         sm.water_reflect_tint = vmt.water_reflect_tint;
         sm.water_scroll1 = vmt.water_scroll1;
         sm.water_scroll2 = vmt.water_scroll2;
+        sm.water_normal_fps = vmt.water_normal_fps;
         sm.base_tex_scroll = vmt.base_tex_scroll;
         sm.tex2_scroll = vmt.tex2_scroll;
         sm.bump_tex_scroll = vmt.bump_tex_scroll;
@@ -590,8 +598,9 @@ struct BuilderContext {
         const std::string& primary_tex = (!vmt.base_texture.empty()) ? vmt.base_texture : vmt.hdr_compressed_texture;
         sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo);
         sm.base_texture2_idx = get_or_load_texture(vmt.base_texture2, want_srgb_albedo);
-        sm.bump_texture_idx = get_or_load_texture(vmt.bump_map, false);
-        sm.normal_texture_idx = get_or_load_texture(vmt.normal_map, false);
+        const bool anim_water_normal = (vmt.shader == formats::ShaderKind::Water && vmt.water_normal_fps > 0.0f);
+        sm.bump_texture_idx = get_or_load_texture(vmt.bump_map, false, anim_water_normal);
+        sm.normal_texture_idx = get_or_load_texture(vmt.normal_map, false, anim_water_normal);
         sm.env_map_mask_idx = get_or_load_texture(vmt.env_map_mask, false);
         sm.blend_modulate_idx = get_or_load_texture(vmt.blend_modulate_texture, false);
         sm.phong_exponent_idx = get_or_load_texture(vmt.phong_exponent_texture, false);

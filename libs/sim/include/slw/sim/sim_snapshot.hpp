@@ -97,6 +97,18 @@ struct TonemapSnapshot {
     float bloom_scale = 1.0f;
 };
 
+// Helicopter rotor-wash water splash state interpolated between prev and curr 20 Hz sim ticks.
+struct RotorWashSnapshot {
+    bool active = false;
+    uint32_t entity_id = 0;
+    glm::vec3 prev_water_pos{ 0.0f };
+    glm::vec3 curr_water_pos{ 0.0f };
+    float prev_strength = 0.0f;
+    float curr_strength = 0.0f;
+    float radius = 220.0f;
+    glm::vec2 velocity_xy{ 0.0f };
+};
+
 struct SpriteSnapshot {
     uint32_t entity_id = 0;
     glm::vec3 prev_pos{ 0.0f };
@@ -178,6 +190,7 @@ struct SimSnapshot {
     CameraSnapshot camera{};
     FogSnapshot fog{};
     TonemapSnapshot tonemap{};
+    RotorWashSnapshot rotor_wash{};
     std::vector<EntityRenderTransform> transforms;
     std::vector<SpriteSnapshot> sprites;
     std::vector<LightSnapshot> lights;

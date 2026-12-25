@@ -1238,3 +1238,96 @@ TEST_CASE("SimWorld buoyancy and env_physimpact edge cases: dead, wrong target, 
     world.set_water_surfaces(water);
     CHECK(world.registry().get<slw::sim::BuoyancyComponent>(h_live).home_pos == orig_home);
 }
+
+TEST_CASE("SimWorld exports helicopter rotor-wash state over water surfaces") {
+    constexpr std::string_view k_ent =
+        "{\n"
+        "\"classname\" \"npc_helicopter\"\n"
+        "\"targetname\" \"heli_low\"\n"
+        "\"origin\" \"200 200 -320\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"npc_helicopter\"\n"
+        "\"targetname\" \"heli_high\"\n"
+        "\"origin\" \"200 200 600\"\n"
+        "}\n";
+    const auto list_res = slw::formats::parse_entity_lump(k_ent);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+
+    // Without water surfaces, rotor wash must remain inactive.
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    CHECK(!snap.rotor_wash.active);
+
+    const std::vector<slw::sim::WaterSurfaceBox> water{
+        slw::sim::WaterSurfaceBox{ glm::vec3(0.0f, 0.0f, -480.0f), glm::vec3(500.0f, 500.0f, -480.0f), -480.0f },
+    };
+    world.set_water_surfaces(water);
+    world.write_snapshot(snap);
+
+    REQUIRE(snap.rotor_wash.active);
+    CHECK(snap.rotor_wash.curr_water_pos.x == doctest::Approx(200.0f));
+    CHECK(snap.rotor_wash.curr_water_pos.y == doctest::Approx(200.0f));
+    CHECK(snap.rotor_wash.curr_water_pos.z == doctest::Approx(-480.0f));
+    CHECK(snap.rotor_wash.curr_strength > 0.5f);
+    CHECK(snap.rotor_wash.curr_strength <= 1.0f);
+    CHECK(snap.rotor_wash.radius > 150.0f);
+
+    // Stepping once emits looping rotor & wash sound events for visible npc_helicopter entities.
+    world.step(0.05);
+    world.write_snapshot(snap);
+    bool saw_heli_rotor = false;
+    bool saw_heli_wash = false;
+    for (const auto& ev : snap.sound_events) {
+        if (!ev.is_looping) continue;
+        const std::string_view sn(ev.sound_name.data());
+        if (sn.find("aheli_rotor_loop1") != std::string_view::npos) saw_heli_rotor = true;
+        if (sn.find("aheli_wash_loop3") != std::string_view::npos) saw_heli_wash = true;
+    }
+    CHECK(saw_heli_rotor);
+    CHECK(saw_heli_wash);
+
+    // Killing the low helicopter leaves only heli_high (altitude 1080 > 1050) -> inactive.
+    world.dispatch_input("heli_low", "Kill");
+    world.step(0.05);
+    world.write_snapshot(snap);
+    CHECK(!snap.rotor_wash.active);
+}
+
+TEST_CASE("SimWorld helicopter rotor wash pushes and rocks nearby buoyant props") {
+    constexpr std::string_view k_ent =
+        "{\n"
+        "\"classname\" \"npc_helicopter\"\n"
+        "\"targetname\" \"heli\"\n"
+        "\"origin\" \"200 200 -280\"\n"
+        "}\n"
+        "{\n"
+        "\"classname\" \"prop_physics\"\n"
+        "\"targetname\" \"crate\"\n"
+        "\"origin\" \"320 200 -480\"\n"
+        "}\n";
+    const auto list_res = slw::formats::parse_entity_lump(k_ent);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+    const std::vector<slw::sim::WaterSurfaceBox> water{
+        slw::sim::WaterSurfaceBox{ glm::vec3(0.0f, 0.0f, -480.0f), glm::vec3(600.0f, 600.0f, -480.0f), -480.0f },
+    };
+    world.set_water_surfaces(water);
+
+    const entt::entity crate_h = world.find_first_handle_by_target("crate");
+    REQUIRE((crate_h != entt::null));
+    REQUIRE(world.registry().any_of<slw::sim::BuoyancyComponent>(crate_h));
+
+    for (int i = 0; i < 6; ++i) {
+        world.step(0.05);
+    }
+    const auto& bc = world.registry().get<slw::sim::BuoyancyComponent>(crate_h);
+    // Helicopter at (200, 200) must push crate at (320, 200) outward in +X and induce tilt/bob.
+    CHECK(bc.offset_xy.x > 0.5f);
+    CHECK(std::abs(bc.cur_pitch) > 0.1f);
+}

@@ -102,9 +102,13 @@ struct WaterMaterialData
     float4 reflectTintAndReflAmt; // rgb = linear reflect tint, w = reflectAmount
     float4 uvOffset0AndOffset1;   // xy = wrapped double-precision scroll1*t, zw = wrapped scroll2*t
     uint   bumpTexIndex;          // $bumpmap (DuDv / bump) bindless index
-    uint   normalTexIndex;        // $normalmap bindless index
+    uint   normalTexIndex;        // $normalmap bindless index (current animated frame)
     float  refractAmount;         // $refractamount
     uint   flags;                 // SLW_MAT_HAS_BUMP | SLW_MAT_BUMP_SNORM | SLW_MAT_HAS_NORMAL | SLW_MAT_WATER_ABOVE | SLW_MAT_WATER_FOG
+    uint   normalTexIndexNext;    // Next animated $normalmap frame bindless index (0 if static)
+    float  normalFrameBlend;      // [0, 1) temporal blend factor between normalTexIndex and normalTexIndexNext
+    uint   padWater0;
+    uint   padWater1;
 };
 
 // 48 bytes exact (parallax-corrected env_cubemap proxy box)
@@ -115,7 +119,7 @@ struct CubemapProbeData
     float4 boxMax;          // xyz = proxy box max
 };
 
-// 672 bytes (exact 16-byte aligned)
+// 704 bytes (exact 16-byte aligned)
 struct FrameGlobalsData
 {
     float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
@@ -151,6 +155,8 @@ struct FrameGlobalsData
     float4x4 invViewProj;          // Current frame inverse viewProj for froxel world reconstruction
     uint4    postMeta;             // x = refractColorTexIdx, y = lutTexIdx, z = cubemapProbeCount, w = flags
     float4   colorGradeParams;     // x = lutStrength, y = vignetteStrength, z = rcasStrength, w = lutSize
+    float4   rotorWashPosAndRadius;// xyz = helicopter water hit point, w = downwash radius
+    float4   rotorWashParams;      // x = strength [0..1], y = unused, zw = horizontal velocity
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[4];

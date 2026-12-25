@@ -1452,6 +1452,21 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         atmo.has_lights_override = true;
         atmo.lights = rt.dynamic_lights;
         atmo.anims = rt.dynamic_anims;
+        if (snap.rotor_wash.active) {
+            // Avoid interpolating across a jump when a different helicopter or water elevation becomes active.
+            const bool snap_wash =
+                std::abs(snap.rotor_wash.curr_water_pos.z - snap.rotor_wash.prev_water_pos.z) > 1.0f ||
+                glm::distance(snap.rotor_wash.curr_water_pos, snap.rotor_wash.prev_water_pos) > 256.0f;
+            atmo.rotor_wash.active = true;
+            atmo.rotor_wash.water_pos =
+                snap_wash ? snap.rotor_wash.curr_water_pos
+                          : glm::mix(snap.rotor_wash.prev_water_pos, snap.rotor_wash.curr_water_pos, sim_alpha);
+            atmo.rotor_wash.strength =
+                snap_wash ? snap.rotor_wash.curr_strength
+                          : glm::mix(snap.rotor_wash.prev_strength, snap.rotor_wash.curr_strength, sim_alpha);
+            atmo.rotor_wash.radius = snap.rotor_wash.radius;
+            atmo.rotor_wash.velocity_xy = snap.rotor_wash.velocity_xy;
+        }
 
         slw::renderer::CameraParams frame_cam = rt.camera;
         if (!cfg_copy.camera_override.has_value() && snap.camera.active) {

@@ -1112,6 +1112,13 @@ int main(int argc, char** argv) {
             atmo.tonemap.bloom_scale = snap.tonemap.bloom_scale;
             atmo.tonemap.reset_exposure = reset_exposure;
         }
+        if (snap.rotor_wash.active) {
+            atmo.rotor_wash.active = true;
+            atmo.rotor_wash.water_pos = snap.rotor_wash.curr_water_pos;
+            atmo.rotor_wash.strength = snap.rotor_wash.curr_strength;
+            atmo.rotor_wash.radius = snap.rotor_wash.radius;
+            atmo.rotor_wash.velocity_xy = snap.rotor_wash.velocity_xy;
+        }
     };
 
     // Release CPU scene buffers once uploaded

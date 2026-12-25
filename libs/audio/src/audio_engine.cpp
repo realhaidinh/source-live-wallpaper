@@ -1605,6 +1605,8 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         predecode_key_or_wave("NPC_CScanner.FlyLoop");
         predecode_key_or_wave("NPC_CScanner.Idle");
         predecode_key_or_wave("NPC_CScanner.TakePhoto");
+        predecode_key_or_wave("sound/npc/attack_helicopter/aheli_rotor_loop1.wav");
+        predecode_key_or_wave("sound/npc/attack_helicopter/aheli_wash_loop3.wav");
         predecode_key_or_wave("NPC_MetroPolice.Radio.On");
         predecode_key_or_wave("NPC_MetroPolice.Radio.Off");
         predecode_key_or_wave("npc_metropolice.warn");

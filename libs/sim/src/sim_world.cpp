@@ -2202,6 +2202,60 @@ void SimWorld::set_water_surfaces(std::vector<WaterSurfaceBox> surfaces) {
     }
 }
 
+namespace {
+// Shared rotor-wash helper used by both run_buoyancy_system() and write_snapshot().
+constexpr float k_rotor_wash_max_alt = 1050.0f;
+constexpr float k_rotor_wash_full_alt = 450.0f;
+constexpr float k_rotor_wash_margin = 360.0f;
+
+inline float eval_rotor_wash_strength(float alt) noexcept {
+    if (alt < -16.0f || alt > k_rotor_wash_max_alt) return 0.0f;
+    const float t = std::clamp((k_rotor_wash_max_alt - alt) / (k_rotor_wash_max_alt - k_rotor_wash_full_alt), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+struct RotorWashQuery {
+    bool active = false;
+    uint32_t entity_id = 0;
+    glm::vec3 prev_water_pos{ 0.0f };
+    glm::vec3 curr_water_pos{ 0.0f };
+    float prev_strength = 0.0f;
+    float curr_strength = 0.0f;
+    float radius = 220.0f;
+    glm::vec2 velocity_xy{ 0.0f };
+};
+
+RotorWashQuery find_strongest_rotor_wash(const entt::registry& registry,
+                                         const std::vector<WaterSurfaceBox>& water_surfaces) {
+    RotorWashQuery best{};
+    if (water_surfaces.empty()) return best;
+    auto heli_view =
+        registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const NpcComponent>();
+    for (auto [hh, id, hwt, hvis, npc] : heli_view.each()) {
+        if (!hvis.alive || !hvis.visible || npc.is_template || !npc.is_helicopter) continue;
+        for (const WaterSurfaceBox& ws : water_surfaces) {
+            if (hwt.pos.x < ws.mins.x - k_rotor_wash_margin || hwt.pos.x > ws.maxs.x + k_rotor_wash_margin ||
+                hwt.pos.y < ws.mins.y - k_rotor_wash_margin || hwt.pos.y > ws.maxs.y + k_rotor_wash_margin) {
+                continue;
+            }
+            const float alt = hwt.pos.z - ws.water_z;
+            const float s = eval_rotor_wash_strength(alt);
+            if (s > best.curr_strength) {
+                best.active = true;
+                best.entity_id = id.value;
+                best.prev_water_pos = glm::vec3(hwt.prev_pos.x, hwt.prev_pos.y, ws.water_z);
+                best.curr_water_pos = glm::vec3(hwt.pos.x, hwt.pos.y, ws.water_z);
+                best.prev_strength = eval_rotor_wash_strength(hwt.prev_pos.z - ws.water_z);
+                best.curr_strength = s;
+                best.radius = 220.0f + std::max(0.0f, alt) * 0.28f;
+                best.velocity_xy = glm::vec2(npc.velocity.x, npc.velocity.y);
+            }
+        }
+    }
+    return best;
+}
+} // namespace
+
 void SimWorld::run_buoyancy_system(float fdt) {
     if (!std::isfinite(fdt) || fdt <= 0.0f) return;
     // Substep spring integration (capped total dt) so large frame spikes never destabilize Euler.
@@ -2209,6 +2263,13 @@ void SimWorld::run_buoyancy_system(float fdt) {
     constexpr float k_max_substep = 0.05f;
     const uint32_t substeps = std::max(1u, static_cast<uint32_t>(std::ceil(clamped_dt / k_max_substep)));
     const float h_dt = clamped_dt / static_cast<float>(substeps);
+
+    // Gather strongest active helicopter rotor wash over water to push & rock floating props.
+    const RotorWashQuery wash = find_strongest_rotor_wash(m_registry, m_water_surfaces);
+    const bool has_wash = wash.active;
+    const glm::vec3 wash_pos = wash.curr_water_pos;
+    const float wash_strength = wash.curr_strength;
+    const float wash_radius = wash.radius;
 
     const float t = static_cast<float>(m_sim_time);
     auto view = m_registry.view<const ecs::Visibility, BuoyancyComponent, ecs::LocalTransform>();
@@ -2224,6 +2285,28 @@ void SimWorld::run_buoyancy_system(float fdt) {
         const float target_roll =
             bc.tilt_amp * (0.60f * std::cos(t * 1.30f + p * 0.9f) + 0.40f * std::sin(t * 2.35f + p * 1.5f));
 
+        // Helicopter rotor downwash pushes floating props outward, bobs them, and rocks them with wave gusts.
+        glm::vec2 wash_accel_xy{ 0.0f };
+        float wash_accel_z = 0.0f;
+        float wash_accel_pitch = 0.0f;
+        float wash_accel_roll = 0.0f;
+        if (has_wash && std::abs(bc.home_pos.z - wash_pos.z) < 96.0f) {
+            const glm::vec2 to_prop = glm::vec2(bc.home_pos.x - wash_pos.x, bc.home_pos.y - wash_pos.y);
+            const float dist = glm::length(to_prop);
+            const float outer = wash_radius * 2.1f;
+            if (dist < outer) {
+                const float falloff = 1.0f - (dist / outer);
+                const float w = falloff * falloff * wash_strength;
+                const glm::vec2 dir = (dist > 1e-2f) ? (to_prop / dist) : glm::vec2(std::cos(p), std::sin(p));
+                const float gust = 0.65f + 0.35f * std::sin(t * 9.5f + p * 2.3f - dist * 0.045f);
+                const float wave_chop = std::sin(dist * 0.062f - t * 11.5f + p);
+                wash_accel_xy = dir * (w * 115.0f * gust);
+                wash_accel_z = w * (wave_chop * 42.0f - 10.0f * gust);
+                wash_accel_pitch = dir.x * (w * 120.0f * gust) + wave_chop * w * 45.0f;
+                wash_accel_roll = -dir.y * (w * 120.0f * gust) + std::cos(t * 8.2f + p) * w * 45.0f;
+            }
+        }
+
         // Underdamped spring return + impulse integration (substepped and bounded for 24h soaks).
         constexpr float k_spring_z = 16.0f;
         constexpr float k_damp_z = 5.2f;
@@ -2233,14 +2316,16 @@ void SimWorld::run_buoyancy_system(float fdt) {
         constexpr float k_damp_ang = 4.2f;
 
         for (uint32_t s = 0; s < substeps; ++s) {
-            bc.vel_z += ((target_z - bc.offset_z) * k_spring_z - bc.vel_z * k_damp_z) * h_dt;
-            bc.vel_xy += ((-bc.offset_xy) * k_spring_xy - bc.vel_xy * k_damp_xy) * h_dt;
-            bc.vel_pitch += ((target_pitch - bc.cur_pitch) * k_spring_ang - bc.vel_pitch * k_damp_ang) * h_dt;
-            bc.vel_roll += ((target_roll - bc.cur_roll) * k_spring_ang - bc.vel_roll * k_damp_ang) * h_dt;
+            bc.vel_z += ((target_z - bc.offset_z) * k_spring_z - bc.vel_z * k_damp_z + wash_accel_z) * h_dt;
+            bc.vel_xy += ((-bc.offset_xy) * k_spring_xy - bc.vel_xy * k_damp_xy + wash_accel_xy) * h_dt;
+            bc.vel_pitch +=
+                ((target_pitch - bc.cur_pitch) * k_spring_ang - bc.vel_pitch * k_damp_ang + wash_accel_pitch) * h_dt;
+            bc.vel_roll +=
+                ((target_roll - bc.cur_roll) * k_spring_ang - bc.vel_roll * k_damp_ang + wash_accel_roll) * h_dt;
 
             bc.offset_z = std::clamp(bc.offset_z + bc.vel_z * h_dt, -10.0f, 10.0f);
-            bc.offset_xy.x = std::clamp(bc.offset_xy.x + bc.vel_xy.x * h_dt, -8.0f, 8.0f);
-            bc.offset_xy.y = std::clamp(bc.offset_xy.y + bc.vel_xy.y * h_dt, -8.0f, 8.0f);
+            bc.offset_xy.x = std::clamp(bc.offset_xy.x + bc.vel_xy.x * h_dt, -24.0f, 24.0f);
+            bc.offset_xy.y = std::clamp(bc.offset_xy.y + bc.vel_xy.y * h_dt, -24.0f, 24.0f);
             bc.cur_pitch = std::clamp(bc.cur_pitch + bc.vel_pitch * h_dt, -28.0f, 28.0f);
             bc.cur_roll = std::clamp(bc.cur_roll + bc.vel_roll * h_dt, -28.0f, 28.0f);
         }
@@ -2441,7 +2526,37 @@ void SimWorld::run_npc_ambient_audio_system() {
     auto view = m_registry.view<const ecs::EntityId, const ecs::NameTag, const ecs::WorldTransform,
                                 const ecs::Visibility, NpcComponent>();
     for (auto [h, id, names, wt, vis, npc] : view.each()) {
-        if (!vis.alive || !vis.visible || npc.is_template) continue;
+        if (!vis.alive || !vis.visible || npc.is_template) {
+            if (npc.is_helicopter) npc.ambient_loop_started = false;
+            continue;
+        }
+
+        if (npc.is_helicopter) {
+            if (!npc.ambient_loop_started && m_sound_events_this_tick + 2u <= k_max_sound_events_per_tick) {
+                auto make_heli_loop = [&](std::string_view wav_path, float vol, float sl_db) {
+                    SimSoundEvent ev{};
+                    ev.entity_id = id.value;
+                    ev.category = AudioCategory::NpcSfx;
+                    ev.pos = wt.pos;
+                    ev.volume = vol;
+                    ev.pitch = 100.0f;
+                    ev.soundlevel_db = sl_db;
+                    ev.is_looping = true;
+                    const size_t sn = std::min(wav_path.size(), ev.sound_name.size() - 1u);
+                    std::memcpy(ev.sound_name.data(), wav_path.data(), sn);
+                    ev.sound_name[sn] = '\0';
+                    return ev;
+                };
+                const bool rotor_ok =
+                    emit_sound_event(make_heli_loop("npc/attack_helicopter/aheli_rotor_loop1.wav", 0.90f, 120.0f));
+                const bool wash_ok =
+                    emit_sound_event(make_heli_loop("npc/attack_helicopter/aheli_wash_loop3.wav", 0.55f, 110.0f));
+                if (rotor_ok && wash_ok) {
+                    npc.ambient_loop_started = true;
+                }
+            }
+            continue;
+        }
 
         const bool is_scanner = util::equals_ignore_case(names.class_name, "npc_cscanner") ||
                                 util::equals_ignore_case(names.class_name, "npc_clawscanner");
@@ -3052,6 +3167,20 @@ void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
     }
     out_snapshot.soundscape = m_soundscape;
     out_snapshot.sound_events = m_sound_event_ring;
+
+    // Export strongest active helicopter rotor-wash hit point over a WaterSurfaceBox.
+    const RotorWashQuery wash = find_strongest_rotor_wash(m_registry, m_water_surfaces);
+    out_snapshot.rotor_wash = {};
+    if (wash.active) {
+        out_snapshot.rotor_wash.active = true;
+        out_snapshot.rotor_wash.entity_id = wash.entity_id;
+        out_snapshot.rotor_wash.prev_water_pos = wash.prev_water_pos;
+        out_snapshot.rotor_wash.curr_water_pos = wash.curr_water_pos;
+        out_snapshot.rotor_wash.prev_strength = wash.prev_strength;
+        out_snapshot.rotor_wash.curr_strength = wash.curr_strength;
+        out_snapshot.rotor_wash.radius = wash.radius;
+        out_snapshot.rotor_wash.velocity_xy = wash.velocity_xy;
+    }
 }
 
 void SimWorld::run_light_style_system() {

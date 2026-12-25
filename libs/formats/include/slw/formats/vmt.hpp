@@ -120,6 +120,7 @@ struct VmtMaterial {
     glm::vec3 water_reflect_tint{ 1.0f, 1.0f, 1.0f };
     glm::vec2 water_scroll1{ 0.0f, 0.0f };
     glm::vec2 water_scroll2{ 0.0f, 0.0f };
+    float water_normal_fps = 0.0f;
     bool has_water_scroll = false;
 
     // TextureScroll proxy velocities (UV units / second)

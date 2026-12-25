@@ -1,3 +1,4 @@
+#include "slw/core/binary_reader.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/thread_pool.hpp"
@@ -458,7 +459,7 @@ inline float wrap_uv_offset(double scroll, double time_sec) noexcept {
     return static_cast<float>(v);
 }
 
-// 80 bytes (matches WaterMaterialData in shaders/common/types.hlsli)
+// 96 bytes (matches WaterMaterialData in shaders/common/types.hlsli)
 struct WaterMaterialGpu {
     glm::vec4 fog_color_and_start{ 0.0f, 0.0f, 0.0f, 0.0f };
     glm::vec4 refract_tint_and_end{ 1.0f, 1.0f, 1.0f, 512.0f };
@@ -468,13 +469,19 @@ struct WaterMaterialGpu {
     uint32_t normal_tex_index = 0;
     float refract_amount = 0.0f;
     uint32_t flags = 0;
+    uint32_t normal_tex_index_next = 0;
+    float normal_frame_blend = 0.0f;
+    uint32_t pad_water0 = 0;
+    uint32_t pad_water1 = 0;
 };
-static_assert(sizeof(WaterMaterialGpu) == 80);
+static_assert(sizeof(WaterMaterialGpu) == 96);
 
 struct CpuWaterMaterial {
     WaterMaterialGpu static_gpu{};
     glm::dvec2 scroll1{ 0.0 };
     glm::dvec2 scroll2{ 0.0 };
+    std::vector<uint32_t> normal_frame_bindless;
+    float normal_fps = 0.0f;
 };
 
 // 48 bytes exact (matches CubemapProbeData in shaders/common/types.hlsli)
@@ -485,7 +492,7 @@ struct CubemapProbeGpu {
 };
 static_assert(sizeof(CubemapProbeGpu) == 48);
 
-// 672 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
+// 704 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
 struct FrameGlobalsGpu {
     glm::vec4 cam_pos_and_time{ 0.0f };
     glm::vec4 cam_forward_and_dt{ 0.0f, 0.0f, 0.0f, 0.016f };
@@ -504,7 +511,7 @@ struct FrameGlobalsGpu {
     glm::uvec4 planar_refl_meta{ 0u };
     glm::mat4 planar_refl_view_proj{ 1.0f };
     glm::vec4 sun_dir_and_intensity{ 0.0f, 0.0f, 1.0f, 0.0f };
-    glm::vec4 sun_color_and_roughness{ 1.0f, 0.96f, 0.9f, 0.06f }; // 0.06f = deliberate crisp water sun glint tuning
+    glm::vec4 sun_color_and_roughness{ 1.0f, 0.96f, 0.9f, 0.038f }; // 0.038f = crisp HL2 water ripple glints
     glm::vec4 clip_plane{ 0.0f, 0.0f, 1.0f, 0.0f };
     glm::vec4 sky_clip_plane{ 0.0f, 0.0f, 1.0f, 1e6f };
     glm::vec4 world_z_range{ 4.0f, 16384.0f, 1.0f, 16.0f };
@@ -520,8 +527,10 @@ struct FrameGlobalsGpu {
     glm::mat4 inv_view_proj{ 1.0f };
     glm::uvec4 post_meta{ 0xFFFFFFFFu, 0u, 0u, 0u };
     glm::vec4 color_grade_params{ 0.0f, 0.0f, 0.25f, 0.0f };
+    glm::vec4 rotor_wash_pos_and_radius{ 0.0f };
+    glm::vec4 rotor_wash_params{ 0.0f };
 };
-static_assert(sizeof(FrameGlobalsGpu) == 672);
+static_assert(sizeof(FrameGlobalsGpu) == 704);
 
 // 96 bytes (matches WorldDrawData in shaders/common/types.hlsli)
 struct WorldDrawDataGpu {
@@ -1362,6 +1371,7 @@ struct WorldRenderer::Impl {
     rhi::TextureHandle lightmap_tex{};
     uint32_t lightmap_bindless = 0;
     std::vector<rhi::TextureHandle> scene_textures;
+    std::vector<rhi::TextureHandle> extra_anim_frame_textures;
     std::vector<GpuMaterial> gpu_materials;
     std::vector<CpuWaterMaterial> cpu_water_materials;
     std::vector<WaterMaterialGpu> scratch_water_mats_gpu;
@@ -1753,6 +1763,10 @@ struct WorldRenderer::Impl {
             if (t.is_valid()) rhi->destroy_texture(t);
         }
         scene_textures.clear();
+        for (auto& t : extra_anim_frame_textures) {
+            if (t.is_valid()) rhi->destroy_texture(t);
+        }
+        extra_anim_frame_textures.clear();
         if (lightmap_tex.is_valid()) {
             rhi->destroy_texture(lightmap_tex);
             lightmap_tex = {};
@@ -3782,7 +3796,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         }
     }
 
-    // 4e. Half-res 1x planar reflection pipelines (dedicated SLW_PLANAR_CLIP shaders with discard;
+    // 4e. 1x planar reflection pipelines (full- or half-res per water_reflection_quality; dedicated SLW_PLANAR_CLIP shaders with discard;
     // main world_ps/prop_ps stay discard-free to preserve hardware Early-Z/HiZ on 4x MSAA passes).
     // CullMode::Back + frontFaceCCW = false matches handedness flip from make_reflect_z_matrix.
     if (rhi.supports_demote_to_helper_invocation()) {
@@ -4910,6 +4924,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     // 5. Build GPU material table (+ full fp32 water material SSBO table)
     m_impl->gpu_materials.reserve(scene.materials.size());
     m_impl->cpu_water_materials.clear();
+    std::unordered_map<uint32_t, std::vector<uint32_t>> anim_frame_cache;
     for (const scene::SceneMaterial& m : scene.materials) {
         GpuMaterial gm{};
         const bool has_base_tex = m.base_texture_idx != scene::k_invalid_index &&
@@ -5121,6 +5136,75 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
                                      k_mat_flag_normal_snorm | k_mat_flag_water_above | k_mat_flag_water_fog);
                 cwm.scroll1 = glm::dvec2(m.water_scroll1.x, m.water_scroll1.y);
                 cwm.scroll2 = glm::dvec2(m.water_scroll2.x, m.water_scroll2.y);
+                cwm.normal_fps = m.water_normal_fps;
+                if (m.water_normal_fps > 0.0f && m.normal_texture_idx != scene::k_invalid_index &&
+                    m.normal_texture_idx < scene.textures.size()) {
+                    const uint32_t nt_idx = m.normal_texture_idx;
+                    auto cache_it = anim_frame_cache.find(nt_idx);
+                    if (cache_it == anim_frame_cache.end()) {
+                        std::vector<uint32_t> frame_slots;
+                        const scene::SceneTexture& st = scene.textures[nt_idx];
+                        if (st.decoded && !st.is_cubemap && st.texture.header.frames > 1u &&
+                            m_impl->scene_textures[nt_idx].is_valid()) {
+                            const uint32_t frame_count = std::min<uint32_t>(st.texture.header.frames, 64u);
+                            frame_slots.reserve(frame_count);
+                            frame_slots.push_back(tex_bindless[nt_idx]);
+                            const rhi::TextureFormat vk_fmt = map_gpu_format(st.texture.gpu_format, st.is_srgb);
+                            for (uint32_t fi = 1u; fi < frame_count; ++fi) {
+                                std::vector<rhi::TextureSubresourceUpload> f_uploads;
+                                uint32_t f_max_mip = 0u;
+                                for (const auto& slice : st.texture.slices) {
+                                    if (slice.frame != fi || slice.face != 0u) continue;
+                                    if (slice.data_size == 0 ||
+                                        !util::has_range(st.texture.pixel_data.size(), slice.data_offset,
+                                                         slice.data_size)) {
+                                        continue;
+                                    }
+                                    rhi::TextureSubresourceUpload u{};
+                                    u.mip_level = slice.mip_level;
+                                    u.array_layer = 0u;
+                                    u.width = std::max(1u, slice.width);
+                                    u.height = std::max(1u, slice.height);
+                                    u.data = std::span<const std::byte>(
+                                        st.texture.pixel_data.data() + slice.data_offset, slice.data_size);
+                                    f_uploads.push_back(u);
+                                    f_max_mip = std::max(f_max_mip, slice.mip_level);
+                                }
+                                if (f_uploads.empty()) break;
+                                rhi::TextureDesc td{};
+                                td.width = std::max<uint32_t>(1u, st.texture.header.width);
+                                td.height = std::max<uint32_t>(1u, st.texture.header.height);
+                                td.mip_levels = f_max_mip + 1u;
+                                td.array_layers = 1u;
+                                td.is_cubemap = false;
+                                td.format = vk_fmt;
+                                td.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
+                                td.register_bindless = true;
+                                auto ft_res = m_impl->rhi->create_texture(td, f_uploads);
+                                if (!ft_res) {
+                                    log::warn("Failed uploading animated water normal frame {} for '{}': {}", fi,
+                                              st.vtf_path, ft_res.error().message);
+                                    break;
+                                }
+                                const uint32_t fb_idx = m_impl->rhi->get_bindless_index(*ft_res);
+                                if (fb_idx == rhi::k_invalid_bindless_index) {
+                                    log::warn("Animated water normal frame {} for '{}' ran out of bindless slots", fi,
+                                              st.vtf_path);
+                                    m_impl->rhi->destroy_texture(*ft_res);
+                                    break;
+                                }
+                                m_impl->extra_anim_frame_textures.push_back(*ft_res);
+                                frame_slots.push_back(fb_idx);
+                            }
+                            if (frame_slots.size() > 1u) {
+                                log::info("Uploaded {} animated water normal frames for '{}' ({:.1f} fps)",
+                                          frame_slots.size(), st.vtf_path, m.water_normal_fps);
+                            }
+                        }
+                        cache_it = anim_frame_cache.emplace(nt_idx, std::move(frame_slots)).first;
+                    }
+                    cwm.normal_frame_bindless = cache_it->second;
+                }
                 gm.water_mat_index = static_cast<uint32_t>(m_impl->cpu_water_materials.size());
                 m_impl->cpu_water_materials.push_back(cwm);
             } else {
@@ -5966,7 +6050,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                                  (simple_water || hdr_refract.image != VK_NULL_HANDLE);
     const bool need_water_refract = has_water_draws && !simple_water && hdr_refract.image != VK_NULL_HANDLE;
 
-    // Phase 2: Pick single dominant horizontal above-water plane for half-res planar reflection.
+    // Phase 2: Pick single dominant horizontal above-water plane for planar reflection (full- or half-res per water_reflection_quality).
     bool has_planar_refl = false;
     float dominant_plane_z = 0.0f;
     float best_water_area = 1.0f;
@@ -6474,7 +6558,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     fg.planar_refl_view_proj = refl_view_proj;
     if (has_active_sun) {
         fg.sun_dir_and_intensity = glm::vec4(active_sun_dir, active_sun_intensity);
-        fg.sun_color_and_roughness = glm::vec4(active_sun_color, 0.06f);
+        fg.sun_color_and_roughness = glm::vec4(active_sun_color, 0.038f);
     }
     fg.clip_plane = glm::vec4(0.0f, 0.0f, 1.0f, -dominant_plane_z + 1.0f);
     fg.sky_clip_plane =
@@ -6537,6 +6621,12 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         m_impl->lut_bindless, m_impl->cubemap_probe_count, 0u);
     fg.color_grade_params =
         glm::vec4(gfx.lut_strength, gfx.vignette_strength, gfx.rcas_strength, m_impl->lut_size);
+    if (atmosphere && atmosphere->rotor_wash.active && atmosphere->rotor_wash.strength > 1e-4f) {
+        const auto& rw_state = atmosphere->rotor_wash;
+        fg.rotor_wash_pos_and_radius = glm::vec4(rw_state.water_pos, rw_state.radius);
+        fg.rotor_wash_params =
+            glm::vec4(rw_state.strength, 0.0f, rw_state.velocity_xy.x, rw_state.velocity_xy.y);
+    }
     m_impl->prev_world_view_proj = world_view_proj;
     m_impl->prev_cam_origin = camera.origin;
     m_impl->prev_cam_forward = basis.forward;
@@ -6588,6 +6678,18 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 g.uv_offset0_and_offset1 =
                     glm::vec4(wrap_uv_offset(cwm.scroll1.x, t_sec), wrap_uv_offset(cwm.scroll1.y, t_sec),
                               wrap_uv_offset(cwm.scroll2.x, t_sec), wrap_uv_offset(cwm.scroll2.y, t_sec));
+                if (cwm.normal_frame_bindless.size() > 1u && std::isfinite(cwm.normal_fps) && cwm.normal_fps > 0.0f) {
+                    const uint32_t n_frames = static_cast<uint32_t>(cwm.normal_frame_bindless.size());
+                    double f = std::fmod(t_sec * static_cast<double>(cwm.normal_fps), static_cast<double>(n_frames));
+                    if (std::isfinite(f)) {
+                        if (f < 0.0) f += static_cast<double>(n_frames);
+                        const uint32_t i0 = static_cast<uint32_t>(f) % n_frames;
+                        const uint32_t i1 = (i0 + 1u) % n_frames;
+                        g.normal_tex_index = cwm.normal_frame_bindless[i0];
+                        g.normal_tex_index_next = cwm.normal_frame_bindless[i1];
+                        g.normal_frame_blend = static_cast<float>(f - std::floor(f));
+                    }
+                }
                 m_impl->scratch_water_mats_gpu[i] = g;
             }
             const VkDeviceSize byte_size =
