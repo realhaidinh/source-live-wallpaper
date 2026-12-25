@@ -56,6 +56,10 @@ void CSMain(uint3 id : SV_DispatchThreadID)
         g_froxelIntegratedRW[uint3(id.x, id.y, z)] = float4(accumLight, transmittance);
         if (sliceStart > tileMaxDepth)
         {
+            for (uint zFill = z + 1u; zFill < SLW_FROXEL_Z; ++zFill)
+            {
+                g_froxelIntegratedRW[uint3(id.x, id.y, zFill)] = float4(accumLight, transmittance);
+            }
             break;
         }
     }

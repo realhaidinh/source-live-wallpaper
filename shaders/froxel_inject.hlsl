@@ -211,6 +211,14 @@ void CSMain(uint3 id : SV_DispatchThreadID)
 
         if (sliceStart > tileMaxDepth)
         {
+            // Fill remaining occluded slices so bilinear sampling at sky/foreground tile boundaries
+            // and future-frame temporal history loads never read uninitialized or stale VRAM.
+            for (uint zFill = z + 1u; zFill < SLW_FROXEL_Z; ++zFill)
+            {
+                uint3 fillCoord = uint3(id.x, id.y, zFill);
+                g_froxelScatterRW[curSlot][fillCoord] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+                g_froxelIntegratedRW[fillCoord] = float4(accumLight, transmittance);
+            }
             break;
         }
     }
