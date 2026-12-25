@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <print>
 #include <set>
 #include <string>
 #include <string_view>
@@ -34,14 +35,14 @@ struct CliOptions {
 };
 
 void print_usage() {
-    std::printf("Usage: slw-mdldump [options]\n"
-                "  --hl2-dir <path>        Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
-                "  --model <path>          Virtual MDL path (repeatable, e.g. models/humans/group01/male_07.mdl)\n"
-                "  --map <name>            Inspect all prop_dynamic / npc_* models referenced in a BSP map\n"
-                "  --all-background-props  Inspect all prop_dynamic / npc_* models across background01..07\n"
-                "  --bones                 Print full bone hierarchy\n"
-                "  --sequences             Print sequence list (up to --max-seq)\n"
-                "  --max-seq <n>           Max sequences to print per model (default: 20)\n");
+    std::print("Usage: slw-mdldump [options]\n"
+               "  --hl2-dir <path>        Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
+               "  --model <path>          Virtual MDL path (repeatable, e.g. models/humans/group01/male_07.mdl)\n"
+               "  --map <name>            Inspect all prop_dynamic / npc_* models referenced in a BSP map\n"
+               "  --all-background-props  Inspect all prop_dynamic / npc_* models across background01..07\n"
+               "  --bones                 Print full bone hierarchy\n"
+               "  --sequences             Print sequence list (up to --max-seq)\n"
+               "  --max-seq <n>           Max sequences to print per model (default: 20)\n");
 }
 
 bool parse_args(int argc, char** argv, CliOptions& opt) {
@@ -63,8 +64,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             const std::string_view val_str(argv[++i]);
             const auto parsed = slw::util::parse_int(val_str);
             if (!parsed) {
-                std::fprintf(stderr, "Invalid value for --max-seq: %.*s\n", static_cast<int>(val_str.size()),
-                             val_str.data());
+                std::println(stderr, "Invalid value for --max-seq: {}", val_str);
                 return false;
             }
             opt.max_seq_print = std::max(0, *parsed);
@@ -72,7 +72,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             print_usage();
             return false;
         } else {
-            std::fprintf(stderr, "Unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
+            std::println(stderr, "Unknown argument: {}", arg);
             print_usage();
             return false;
         }
@@ -110,8 +110,7 @@ glm::mat4 pose_to_bone_to_mat4(const std::array<glm::vec4, 3>& rows) noexcept {
 int dump_model(const slw::vfs::FileSystem& vfs, const std::string& model_path, const CliOptions& opt) {
     auto skel_res = slw::formats::load_model_skeleton_from_vfs(vfs, model_path, true);
     if (!skel_res) {
-        std::fprintf(stderr, "[ERROR] Failed to load skeleton '%s': %s\n", model_path.c_str(),
-                     skel_res.error().message.c_str());
+        std::println(stderr, "[ERROR] Failed to load skeleton '{}': {}", model_path, skel_res.error().message);
         return 1;
     }
     const auto& skel = *skel_res;
@@ -175,38 +174,38 @@ int dump_model(const slw::vfs::FileSystem& vfs, const std::string& model_path, c
         non_empty_tracks += clip.track_count;
     }
 
-    std::printf("=== %s ===\n", skel.model_path.c_str());
-    std::printf("  Version: %d | Checksum: 0x%08X | Bones: %zu | PoseParams: %zu\n", skel.version,
-                static_cast<uint32_t>(skel.checksum), skel.bones.size(), skel.pose_params.size());
-    std::printf("  LocalAnims: %u | TotalAnims: %zu (delta=%u, tracks=%u, sectioned=%u, frameAnim=%u)\n",
-                skel.local_anim_count, skel.anims.size(), delta_anims, non_empty_tracks, skel.section_anim_count,
-                skel.frame_anim_count);
-    std::printf("  LocalSeqs: %u | TotalSeqs: %zu | IncludeModels: %zu (merged=%u)\n", skel.local_seq_count,
-                skel.sequences.size(), skel.include_models.size(), skel.included_model_count);
+    std::println("=== {} ===", skel.model_path);
+    std::println("  Version: {} | Checksum: 0x{:08X} | Bones: {} | PoseParams: {}", skel.version,
+                 static_cast<uint32_t>(skel.checksum), skel.bones.size(), skel.pose_params.size());
+    std::println("  LocalAnims: {} | TotalAnims: {} (delta={}, tracks={}, sectioned={}, frameAnim={})",
+                 skel.local_anim_count, skel.anims.size(), delta_anims, non_empty_tracks, skel.section_anim_count,
+                 skel.frame_anim_count);
+    std::println("  LocalSeqs: {} | TotalSeqs: {} | IncludeModels: {} (merged={})", skel.local_seq_count,
+                 skel.sequences.size(), skel.include_models.size(), skel.included_model_count);
     if (!skel.anim_block_file_name.empty()) {
-        std::printf("  AnimBlockFile: '%s' (blocks=%u)\n", skel.anim_block_file_name.c_str(), skel.anim_block_count);
+        std::println("  AnimBlockFile: '{}' (blocks={})", skel.anim_block_file_name, skel.anim_block_count);
     }
     if (mdl_res) {
-        std::printf("  MeshVerts: %u | BadBoneIdx: %u | BadWeightSum: %u\n", total_verts, bad_bone_idx_verts,
-                    bad_weight_verts);
+        std::println("  MeshVerts: {} | BadBoneIdx: {} | BadWeightSum: {}", total_verts, bad_bone_idx_verts,
+                     bad_weight_verts);
     }
-    std::printf("  MathVerify: max(1-|dot(eulerQ,boneQ)|)=%.6f | max|restWorld*poseToBone - I|=%.5f\n", max_quat_err,
-                max_bind_err);
+    std::println("  MathVerify: max(1-|dot(eulerQ,boneQ)|)={:.6f} | max|restWorld*poseToBone - I|={:.5f}", max_quat_err,
+                 max_bind_err);
 
     if (!skel.pose_params.empty()) {
-        std::printf("  PoseParams: ");
+        std::print("  PoseParams: ");
         for (size_t i = 0; i < skel.pose_params.size(); ++i) {
             const auto& pp = skel.pose_params[i];
-            std::printf("%s%s[%.1f..%.1f]", i > 0 ? ", " : "", pp.name.c_str(), pp.start, pp.end);
+            std::print("{}{}[{:.1f}..{:.1f}]", i > 0 ? ", " : "", pp.name, pp.start, pp.end);
         }
-        std::printf("\n");
+        std::println("");
     }
 
     if (opt.dump_bones) {
         for (size_t b = 0; b < skel.bones.size(); ++b) {
             const auto& bone = skel.bones[b];
-            std::printf("    bone[%2zu] parent=%2d name='%s' pos=(%.2f,%.2f,%.2f)\n", b, bone.parent, bone.name.c_str(),
-                        bone.pos.x, bone.pos.y, bone.pos.z);
+            std::println("    bone[{:2}] parent={:2} name='{}' pos=({:.2f},{:.2f},{:.2f})", b, bone.parent, bone.name,
+                         bone.pos.x, bone.pos.y, bone.pos.z);
         }
     }
 
@@ -214,14 +213,14 @@ int dump_model(const slw::vfs::FileSystem& vfs, const std::string& model_path, c
         const size_t limit = std::min(skel.sequences.size(), static_cast<size_t>(opt.max_seq_print));
         for (size_t s = 0; s < limit; ++s) {
             const auto& seq = skel.sequences[s];
-            std::printf("    seq[%3zu] '%s' act='%s' grid=%dx%d dur=%.2fs loop=%d delta=%d al=%zu src='%s'\n", s,
-                        seq.name.c_str(), seq.activity_name.c_str(), seq.group_size[0], seq.group_size[1],
-                        skel.sequence_duration(static_cast<int32_t>(s)),
-                        skel.sequence_is_looping(static_cast<int32_t>(s)) ? 1 : 0, seq.is_delta() ? 1 : 0,
-                        seq.auto_layers.size(), seq.source_model.c_str());
+            std::println("    seq[{:3}] '{}' act='{}' grid={}x{} dur={:.2f}s loop={} delta={} al={} src='{}'", s,
+                         seq.name, seq.activity_name, seq.group_size[0], seq.group_size[1],
+                         skel.sequence_duration(static_cast<int32_t>(s)),
+                         skel.sequence_is_looping(static_cast<int32_t>(s)) ? 1 : 0, seq.is_delta() ? 1 : 0,
+                         seq.auto_layers.size(), seq.source_model);
         }
         if (skel.sequences.size() > limit) {
-            std::printf("    ... (%zu more sequences)\n", skel.sequences.size() - limit);
+            std::println("    ... ({} more sequences)", skel.sequences.size() - limit);
         }
     }
 
@@ -261,7 +260,7 @@ int main(int argc, char** argv) {
     if (hl2_dir.empty()) {
         auto disc = slw::vfs::find_hl2_game_dir();
         if (!disc) {
-            std::fprintf(stderr, "Failed to auto-detect HL2 install: %s\n", disc.error().message.c_str());
+            std::println(stderr, "Failed to auto-detect HL2 install: {}", disc.error().message);
             return 1;
         }
         hl2_dir = *disc;
@@ -269,7 +268,7 @@ int main(int argc, char** argv) {
 
     slw::vfs::FileSystem vfs;
     if (auto r = vfs.mount_game_directory(hl2_dir); !r) {
-        std::fprintf(stderr, "Failed to mount '%s': %s\n", hl2_dir.string().c_str(), r.error().message.c_str());
+        std::println(stderr, "Failed to mount '{}': {}", hl2_dir.string(), r.error().message);
         return 1;
     }
 
@@ -288,6 +287,6 @@ int main(int argc, char** argv) {
         failures += dump_model(vfs, m, opt);
     }
 
-    std::printf("\nInspected %zu models (%d failures).\n", targets.size(), failures);
+    std::println("\nInspected {} models ({} failures).", targets.size(), failures);
     return failures == 0 ? 0 : 1;
 }

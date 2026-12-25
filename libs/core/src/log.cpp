@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <fstream>
 #include <mutex>
+#include <print>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -88,7 +89,7 @@ void write(Level level, std::string_view message) {
     std::string line = std::format("[{:%H:%M:%S}.{:03d}] [{}] {}\n", secs, ms, level_tag(level), message);
 
     std::scoped_lock lock(g_log_mutex);
-    std::fwrite(line.data(), 1, line.size(), stderr);
+    std::print(stderr, "{}", line);
     std::fflush(stderr);
 
     if (g_log_file.is_open()) {

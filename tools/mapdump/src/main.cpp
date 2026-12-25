@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <print>
 #include <set>
 #include <string>
 #include <string_view>
@@ -25,11 +26,11 @@ struct CliOptions {
 };
 
 void print_usage() {
-    std::printf("Usage: slw-mapdump [options]\n"
-                "  --hl2-dir <path>      Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
-                "  --map <name>          Map name (e.g. background01 or maps/background01.bsp)\n"
-                "  --all-backgrounds     Dump background01..background07\n"
-                "  --verify-vtf-decode   Fully decode every referenced VTF (not just headers)\n");
+    std::print("Usage: slw-mapdump [options]\n"
+               "  --hl2-dir <path>      Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
+               "  --map <name>          Map name (e.g. background01 or maps/background01.bsp)\n"
+               "  --all-backgrounds     Dump background01..background07\n"
+               "  --verify-vtf-decode   Fully decode every referenced VTF (not just headers)\n");
 }
 
 bool parse_args(int argc, char** argv, CliOptions& opt) {
@@ -47,7 +48,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             print_usage();
             return false;
         } else {
-            std::fprintf(stderr, "Unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
+            std::println(stderr, "Unknown argument: {}", arg);
             print_usage();
             return false;
         }
@@ -61,15 +62,13 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
 int dump_single_map(slw::vfs::FileSystem& vfs, const std::string& map_virtual_path, bool verify_vtf_decode) {
     auto bsp_bytes_res = vfs.read_file(map_virtual_path);
     if (!bsp_bytes_res) {
-        std::fprintf(stderr, "[ERROR] Failed to read '%s': %s\n", map_virtual_path.c_str(),
-                     bsp_bytes_res.error().message.c_str());
+        std::println(stderr, "[ERROR] Failed to read '{}': {}", map_virtual_path, bsp_bytes_res.error().message);
         return 1;
     }
 
     auto bsp_res = slw::formats::parse_bsp(bsp_bytes_res->data);
     if (!bsp_res) {
-        std::fprintf(stderr, "[ERROR] Failed to parse BSP '%s': %s\n", map_virtual_path.c_str(),
-                     bsp_res.error().message.c_str());
+        std::println(stderr, "[ERROR] Failed to parse BSP '{}': {}", map_virtual_path, bsp_res.error().message);
         return 1;
     }
     const slw::formats::BspFile& bsp = *bsp_res;
@@ -81,35 +80,35 @@ int dump_single_map(slw::vfs::FileSystem& vfs, const std::string& map_virtual_pa
         auto pak_archive = slw::vfs::PakfileArchive::open_non_owning(*pak_res);
         if (pak_archive) pak_file_count = (*pak_archive)->file_count();
         if (auto m = vfs.mount_pakfile(std::move(*pak_res)); !m) {
-            std::fprintf(stderr, "[WARN] Failed to mount pakfile: %s\n", m.error().message.c_str());
+            std::println(stderr, "[WARN] Failed to mount pakfile: {}", m.error().message);
         }
     } else {
         vfs.unmount_pakfile();
     }
 
-    std::printf("======================================================================\n");
-    std::printf("Map: %s\n", map_virtual_path.c_str());
-    std::printf("  BSP Version : %d (revision %d) | Lighting Pair: %s\n", bsp.version, bsp.map_revision,
-                bsp.using_hdr ? "HDR (58+53)" : "LDR (7+8)");
-    std::printf("  Geometry    : models=%zu, faces=%zu, verts=%zu, disps=%zu, dispVerts=%zu\n", bsp.models.size(),
-                bsp.faces.size(), bsp.vertices.size(), bsp.disp_infos.size(), bsp.disp_verts.size());
-    std::printf("  Visibility  : nodes=%zu, leafs=%zu, clusters=%u, lightingSamples=%zu, pakEntries=%zu\n",
-                bsp.nodes.size(), bsp.leafs.size(), bsp.visibility.num_clusters, bsp.lighting.size(), pak_file_count);
+    std::println("======================================================================");
+    std::println("Map: {}", map_virtual_path);
+    std::println("  BSP Version : {} (revision {}) | Lighting Pair: {}", bsp.version, bsp.map_revision,
+                 bsp.using_hdr ? "HDR (58+53)" : "LDR (7+8)");
+    std::println("  Geometry    : models={}, faces={}, verts={}, disps={}, dispVerts={}", bsp.models.size(),
+                 bsp.faces.size(), bsp.vertices.size(), bsp.disp_infos.size(), bsp.disp_verts.size());
+    std::println("  Visibility  : nodes={}, leafs={}, clusters={}, lightingSamples={}, pakEntries={}",
+                 bsp.nodes.size(), bsp.leafs.size(), bsp.visibility.num_clusters, bsp.lighting.size(), pak_file_count);
 
     if (auto cam = slw::formats::resolve_initial_camera(bsp.entities)) {
         const int32_t leaf = bsp.find_leaf_for_point(cam->origin);
-        std::printf("  Camera      : origin=(%.2f, %.2f, %.2f) angles=(%.2f, %.2f, %.2f) fov43=%.1f (%s) leaf=%d\n",
-                    cam->origin.x, cam->origin.y, cam->origin.z, cam->angles.x, cam->angles.y, cam->angles.z,
-                    cam->fov43, cam->fov_from_env_zoom ? "env_zoom" : "viewcontrol/default", leaf);
+        std::println("  Camera      : origin=({:.2f}, {:.2f}, {:.2f}) angles=({:.2f}, {:.2f}, {:.2f}) fov43={:.1f} ({}) leaf={}",
+                     cam->origin.x, cam->origin.y, cam->origin.z, cam->angles.x, cam->angles.y, cam->angles.z,
+                     cam->fov43, cam->fov_from_env_zoom ? "env_zoom" : "viewcontrol/default", leaf);
     } else {
-        std::printf("  Camera      : <none>\n");
+        std::println("  Camera      : <none>");
     }
 
     if (auto sky = slw::formats::extract_sky_camera(bsp.entities)) {
-        std::printf("  3D Skybox   : origin=(%.1f, %.1f, %.1f) scale=%.1f fog=%s\n", sky->origin.x, sky->origin.y,
-                    sky->origin.z, sky->scale, sky->fog_enabled ? "on" : "off");
+        std::println("  3D Skybox   : origin=({:.1f}, {:.1f}, {:.1f}) scale={:.1f} fog={}", sky->origin.x, sky->origin.y,
+                     sky->origin.z, sky->scale, sky->fog_enabled ? "on" : "off");
     } else {
-        std::printf("  3D Skybox   : <none>\n");
+        std::println("  3D Skybox   : <none>");
     }
 
     const auto brushes = slw::formats::collect_renderable_brush_entities(bsp.entities);
@@ -117,7 +116,7 @@ int dump_single_map(slw::vfs::FileSystem& vfs, const std::string& map_virtual_pa
     for (const auto& b : brushes) {
         if (b.start_disabled) ++disabled_brushes;
     }
-    std::printf("  Brushes     : %zu renderable (%zu StartDisabled=1)\n", brushes.size(), disabled_brushes);
+    std::println("  Brushes     : {} renderable ({} StartDisabled=1)", brushes.size(), disabled_brushes);
 
     // Resolve all unique materials referenced by tex_data_strings
     std::set<std::string> unique_mats;
@@ -152,12 +151,12 @@ int dump_single_map(slw::vfs::FileSystem& vfs, const std::string& map_virtual_pa
         }
     }
 
-    std::printf(
-        "  Materials   : %zu unique | %zu patched | %zu fallback | %zu missing | alphatest=%zu translucent=%zu\n",
+    std::println(
+        "  Materials   : {} unique | {} patched | {} fallback | {} missing | alphatest={} translucent={}",
         unique_mats.size(), patched_count, fallback_count, missing_vmts, alpha_test_count, translucent_count);
-    std::printf("  Resolved Shaders:\n");
+    std::println("  Resolved Shaders:");
     for (const auto& [sh, cnt] : resolved_shader_counts) {
-        std::printf("    - %-28s : %zu\n", sh.c_str(), cnt);
+        std::println("    - {:<28} : {}", sh, cnt);
     }
 
     std::map<std::string, size_t> vtf_format_counts;
@@ -194,10 +193,10 @@ int dump_single_map(slw::vfs::FileSystem& vfs, const std::string& map_virtual_pa
         }
     }
 
-    std::printf("  VTF Textures: %zu unique | %zu missing | %zu errors\n", unique_vtf_paths.size(), missing_vtfs,
-                decode_errors);
+    std::println("  VTF Textures: {} unique | {} missing | {} errors", unique_vtf_paths.size(), missing_vtfs,
+                 decode_errors);
     for (const auto& [fmt, cnt] : vtf_format_counts) {
-        std::printf("    - %-32s : %zu\n", fmt.c_str(), cnt);
+        std::println("    - {:<32} : {}", fmt, cnt);
     }
 
     vfs.unmount_pakfile();
@@ -217,8 +216,7 @@ int main(int argc, char** argv) {
     if (opt.hl2_dir.empty()) {
         auto found = slw::vfs::find_hl2_game_dir();
         if (!found) {
-            std::fprintf(stderr, "Unable to auto-detect HL2: %s\nPass --hl2-dir explicitly.\n",
-                         found.error().message.c_str());
+            std::println(stderr, "Unable to auto-detect HL2: {}\nPass --hl2-dir explicitly.", found.error().message);
             return 1;
         }
         opt.hl2_dir = *found;
@@ -232,11 +230,11 @@ int main(int argc, char** argv) {
         resolved_map_name = resolved.map_name;
     }
 
-    std::printf("HL2 Game Dir: %s\n", mount_dir.string().c_str());
+    std::println("HL2 Game Dir: {}", mount_dir.string());
 
     slw::vfs::FileSystem vfs;
     if (auto res = vfs.mount_game_directory(mount_dir); !res) {
-        std::fprintf(stderr, "Failed to mount game directory: %s\n", res.error().message.c_str());
+        std::println(stderr, "Failed to mount game directory: {}", res.error().message);
         return 1;
     }
 

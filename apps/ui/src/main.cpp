@@ -17,7 +17,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -234,7 +233,9 @@ struct UiAppState {
         mute_when_paused = config.mute_when_paused;
         monitor_selector = config.monitor;
         const std::string gd = config.game_dir.generic_string();
-        std::snprintf(game_dir_buf, sizeof(game_dir_buf), "%s", gd.c_str());
+        const size_t copy_len = std::min(gd.size(), sizeof(game_dir_buf) - 1u);
+        std::memcpy(game_dir_buf, gd.data(), copy_len);
+        game_dir_buf[copy_len] = '\0';
 
         use_camera_override = config.camera_override.has_value();
         if (config.camera_override.has_value()) {

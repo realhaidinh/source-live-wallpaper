@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <string>
 #include <unordered_map>
 
@@ -615,8 +616,9 @@ std::vector<SoundscapeEntityInfo> extract_soundscapes(const EntityList& list) {
 
         for (size_t p = 0; p < 8; ++p) {
             char key_buf[16];
-            std::snprintf(key_buf, sizeof(key_buf), "position%zu", p);
-            if (auto pt = ent.find_string(key_buf)) {
+            const auto res = std::format_to_n(key_buf, sizeof(key_buf), "position{}", p);
+            const std::string_view key(key_buf, static_cast<size_t>(res.out - key_buf));
+            if (auto pt = ent.find_string(key)) {
                 info.position_targets[p] = std::string(util::trim_ascii(*pt));
             }
         }

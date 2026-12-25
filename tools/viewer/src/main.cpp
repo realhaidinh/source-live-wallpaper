@@ -24,11 +24,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <print>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -69,51 +71,51 @@ struct CliOptions {
 };
 
 void print_usage() {
-    std::printf("Usage: slw-viewer [options]\n"
-                "  --hl2-dir <path>      Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
-                "  --map <name>          Map name (default: background05)\n"
-                "  --preview-model <mdl> Preview a single animated MDL (M9 GPU skinning test)\n"
-                "  --seq <name>          Sequence name for --preview-model\n"
-                "  --anim-time <sec>     Animation timestamp in seconds for --screenshot\n"
-                "  --sim-time <sec>      Step SimWorld for N seconds before --screenshot/--bench (M10 AI)\n"
-                "  --cursor-norm <u,v>   Normalized cursor position [0..1],[0..1] for M11 head tracking\n"
-                "  --click-norm <u,v>    Trigger M11 SoundStimulus click at normalized [0..1],[0..1]\n"
-                "  --config <path>       TOML config file (camera_override, exposure, game_dir, map)\n"
-                "  --exposure <val>      Tonemap exposure multiplier (finite >= 0, default: 1.0)\n"
-                "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
-                "  --height <px>         Viewport height in [1, 16384] (default: 720)\n"
-                "  --screenshot <path>   Render offscreen frame to 24-bit BMP and exit\n"
-                "  --bench <n>           Benchmark N offscreen frames with GPU timestamps and exit\n"
-                "  --frames <n>          Exit cleanly after N presented frames\n"
-                "  --no-cull             Disable backface culling (debug)\n"
-                "  --no-pvs              Bypass PVS visibility check (debug)\n"
-                "  --no-sky3d            Disable 3D skybox pass (debug)\n"
-                "  --no-lm               Disable lightmap sampling (debug)\n"
-                "  --debug-clusters      Overlay clustered light count heatmap\n"
-                "  --graphics-preset <p> Source graphics preset: low | medium | high\n"
-                "  --resolution <r>      Internal target: native | 1440p | 1080p | 900p | 720p\n"
-                "  --aa <mode>           Anti-aliasing: none | 2x | 4x\n"
-                "  --water <mode>        Water detail: simple | world | all\n"
-                "  --water-refl <q>      Water reflection quality: medium (half-res) | high (full-res)\n"
-                "  --lighting <lvl>      Lighting detail: low | medium | high\n"
-                "  --model <lvl>         Model detail: low | medium | high\n"
-                "  --particles <lvl>     Particle/effect detail: low | medium | high\n"
-                "  --filter <mode>       Texture filter: bilinear | trilinear | aniso4x | aniso8x | aniso16x\n"
-                "  --shadows <mode>      Dynamic shadows: off | contact | dynamic | high\n"
-                "  --volumetrics <mode>  Volumetric light: off | screen_space | froxel\n"
-                "  --bloom               Enable lightweight HDR bloom\n"
-                "  --override-file <p>   Load per-map visual override TOML file\n"
-                "  --test-graphics-switch Exercise live in-place 4x->1x->2x->1440p switching offscreen\n"
-                "  --stress-lights <n>   Spawn N animated dynamic point/spot lights (0..1024)\n"
-                "  --stress-entities <m> Spawn M animated stress ECS entities (0..4096)\n"
-                "  --enable-audio        Enable live HL2 map audio during interactive playback\n"
-                "  -h, --help            Show this help message and exit\n");
+    std::print("Usage: slw-viewer [options]\n"
+               "  --hl2-dir <path>      Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
+               "  --map <name>          Map name (default: background05)\n"
+               "  --preview-model <mdl> Preview a single animated MDL (M9 GPU skinning test)\n"
+               "  --seq <name>          Sequence name for --preview-model\n"
+               "  --anim-time <sec>     Animation timestamp in seconds for --screenshot\n"
+               "  --sim-time <sec>      Step SimWorld for N seconds before --screenshot/--bench (M10 AI)\n"
+               "  --cursor-norm <u,v>   Normalized cursor position [0..1],[0..1] for M11 head tracking\n"
+               "  --click-norm <u,v>    Trigger M11 SoundStimulus click at normalized [0..1],[0..1]\n"
+               "  --config <path>       TOML config file (camera_override, exposure, game_dir, map)\n"
+               "  --exposure <val>      Tonemap exposure multiplier (finite >= 0, default: 1.0)\n"
+               "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
+               "  --height <px>         Viewport height in [1, 16384] (default: 720)\n"
+               "  --screenshot <path>   Render offscreen frame to 24-bit BMP and exit\n"
+               "  --bench <n>           Benchmark N offscreen frames with GPU timestamps and exit\n"
+               "  --frames <n>          Exit cleanly after N presented frames\n"
+               "  --no-cull             Disable backface culling (debug)\n"
+               "  --no-pvs              Bypass PVS visibility check (debug)\n"
+               "  --no-sky3d            Disable 3D skybox pass (debug)\n"
+               "  --no-lm               Disable lightmap sampling (debug)\n"
+               "  --debug-clusters      Overlay clustered light count heatmap\n"
+               "  --graphics-preset <p> Source graphics preset: low | medium | high\n"
+               "  --resolution <r>      Internal target: native | 1440p | 1080p | 900p | 720p\n"
+               "  --aa <mode>           Anti-aliasing: none | 2x | 4x\n"
+               "  --water <mode>        Water detail: simple | world | all\n"
+               "  --water-refl <q>      Water reflection quality: medium (half-res) | high (full-res)\n"
+               "  --lighting <lvl>      Lighting detail: low | medium | high\n"
+               "  --model <lvl>         Model detail: low | medium | high\n"
+               "  --particles <lvl>     Particle/effect detail: low | medium | high\n"
+               "  --filter <mode>       Texture filter: bilinear | trilinear | aniso4x | aniso8x | aniso16x\n"
+               "  --shadows <mode>      Dynamic shadows: off | contact | dynamic | high\n"
+               "  --volumetrics <mode>  Volumetric light: off | screen_space | froxel\n"
+               "  --bloom               Enable lightweight HDR bloom\n"
+               "  --override-file <p>   Load per-map visual override TOML file\n"
+               "  --test-graphics-switch Exercise live in-place 4x->1x->2x->1440p switching offscreen\n"
+               "  --stress-lights <n>   Spawn N animated dynamic point/spot lights (0..1024)\n"
+               "  --stress-entities <m> Spawn M animated stress ECS entities (0..4096)\n"
+               "  --enable-audio        Enable live HL2 map audio during interactive playback\n"
+               "  -h, --help            Show this help message and exit\n");
 }
 
 bool parse_args(int argc, char** argv, CliOptions& opt) {
     auto require_value = [&](int& i, std::string_view flag) -> const char* {
         if (i + 1 >= argc) {
-            std::fprintf(stderr, "Missing value for %.*s\n", static_cast<int>(flag.size()), flag.data());
+            std::println(stderr, "Missing value for {}", flag);
             print_usage();
             return nullptr;
         }
@@ -144,7 +146,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto parsed = slw::util::parse_float(val);
             if (!parsed || *parsed < 0.0f) {
-                std::fprintf(stderr, "Invalid --anim-time value: '%s'\n", val);
+                std::println(stderr, "Invalid --anim-time value: '{}'", val);
                 return false;
             }
             opt.anim_time = *parsed;
@@ -153,7 +155,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto parsed = slw::util::parse_float(val);
             if (!parsed || *parsed < 0.0f) {
-                std::fprintf(stderr, "Invalid --sim-time value: '%s'\n", val);
+                std::println(stderr, "Invalid --sim-time value: '{}'", val);
                 return false;
             }
             opt.sim_time = *parsed;
@@ -163,14 +165,13 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             const std::string_view sv(val);
             const size_t comma = sv.find(',');
             if (comma == std::string_view::npos) {
-                std::fprintf(stderr, "Invalid %.*s value: '%s' (expected u,v)\n", static_cast<int>(arg.size()),
-                             arg.data(), val);
+                std::println(stderr, "Invalid {} value: '{}' (expected u,v)", arg, val);
                 return false;
             }
             const auto u = slw::util::parse_float(sv.substr(0, comma));
             const auto v = slw::util::parse_float(sv.substr(comma + 1u));
             if (!u || !v) {
-                std::fprintf(stderr, "Invalid %.*s value: '%s'\n", static_cast<int>(arg.size()), arg.data(), val);
+                std::println(stderr, "Invalid {} value: '{}'", arg, val);
                 return false;
             }
             const glm::vec2 pt(std::clamp(*u, 0.0f, 1.0f), std::clamp(*v, 0.0f, 1.0f));
@@ -187,7 +188,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto e = slw::util::parse_float(val);
             if (!e || *e < 0.0f) {
-                std::fprintf(stderr, "Invalid --exposure value: '%s' (expected finite >= 0)\n", val);
+                std::println(stderr, "Invalid --exposure value: '{}' (expected finite >= 0)", val);
                 return false;
             }
             opt.exposure = *e;
@@ -196,7 +197,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto w = slw::util::parse_uint32(val);
             if (!w || *w < 1 || *w > 16384) {
-                std::fprintf(stderr, "Invalid --width value: '%s' (expected 1..16384)\n", val);
+                std::println(stderr, "Invalid --width value: '{}' (expected 1..16384)", val);
                 return false;
             }
             opt.width = *w;
@@ -205,7 +206,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto h = slw::util::parse_uint32(val);
             if (!h || *h < 1 || *h > 16384) {
-                std::fprintf(stderr, "Invalid --height value: '%s' (expected 1..16384)\n", val);
+                std::println(stderr, "Invalid --height value: '{}' (expected 1..16384)", val);
                 return false;
             }
             opt.height = *h;
@@ -218,7 +219,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto b = slw::util::parse_uint32(val);
             if (!b || *b < 1) {
-                std::fprintf(stderr, "Invalid --bench value: '%s' (expected >= 1)\n", val);
+                std::println(stderr, "Invalid --bench value: '{}' (expected >= 1)", val);
                 return false;
             }
             opt.bench_frames = *b;
@@ -227,7 +228,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto f = slw::util::parse_uint32(val);
             if (!f) {
-                std::fprintf(stderr, "Invalid --frames value: '%s'\n", val);
+                std::println(stderr, "Invalid --frames value: '{}'", val);
                 return false;
             }
             opt.max_frames = *f;
@@ -255,7 +256,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "high"))
                 opt.graphics = slw::graphics_preset_config(slw::QualityPreset::High);
             else {
-                std::fprintf(stderr, "Invalid --graphics-preset value: '%s'\n", val);
+                std::println(stderr, "Invalid --graphics-preset value: '{}'", val);
                 return false;
             }
         } else if (arg == "--resolution") {
@@ -272,7 +273,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "720p"))
                 opt.graphics.resolution = slw::ResolutionTarget::P720;
             else {
-                std::fprintf(stderr, "Invalid --resolution value: '%s'\n", val);
+                std::println(stderr, "Invalid --resolution value: '{}'", val);
                 return false;
             }
         } else if (arg == "--aa") {
@@ -288,7 +289,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                      slw::util::equals_ignore_case(val, "fxaa"))
                 opt.graphics.anti_aliasing = slw::AntiAliasingMode::EdgeAa;
             else {
-                std::fprintf(stderr, "Invalid --aa value: '%s'\n", val);
+                std::println(stderr, "Invalid --aa value: '{}'", val);
                 return false;
             }
         } else if (arg == "--water") {
@@ -302,7 +303,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "all") || slw::util::equals_ignore_case(val, "reflect_all"))
                 opt.graphics.water_detail = slw::WaterDetail::ReflectAll;
             else {
-                std::fprintf(stderr, "Invalid --water value: '%s'\n", val);
+                std::println(stderr, "Invalid --water value: '{}'", val);
                 return false;
             }
         } else if (arg == "--water-refl") {
@@ -313,7 +314,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "high") || slw::util::equals_ignore_case(val, "full"))
                 opt.graphics.water_reflection_quality = slw::WaterReflectionQuality::High;
             else {
-                std::fprintf(stderr, "Invalid --water-refl value: '%s'\n", val);
+                std::println(stderr, "Invalid --water-refl value: '{}'", val);
                 return false;
             }
         } else if (arg == "--lighting" || arg == "--model" || arg == "--particles") {
@@ -327,7 +328,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "high"))
                 lvl = slw::QualityLevel::High;
             else {
-                std::fprintf(stderr, "Invalid %.*s value: '%s'\n", static_cast<int>(arg.size()), arg.data(), val);
+                std::println(stderr, "Invalid {} value: '{}'", arg, val);
                 return false;
             }
             if (arg == "--lighting")
@@ -350,7 +351,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "aniso16x"))
                 opt.graphics.texture_filtering = slw::TextureFilterMode::Aniso16x;
             else {
-                std::fprintf(stderr, "Invalid --filter value: '%s'\n", val);
+                std::println(stderr, "Invalid --filter value: '{}'", val);
                 return false;
             }
         } else if (arg == "--stress-lights") {
@@ -358,7 +359,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto n = slw::util::parse_uint32(val);
             if (!n || *n > 1024u) {
-                std::fprintf(stderr, "Invalid --stress-lights value: '%s' (expected 0..1024)\n", val);
+                std::println(stderr, "Invalid --stress-lights value: '{}' (expected 0..1024)", val);
                 return false;
             }
             opt.stress_lights = *n;
@@ -374,7 +375,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "high"))
                 opt.graphics.shadow_quality = slw::ShadowQuality::High;
             else {
-                std::fprintf(stderr, "Invalid --shadows value: '%s'\n", val);
+                std::println(stderr, "Invalid --shadows value: '{}'", val);
                 return false;
             }
         } else if (arg == "--volumetrics") {
@@ -387,7 +388,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             else if (slw::util::equals_ignore_case(val, "froxel"))
                 opt.graphics.volumetric_quality = slw::VolumetricQuality::Froxel;
             else {
-                std::fprintf(stderr, "Invalid --volumetrics value: '%s'\n", val);
+                std::println(stderr, "Invalid --volumetrics value: '{}'", val);
                 return false;
             }
         } else if (arg == "--bloom") {
@@ -401,7 +402,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             const auto m = slw::util::parse_uint32(val);
             if (!m || *m > 4096u) {
-                std::fprintf(stderr, "Invalid --stress-entities value: '%s' (expected 0..4096)\n", val);
+                std::println(stderr, "Invalid --stress-entities value: '{}' (expected 0..4096)", val);
                 return false;
             }
             opt.stress_entities = *m;
@@ -412,7 +413,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             print_usage();
             return true;
         } else {
-            std::fprintf(stderr, "Unknown argument: %.*s\n", static_cast<int>(arg.size()), arg.data());
+            std::println(stderr, "Unknown argument: {}", arg);
             print_usage();
             return false;
         }
