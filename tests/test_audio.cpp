@@ -1114,4 +1114,59 @@ TEST_CASE("Audio Mute: Win32 WASAPI AudioMuteWatcher lifecycle") {
     // Idempotent second stop
     watcher.stop();
 }
+
+TEST_CASE("Audio Mute: zero-hardcode loopback detection via endpoint mix conservation and self-echo breaker") {
+    auto one = [](uint32_t pid, float peak) {
+        return std::vector<slw::host::ExternalSessionSample>{ { pid, peak } };
+    };
+
+    // 1. Endpoint mix conservation: any unknown loopback PID (even with 1-frame-delayed peak) does NOT mute
+    //    when endpoint_peak == self_peak (no other stream contributed to the endpoint mix).
+    {
+        slw::host::ExternalAudioEvaluator eval{};
+        constexpr uint32_t k_loopback_pid = 21604u;
+        CHECK(eval.evaluate(0.073672f, 0.073672f, one(k_loopback_pid, 0.073672f), 0.0) == false);
+        CHECK(eval.evaluate(0.079911f, 0.079911f, one(k_loopback_pid, 0.098659f), 0.5) == false);
+        CHECK(eval.evaluate(0.088000f, 0.088000f, one(k_loopback_pid, 0.074643f), 1.0) == false);
+
+        // The moment a real external app mixes into the endpoint (endpoint_peak != self_peak), mute immediately!
+        constexpr uint32_t k_real_app_pid = 3656u;
+        const std::vector<slw::host::ExternalSessionSample> mixed = {
+            { k_loopback_pid, 0.232f },
+            { k_real_app_pid, 0.236f },
+        };
+        CHECK(eval.evaluate(0.020f, 0.236f, mixed, 1.5) == true);
+    }
+
+    // 2. Fallback self-echo circuit breaker when endpoint meter is unavailable or APO-altered (endpoint_peak < 0):
+    //    Unknown loopback PID mirroring self_peak and dropping to 0 on mute is auto-ignored after 2 cycles.
+    {
+        slw::host::ExternalAudioEvaluator eval{};
+        constexpr uint32_t k_echo_pid = 9999u;
+        constexpr uint32_t k_music_pid = 5555u;
+
+        // Cycle 1: triggers mute -> drops to 0 on mute (strike 1) -> unmutes after 1.5s hysteresis
+        CHECK(eval.evaluate(0.08f, -1.0f, one(k_echo_pid, 0.08f), 0.0) == true);
+        CHECK(eval.evaluate(0.0f, -1.0f, one(k_echo_pid, 0.0f), 0.5) == true);
+        CHECK(eval.evaluate(0.0f, -1.0f, one(k_echo_pid, 0.0f), 2.0) == false);
+
+        // Cycle 2: triggers mute again -> drops to 0 on mute (strike 2 -> permanently ignored & unmuted immediately!)
+        CHECK(eval.evaluate(0.07f, -1.0f, one(k_echo_pid, 0.07f), 2.5) == true);
+        CHECK(eval.evaluate(0.0f, -1.0f, one(k_echo_pid, 0.0f), 3.0) == false);
+        CHECK(eval.is_ignored_loopback_pid(k_echo_pid));
+
+        // Subsequent polls: echo_pid NEVER causes another cutout
+        CHECK(eval.evaluate(0.09f, -1.0f, one(k_echo_pid, 0.09f), 3.5) == false);
+        CHECK(eval.evaluate(0.08f, -1.0f, one(k_echo_pid, 0.08f), 4.0) == false);
+
+        // Real app continues playing while slw-daemon is muted -> stays muted until 1.5s silence
+        CHECK(eval.evaluate(0.08f, 0.14f, one(k_music_pid, 0.08f), 5.0) == true);
+        CHECK(eval.evaluate(0.0f, 0.09f, one(k_music_pid, 0.09f), 5.5) == true);
+        CHECK(eval.evaluate(0.0f, 0.07f, one(k_music_pid, 0.07f), 6.0) == true);
+        CHECK(!eval.is_ignored_loopback_pid(k_music_pid));
+        CHECK(eval.evaluate(0.0f, 0.0f, one(k_music_pid, 0.0f), 6.5) == true);
+        CHECK(eval.evaluate(0.0f, 0.0f, one(k_music_pid, 0.0f), 7.4) == true);
+        CHECK(eval.evaluate(0.0f, 0.0f, one(k_music_pid, 0.0f), 7.6) == false);
+    }
+}
 #endif

@@ -2059,9 +2059,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                  });
     }
 
-    if (auto am_res = audio_mute_watcher.start([&](bool external_active) {
-            audio_engine.set_external_mute(external_active);
-        });
+    if (auto am_res = audio_mute_watcher.start(
+            [&](bool external_active) { audio_engine.set_external_mute(external_active); },
+            config.auto_mute_other_audio);
         !am_res) {
         slw::log::warn("AudioMuteWatcher failed to start: {}", am_res.error().message);
     }
