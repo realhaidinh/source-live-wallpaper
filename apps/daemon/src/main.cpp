@@ -409,6 +409,8 @@ struct RenderRuntime {
         devInfo.hwnd = hwnd;
         devInfo.width = width;
         devInfo.height = height;
+        devInfo.lowPriorityQueue = true;
+        devInfo.preferMailboxPresent = true;
 #ifndef NDEBUG
         devInfo.enableValidation = true;
 #endif
@@ -445,6 +447,23 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
     double windowCpuMsMax = 0.0;
     double windowRecMsSum = 0.0;
     double windowRecMsMax = 0.0;
+    double windowAcqMsSum = 0.0;
+    double windowAcqMsMax = 0.0;
+    double windowPresMsSum = 0.0;
+    double windowPresMsMax = 0.0;
+    bool wasPaused = false;
+    auto resetSloWindow = [&]() {
+        windowStart = std::chrono::steady_clock::now();
+        windowFrames = 0;
+        windowCpuMsSum = 0.0;
+        windowCpuMsMax = 0.0;
+        windowRecMsSum = 0.0;
+        windowRecMsMax = 0.0;
+        windowAcqMsSum = 0.0;
+        windowAcqMsMax = 0.0;
+        windowPresMsSum = 0.0;
+        windowPresMsMax = 0.0;
+    };
 
     auto pauseWithError = [&](slw::PauseReason reason, std::wstring_view tooltip, std::wstring_view balloon) {
         shared.pauseState.SetReason(reason, true);
@@ -499,6 +518,10 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
 
         {
             std::unique_lock lock(shared.mutex);
+            const bool pausedBeforeWait = shared.pauseState.IsPaused();
+            if (pausedBeforeWait) {
+                wasPaused = true;
+            }
             shared.cv.wait(lock, [&]() {
                 return shared.shutdownRequested ||
                        shared.gpuReleaseRequested ||
@@ -539,7 +562,12 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
         }
 
         if (shared.pauseState.IsPaused() || !hwnd || width == 0 || height == 0) {
+            wasPaused = true;
             continue;
+        }
+        if (wasPaused) {
+            wasPaused = false;
+            resetSloWindow();
         }
 
         if (!rt.gpuReady) {
@@ -552,12 +580,7 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
                     slw::log::Info("GPU recovery succeeded on attempt {}", rt.retryCount);
                 }
                 rt.successfulFramesSinceRecovery = 0;
-                windowStart = std::chrono::steady_clock::now();
-                windowFrames = 0;
-                windowCpuMsSum = 0.0;
-                windowCpuMsMax = 0.0;
-                windowRecMsSum = 0.0;
-                windowRecMsMax = 0.0;
+                resetSloWindow();
             }
             continue;
         }
@@ -593,6 +616,7 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             } else {
                 rt.camera = rt.defaultCamera;
             }
+            resetSloWindow();
             slw::log::Info("Render config updated: map='{}', fps_cap={}, exposure={:.2f}",
                            cfgCopy.map, cfgCopy.fpsCap, cfgCopy.exposure);
         }
@@ -616,7 +640,10 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
         }
 
         slw::rhi::vk::FrameContext frame{};
+        const auto acqStart = std::chrono::steady_clock::now();
         auto acq = rt.rhi.BeginFrame(frame);
+        const double acqMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - acqStart).count();
         if (!acq) {
             if (IsRecoverableGpuError(acq.error().code)) {
                 scheduleRecovery(acq.error());
@@ -746,6 +773,7 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
             continue;
         }
 
+        const auto presStart = std::chrono::steady_clock::now();
         if (auto pres = rt.rhi.EndFrameAndPresent(frame); !pres) {
             slw::log::Error("EndFrameAndPresent failed: {}", pres.error().message);
             scheduleRecovery(IsRecoverableGpuError(pres.error().code)
@@ -753,8 +781,8 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
                                  : slw::Error{ slw::ErrorCode::DeviceLost, pres.error().message });
             continue;
         }
-
         const auto frameEnd = std::chrono::steady_clock::now();
+        const double presMs = std::chrono::duration<double, std::milli>(frameEnd - presStart).count();
         const double cpuMs = std::chrono::duration<double, std::milli>(frameEnd - frameStart).count();
 
         if (rt.retryCount > 0) {
@@ -771,6 +799,10 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
         const double recMs = rt.renderer.LastStats().cpuTotalRecordMs;
         windowRecMsSum += recMs;
         windowRecMsMax = std::max(windowRecMsMax, recMs);
+        windowAcqMsSum += acqMs;
+        windowAcqMsMax = std::max(windowAcqMsMax, acqMs);
+        windowPresMsSum += presMs;
+        windowPresMsMax = std::max(windowPresMsMax, presMs);
 
         {
             std::scoped_lock lock(shared.mutex);
@@ -793,16 +825,15 @@ void RunRenderThread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& tr
                 shared.lastMeasuredFps = fps;
             }
             slw::log::Info(
-                "SLO | fps={:.1f}/{} | rec_cpu avg={:.3f}ms max={:.3f}ms | wall avg={:.2f}ms max={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
-                fps, fpsCap, avgRecMs, windowRecMsMax, avgMs, windowCpuMsMax,
+                "SLO | fps={:.1f}/{} | acq={:.2f}/{:.2f}ms rec={:.3f}/{:.3f}ms pres={:.2f}/{:.2f}ms | wall avg={:.2f}ms max={:.2f}ms | drawCalls={} | RAM={:.1f} MB | recoveries={}",
+                fps, fpsCap,
+                windowAcqMsSum / std::max<uint32_t>(1, windowFrames), windowAcqMsMax,
+                avgRecMs, windowRecMsMax,
+                windowPresMsSum / std::max<uint32_t>(1, windowFrames), windowPresMsMax,
+                avgMs, windowCpuMsMax,
                 rt.renderer.LastStats().drawCalls, ramMb, shared.totalDeviceLostRecoveries);
 
-            windowStart = frameEnd;
-            windowFrames = 0;
-            windowCpuMsSum = 0.0;
-            windowCpuMsMax = 0.0;
-            windowRecMsSum = 0.0;
-            windowRecMsMax = 0.0;
+            resetSloWindow();
         }
 
         frameTimer.WaitUntil(frameStart + frameBudget);

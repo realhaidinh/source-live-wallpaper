@@ -214,6 +214,7 @@ struct VkDeviceContext::Impl {
     uint32_t timestampValidBits = 0;
     bool supportsSampledMsaaDepth = false;
     bool supportsDemoteToHelperInvocation = false;
+    bool preferMailboxPresent = false;
     uint32_t graphicsQueueFamily = UINT32_MAX;
     VkQueue graphicsQueue = VK_NULL_HANDLE;
     VmaAllocator allocator = VK_NULL_HANDLE;
@@ -336,10 +337,7 @@ struct VkDeviceContext::Impl {
             }
         }
 
-        uint32_t imageCount = std::max(caps.minImageCount + 1u, 3u);
-        if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount) {
-            imageCount = caps.maxImageCount;
-        }
+        uint32_t imageCount = caps.minImageCount;
 
         VkSwapchainCreateInfoKHR scInfo{ VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
         scInfo.surface = surface;
@@ -352,9 +350,29 @@ struct VkDeviceContext::Impl {
         scInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         scInfo.preTransform = caps.currentTransform;
         scInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-        scInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR; // VSync, low power for wallpaper
+        VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR; // VSync fallback, low power for wallpaper
+        if (preferMailboxPresent) {
+            uint32_t modeCount = 0;
+            if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &modeCount, nullptr) == VK_SUCCESS &&
+                modeCount > 0) {
+                std::vector<VkPresentModeKHR> modes(modeCount);
+                if (vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &modeCount, modes.data()) == VK_SUCCESS) {
+                    for (VkPresentModeKHR m : modes) {
+                        if (m == VK_PRESENT_MODE_MAILBOX_KHR) {
+                            presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        scInfo.presentMode = presentMode;
         scInfo.clipped = VK_TRUE;
         scInfo.oldSwapchain = swapchain;
+        log::Info("Swapchain present mode: {} ({}x{}, images={}, caps=[{}..{}])",
+                  presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" : "FIFO",
+                  extent.width, extent.height, imageCount,
+                  caps.minImageCount, caps.maxImageCount);
 
         VkSwapchainKHR newSwapchain = VK_NULL_HANDLE;
         VkResult res = vkCreateSwapchainKHR(device, &scInfo, nullptr, &newSwapchain);
@@ -698,19 +716,59 @@ VoidResult VkDeviceContext::Initialize(const DeviceCreateInfo& info) {
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &queuePriority;
 
-    const char* devExts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    std::vector<const char*> devExts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    const char* globalPrioExt = nullptr;
+    if (info.lowPriorityQueue) {
+        uint32_t devExtCount = 0;
+        if (vkEnumerateDeviceExtensionProperties(m_impl->physicalDevice, nullptr, &devExtCount, nullptr) == VK_SUCCESS &&
+            devExtCount > 0) {
+            std::vector<VkExtensionProperties> extProps(devExtCount);
+            if (vkEnumerateDeviceExtensionProperties(m_impl->physicalDevice, nullptr, &devExtCount, extProps.data()) == VK_SUCCESS) {
+                bool hasKhr = false;
+                bool hasExt = false;
+                for (const auto& ep : extProps) {
+                    if (std::strcmp(ep.extensionName, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME) == 0) hasKhr = true;
+                    if (std::strcmp(ep.extensionName, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME) == 0) hasExt = true;
+                }
+                if (hasKhr) globalPrioExt = VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME;
+                else if (hasExt) globalPrioExt = VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME;
+            }
+        }
+    }
+
+    VkDeviceQueueGlobalPriorityCreateInfoKHR globalPrioInfo{
+        VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR
+    };
+    globalPrioInfo.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR;
+    if (globalPrioExt != nullptr) {
+        devExts.push_back(globalPrioExt);
+        queueInfo.pNext = &globalPrioInfo;
+    }
 
     VkDeviceCreateInfo devInfo{ VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
     devInfo.pNext = &feat2;
     devInfo.queueCreateInfoCount = 1;
     devInfo.pQueueCreateInfos = &queueInfo;
-    devInfo.enabledExtensionCount = 1;
-    devInfo.ppEnabledExtensionNames = devExts;
+    devInfo.enabledExtensionCount = static_cast<uint32_t>(devExts.size());
+    devInfo.ppEnabledExtensionNames = devExts.data();
 
     res = vkCreateDevice(m_impl->physicalDevice, &devInfo, nullptr, &m_impl->device);
+    bool usingLowPriority = (globalPrioExt != nullptr && res == VK_SUCCESS);
+    if (res != VK_SUCCESS && globalPrioExt != nullptr) {
+        log::Warn("vkCreateDevice with {} (LOW) failed (VkResult {}); falling back to normal queue priority",
+                  globalPrioExt, static_cast<int>(res));
+        queueInfo.pNext = nullptr;
+        devExts.pop_back();
+        devInfo.enabledExtensionCount = static_cast<uint32_t>(devExts.size());
+        devInfo.ppEnabledExtensionNames = devExts.data();
+        res = vkCreateDevice(m_impl->physicalDevice, &devInfo, nullptr, &m_impl->device);
+        usingLowPriority = false;
+    }
     if (res != VK_SUCCESS) {
         return MakeError(ErrorCode::RhiError, "vkCreateDevice failed (VkResult {})", static_cast<int>(res));
     }
+    log::Info("Vulkan queue priority: {}", usingLowPriority ? "LOW (yields to compositor)" : "NORMAL");
+    m_impl->preferMailboxPresent = info.preferMailboxPresent;
     volkLoadDevice(m_impl->device);
     vkGetDeviceQueue(m_impl->device, m_impl->graphicsQueueFamily, 0, &m_impl->graphicsQueue);
 

@@ -34,6 +34,8 @@ struct DeviceCreateInfo {
     uint32_t width = 1280;
     uint32_t height = 720;
     bool enableValidation = false;
+    bool lowPriorityQueue = false;     // Request VK_QUEUE_GLOBAL_PRIORITY_LOW when supported (yields to DWM)
+    bool preferMailboxPresent = false; // Prefer MAILBOX over FIFO to prevent DWM/VSync stalls under fps_cap
 };
 
 struct FrameContext {

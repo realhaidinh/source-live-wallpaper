@@ -20,7 +20,7 @@ namespace {
 #define EVENT_OBJECT_UNCLOAKED 0x8018
 #endif
 
-constexpr ULONGLONG kWindowEventDebounceMs = 50;
+constexpr ULONGLONG kWindowEventDebounceMs = 100;
 
 bool IsWindowCloaked(HWND hwnd) noexcept {
     DWORD cloaked = 0;
@@ -153,6 +153,12 @@ struct AutoPauseWatcher::Impl {
         if (!s_tlsCurrent || hwnd == nullptr) return;
         if (event >= EVENT_OBJECT_SHOW && event <= EVENT_OBJECT_UNCLOAKED) {
             if (idObject != OBJID_WINDOW || idChild != CHILDID_SELF) return;
+            // Ignore child popups, tooltips, hover previews, shell, and tool windows to avoid
+            // EnumWindows + DwmGetWindowAttribute churn while moving the mouse.
+            if (GetAncestor(hwnd, GA_ROOT) != hwnd) return;
+            if (IsIgnoredShellWindow(hwnd)) return;
+            const LONG_PTR exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            if ((exStyle & WS_EX_TOOLWINDOW) != 0 && (exStyle & WS_EX_APPWINDOW) == 0) return;
         }
         s_tlsCurrent->EvaluateWindowEvent();
     }
