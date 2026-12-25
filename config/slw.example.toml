@@ -12,6 +12,10 @@ fps_cap = 30
 # Exposure multiplier (used when auto-exposure is inactive or as user bias)
 exposure = 1.0
 
+# Pause rendering automatically when covered by a maximized or fullscreen window
+# Set to false to keep the wallpaper running in the background
+pause_when_occluded = true
+
 # Pause rendering automatically when running on battery power
 pause_on_battery = true
 

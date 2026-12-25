@@ -70,6 +70,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     cfg.map = "background05";
     cfg.fps_cap = 30;
     cfg.exposure = 1.25f;
+    cfg.pause_when_occluded = false;
     cfg.pause_on_battery = true;
     cfg.monitor = "span";
     cfg.enable_disk_cache = true;
@@ -82,29 +83,32 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     REQUIRE(cfg_out.has_value());
     CHECK(cfg_out->map == "background05");
     CHECK(cfg_out->monitor == "span");
+    CHECK(cfg_out->pause_when_occluded == false);
     REQUIRE(cfg_out->camera_override.has_value());
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
 
-    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes defaults to High + default audio
-    constexpr size_t k_audio_tail = 7u;
-    REQUIRE(cfg_bytes.size() > 8u + k_audio_tail);
+    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte
+    constexpr size_t k_post_gfx_tail = 7u + 1u;
+    REQUIRE(cfg_bytes.size() > 8u + k_post_gfx_tail);
     auto legacy_cfg = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (8u + k_audio_tail)));
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (8u + k_post_gfx_tail)));
     REQUIRE(legacy_cfg.has_value());
     CHECK(legacy_cfg->graphics == slw::graphics_preset_config(slw::QualityPreset::High));
     CHECK(legacy_cfg->enable_audio == true);
+    CHECK(legacy_cfg->pause_when_occluded == true);
 
-    // Legacy 7-byte GraphicsConfig (no water_reflection_quality or audio) defaults water_reflection_quality to High
+    // Legacy 7-byte GraphicsConfig (no water_reflection_quality, audio, or pause_when_occluded)
     auto legacy7_cfg = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (1u + k_audio_tail)));
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (1u + k_post_gfx_tail)));
     REQUIRE(legacy7_cfg.has_value());
     CHECK(legacy7_cfg->graphics.water_detail == cfg.graphics.water_detail);
     CHECK(legacy7_cfg->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
+    CHECK(legacy7_cfg->pause_when_occluded == true);
 
     // Corrupted graphics enum byte is rejected
     auto bad_cfg_bytes = cfg_bytes;
-    bad_cfg_bytes[cfg_bytes.size() - 1u - k_audio_tail] = std::byte{ 99 };
+    bad_cfg_bytes[cfg_bytes.size() - 1u - k_post_gfx_tail] = std::byte{ 99 };
     auto bad_cfg = slw::ipc::deserialize_config_data(bad_cfg_bytes);
     CHECK(!bad_cfg.has_value());
     if (!bad_cfg.has_value()) {
@@ -270,13 +274,14 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     // Truncated payload rejected
     CHECK(!slw::ipc::deserialize_set_audio(std::span<const std::byte>(encoded.data(), 3)).has_value());
 
-    // Full ConfigData round-trip with audio fields
+    // Full ConfigData round-trip with audio and pause_when_occluded fields
     slw::Config cfg{};
     cfg.map = "background02";
     cfg.enable_audio = false;
     cfg.audio_volume = 0.8f;
     cfg.auto_mute_other_audio = false;
     cfg.mute_when_paused = false;
+    cfg.pause_when_occluded = false;
     auto cfg_bytes = slw::ipc::serialize_config_data(cfg);
     auto cfg_dec = slw::ipc::deserialize_config_data(cfg_bytes);
     REQUIRE(cfg_dec.has_value());
@@ -284,10 +289,19 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(cfg_dec->audio_volume == doctest::Approx(0.8f));
     CHECK(cfg_dec->auto_mute_other_audio == false);
     CHECK(cfg_dec->mute_when_paused == false);
+    CHECK(cfg_dec->pause_when_occluded == false);
 
-    // Backward-compatible legacy ConfigData without trailing 7-byte audio section
-    REQUIRE(cfg_bytes.size() > 7u);
-    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 7u);
+    // Backward-compatible ConfigData without trailing 1-byte pause_when_occluded defaults to true
+    REQUIRE(cfg_bytes.size() > 1u);
+    auto pre_pwo_dec = slw::ipc::deserialize_config_data(
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 1u));
+    REQUIRE(pre_pwo_dec.has_value());
+    CHECK(pre_pwo_dec->enable_audio == false);
+    CHECK(pre_pwo_dec->pause_when_occluded == true);
+
+    // Backward-compatible legacy ConfigData without trailing 7-byte audio + 1-byte pause_when_occluded section
+    REQUIRE(cfg_bytes.size() > 8u);
+    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 8u);
     auto legacy_dec = slw::ipc::deserialize_config_data(legacy_span);
     REQUIRE(legacy_dec.has_value());
     CHECK(legacy_dec->map == "background02");
@@ -295,4 +309,40 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(legacy_dec->audio_volume == doctest::Approx(0.5f));
     CHECK(legacy_dec->auto_mute_other_audio == true);
     CHECK(legacy_dec->mute_when_paused == true);
+    CHECK(legacy_dec->pause_when_occluded == true);
+
+    // SetSettings round-trip and backward compatibility for pause_when_occluded
+    slw::ipc::SetSettingsPayload ss{};
+    ss.exposure = 1.5f;
+    ss.pause_on_battery = false;
+    ss.monitor = "span";
+    ss.enable_disk_cache = false;
+    ss.game_dir = "E:/hl2";
+    ss.persist = true;
+    ss.enable_head_tracking = false;
+    ss.enable_desktop_click = false;
+    ss.pause_when_occluded = false;
+    const auto ss_bytes = slw::ipc::serialize_set_settings(ss);
+    auto ss_dec = slw::ipc::deserialize_set_settings(ss_bytes);
+    REQUIRE(ss_dec.has_value());
+    CHECK(ss_dec->pause_when_occluded == false);
+    CHECK(ss_dec->pause_on_battery == false);
+    CHECK(ss_dec->enable_head_tracking == false);
+    CHECK(ss_dec->enable_desktop_click == false);
+
+    // Legacy SetSettings without trailing 1-byte pause_when_occluded defaults to true
+    auto ss_legacy8 = slw::ipc::deserialize_set_settings(
+        std::span<const std::byte>(ss_bytes.data(), ss_bytes.size() - 1u));
+    REQUIRE(ss_legacy8.has_value());
+    CHECK(ss_legacy8->enable_head_tracking == false);
+    CHECK(ss_legacy8->enable_desktop_click == false);
+    CHECK(ss_legacy8->pause_when_occluded == true);
+
+    // Legacy SetSettings without M11 flags or pause_when_occluded defaults all three to true
+    auto ss_legacy6 = slw::ipc::deserialize_set_settings(
+        std::span<const std::byte>(ss_bytes.data(), ss_bytes.size() - 3u));
+    REQUIRE(ss_legacy6.has_value());
+    CHECK(ss_legacy6->enable_head_tracking == true);
+    CHECK(ss_legacy6->enable_desktop_click == true);
+    CHECK(ss_legacy6->pause_when_occluded == true);
 }

@@ -222,6 +222,7 @@ TEST_CASE("Config serialization and atomic SaveConfigFile round-trip (M8)") {
     orig.map = "background02";
     orig.fps_cap = 60;
     orig.exposure = 1.35f;
+    orig.pause_when_occluded = false;
     orig.pause_on_battery = false;
     orig.monitor = "\\\\.\\DISPLAY2";
     orig.enable_disk_cache = false;
@@ -236,6 +237,7 @@ TEST_CASE("Config serialization and atomic SaveConfigFile round-trip (M8)") {
     CHECK(parsed->map == orig.map);
     CHECK(parsed->fps_cap == orig.fps_cap);
     CHECK(parsed->exposure == doctest::Approx(orig.exposure));
+    CHECK(parsed->pause_when_occluded == orig.pause_when_occluded);
     CHECK(parsed->pause_on_battery == orig.pause_on_battery);
     CHECK(parsed->monitor == orig.monitor);
     CHECK(parsed->enable_disk_cache == orig.enable_disk_cache);
@@ -253,8 +255,22 @@ TEST_CASE("Config serialization and atomic SaveConfigFile round-trip (M8)") {
     CHECK(loaded->map == "background02");
     CHECK(loaded->monitor == "\\\\.\\DISPLAY2");
     CHECK(loaded->enable_disk_cache == false);
+    CHECK(loaded->pause_when_occluded == false);
     std::error_code ec;
     std::filesystem::remove(tmp_file, ec);
+
+    // Default and invalid type checks for pause_when_occluded
+    auto default_pwo = slw::parse_config(R"(map = "background01")");
+    REQUIRE(default_pwo.has_value());
+    CHECK(default_pwo->pause_when_occluded == true);
+
+    auto bad_pwo_str = slw::parse_config(R"(pause_when_occluded = "no")");
+    CHECK(!bad_pwo_str.has_value());
+    if (!bad_pwo_str.has_value()) CHECK(bad_pwo_str.error().code == slw::ErrorCode::ConfigError);
+
+    auto bad_pwo_int = slw::parse_config("pause_when_occluded = 0\n");
+    CHECK(!bad_pwo_int.has_value());
+    if (!bad_pwo_int.has_value()) CHECK(bad_pwo_int.error().code == slw::ErrorCode::ConfigError);
 }
 
 TEST_CASE("slw::util binary_reader bounds checks and writer/reader round-trip") {

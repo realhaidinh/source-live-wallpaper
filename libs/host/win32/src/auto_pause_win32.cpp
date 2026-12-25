@@ -132,6 +132,7 @@ struct AutoPauseWatcher::Impl {
 
     MonitorRect monitor{};
     bool span_all_monitors = false;
+    bool occlusion_enabled = true;
     SnapshotCallback callback;
     DWORD owner_thread_id = 0;
     ULONGLONG last_event_eval_ms = 0;
@@ -140,13 +141,18 @@ struct AutoPauseWatcher::Impl {
 
     void evaluate_full() {
         if (!callback) return;
-        last_snapshot = AutoPauseWatcher::query_current_snapshot(monitor, span_all_monitors);
+        if (occlusion_enabled) {
+            last_snapshot = AutoPauseWatcher::query_current_snapshot(monitor, span_all_monitors);
+        } else {
+            last_snapshot = AutoPauseSnapshot{};
+            last_snapshot.on_battery = query_on_battery();
+        }
         last_event_eval_ms = GetTickCount64();
         callback(last_snapshot);
     }
 
     void evaluate_window_event() {
-        if (!callback) return;
+        if (!callback || !occlusion_enabled) return;
         const ULONGLONG now = GetTickCount64();
         if (now - last_event_eval_ms < k_window_event_debounce_ms) {
             return;
@@ -158,7 +164,7 @@ struct AutoPauseWatcher::Impl {
 
     static void CALLBACK win_event_proc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG id_object, LONG id_child, DWORD,
                                         DWORD) {
-        if (!s_tls_current || hwnd == nullptr) return;
+        if (!s_tls_current || !s_tls_current->occlusion_enabled || hwnd == nullptr) return;
         if (event >= EVENT_OBJECT_SHOW && event <= EVENT_OBJECT_UNCLOAKED) {
             if (id_object != OBJID_WINDOW || id_child != CHILDID_SELF) return;
             // Ignore child popups, tooltips, hover previews, shell, and tool windows to avoid
@@ -184,11 +190,13 @@ AutoPauseSnapshot AutoPauseWatcher::query_current_snapshot(MonitorRect target_mo
     return snap;
 }
 
-VoidResult AutoPauseWatcher::start(MonitorRect target_monitor, SnapshotCallback callback, bool span_all_monitors) {
+VoidResult AutoPauseWatcher::start(MonitorRect target_monitor, SnapshotCallback callback, bool span_all_monitors,
+                                   bool occlusion_enabled) {
     stop();
     m_impl = new Impl();
     m_impl->monitor = target_monitor;
     m_impl->span_all_monitors = span_all_monitors;
+    m_impl->occlusion_enabled = occlusion_enabled;
     m_impl->callback = std::move(callback);
     m_impl->owner_thread_id = GetCurrentThreadId();
     Impl::s_tls_current = m_impl;
@@ -241,6 +249,13 @@ void AutoPauseWatcher::set_target_monitor(MonitorRect target_monitor, bool span_
     if (!m_impl) return;
     m_impl->monitor = target_monitor;
     m_impl->span_all_monitors = span_all_monitors;
+    m_impl->evaluate_full();
+}
+
+void AutoPauseWatcher::set_occlusion_enabled(bool enabled) {
+    if (!m_impl) return;
+    if (m_impl->occlusion_enabled == enabled) return;
+    m_impl->occlusion_enabled = enabled;
     m_impl->evaluate_full();
 }
 

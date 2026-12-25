@@ -151,9 +151,10 @@ public:
     AutoPauseWatcher& operator=(const AutoPauseWatcher&) = delete;
 
     [[nodiscard]] VoidResult start(MonitorRect target_monitor, SnapshotCallback callback,
-                                   bool span_all_monitors = false);
+                                   bool span_all_monitors = false, bool occlusion_enabled = true);
     void stop();
     void set_target_monitor(MonitorRect target_monitor, bool span_all_monitors = false);
+    void set_occlusion_enabled(bool enabled);
     void evaluate_now();
 
     [[nodiscard]] static AutoPauseSnapshot query_current_snapshot(MonitorRect target_monitor,

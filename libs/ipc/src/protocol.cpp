@@ -196,6 +196,7 @@ std::vector<std::byte> serialize_set_settings(const SetSettingsPayload& p) {
     w.write_bool(p.persist);
     w.write_bool(p.enable_head_tracking);
     w.write_bool(p.enable_desktop_click);
+    w.write_bool(p.pause_when_occluded);
     return w.take_bytes();
 }
 
@@ -207,8 +208,13 @@ Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> b
         return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings payload");
     }
     if (!r.at_end()) {
-        if (!r.read_bool(p.enable_head_tracking) || !r.read_bool(p.enable_desktop_click) || !r.at_end()) {
+        if (!r.read_bool(p.enable_head_tracking) || !r.read_bool(p.enable_desktop_click)) {
             return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings M11 flags");
+        }
+        if (!r.at_end()) {
+            if (!r.read_bool(p.pause_when_occluded) || !r.at_end()) {
+                return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings pause_when_occluded flag");
+            }
         }
     }
     return p;
@@ -314,6 +320,7 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     w.write_pod(cfg.audio_volume);
     w.write_bool(cfg.auto_mute_other_audio);
     w.write_bool(cfg.mute_when_paused);
+    w.write_bool(cfg.pause_when_occluded);
     return w.take_bytes();
 }
 
@@ -349,11 +356,16 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
             }
             if (!r.at_end()) {
                 if (!r.read_bool(cfg.enable_audio) || !r.read_pod(cfg.audio_volume) ||
-                    !r.read_bool(cfg.auto_mute_other_audio) || !r.read_bool(cfg.mute_when_paused) || !r.at_end()) {
+                    !r.read_bool(cfg.auto_mute_other_audio) || !r.read_bool(cfg.mute_when_paused)) {
                     return make_error(ErrorCode::InvalidFormat, "Invalid audio config in ConfigData");
                 }
                 if (!std::isfinite(cfg.audio_volume) || cfg.audio_volume < 0.0f || cfg.audio_volume > 1.0f) {
                     return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in ConfigData");
+                }
+                if (!r.at_end()) {
+                    if (!r.read_bool(cfg.pause_when_occluded) || !r.at_end()) {
+                        return make_error(ErrorCode::InvalidFormat, "Invalid pause_when_occluded in ConfigData");
+                    }
                 }
             }
         }

@@ -257,6 +257,14 @@ Result<Config> parse_config(std::string_view toml_text) {
         cfg.exposure = static_cast<float>(*exp);
     }
 
+    if (const toml::node* pwo_node = tbl.get("pause_when_occluded")) {
+        auto pwo = pwo_node->value_exact<bool>();
+        if (!pwo) {
+            return make_error(ErrorCode::ConfigError, "'pause_when_occluded' must be a boolean");
+        }
+        cfg.pause_when_occluded = *pwo;
+    }
+
     if (auto pob = tbl["pause_on_battery"].value<bool>()) {
         cfg.pause_on_battery = *pob;
     }
@@ -410,6 +418,7 @@ std::string serialize_config(const Config& cfg) {
     root.insert("map", cfg.map);
     root.insert("fps_cap", static_cast<int64_t>(cfg.fps_cap == 60 ? 60 : 30));
     root.insert("exposure", static_cast<double>(cfg.exposure));
+    root.insert("pause_when_occluded", cfg.pause_when_occluded);
     root.insert("pause_on_battery", cfg.pause_on_battery);
     root.insert("monitor", cfg.monitor);
     root.insert("enable_disk_cache", cfg.enable_disk_cache);

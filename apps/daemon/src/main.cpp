@@ -1426,11 +1426,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     if (!cli.map_override.empty()) config.map = cli.map_override;
     if (cli.fps_override.has_value()) config.fps_cap = *cli.fps_override;
     if (cli.disable_cache) config.enable_disk_cache = false;
+    if (cli.ignore_occlusion) config.pause_when_occluded = false;
 
-    slw::log::info(
-        "Config active: map='{}', fps_cap={}, exposure={:.2f}, monitor='{}', disk_cache={}, pause_on_battery={}",
-        config.map, config.fps_cap, config.exposure, config.monitor.empty() ? "primary" : config.monitor,
-        config.enable_disk_cache, config.pause_on_battery);
+    slw::log::info("Config active: map='{}', fps_cap={}, exposure={:.2f}, monitor='{}', disk_cache={}, "
+                   "pause_when_occluded={}, pause_on_battery={}",
+                   config.map, config.fps_cap, config.exposure, config.monitor.empty() ? "primary" : config.monitor,
+                   config.enable_disk_cache, config.pause_when_occluded, config.pause_on_battery);
 
     if (auto vk_res = slw::rhi::vk::probe_vulkan_loader(); !vk_res) {
         slw::log::error("Vulkan loader check failed: {}", vk_res.error().message);
@@ -1556,15 +1557,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     };
 
     auto apply_auto_pause_snapshot = [&](const slw::host::AutoPauseSnapshot& snap) {
-        if (!cli.ignore_occlusion) {
-            update_pause(slw::PauseReason::OccludedOrFullscreen, snap.occluded_or_fullscreen);
-            update_pause(slw::PauseReason::NotificationState, snap.notification_state_busy);
-        }
+        bool pause_occluded = true;
         bool pause_battery = false;
         {
             std::scoped_lock lock(shared.mutex);
+            pause_occluded = !cli.ignore_occlusion && shared.config.pause_when_occluded;
             pause_battery = shared.config.pause_on_battery;
         }
+        update_pause(slw::PauseReason::OccludedOrFullscreen, pause_occluded && snap.occluded_or_fullscreen);
+        update_pause(slw::PauseReason::NotificationState, pause_occluded && snap.notification_state_busy);
         update_pause(slw::PauseReason::OnBattery, pause_battery && snap.on_battery);
     };
 
@@ -1619,6 +1620,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (!cli.map_override.empty()) reloaded.map = cli.map_override;
         if (cli.fps_override.has_value()) reloaded.fps_cap = *cli.fps_override;
         if (cli.disable_cache) reloaded.enable_disk_cache = false;
+        if (cli.ignore_occlusion) reloaded.pause_when_occluded = false;
         bool monitor_changed = false;
         {
             std::scoped_lock lock(shared.mutex);
@@ -1629,6 +1631,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (monitor_changed) {
             reattach_desktop_host("Monitor setting changed via config reload");
         }
+        auto_pause.set_occlusion_enabled(!cli.ignore_occlusion && reloaded.pause_when_occluded);
         auto_pause.evaluate_now();
         sync_interaction_enabled();
         sync_audio_settings();
@@ -1720,6 +1723,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         process_main_thread_pending();
     };
     callbacks.on_wake = [&]() {
+        bool pause_occluded = true;
+        {
+            std::scoped_lock lock(shared.mutex);
+            pause_occluded = !cli.ignore_occlusion && shared.config.pause_when_occluded;
+        }
+        auto_pause.set_occlusion_enabled(pause_occluded);
         auto_pause.evaluate_now();
         process_main_thread_pending();
     };
@@ -1883,6 +1892,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 std::scoped_lock lock(shared.mutex);
                 monitor_changed = (p->monitor != shared.config.monitor);
                 shared.config.exposure = p->exposure;
+                shared.config.pause_when_occluded = p->pause_when_occluded;
                 shared.config.pause_on_battery = p->pause_on_battery;
                 shared.config.monitor = p->monitor;
                 shared.config.enable_disk_cache = p->enable_disk_cache;
@@ -2021,7 +2031,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 
     if (auto ap_res = auto_pause.start(desktop_host->primary_monitor_screen_rect(), apply_auto_pause_snapshot,
-                                       desktop_host->is_spanning_all_monitors());
+                                       desktop_host->is_spanning_all_monitors(),
+                                       !cli.ignore_occlusion && config.pause_when_occluded);
         !ap_res) {
         slw::log::warn("AutoPauseWatcher failed to start: {}", ap_res.error().message);
     }

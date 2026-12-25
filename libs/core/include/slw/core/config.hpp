@@ -84,6 +84,7 @@ struct Config {
     std::string map = "background05";
     uint32_t fps_cap = 30;
     float exposure = 1.0f;
+    bool pause_when_occluded = true;
     bool pause_on_battery = true;
     std::string monitor; // "" or "primary" = primary monitor; "all"/"span" = virtual desktop; or device name/index
     bool enable_disk_cache = true;

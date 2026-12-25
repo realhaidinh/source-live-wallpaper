@@ -109,6 +109,7 @@ struct SetSettingsPayload {
     bool persist = true;
     bool enable_head_tracking = true;
     bool enable_desktop_click = true;
+    bool pause_when_occluded = true;
 };
 
 struct SetGraphicsPayload {

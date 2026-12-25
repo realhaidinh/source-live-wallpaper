@@ -188,6 +188,7 @@ struct UiAppState {
     std::string selected_map;
     int fps_cap_index = 0; // 0 = 30, 1 = 60
     float exposure = 1.0f;
+    bool pause_when_occluded = true;
     bool pause_on_battery = true;
     bool enable_disk_cache = true;
     bool enable_head_tracking = true;
@@ -221,6 +222,7 @@ struct UiAppState {
         selected_map = config.map;
         fps_cap_index = (config.fps_cap == 60u) ? 1 : 0;
         exposure = config.exposure;
+        pause_when_occluded = config.pause_when_occluded;
         pause_on_battery = config.pause_on_battery;
         enable_disk_cache = config.enable_disk_cache;
         enable_head_tracking = config.enable_head_tracking;
@@ -378,6 +380,7 @@ struct UiAppState {
         {
             slw::ipc::SetSettingsPayload sp{};
             sp.exposure = exposure;
+            sp.pause_when_occluded = pause_when_occluded;
             sp.pause_on_battery = pause_on_battery;
             sp.monitor = monitor_selector;
             sp.enable_disk_cache = enable_disk_cache;
@@ -694,6 +697,8 @@ void draw_ui(UiAppState& app) {
                     app.exposure = 1.0f;
                 }
 
+                ImGui::Checkbox("Pause automatically when covered by maximized/fullscreen windows",
+                                &app.pause_when_occluded);
                 ImGui::Checkbox("Pause automatically on battery power", &app.pause_on_battery);
                 ImGui::Checkbox("Enable persistent Disk Cache (Scene IR + VkPipelineCache)", &app.enable_disk_cache);
                 ImGui::Checkbox("Enable NPC Mouse Head Tracking", &app.enable_head_tracking);
