@@ -582,7 +582,8 @@ TEST_CASE("M10: Real HL2 background01.bsp AIN, grounding, 15-20 NPC soak, and < 
     sim.set_skeleton_data(scene_res->skeletons, skel_bindings);
     sim.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
 
-    // Spawn 12 additional plaza citizens via ForceSpawn to reach 15-20 active NPCs
+    // Spawn plaza_pigeon via its point_template plus 12 additional plaza citizens to reach 15-20 active NPCs
+    sim.dispatch_input("plaza_pigeon_template", "ForceSpawn");
     for (int k = 0; k < 12; ++k) {
         sim.dispatch_input("maker_random_individuals_1", "ForceSpawn");
     }
@@ -628,4 +629,111 @@ TEST_CASE("M10: Real HL2 background01.bsp AIN, grounding, 15-20 NPC soak, and < 
 #else
     CHECK(avg_ms < 5.0);
 #endif
+}
+
+TEST_CASE("Antlion worker: point_template lifecycle, JumpAtTarget arc, schedule=4 run, and cliff guard") {
+    // Build two platforms separated by a chasm: x in [-200..100] at z=0, x in [400..800] at z=0.
+    std::vector<glm::vec3> verts;
+    std::vector<uint32_t> idx;
+    auto add_quad = [&](float x0, float x1, float y0, float y1, float z) {
+        const uint32_t base = static_cast<uint32_t>(verts.size());
+        verts.push_back({ x0, y0, z });
+        verts.push_back({ x1, y0, z });
+        verts.push_back({ x1, y1, z });
+        verts.push_back({ x0, y1, z });
+        idx.push_back(base + 0u);
+        idx.push_back(base + 1u);
+        idx.push_back(base + 2u);
+        idx.push_back(base + 0u);
+        idx.push_back(base + 2u);
+        idx.push_back(base + 3u);
+    };
+    add_quad(-200.0f, 100.0f, -200.0f, 200.0f, 0.0f);
+    add_quad(400.0f, 800.0f, -200.0f, 200.0f, 0.0f);
+    slw::sim::NavCollisionBvh chasm_bvh;
+    chasm_bvh.build(verts, idx);
+
+    // 1. point_template hides NPC at load (spawnflags=2, no SF_TEMPLATE_DONTREMOVE=1), ForceSpawn revives,
+    //    schedule=4 runs quickly, and JumpAtTarget launches along a parabolic arc and lands across the chasm.
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(
+            make_entity("npc_antlion", "jumping_worker", { -150, 0, 0 }, { { "spawnflags", "262660" } }));
+        list.entities.push_back(make_entity("point_template", "jw_tpl", { -150, 0, 0 },
+                                            { { "Template01", "jumping_worker" }, { "spawnflags", "2" } },
+                                            {
+                                                { "OnEntitySpawned", "jw_aiss", "StartSchedule", "", 0.0f, -1 },
+                                            }));
+        list.entities.push_back(make_entity("path_corner", "jw_p1", { 50, 0, 0 }));
+        list.entities.push_back(
+            make_entity("aiscripted_schedule", "jw_aiss", { 0, 0, 0 },
+                        { { "m_iszEntity", "jumping_worker" }, { "goalent", "jw_p1" }, { "schedule", "4" } }));
+        list.entities.push_back(make_entity("info_target", "jump_dest", { 550, 0, 0 }));
+
+        slw::sim::SimWorld world;
+        world.load(list);
+        world.set_navigation_data({}, chasm_bvh);
+
+        const entt::entity jw = world.find_first_handle_by_target("jumping_worker");
+        REQUIRE((jw != entt::null));
+        CHECK(!world.registry().get<slw::ecs::Visibility>(jw).alive);
+        CHECK(!world.registry().get<slw::ecs::Visibility>(jw).visible);
+
+        // ForceSpawn activates it at spawn origin and starts schedule=4 (run speed ~260 u/s).
+        world.dispatch_input("jw_tpl", "ForceSpawn");
+        for (int i = 0; i < 20; ++i)
+            world.step(slw::sim::k_sim_dt); // 1.0s
+        REQUIRE(world.registry().get<slw::ecs::Visibility>(jw).alive);
+        CHECK(world.registry().get<slw::ecs::Visibility>(jw).visible);
+        CHECK(world.registry().get<slw::ecs::LocalTransform>(jw).origin.x > 0.0f);
+
+        // JumpAtTarget leaps across the chasm and lands cleanly on the far platform.
+        world.dispatch_input("jumping_worker", "jumpattarget", "jump_dest");
+        float max_z = 0.0f;
+        for (int i = 0; i < 60; ++i) {
+            world.step(slw::sim::k_sim_dt);
+            max_z = std::max(max_z, world.registry().get<slw::ecs::LocalTransform>(jw).origin.z);
+        }
+        CHECK(max_z > 50.0f);
+        const glm::vec3 landed = world.registry().get<slw::ecs::LocalTransform>(jw).origin;
+        CHECK(landed.x > 450.0f);
+        CHECK(landed.z == doctest::Approx(0.0f).epsilon(2.0f));
+    }
+
+    // 2. JumpAtTarget over an open chasm continues falling under gravity and cleanly despawns.
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(make_entity("npc_antlion", "chasm_ant", { 50, 0, 0 }, { { "spawnflags", "262660" } }));
+        list.entities.push_back(make_entity("info_target", "abyss_tgt", { 250, 0, -200 }));
+
+        slw::sim::SimWorld world;
+        world.load(list);
+        world.set_navigation_data({}, chasm_bvh);
+
+        const entt::entity ant = world.find_first_handle_by_target("chasm_ant");
+        REQUIRE((ant != entt::null));
+        world.dispatch_input("chasm_ant", "jumpattarget", "abyss_tgt");
+        for (int i = 0; i < 120; ++i)
+            world.step(slw::sim::k_sim_dt); // 6.0s
+        CHECK(!world.registry().get<slw::ecs::Visibility>(ant).alive);
+    }
+
+    // 3. Ground NPC walking toward a goal off the cliff stops at the ledge instead of floating in midair.
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(make_entity("npc_antlion", "walker", { 50, 0, 0 },
+                                            { { "spawnflags", "262660" }, { "target", "off_cliff_pc" } }));
+        list.entities.push_back(make_entity("path_corner", "off_cliff_pc", { 300, 0, 0 }));
+
+        slw::sim::SimWorld world;
+        world.load(list);
+        world.set_navigation_data({}, chasm_bvh);
+
+        const entt::entity w = world.find_first_handle_by_target("walker");
+        REQUIRE((w != entt::null));
+        for (int i = 0; i < 60; ++i)
+            world.step(slw::sim::k_sim_dt); // 3.0s
+        const glm::vec3 pos = world.registry().get<slw::ecs::LocalTransform>(w).origin;
+        CHECK(pos.x <= 102.0f);
+    }
 }

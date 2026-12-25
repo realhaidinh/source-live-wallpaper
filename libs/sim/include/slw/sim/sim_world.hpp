@@ -142,6 +142,7 @@ private:
     bool start_scripted_sequence(entt::entity seq_handle, bool move_only, uint32_t activator_id);
     void cancel_scripted_sequence(entt::entity seq_handle);
     bool start_scripted_schedule(entt::entity sched_handle, uint32_t activator_id);
+    bool start_npc_jump_at_target(entt::entity npc_handle, std::string_view target_name);
     void start_sequence_on_entity(entt::entity handle, AnimComponent& ac, int32_t new_seq, bool reset_cycle,
                                   uint32_t activator_id);
     void update_camera_snapshot();

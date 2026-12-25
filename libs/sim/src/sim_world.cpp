@@ -349,6 +349,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         }
         case SimEntityKind::PointTemplate: {
             PointTemplateComponent pt{};
+            pt.dont_remove = (spawn_flags & 1) != 0; // SF_TEMPLATE_DONTREMOVE
             for (uint32_t t = 1; t <= 16; ++t) {
                 if (auto v = src.find_string(make_indexed_name("Template", t)); v && !v->empty()) {
                     pt.template_names.emplace_back(*v);
@@ -446,17 +447,19 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             const bool is_flyer = is_bird || util::equals_ignore_case(class_name, "npc_cscanner") ||
                                   util::equals_ignore_case(class_name, "npc_helicopter") ||
                                   util::equals_ignore_case(class_name, "npc_combinegunship");
+            const bool is_antlion = util::equals_ignore_case(class_name, "npc_antlion");
             npc.hull = is_flyer ? NpcHullKind::Air : NpcHullKind::Ground;
             npc.is_stationary = util::equals_ignore_case(class_name, "npc_combine_camera") ||
                                 util::equals_ignore_case(class_name, "npc_turret_floor") ||
                                 util::equals_ignore_case(class_name, "npc_antlion_grub");
-            npc.walk_speed = is_flyer ? 130.0f : 68.0f;
-            npc.run_speed = is_flyer ? 220.0f : 160.0f;
+            npc.walk_speed = is_flyer ? 130.0f : (is_antlion ? 110.0f : 68.0f);
+            npc.run_speed = is_flyer ? 220.0f : (is_antlion ? 260.0f : 160.0f);
             npc.walk_ref_speed = npc.walk_speed;
             npc.run_ref_speed = npc.run_speed;
             npc.is_template = (spawn_flags & 2048) != 0;
             npc.hint_group = std::string(src.find_string("hintgroup").value_or(""));
             npc.initial_path_target = std::string(src.find_string("target").value_or(""));
+            npc.configured_initial_path_target = npc.initial_path_target;
             npc.spawn_origin = origin;
             npc.spawn_angles = angles;
             npc.last_progress_pos = origin;
@@ -600,6 +603,28 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
                     npc->is_template = true;
                     if (auto* t_vis = m_registry.try_get<ecs::Visibility>(th)) {
                         t_vis->visible = false;
+                    }
+                }
+            }
+        }
+    }
+
+    // Hide NPCs referenced by point_template without SF_TEMPLATE_DONTREMOVE (1) until ForceSpawn fires.
+    // Keep is_template == false so SF_TEMPLATE_PRESERVE_NAMES templates accept runtime inputs after spawning.
+    {
+        auto pt_view = m_registry.view<const PointTemplateComponent>();
+        for (auto [ph, pt] : pt_view.each()) {
+            if (pt.dont_remove) continue;
+            for (const auto& t_name : pt.template_names) {
+                const auto it = m_target_index.find(util::to_lower_ascii(t_name));
+                if (it == m_target_index.end()) continue;
+                for (entt::entity th : it->second) {
+                    if (m_registry.any_of<NpcComponent>(th)) {
+                        if (auto* t_vis = m_registry.try_get<ecs::Visibility>(th)) {
+                            t_vis->alive = false;
+                            t_vis->enabled = false;
+                            t_vis->visible = false;
+                        }
                     }
                 }
             }
@@ -1134,19 +1159,53 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                             t_npc->goal_entity = entt::null;
                             t_npc->has_move_goal = false;
                             t_npc->waypoints.clear();
+                            t_npc->waypoint_idx = 0u;
                             t_npc->velocity = glm::vec3(0.0f);
+                            t_npc->align_goal_yaw = false;
+                            t_npc->busy_active = false;
+                            t_npc->wait_until = 0.0;
+                            t_npc->stuck_timer = 0.0f;
+                            t_npc->script_phase = 0u;
+                            t_npc->jumping = false;
+                            t_npc->falling = false;
+                            t_npc->jump_glide_started = false;
+                            t_npc->jump_elapsed = 0.0f;
+                            t_npc->jump_velocity = glm::vec3(0.0f);
+                            t_npc->ambient_state = AmbientFsmState::Idle;
+                            t_npc->ambient_timer = m_sim_time + 4.5;
+                            t_npc->initial_path_target = t_npc->configured_initial_path_target;
+                            glm::vec3 spawn_pos = t_npc->spawn_origin;
+                            t_npc->grounded_once = false;
+                            if (t_npc->hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+                                if (auto hit = m_collision_bvh.trace_ground(spawn_pos, 48.0f, 192.0f)) {
+                                    spawn_pos.z = hit->z;
+                                    t_npc->grounded_once = true;
+                                }
+                            }
+                            t_npc->last_progress_pos = spawn_pos;
                             const glm::quat spawn_rot = qangle_to_quat(t_npc->spawn_angles);
                             if (auto* t_lt = m_registry.try_get<ecs::LocalTransform>(t_h)) {
-                                t_lt->origin = t_npc->spawn_origin;
+                                t_lt->origin = spawn_pos;
                                 t_lt->angles = t_npc->spawn_angles;
                                 t_lt->local_quat = spawn_rot;
                             }
                             if (auto* t_wt = m_registry.try_get<ecs::WorldTransform>(t_h)) {
-                                t_wt->pos = t_npc->spawn_origin;
-                                t_wt->prev_pos = t_npc->spawn_origin;
+                                t_wt->pos = spawn_pos;
+                                t_wt->prev_pos = spawn_pos;
                                 t_wt->angles = t_npc->spawn_angles;
                                 t_wt->rot = spawn_rot;
                                 t_wt->prev_rot = spawn_rot;
+                            }
+                            if (auto* t_ac = m_registry.try_get<AnimComponent>(t_h)) {
+                                t_ac->seq = t_ac->default_seq;
+                                t_ac->prev_seq = -1;
+                                t_ac->cycle = 0.0f;
+                                t_ac->prev_cycle = 0.0f;
+                                t_ac->blend_weight = 1.0f;
+                                t_ac->prev_blend_weight = 1.0f;
+                                t_ac->playback_rate = 1.0f;
+                                t_ac->hold_animation = false;
+                                t_ac->finished = false;
                             }
                             if (auto* t_bird = m_registry.try_get<BirdComponent>(t_h)) {
                                 t_bird->state = BirdState::IdleOnGround;
@@ -1475,9 +1534,15 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
 
     case SimEntityKind::PropDynamic:
     case SimEntityKind::Npc:
-        if (kind == SimEntityKind::Npc && util::equals_ignore_case(ev.input, "FlyAway")) {
-            trigger_bird_fly_away(handle, ev.parameter, nullptr);
-            break;
+        if (kind == SimEntityKind::Npc) {
+            if (util::equals_ignore_case(ev.input, "FlyAway")) {
+                trigger_bird_fly_away(handle, ev.parameter, nullptr);
+                break;
+            }
+            if (util::equals_ignore_case(ev.input, "JumpAtTarget")) {
+                start_npc_jump_at_target(handle, ev.parameter);
+                break;
+            }
         }
         if (auto* ac = m_registry.try_get<AnimComponent>(handle); ac && ac->skeleton_index < m_skeletons.size()) {
             const auto& skel = m_skeletons[ac->skeleton_index];
@@ -2159,12 +2224,16 @@ void SimWorld::run_audio_system() {
     float best_los_dist = std::numeric_limits<float>::infinity();
     entt::entity best_any = entt::null;
     float best_any_dist = std::numeric_limits<float>::infinity();
+    entt::entity sole_enabled = entt::null;
+    uint32_t enabled_sc_count = 0u;
 
     auto sc_view =
         m_registry
             .view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const SoundscapeComponent>();
     for (auto [h, id, wt, vis, sc] : sc_view.each()) {
         if (!vis.alive || !vis.enabled) continue;
+        sole_enabled = h;
+        enabled_sc_count += 1u;
         const float dist = glm::length(wt.pos - listener_pos);
         if (sc.radius >= 0.0f && dist > sc.radius) {
             continue;
@@ -2183,7 +2252,12 @@ void SimWorld::run_audio_system() {
         }
     }
 
-    const entt::entity chosen = (best_los != entt::null) ? best_los : best_any;
+    // Fallback when a map has a single enabled env_soundscape whose radius narrowly misses point_viewcontrol
+    // (e.g. ep2_background02: dist=300.05 vs radius=298.0).
+    entt::entity chosen = (best_los != entt::null) ? best_los : best_any;
+    if (chosen == entt::null && enabled_sc_count == 1u) {
+        chosen = sole_enabled;
+    }
     m_soundscape = {};
     if (chosen != entt::null && m_registry.valid(chosen)) {
         const auto& id = m_registry.get<ecs::EntityId>(chosen);

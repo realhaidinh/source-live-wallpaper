@@ -1099,6 +1099,76 @@ TEST_CASE("Audio HL2 Integration: soundscripts, soundscapes, and background01..0
     engine.shutdown();
 }
 
+TEST_CASE("Audio EP2 Integration: ep2_background01..03 soundscapes and ep2_background02 audio assets") {
+    auto hl2_dir = slw::vfs::find_hl2_game_dir();
+    if (!hl2_dir) {
+        MESSAGE("Skipping EP2 audio integration test (Half-Life 2 not installed)");
+        return;
+    }
+    const auto ep2_dir = hl2_dir->parent_path() / "ep2";
+    if (!std::filesystem::exists(ep2_dir / "maps" / "ep2_background02.bsp")) {
+        MESSAGE("Skipping EP2 audio integration test (ep2 not installed)");
+        return;
+    }
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(ep2_dir).has_value());
+
+    slw::audio::AudioConfig acfg{};
+    acfg.open_device = false;
+    acfg.volume = 0.5f;
+    slw::audio::AudioEngine engine;
+    REQUIRE(engine.init(acfg).has_value());
+    engine.set_game_mount_key(ep2_dir.string());
+
+    for (const char* map_name : { "ep2_background01", "ep2_background02", "ep2_background02a", "ep2_background03" }) {
+        const std::string map_path = std::string("maps/") + map_name + ".bsp";
+        auto bsp_bytes = vfs.read_file(map_path);
+        REQUIRE(bsp_bytes.has_value());
+        auto bsp = slw::formats::parse_bsp(bsp_bytes->data);
+        REQUIRE(bsp.has_value());
+
+        REQUIRE(engine.load_map_audio(vfs, bsp->entities).has_value());
+        CHECK(engine.stats().missing_assets == 0u);
+
+        const auto scs = slw::formats::extract_soundscapes(bsp->entities);
+        CHECK(!scs.empty());
+        for (const auto& sc : scs) {
+            const std::string key = slw::util::to_lower_ascii(sc.soundscape_name);
+            CHECK_MESSAGE(engine.soundscapes().contains(key),
+                          "Missing soundscape '", sc.soundscape_name, "' in ", map_path);
+        }
+
+        slw::sim::SimWorld world;
+        world.load(bsp->entities);
+        world.step();
+        slw::sim::SimSnapshot snap{};
+        world.write_snapshot(snap);
+        CHECK_MESSAGE(snap.soundscape.active, "Expected active soundscape on ", map_path);
+
+        slw::audio::ListenerState listener{};
+        listener.origin = snap.camera.curr_origin;
+        engine.sync_snapshot(snap, listener);
+
+        std::vector<float> buf(4800u * 2u, 0.0f);
+        float max_rms = 0.0f;
+        for (int b = 0; b < 80; ++b) {
+            engine.mix_frames(buf.data(), 4800u, 48000u);
+            auto [rl, rr] = compute_stereo_rms(buf);
+            max_rms = std::max(max_rms, std::max(rl, rr));
+            if (max_rms > 0.0f && b >= 4) break;
+        }
+        MESSAGE(map_path << ": soundscape_active=" << snap.soundscape.active
+                         << " voices=" << engine.stats().active_voices
+                         << " missing=" << engine.stats().missing_assets
+                         << " max_rms=" << max_rms);
+        CHECK_MESSAGE(max_rms > 0.0f, "Expected non-silent mixed audio on ", map_path);
+    }
+
+    engine.unload_map();
+    engine.shutdown();
+}
+
 #ifdef _WIN32
 TEST_CASE("Audio Mute: Win32 WASAPI AudioMuteWatcher lifecycle") {
     slw::host::AudioMuteWatcher watcher;

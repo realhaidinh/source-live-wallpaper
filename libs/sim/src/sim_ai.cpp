@@ -198,6 +198,9 @@ void SimWorld::resolve_npc_sequences(entt::entity handle, NpcComponent& npc, con
     if (npc.idle_seq < 0) npc.idle_seq = ac.default_seq;
     if (npc.walk_seq < 0) npc.walk_seq = npc.idle_seq;
     if (npc.run_seq < 0) npc.run_seq = npc.walk_seq;
+    npc.jump_start_seq = pick_first({ "jump_start", "fly_in" });
+    npc.jump_glide_seq = pick_first({ "jump_glide", "glide" });
+    npc.jump_stop_seq = pick_first({ "jump_stop", "land" });
 }
 
 void SimWorld::release_npc_hint(entt::entity npc_handle) {
@@ -1008,7 +1011,7 @@ bool SimWorld::start_scripted_schedule(entt::entity sched_handle, uint32_t activ
             any_started = true;
         } else if (goal_ent != entt::null && m_registry.valid(goal_ent)) {
             const auto& g_wt = m_registry.get<ecs::WorldTransform>(goal_ent);
-            const bool run = (sc->schedule == 3);
+            const bool run = (sc->schedule == 3 || sc->schedule == 4);
             if (m_registry.try_get<PathCornerComponent>(goal_ent) != nullptr) {
                 npc.goal_kind = NpcGoalKind::PathCorner;
                 npc.goal_entity = goal_ent;
@@ -1022,6 +1025,66 @@ bool SimWorld::start_scripted_schedule(entt::entity sched_handle, uint32_t activ
         }
     }
     return any_started;
+}
+
+bool SimWorld::start_npc_jump_at_target(entt::entity npc_handle, std::string_view target_name) {
+    if (npc_handle == entt::null || !m_registry.valid(npc_handle) || target_name.empty()) return false;
+    auto* npc = m_registry.try_get<NpcComponent>(npc_handle);
+    auto* lt = m_registry.try_get<ecs::LocalTransform>(npc_handle);
+    const auto* vis = m_registry.try_get<ecs::Visibility>(npc_handle);
+    if (!npc || !lt || !vis || !vis->alive || npc->is_template) return false;
+
+    const entt::entity tgt = find_first_handle_by_target(target_name);
+    if (tgt == entt::null || !m_registry.valid(tgt)) return false;
+    const auto* tgt_wt = m_registry.try_get<ecs::WorldTransform>(tgt);
+    if (!tgt_wt) return false;
+
+    release_npc_hint(npc_handle);
+    npc->goal_kind = NpcGoalKind::None;
+    npc->goal_entity = entt::null;
+    npc->has_move_goal = false;
+    npc->waypoints.clear();
+    npc->waypoint_idx = 0u;
+    npc->busy_active = false;
+    npc->align_goal_yaw = false;
+    npc->velocity = glm::vec3(0.0f);
+    npc->ambient_state = AmbientFsmState::Idle;
+
+    const glm::vec3 start = lt->origin;
+    const glm::vec3 target = tgt_wt->pos;
+    const glm::vec3 delta = target - start;
+    const float horiz = std::hypot(delta.x, delta.y);
+    constexpr float k_jump_gravity = 600.0f; // HL2 sv_gravity
+    const float apex_z = std::max(start.z, target.z) + std::clamp(horiz * 0.14f, 64.0f, 220.0f);
+    const float vz0 = std::sqrt(2.0f * k_jump_gravity * std::max(1.0f, apex_z - start.z));
+    const float t_up = vz0 / k_jump_gravity;
+    const float t_down = std::sqrt(2.0f * std::max(1.0f, apex_z - target.z) / k_jump_gravity);
+    const float total_t = std::max(0.25f, t_up + t_down);
+
+    npc->jumping = true;
+    npc->falling = false;
+    npc->jump_glide_started = false;
+    npc->jump_elapsed = 0.0f;
+    npc->jump_duration = total_t;
+    npc->jump_gravity = k_jump_gravity;
+    npc->jump_kill_z = std::min(start.z, target.z) - 1200.0f;
+    npc->jump_velocity = glm::vec3(delta.x / total_t, delta.y / total_t, vz0);
+
+    if (horiz > 1.0f) {
+        lt->angles.y = glm::degrees(std::atan2(delta.y, delta.x));
+        lt->local_quat = qangle_to_quat(lt->angles);
+    }
+
+    if (auto* ac = m_registry.try_get<AnimComponent>(npc_handle)) {
+        const uint32_t npc_id = m_registry.get<ecs::EntityId>(npc_handle).value;
+        const int32_t start_seq = (npc->jump_start_seq >= 0) ? npc->jump_start_seq : npc->jump_glide_seq;
+        if (start_seq >= 0) {
+            start_sequence_on_entity(npc_handle, *ac, start_seq, true, npc_id);
+            ac->hold_animation = true;
+            ac->playback_rate = 1.0f;
+        }
+    }
+    return true;
 }
 
 void SimWorld::run_npc_navigation_system(float fdt) {
@@ -1038,12 +1101,96 @@ void SimWorld::run_npc_navigation_system(float fdt) {
         }
     }
 
+    auto& to_despawn = m_scratch_despawn;
+    to_despawn.clear();
+
     auto view =
         m_registry
             .view<const ecs::EntityId, ecs::LocalTransform, ecs::WorldTransform, const ecs::Visibility, NpcComponent>();
     for (auto [h, id, lt, wt, vis, npc] : view.each()) {
         if (!vis.alive || npc.is_template) continue;
         if (m_registry.any_of<BirdComponent>(h)) continue; // Driven by run_bird_system()
+
+        auto* ac = m_registry.try_get<AnimComponent>(h);
+
+        // Ballistic jump / free-fall (e.g. npc_antlion JumpAtTarget across or off cliffs)
+        if (npc.jumping || npc.falling) {
+            npc.jump_elapsed += fdt;
+            npc.jump_velocity.z -= npc.jump_gravity * fdt;
+            npc.jump_velocity.z = std::max(npc.jump_velocity.z, -1600.0f);
+            lt.origin += npc.jump_velocity * fdt;
+
+            const float horiz_speed = std::hypot(npc.jump_velocity.x, npc.jump_velocity.y);
+            if (horiz_speed > 4.0f) {
+                const float target_yaw = glm::degrees(std::atan2(npc.jump_velocity.y, npc.jump_velocity.x));
+                lt.angles.y = math::move_yaw_toward(lt.angles.y, target_yaw, 360.0f * fdt);
+                lt.local_quat = qangle_to_quat(lt.angles);
+            }
+
+            if (ac && npc.jump_glide_seq >= 0 && !npc.jump_glide_started &&
+                (npc.jump_elapsed >= 0.45f || ac->finished)) {
+                npc.jump_glide_started = true;
+                start_sequence_on_entity(h, *ac, npc.jump_glide_seq, true, id.value);
+                ac->hold_animation = true;
+                ac->playback_rate = 1.0f;
+            }
+
+            bool landed = false;
+            if (npc.jumping && npc.jump_elapsed >= npc.jump_duration) {
+                if (!m_collision_bvh.empty()) {
+                    if (auto hit = m_collision_bvh.trace_ground(lt.origin, 48.0f, 128.0f)) {
+                        lt.origin.z = hit->z;
+                        landed = true;
+                    } else {
+                        npc.jumping = false;
+                        npc.falling = true;
+                    }
+                } else {
+                    landed = true;
+                }
+            } else if (npc.falling) {
+                if (!m_collision_bvh.empty() && npc.jump_velocity.z <= 0.0f) {
+                    const float step_down = std::max(64.0f, -npc.jump_velocity.z * fdt + 32.0f);
+                    if (auto hit = m_collision_bvh.trace_ground(lt.origin, 24.0f, step_down);
+                        hit && lt.origin.z <= hit->z + 8.0f) {
+                        lt.origin.z = hit->z;
+                        landed = true;
+                    }
+                }
+                if (!landed && lt.origin.z < npc.jump_kill_z) {
+                    to_despawn.push_back(h);
+                    continue;
+                }
+            }
+
+            if (landed) {
+                npc.jumping = false;
+                npc.falling = false;
+                npc.jump_glide_started = false;
+                npc.jump_velocity = glm::vec3(0.0f);
+                npc.velocity = glm::vec3(0.0f);
+                npc.grounded_once = true;
+                npc.ambient_state = AmbientFsmState::Idle;
+                npc.ambient_timer = m_sim_time + 2.5;
+                if (ac) {
+                    ac->hold_animation = false;
+                    if (npc.jump_stop_seq >= 0) {
+                        start_sequence_on_entity(h, *ac, npc.jump_stop_seq, true, id.value);
+                        ac->playback_rate = 1.0f;
+                    } else if (npc.idle_seq >= 0) {
+                        start_sequence_on_entity(h, *ac, npc.idle_seq, false, id.value);
+                        ac->playback_rate = 1.0f;
+                    }
+                }
+            }
+
+            if (!m_registry.any_of<ecs::ParentLink>(h)) {
+                wt.pos = lt.origin;
+                wt.angles = lt.angles;
+                wt.rot = qangle_to_quat(lt.angles);
+            }
+            continue;
+        }
 
         // Kick off initial path_corner patrol if configured via entity "target" keyvalue
         if (npc.goal_kind == NpcGoalKind::None && !npc.initial_path_target.empty()) {
@@ -1075,15 +1222,15 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                     } else {
                         npc.goal_kind = NpcGoalKind::None;
                         npc.goal_entity = entt::null;
+                        npc.ambient_timer = std::max(npc.ambient_timer, m_sim_time + 2.0);
                     }
                 } else {
                     npc.goal_kind = NpcGoalKind::None;
                     npc.goal_entity = entt::null;
+                    npc.ambient_timer = std::max(npc.ambient_timer, m_sim_time + 2.0);
                 }
             }
         }
-
-        auto* ac = m_registry.try_get<AnimComponent>(h);
 
         auto finish_move_goal = [&](NpcComponent& n) {
             n.has_move_goal = false;
@@ -1156,53 +1303,75 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                 lt.origin += npc.velocity * fdt;
 
                 // Grounding raycast against world brush/displacement BVH
+                bool cliff_blocked = false;
                 if (npc.hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
-                    if (auto hit = m_collision_bvh.trace_ground(lt.origin, 28.0f, 128.0f)) {
+                    if (auto hit = m_collision_bvh.trace_ground(lt.origin, 32.0f, 128.0f)) {
                         lt.origin.z = hit->z;
                         npc.grounded_once = true;
+                    } else if (npc.grounded_once) {
+                        // Prevent ground NPCs from walking horizontally off cliffs into midair.
+                        cliff_blocked = true;
+                        lt.origin = prev_origin;
+                        npc.velocity = glm::vec3(0.0f);
+                        npc.has_move_goal = false;
+                        npc.waypoints.clear();
+                        if (npc.goal_kind == NpcGoalKind::PathCorner ||
+                            npc.goal_kind == NpcGoalKind::ScriptedSchedule ||
+                            npc.goal_kind == NpcGoalKind::Ambient) {
+                            npc.goal_kind = NpcGoalKind::None;
+                            npc.goal_entity = entt::null;
+                            npc.ambient_state = AmbientFsmState::Idle;
+                            npc.ambient_timer = m_sim_time + 2.0;
+                        }
+                        if (ac && npc.idle_seq >= 0 && ac->seq != npc.idle_seq) {
+                            start_sequence_on_entity(h, *ac, npc.idle_seq, false, id.value);
+                            ac->playback_rate = 1.0f;
+                        }
                     }
                 }
 
-                // Smooth yaw rotation toward velocity
-                const float horiz_speed = std::hypot(npc.velocity.x, npc.velocity.y);
-                if (horiz_speed > 4.0f) {
-                    const float target_yaw = glm::degrees(std::atan2(npc.velocity.y, npc.velocity.x));
-                    lt.angles.y = math::move_yaw_toward(lt.angles.y, target_yaw, 240.0f * fdt);
-                    lt.local_quat = qangle_to_quat(lt.angles);
-                }
-
-                // Drive walk/run sequence with speed-matched playback_rate (prevents foot sliding)
-                if (ac) {
-                    const int32_t move_seq = npc.running ? npc.run_seq : npc.walk_seq;
-                    if (move_seq >= 0 && ac->seq != move_seq) {
-                        start_sequence_on_entity(h, *ac, move_seq, false, id.value);
+                if (!cliff_blocked) {
+                    // Smooth yaw rotation toward velocity
+                    const float horiz_speed = std::hypot(npc.velocity.x, npc.velocity.y);
+                    if (horiz_speed > 4.0f) {
+                        const float target_yaw = glm::degrees(std::atan2(npc.velocity.y, npc.velocity.x));
+                        lt.angles.y = math::move_yaw_toward(lt.angles.y, target_yaw, 240.0f * fdt);
+                        lt.local_quat = qangle_to_quat(lt.angles);
                     }
-                    const float actual_step_dist =
+
+                    // Drive walk/run sequence with speed-matched playback_rate (prevents foot sliding)
+                    if (ac) {
+                        const int32_t move_seq = npc.running ? npc.run_seq : npc.walk_seq;
+                        if (move_seq >= 0 && ac->seq != move_seq) {
+                            start_sequence_on_entity(h, *ac, move_seq, false, id.value);
+                        }
+                        const float actual_step_dist =
+                            (npc.hull == NpcHullKind::Air)
+                                ? glm::distance(lt.origin, prev_origin)
+                                : std::hypot(lt.origin.x - prev_origin.x, lt.origin.y - prev_origin.y);
+                        const float actual_speed = actual_step_dist / fdt;
+                        const float ref_speed = std::max(1.0f, npc.running ? npc.run_ref_speed : npc.walk_ref_speed);
+                        ac->playback_rate = std::clamp(actual_speed / ref_speed, 0.45f, 1.75f);
+                    }
+
+                    // Stuck detection: guarantee no NPC stays stuck > 10 s (3D distance for Air NPCs)
+                    const float prog_dist =
                         (npc.hull == NpcHullKind::Air)
-                            ? glm::distance(lt.origin, prev_origin)
-                            : std::hypot(lt.origin.x - prev_origin.x, lt.origin.y - prev_origin.y);
-                    const float actual_speed = actual_step_dist / fdt;
-                    const float ref_speed = std::max(1.0f, npc.running ? npc.run_ref_speed : npc.walk_ref_speed);
-                    ac->playback_rate = std::clamp(actual_speed / ref_speed, 0.45f, 1.75f);
-                }
-
-                // Stuck detection: guarantee no NPC stays stuck > 10 s (3D distance for Air NPCs)
-                const float prog_dist =
-                    (npc.hull == NpcHullKind::Air)
-                        ? glm::distance(lt.origin, npc.last_progress_pos)
-                        : std::hypot(lt.origin.x - npc.last_progress_pos.x, lt.origin.y - npc.last_progress_pos.y);
-                if (prog_dist >= 10.0f) {
-                    npc.last_progress_pos = lt.origin;
-                    npc.stuck_timer = 0.0f;
-                } else {
-                    npc.stuck_timer += fdt;
-                    if (npc.stuck_timer >= 4.0f) {
-                        // Advance past blocked waypoint or finish move goal
-                        npc.stuck_timer = 0.0f;
+                            ? glm::distance(lt.origin, npc.last_progress_pos)
+                            : std::hypot(lt.origin.x - npc.last_progress_pos.x, lt.origin.y - npc.last_progress_pos.y);
+                    if (prog_dist >= 10.0f) {
                         npc.last_progress_pos = lt.origin;
-                        npc.waypoint_idx += 1u;
-                        if (npc.waypoint_idx >= npc.waypoints.size()) {
-                            finish_move_goal(npc);
+                        npc.stuck_timer = 0.0f;
+                    } else {
+                        npc.stuck_timer += fdt;
+                        if (npc.stuck_timer >= 4.0f) {
+                            // Advance past blocked waypoint or finish move goal
+                            npc.stuck_timer = 0.0f;
+                            npc.last_progress_pos = lt.origin;
+                            npc.waypoint_idx += 1u;
+                            if (npc.waypoint_idx >= npc.waypoints.size()) {
+                                finish_move_goal(npc);
+                            }
                         }
                     }
                 }
@@ -1237,12 +1406,17 @@ void SimWorld::run_npc_navigation_system(float fdt) {
             wt.rot = qangle_to_quat(lt.angles);
         }
     }
+
+    for (entt::entity dh : to_despawn) {
+        kill_entity(dh);
+    }
 }
 
 void SimWorld::run_ambient_fsm_system() {
     auto view = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, NpcComponent>();
     for (auto [h, id, wt, vis, npc] : view.each()) {
         if (!vis.alive || npc.is_template || npc.is_stationary) continue;
+        if (npc.jumping || npc.falling) continue;
         if (m_registry.any_of<BirdComponent>(h)) continue;
 
         // Scripted goals (ScriptedSequence, ScriptedSchedule, ActBusy, ActBusyLeave, PathCorner, FlyAway)

@@ -124,6 +124,7 @@ struct MathCounterComponent {
 
 struct PointTemplateComponent {
     std::vector<std::string> template_names;
+    bool dont_remove = false;
 };
 
 struct CameraControlComponent {
@@ -259,6 +260,7 @@ struct NpcComponent {
     entt::entity owner_maker = entt::null;
     std::string hint_group;
     std::string initial_path_target;
+    std::string configured_initial_path_target;
     glm::vec3 spawn_origin{ 0.0f };
     glm::vec3 spawn_angles{ 0.0f };
 
@@ -272,6 +274,9 @@ struct NpcComponent {
     int32_t idle_seq = -1;
     int32_t walk_seq = -1;
     int32_t run_seq = -1;
+    int32_t jump_start_seq = -1;
+    int32_t jump_glide_seq = -1;
+    int32_t jump_stop_seq = -1;
 
     NpcGoalKind goal_kind = NpcGoalKind::None;
     entt::entity goal_entity = entt::null;
@@ -292,6 +297,16 @@ struct NpcComponent {
     double busy_finish_time = 0.0;
     uint8_t script_phase = 0; // 0=Idle, 1=MoveTo, 2=Entry, 3=Play, 4=PostIdle
     bool grounded_once = false;
+
+    // Scripted ballistic jump / chasm free-fall state (e.g. npc_antlion JumpAtTarget)
+    bool jumping = false;
+    bool falling = false;
+    bool jump_glide_started = false;
+    float jump_elapsed = 0.0f;
+    float jump_duration = 0.0f;
+    float jump_gravity = 600.0f;
+    float jump_kill_z = -1.0e9f;
+    glm::vec3 jump_velocity{ 0.0f };
 
     // M11 Ambient FSM & desktop interaction state
     AmbientFsmState ambient_state = AmbientFsmState::Idle;
