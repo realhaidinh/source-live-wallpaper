@@ -719,6 +719,8 @@ struct WorldRenderer::Impl {
     bool use_mdi = false;
     bool draw_ring_overflow_warned = false;
     bool exposure_needs_reset = true;
+    uint32_t exposure_frame_counter = 0u;
+    float exposure_accum_dt = 0.0f;
     uint32_t last_cluster_width = 0;
     uint32_t last_cluster_height = 0;
     float last_cluster_fov43 = 0.0f;
@@ -2114,10 +2116,17 @@ WorldRenderer::~WorldRenderer() {
     shutdown();
 }
 
-VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir) {
+VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir,
+                                     const GraphicsConfig* initial_graphics) {
 
     shutdown();
     m_impl->rhi = &rhi;
+    if (initial_graphics != nullptr) {
+        m_impl->graphics = *initial_graphics;
+        if (auto r = rhi.set_texture_filter(to_rhi_texture_filter(m_impl->graphics.texture_filtering)); !r) {
+            log::warn("Failed to apply initial texture filter: {}", r.error().message);
+        }
+    }
 
     // Prefer packed B10G11R11_UFLOAT_PACK32 (4 B/sample vs 8 B/sample for RGBA16F) when supported;
     // halves HDR 4x MSAA + resolve target memory (~39.6 MiB saved at 1080p).
@@ -4196,6 +4205,20 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
     const bool use_auto_exposure = clustered_lights_enabled && atmosphere && atmosphere->tonemap.auto_exposure &&
                                    m_impl->has_scene && m_impl->vk_exposure_pipe != VK_NULL_HANDLE;
+    const bool exposure_reset_now =
+        use_auto_exposure && (m_impl->exposure_needs_reset || atmosphere->tonemap.reset_exposure);
+    bool run_exposure_now = false;
+    float exposure_step_dt = frame_dt;
+    if (use_auto_exposure) {
+        m_impl->exposure_accum_dt += frame_dt;
+        if (exposure_reset_now || (m_impl->exposure_frame_counter % 3u) == 0u) {
+            run_exposure_now = true;
+            exposure_step_dt = m_impl->exposure_accum_dt;
+            m_impl->exposure_accum_dt = 0.0f;
+        }
+        m_impl->exposure_frame_counter += 1u;
+    }
+    fg.cam_forward_and_dt = glm::vec4(basis.forward, run_exposure_now ? exposure_step_dt : frame_dt);
     if (atmosphere) {
         fg.tonemap_params = glm::vec4(atmosphere->tonemap.auto_exposure_min, atmosphere->tonemap.auto_exposure_max,
                                       atmosphere->tonemap.tonemap_rate, atmosphere->tonemap.bloom_scale);
@@ -5223,8 +5246,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
-    // Optional Pass 2b: Auto-exposure compute pass (env_tonemap_controller)
-    if (use_auto_exposure) {
+    // Optional Pass 2b: Auto-exposure compute pass (env_tonemap_controller, cadenced every 3rd frame)
+    if (run_exposure_now) {
         const VkBuffer exp_buf = rhi->get_vk_buffer(m_impl->exposure_buffer);
         if (exp_buf != VK_NULL_HANDLE) {
             // Cross-frame WAR/WAW guard: previous in-flight frame's compute write and tonemap read must finish.
@@ -5247,7 +5270,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         pipe_binds += 1u;
         ExposurePushConstants epc{};
         epc.hdr_texture_index = m_impl->hdr_resolve_bindless;
-        epc.reset = (m_impl->exposure_needs_reset || atmosphere->tonemap.reset_exposure) ? 1u : 0u;
+        epc.reset = exposure_reset_now ? 1u : 0u;
         epc.key_value = atmosphere->tonemap.key_value;
         m_impl->exposure_needs_reset = false;
         vkCmdPushConstants(cmd, layout,
@@ -5299,12 +5322,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_impl->vk_tonemap_pipe);
         pipe_binds += 1u;
 
+        const bool ss_x = (rw > target.width);
+        const bool ss_y = (rh > target.height);
         TonemapPushConstants tpc{};
         tpc.hdr_texture_index = m_impl->hdr_resolve_bindless;
         tpc.exposure = exposure;
         tpc.mode = !m_impl->has_scene ? 1u : (use_auto_exposure ? 2u : 0u);
-        tpc.flags = (rw > target.width || rh > target.height) ? k_tonemap_flag_supersample : 0u;
-        tpc.inv_src_size = { 1.0f / static_cast<float>(rw), 1.0f / static_cast<float>(rh) };
+        tpc.flags = (ss_x || ss_y) ? k_tonemap_flag_supersample : 0u;
+        tpc.inv_src_size = { ss_x ? (1.0f / static_cast<float>(rw)) : 0.0f,
+                             ss_y ? (1.0f / static_cast<float>(rh)) : 0.0f };
         vkCmdPushConstants(cmd, layout,
                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
                            sizeof(tpc), &tpc);

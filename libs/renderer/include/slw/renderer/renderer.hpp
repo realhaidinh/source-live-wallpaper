@@ -170,7 +170,8 @@ public:
     WorldRenderer(const WorldRenderer&) = delete;
     WorldRenderer& operator=(const WorldRenderer&) = delete;
 
-    [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir);
+    [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir,
+                                        const GraphicsConfig* initial_graphics = nullptr);
     void shutdown();
 
     [[nodiscard]] VoidResult apply_graphics_config(const GraphicsConfig& cfg);

@@ -531,7 +531,7 @@ struct RenderRuntime {
             release_gpu();
             return r;
         }
-        if (auto r = renderer.initialize(rhi, shader_dir); !r) {
+        if (auto r = renderer.initialize(rhi, shader_dir, &cfg.graphics); !r) {
             release_gpu();
             return r;
         }
