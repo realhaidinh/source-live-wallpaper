@@ -1345,11 +1345,12 @@ TEST_CASE("Audio Formats: MDL SequenceEvent parsing (legacy, new-style, and boun
     put_i32(k_so + 24, 2);   // numevents
     put_i32(k_so + 28, static_cast<int32_t>(k_ev_base - k_so)); // eventindex
 
-    // Event 0: legacy numeric ID 5004 (AE_CL_PLAYSOUND)
+    // Event 0: legacy numeric ID 5004 (AE_CL_PLAYSOUND) with stale nonzero szeventindex (must NOT populate event_name!)
     put_f32(k_ev_base + 0, 0.25f);
     put_i32(k_ev_base + 4, 5004);
     put_i32(k_ev_base + 8, 0);
     put_str(k_ev_base + 12, "NPC_Crow.Flap");
+    put_i32(k_ev_base + 76, 160); // stale offset pointing to "AE_NPC_LEFTFOOT"
 
     // Event 1: new-style string event (1 << 10)
     constexpr size_t k_ev1 = k_ev_base + 80;
@@ -1367,6 +1368,7 @@ TEST_CASE("Audio Formats: MDL SequenceEvent parsing (legacy, new-style, and boun
     CHECK(skel->sequences[0].events[0].cycle == doctest::Approx(0.25f));
     CHECK(skel->sequences[0].events[0].event == 5004);
     CHECK(skel->sequences[0].events[0].options == "NPC_Crow.Flap");
+    CHECK(skel->sequences[0].events[0].event_name.empty());
     CHECK(skel->sequences[0].events[1].cycle == doctest::Approx(0.75f));
     CHECK(skel->sequences[0].events[1].event_name == "AE_NPC_LEFTFOOT");
     CHECK(skel->sequences[0].events[1].options == "concrete");
@@ -1494,6 +1496,26 @@ actor "citizen"
     std::vector<std::byte> junk(16, std::byte{ 0xAA });
     slw::formats::ScenesImage bad_si;
     CHECK(!bad_si.load_from_bytes(junk).has_value());
+
+    // String-table aliasing DoS bomb (40000 strings aliasing one 1023-byte string > 16 MiB total) is rejected
+    {
+        slw::util::BinaryWriter bomb;
+        const uint32_t n_str = 40000u;
+        const uint32_t entry_off = 20u + n_str * 4u;
+        bomb.write_bytes("VSIF", 4);
+        bomb.write_pod<uint32_t>(2u);
+        bomb.write_pod<uint32_t>(0u);
+        bomb.write_pod<uint32_t>(n_str);
+        bomb.write_pod<uint32_t>(entry_off);
+        for (uint32_t i = 0; i < n_str; ++i) bomb.write_pod<uint32_t>(entry_off);
+        std::string big_s(1023u, 'A');
+        bomb.write_bytes(big_s.data(), big_s.size());
+        bomb.write_pod<uint8_t>(0u);
+        slw::formats::ScenesImage bomb_si;
+        auto br = bomb_si.load_from_bytes(bomb.take_bytes());
+        CHECK(!br.has_value());
+        if (!br.has_value()) CHECK(br.error().code == slw::ErrorCode::OutOfBounds);
+    }
 }
 
 TEST_CASE("Audio Formats: Real HL2 surfaceproperties, MDL sequence events, and scenes.image") {
@@ -1876,11 +1898,34 @@ TEST_CASE("Audio SteamAudio: Embree backend, wall occlusion, default fallback, a
         CHECK(occ_blocked < occ_clear);
         CHECK(occ_blocked < 0.2f);
 
-        // Bake probes + save to cache
+        // Bake probes + save to cache: MUST use UNIFORMFLOOR probes, NOT the 9-probe fallback grid
         std::atomic<bool> cancel{ false };
         auto bake_res = ac.load_or_bake_probes(mesh, cancel);
         REQUIRE(bake_res.has_value());
         CHECK(ac.probe_count() > 0u);
+        CHECK(!ac.used_fallback_probes());
+
+        // Verify simulated room reverb decay times are non-zero / not clamped to 0.05s from reverbScale={0,0,0}
+        ac.start_worker();
+        slw::audio::AcousticSimInput sim_in{};
+        sim_in.listener_pos = { -100, 0, 50 };
+        sim_in.listener_forward = { 1, 0, 0 };
+        sim_in.listener_up = { 0, 0, 1 };
+        sim_in.source_count = 1;
+        sim_in.sources[0] = { 1u, { -50, 0, 50 }, 1000.0f };
+        ac.submit_sim_input(sim_in);
+        slw::audio::AcousticSimOutput sim_out{};
+        for (int w = 0; w < 30; ++w) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            if (ac.try_read_sim_output(sim_out) && sim_out.has_reverb) break;
+        }
+        CHECK(sim_out.has_reverb);
+        CHECK(sim_out.reverb_times[0] > 0.06f);
+
+        // Verify live quality switch updates quality()
+        ac.set_quality(slw::AcousticsQuality::Low);
+        CHECK(ac.quality() == slw::AcousticsQuality::Low);
+
         ac.shutdown();
     }
 
@@ -1965,7 +2010,8 @@ TEST_CASE("Audio Engine: 4-category volume routing, event_seq dedup, footsteps, 
 
     slw::audio::AudioEngine engine;
     REQUIRE(engine.init(cfg).has_value());
-    REQUIRE(engine.load_map_audio(vfs, elist).has_value());
+    const std::string extra_keys[1] = { "Test.Dialogue" };
+    REQUIRE(engine.load_map_audio(vfs, elist, nullptr, {}, {}, extra_keys).has_value());
 
     slw::audio::ListenerState listener{};
     slw::sim::SimSnapshot snap{};

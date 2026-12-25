@@ -147,6 +147,11 @@ struct TelemetryPayload {
     std::string desktop_mode;
     float last_load_ms = 0.0f;
     bool last_load_cache_hit = false;
+    bool steam_audio_active = false;
+    bool embree_active = false;
+    bool probe_bake_in_progress = false;
+    uint32_t probe_count = 0;
+    uint32_t audio_active_voices = 0;
 };
 
 struct MonitorEntry {

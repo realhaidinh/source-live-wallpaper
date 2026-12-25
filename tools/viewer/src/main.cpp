@@ -5,7 +5,9 @@
 #include "slw/core/string_util.hpp"
 #include "slw/core/thread_pool.hpp"
 #include "slw/formats/ani.hpp"
+#include "slw/formats/bsp.hpp"
 #include "slw/formats/mdl.hpp"
+#include "slw/formats/vcd.hpp"
 #include "slw/formats/vmt.hpp"
 #include "slw/formats/vtf.hpp"
 #include "slw/renderer/renderer.hpp"
@@ -912,7 +914,28 @@ int main(int argc, char** argv) {
         acfg.open_device = true;
         if (auto ar = audio_engine.init(acfg); ar) {
             audio_engine.set_game_mount_key(mount_dir.string());
-            if (auto lr = audio_engine.load_map_audio(vfs, scene_res->entities); !lr) {
+            std::optional<slw::formats::BspFile> audio_bsp;
+            const std::string bsp_vpath = slw::util::normalize_map_virtual_path(cfg.map);
+            if (auto bf = vfs.read_file(bsp_vpath)) {
+                if (auto parsed = slw::formats::parse_bsp(bf->data)) audio_bsp = std::move(*parsed);
+            }
+            std::vector<std::string> extra_keys;
+            for (const auto& skel : scene_res->skeletons) {
+                for (const auto& seq : skel.sequences) {
+                    for (const auto& ev : seq.events) {
+                        if (!ev.options.empty() &&
+                            (slw::util::equals_ignore_case(ev.event_name, "AE_CL_PLAYSOUND") ||
+                             slw::util::equals_ignore_case(ev.event_name, "AE_SV_PLAYSOUND") || ev.event == 5004 ||
+                             ev.event == 1008)) {
+                            extra_keys.push_back(ev.options);
+                        }
+                    }
+                }
+            }
+            const std::string_view map_stem = slw::util::strip_map_path_to_stem(cfg.map);
+            if (auto lr = audio_engine.load_map_audio(vfs, scene_res->entities, audio_bsp ? &*audio_bsp : nullptr,
+                                                      map_stem, cfg.cache_dir, extra_keys);
+                !lr) {
                 slw::log::warn("Viewer audio load warning: {}", lr.error().message);
             }
         }

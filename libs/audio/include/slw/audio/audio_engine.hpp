@@ -11,10 +11,13 @@
 
 #include <glm/vec3.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
+#include <string>
 #include <string_view>
 
 namespace slw::audio {
@@ -85,12 +88,11 @@ public:
 
     // Prepares map audio assets/scripts/acoustics off-lock without mutating live playback state.
     // Safe to run on a background loader thread while another map is playing.
-    [[nodiscard]] Result<PreparedMapAudioPtr> prepare_map_audio(const vfs::FileSystem& vfs,
-                                                                const formats::EntityList& entities,
-                                                                std::string_view game_mount_key = {},
-                                                                const formats::BspFile* bsp = nullptr,
-                                                                std::string_view map_stem = {},
-                                                                std::filesystem::path cache_dir = {});
+    [[nodiscard]] Result<PreparedMapAudioPtr>
+    prepare_map_audio(const vfs::FileSystem& vfs, const formats::EntityList& entities,
+                      std::string_view game_mount_key = {}, const formats::BspFile* bsp = nullptr,
+                      std::string_view map_stem = {}, std::filesystem::path cache_dir = {},
+                      std::span<const std::string> extra_sound_keys = {}, std::atomic<bool>* cancel_flag = nullptr);
 
     // Atomically installs a PreparedMapAudio result on the control/render thread.
     void commit_prepared_map_audio(PreparedMapAudioPtr prepared);
@@ -98,7 +100,8 @@ public:
     // Convenience synchronous helper: prepare_map_audio() + commit_prepared_map_audio().
     [[nodiscard]] VoidResult load_map_audio(const vfs::FileSystem& vfs, const formats::EntityList& entities,
                                             const formats::BspFile* bsp = nullptr, std::string_view map_stem = {},
-                                            std::filesystem::path cache_dir = {});
+                                            std::filesystem::path cache_dir = {},
+                                            std::span<const std::string> extra_sound_keys = {});
     void unload_map();
 
     // Applies latest simulation snapshot and listener orientation from the control/render thread.

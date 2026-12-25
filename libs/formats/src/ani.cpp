@@ -1116,7 +1116,7 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
                     ev.type = util::read_le<int32_t>(mdl_bytes, eo + 8);
                     ev.options = util::read_cstr_bounded(mdl_bytes, eo + 12u, 64u);
                     const int32_t ev_name_off = util::read_le<int32_t>(mdl_bytes, eo + 76);
-                    if (ev_name_off > 0) {
+                    if ((ev.type & k_ae_type_new_style) != 0 && ev_name_off > 0) {
                         const int64_t abs_ev_name = static_cast<int64_t>(eo) + ev_name_off;
                         if (abs_ev_name >= 0 && static_cast<size_t>(abs_ev_name) < mdl_bytes.size()) {
                             ev.event_name = util::read_cstr_bounded(mdl_bytes, static_cast<size_t>(abs_ev_name));

@@ -1075,9 +1075,13 @@ void draw_ui(UiAppState& app) {
                 ImGui::Spacing();
                 ImGui::Checkbox("Auto-mute when other apps play audio (WASAPI)", &app.auto_mute_other_audio);
                 ImGui::Checkbox("Auto-mute when wallpaper is paused", &app.mute_when_paused);
-                ImGui::TextDisabled("Engine: Steam Audio (phonon.dll dynamic) | Backend: %s",
-                                    app.audio_acoustics_quality == slw::AcousticsQuality::Off ? "Dry Stereo"
-                                                                                              : "Embree / Default");
+                const char* backend_str =
+                    app.telemetry.steam_audio_active
+                        ? (app.telemetry.embree_active ? "Steam Audio (Embree)" : "Steam Audio (Default)")
+                        : "Dry Stereo";
+                ImGui::TextDisabled("Status: %s | Probes: %u%s | Voices: %u", backend_str, app.telemetry.probe_count,
+                                    app.telemetry.probe_bake_in_progress ? " (baking)" : "",
+                                    app.telemetry.audio_active_voices);
                 if (!app.enable_audio) ImGui::EndDisabled();
                 ImGui::EndChild();
 

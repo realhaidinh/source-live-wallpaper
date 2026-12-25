@@ -131,11 +131,13 @@ public:
     [[nodiscard]] bool is_initialized() const noexcept { return m_initialized; }
     [[nodiscard]] bool embree_active() const noexcept { return m_embree_active; }
     [[nodiscard]] bool loaded_probes_from_cache() const noexcept { return m_loaded_probes_from_cache; }
+    [[nodiscard]] bool used_fallback_probes() const noexcept { return m_used_fallback_probes; }
     [[nodiscard]] uint32_t probe_count() const noexcept { return m_probe_count.load(std::memory_order_relaxed); }
     [[nodiscard]] bool probe_bake_in_progress() const noexcept {
         return m_probe_bake_in_progress.load(std::memory_order_relaxed);
     }
-    [[nodiscard]] AcousticsQuality quality() const noexcept { return m_params.quality; }
+    void set_quality(AcousticsQuality q) noexcept { m_quality.store(q, std::memory_order_release); }
+    [[nodiscard]] AcousticsQuality quality() const noexcept { return m_quality.load(std::memory_order_acquire); }
     [[nodiscard]] const SteamAudioApi* api() const noexcept { return m_api; }
 
 #ifdef SLW_HAS_STEAM_AUDIO_HEADERS
@@ -151,6 +153,8 @@ private:
     bool m_initialized = false;
     bool m_embree_active = false;
     bool m_loaded_probes_from_cache = false;
+    bool m_used_fallback_probes = false;
+    std::atomic<AcousticsQuality> m_quality{ AcousticsQuality::High };
     std::atomic<uint32_t> m_probe_count{ 0u };
     std::atomic<bool> m_probe_bake_in_progress{ false };
 

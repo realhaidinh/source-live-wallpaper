@@ -498,10 +498,12 @@ struct AudioEngine::Impl {
     uint64_t next_voice_id = 1u;
     uint64_t last_event_seq = 0u;
 
-    // Zero-alloc pre-allocated reverb delay lines driven by Steam Audio ray-traced reverbTimes
+    // Zero-alloc pre-allocated reverb delay lines driven by Steam Audio ray-traced reverbTimes (spatial voices only)
     static constexpr uint32_t k_reverb_buf_len = 4096u;
+    static constexpr uint32_t k_ipl_frame_size = 512u;
     std::array<float, k_reverb_buf_len> reverb_buf_l{};
     std::array<float, k_reverb_buf_len> reverb_buf_r{};
+    std::array<float, k_ipl_frame_size * 2u> spatial_wet_bus{};
     uint32_t reverb_write_idx = 0u;
 
 #ifdef SLW_HAS_STEAM_AUDIO_HEADERS
@@ -509,9 +511,6 @@ struct AudioEngine::Impl {
     IPLAudioBuffer ipl_mono_buf{};
     IPLAudioBuffer ipl_stereo_buf{};
     bool ipl_buffers_allocated = false;
-    static constexpr uint32_t k_ipl_frame_size = 512u;
-    std::array<float, k_ipl_frame_size> scratch_mono{};
-    std::array<float, k_ipl_frame_size * 2u> scratch_stereo{};
 #endif
 
     AssetCacheMap asset_cache;
@@ -841,7 +840,7 @@ struct AudioEngine::Impl {
             }
         }
 
-        // 2. Mix active voices
+        // 2. Mix active voices in k_ipl_frame_size chunks (zero heap allocations, spatial-only wet bus + HRTF)
         const AcousticsQuality cur_acoustics_q = acoustics_quality.load(std::memory_order_relaxed);
         const bool use_steam_audio = (cur_acoustics_q != AcousticsQuality::Off) && steam_audio_api.is_loaded() &&
                                      active_acoustics && active_acoustics->is_initialized();
@@ -851,180 +850,263 @@ struct AudioEngine::Impl {
 
         const AudioOutputMode cur_output_mode = output_mode.load(std::memory_order_relaxed);
         const float occ_smooth_alpha = std::clamp(dt_block * 12.0f, 0.05f, 1.0f);
+        glm::vec3 listener_up = glm::cross(listener.right, listener.forward);
+        if (glm::length(listener_up) < 1e-4f) {
+            listener_up = glm::vec3(0.0f, 0.0f, 1.0f);
+        } else {
+            listener_up = glm::normalize(listener_up);
+        }
 
-        for (auto& v : voices) {
-            if (v.finished || !v.asset) {
-                v.finished = true;
-                continue;
+        for (uint32_t block_off = 0u; block_off < frame_count; block_off += k_ipl_frame_size) {
+            const uint32_t chunk_frames = std::min(k_ipl_frame_size, frame_count - block_off);
+            float* chunk_out = out + block_off * 2u;
+            if (use_steam_audio) {
+                std::memset(spatial_wet_bus.data(), 0, static_cast<size_t>(chunk_frames) * 2u * sizeof(float));
             }
 
-            const float cat_gain = category_gain(v.category);
-            float gain_l = 0.0f;
-            float gain_r = 0.0f;
-            compute_voice_gains(v, listener, gain_l, gain_r);
-            gain_l *= cat_gain;
-            gain_r *= cat_gain;
-
-            // Apply Steam Audio occlusion/transmission/air absorption for spatial voices
-            if (use_steam_audio && !v.is_global) {
-                float target_occ = 1.0f;
-                float air_avg = 1.0f;
-                for (uint32_t ai = 0; ai < cached_acoustic_output.voice_count; ++ai) {
-                    if (cached_acoustic_output.voices[ai].voice_id == v.voice_id) {
-                        const auto& ao = cached_acoustic_output.voices[ai];
-                        const float trans_avg =
-                            (ao.transmission[0] + ao.transmission[1] + ao.transmission[2]) * (1.0f / 3.0f);
-                        target_occ = std::clamp(ao.occlusion + (1.0f - ao.occlusion) * trans_avg, 0.0f, 1.0f);
-                        air_avg = (ao.air_absorption[0] + ao.air_absorption[1] + ao.air_absorption[2]) * (1.0f / 3.0f);
-                        if (ao.has_path) {
-                            const float path_avg = (ao.path_eq[0] + ao.path_eq[1] + ao.path_eq[2]) * (1.0f / 3.0f);
-                            target_occ = std::max(target_occ, std::clamp(path_avg * 0.7f, 0.0f, 1.0f));
-                        }
-                        break;
-                    }
-                }
-                v.smoothed_occlusion += (target_occ - v.smoothed_occlusion) * occ_smooth_alpha;
-                const float acoustic_scale = std::clamp(v.smoothed_occlusion * air_avg, 0.0f, 1.0f);
-                gain_l *= acoustic_scale;
-                gain_r *= acoustic_scale;
-
-                // Subtle headphone ILD cue when HRTF binaural mode is active
-                if (cur_output_mode == AudioOutputMode::Headphones) {
-                    const glm::vec3 d = v.pos - listener.origin;
-                    const float len = glm::length(d);
-                    if (len > 1e-3f) {
-                        const float side = std::clamp(glm::dot(d / len, listener.right), -1.0f, 1.0f);
-                        gain_l *= (1.0f - 0.15f * std::max(0.0f, side));
-                        gain_r *= (1.0f - 0.15f * std::max(0.0f, -side));
-                    }
-                }
-            }
-
-            const float fade_step = (v.fade_rate > 0.0f) ? (v.fade_rate * inv_sr) : 0.0f;
-            auto step_fade = [&]() noexcept -> float {
-                if (v.fade_rate <= 0.0f) {
-                    v.current_fade = v.target_fade;
-                } else if (v.current_fade < v.target_fade) {
-                    v.current_fade = std::min(v.target_fade, v.current_fade + fade_step);
-                } else if (v.current_fade > v.target_fade) {
-                    v.current_fade = std::max(v.target_fade, v.current_fade - fade_step);
-                }
-                if (v.stop_on_zero && v.current_fade <= 0.0f) {
-                    v.finished = true;
-                }
-                return v.current_fade;
-            };
-
-            const float safe_pitch = std::isfinite(v.pitch) ? std::clamp(v.pitch, 1.0f, 255.0f) : 100.0f;
-            const auto& asset = *v.asset;
-            uint64_t loop_start = 0u;
-            uint64_t loop_end = 0u;
-            compute_effective_loop(asset, loop_start, loop_end);
-
-            const double cursor_step = (static_cast<double>(asset.sample_rate) / static_cast<double>(sample_rate)) *
-                                       (static_cast<double>(safe_pitch) / 100.0);
-
-            if (!asset.is_stream) {
-                if (asset.total_frames == 0u || asset.pcm16.empty()) {
+            for (auto& v : voices) {
+                if (v.finished || !v.asset) {
                     v.finished = true;
                     continue;
                 }
 
-                const double loop_len = (loop_end > loop_start) ? static_cast<double>(loop_end - loop_start) : 0.0;
-                const uint32_t ch = asset.channels;
-                constexpr float k_inv_i16 = 1.0f / 32768.0f;
+                const float cat_gain = category_gain(v.category);
+                float gain_l = 0.0f;
+                float gain_r = 0.0f;
+                compute_voice_gains(v, listener, gain_l, gain_r);
+                gain_l *= cat_gain;
+                gain_r *= cat_gain;
 
-                for (uint32_t f = 0; f < frame_count; ++f) {
-                    const float fade = step_fade();
-                    if (v.finished) break;
+                float acoustic_scale = 1.0f;
+                if (use_steam_audio && !v.is_global) {
+                    float target_occ = 1.0f;
+                    float air_avg = 1.0f;
+                    for (uint32_t ai = 0; ai < cached_acoustic_output.voice_count; ++ai) {
+                        if (cached_acoustic_output.voices[ai].voice_id == v.voice_id) {
+                            const auto& ao = cached_acoustic_output.voices[ai];
+                            const float trans_avg =
+                                (ao.transmission[0] + ao.transmission[1] + ao.transmission[2]) * (1.0f / 3.0f);
+                            target_occ = std::clamp(ao.occlusion + (1.0f - ao.occlusion) * trans_avg, 0.0f, 1.0f);
+                            air_avg =
+                                (ao.air_absorption[0] + ao.air_absorption[1] + ao.air_absorption[2]) * (1.0f / 3.0f);
+                            if (ao.has_path) {
+                                const float path_avg = (ao.path_eq[0] + ao.path_eq[1] + ao.path_eq[2]) * (1.0f / 3.0f);
+                                target_occ = std::max(target_occ, std::clamp(path_avg * 0.7f, 0.0f, 1.0f));
+                            }
+                            break;
+                        }
+                    }
+                    if (block_off == 0u) {
+                        v.smoothed_occlusion += (target_occ - v.smoothed_occlusion) * occ_smooth_alpha;
+                    }
+                    acoustic_scale = std::clamp(v.smoothed_occlusion * air_avg, 0.0f, 1.0f);
+                    gain_l *= acoustic_scale;
+                    gain_r *= acoustic_scale;
+                }
 
-                    if (v.looping) {
-                        if (loop_len <= 0.0) {
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+                const bool use_hrtf_this_voice = use_steam_audio && !v.is_global &&
+                                                 cur_output_mode == AudioOutputMode::Headphones &&
+                                                 binaural_effect != nullptr && ipl_buffers_allocated;
+                const float mono_gain = std::hypot(gain_l, gain_r);
+                if (use_hrtf_this_voice) {
+                    std::memset(ipl_mono_buf.data[0], 0, k_ipl_frame_size * sizeof(float));
+                }
+#else
+                const bool use_hrtf_this_voice = false;
+                const float mono_gain = 0.0f;
+#endif
+
+                const float fade_step = (v.fade_rate > 0.0f) ? (v.fade_rate * inv_sr) : 0.0f;
+                auto step_fade = [&]() noexcept -> float {
+                    if (v.fade_rate <= 0.0f) {
+                        v.current_fade = v.target_fade;
+                    } else if (v.current_fade < v.target_fade) {
+                        v.current_fade = std::min(v.target_fade, v.current_fade + fade_step);
+                    } else if (v.current_fade > v.target_fade) {
+                        v.current_fade = std::max(v.target_fade, v.current_fade - fade_step);
+                    }
+                    if (v.stop_on_zero && v.current_fade <= 0.0f) {
+                        v.finished = true;
+                    }
+                    return v.current_fade;
+                };
+
+                const float safe_pitch = std::isfinite(v.pitch) ? std::clamp(v.pitch, 1.0f, 255.0f) : 100.0f;
+                const auto& asset = *v.asset;
+                uint64_t loop_start = 0u;
+                uint64_t loop_end = 0u;
+                compute_effective_loop(asset, loop_start, loop_end);
+
+                const double cursor_step = (static_cast<double>(asset.sample_rate) / static_cast<double>(sample_rate)) *
+                                           (static_cast<double>(safe_pitch) / 100.0);
+
+                auto emit_sample = [&](uint32_t f, float s_l, float s_r, float fade) noexcept {
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+                    if (use_hrtf_this_voice) {
+                        ipl_mono_buf.data[0][f] = 0.5f * (s_l + s_r) * mono_gain * fade;
+                        return;
+                    }
+#endif
+                    const float out_l = s_l * gain_l * fade;
+                    const float out_r = s_r * gain_r * fade;
+                    chunk_out[f * 2u] += out_l;
+                    chunk_out[f * 2u + 1u] += out_r;
+                    if (use_steam_audio && !v.is_global) {
+                        spatial_wet_bus[f * 2u] += out_l;
+                        spatial_wet_bus[f * 2u + 1u] += out_r;
+                    }
+                };
+
+                if (!asset.is_stream) {
+                    if (asset.total_frames == 0u || asset.pcm16.empty()) {
+                        v.finished = true;
+                        continue;
+                    }
+
+                    const double loop_len = (loop_end > loop_start) ? static_cast<double>(loop_end - loop_start) : 0.0;
+                    const uint32_t ch = asset.channels;
+                    constexpr float k_inv_i16 = 1.0f / 32768.0f;
+
+                    for (uint32_t f = 0; f < chunk_frames; ++f) {
+                        const float fade = step_fade();
+                        if (v.finished) break;
+
+                        if (v.looping) {
+                            if (loop_len <= 0.0) {
+                                v.finished = true;
+                                break;
+                            }
+                            if (v.frame_cursor >= static_cast<double>(loop_end)) {
+                                v.frame_cursor = static_cast<double>(loop_start) +
+                                                 std::fmod(v.frame_cursor - static_cast<double>(loop_start), loop_len);
+                            }
+                            if (v.frame_cursor < 0.0) v.frame_cursor = 0.0;
+                        } else if (v.frame_cursor >= static_cast<double>(asset.total_frames)) {
                             v.finished = true;
                             break;
                         }
-                        if (v.frame_cursor >= static_cast<double>(loop_end)) {
-                            v.frame_cursor = static_cast<double>(loop_start) +
-                                             std::fmod(v.frame_cursor - static_cast<double>(loop_start), loop_len);
+
+                        const uint64_t idx0 = static_cast<uint64_t>(v.frame_cursor);
+                        if (idx0 >= asset.total_frames) {
+                            v.finished = true;
+                            break;
                         }
-                        if (v.frame_cursor < 0.0) v.frame_cursor = 0.0;
-                    } else if (v.frame_cursor >= static_cast<double>(asset.total_frames)) {
+                        uint64_t idx1 = idx0 + 1u;
+                        if (v.looping && idx1 >= loop_end) {
+                            idx1 = loop_start;
+                        } else if (idx1 >= asset.total_frames) {
+                            idx1 = asset.total_frames - 1u;
+                        }
+                        const float frac = static_cast<float>(v.frame_cursor - static_cast<double>(idx0));
+
+                        float s_l = 0.0f;
+                        float s_r = 0.0f;
+                        if (ch == 1u) {
+                            const float a = static_cast<float>(asset.pcm16[idx0]) * k_inv_i16;
+                            const float b = static_cast<float>(asset.pcm16[idx1]) * k_inv_i16;
+                            s_l = a + (b - a) * frac;
+                            s_r = s_l;
+                        } else {
+                            const float a0 = static_cast<float>(asset.pcm16[idx0 * ch]) * k_inv_i16;
+                            const float b0 = static_cast<float>(asset.pcm16[idx1 * ch]) * k_inv_i16;
+                            const float a1 = static_cast<float>(asset.pcm16[idx0 * ch + 1u]) * k_inv_i16;
+                            const float b1 = static_cast<float>(asset.pcm16[idx1 * ch + 1u]) * k_inv_i16;
+                            s_l = a0 + (b0 - a0) * frac;
+                            s_r = a1 + (b1 - a1) * frac;
+                        }
+
+                        emit_sample(f, s_l, s_r, fade);
+                        v.frame_cursor += cursor_step;
+                    }
+                } else {
+                    if (!v.stream || !v.stream->decoder_initialized) {
                         v.finished = true;
-                        break;
+                        continue;
                     }
+                    auto& st = *v.stream;
+                    const double loop_len = (loop_end > loop_start) ? static_cast<double>(loop_end - loop_start) : 0.0;
 
-                    const uint64_t idx0 = static_cast<uint64_t>(v.frame_cursor);
-                    if (idx0 >= asset.total_frames) {
-                        v.finished = true;
-                        break;
-                    }
-                    uint64_t idx1 = idx0 + 1u;
-                    if (v.looping && idx1 >= loop_end) {
-                        idx1 = loop_start;
-                    } else if (idx1 >= asset.total_frames) {
-                        idx1 = asset.total_frames - 1u;
-                    }
-                    const float frac = static_cast<float>(v.frame_cursor - static_cast<double>(idx0));
+                    for (uint32_t f = 0; f < chunk_frames; ++f) {
+                        const float fade = step_fade();
+                        if (v.finished) break;
 
-                    float s_l = 0.0f;
-                    float s_r = 0.0f;
-                    if (ch == 1u) {
-                        const float a = static_cast<float>(asset.pcm16[idx0]) * k_inv_i16;
-                        const float b = static_cast<float>(asset.pcm16[idx1]) * k_inv_i16;
-                        s_l = a + (b - a) * frac;
-                        s_r = s_l;
-                    } else {
-                        const float a0 = static_cast<float>(asset.pcm16[idx0 * ch]) * k_inv_i16;
-                        const float b0 = static_cast<float>(asset.pcm16[idx1 * ch]) * k_inv_i16;
-                        const float a1 = static_cast<float>(asset.pcm16[idx0 * ch + 1u]) * k_inv_i16;
-                        const float b1 = static_cast<float>(asset.pcm16[idx1 * ch + 1u]) * k_inv_i16;
-                        s_l = a0 + (b0 - a0) * frac;
-                        s_r = a1 + (b1 - a1) * frac;
-                    }
+                        if (v.looping && loop_end > 0u && loop_len > 0.0 &&
+                            st.src_cursor >= static_cast<double>(loop_end)) {
+                            st.src_cursor = static_cast<double>(loop_start) +
+                                            std::fmod(st.src_cursor - static_cast<double>(loop_start), loop_len);
+                        }
 
-                    out[f * 2u] += s_l * gain_l * fade;
-                    out[f * 2u + 1u] += s_r * gain_r * fade;
-                    v.frame_cursor += cursor_step;
+                        const uint64_t idx0 = static_cast<uint64_t>(std::max(0.0, st.src_cursor));
+                        if (!ensure_stream_frames_available(st, v.looping, loop_start, loop_end, idx0)) {
+                            v.finished = true;
+                            break;
+                        }
+
+                        const uint64_t eff_idx0 = static_cast<uint64_t>(std::max(0.0, st.src_cursor));
+                        if (eff_idx0 < st.buf_start_src_frame || eff_idx0 >= st.buf_start_src_frame + st.buf_frames) {
+                            v.finished = true;
+                            break;
+                        }
+                        const uint32_t local0 = static_cast<uint32_t>(eff_idx0 - st.buf_start_src_frame);
+                        const uint32_t local1 = (local0 + 1u < st.buf_frames) ? (local0 + 1u) : local0;
+                        const float frac = static_cast<float>(st.src_cursor - static_cast<double>(eff_idx0));
+
+                        const float s_l = st.buf[local0 * 2u] + (st.buf[local1 * 2u] - st.buf[local0 * 2u]) * frac;
+                        const float s_r =
+                            st.buf[local0 * 2u + 1u] + (st.buf[local1 * 2u + 1u] - st.buf[local0 * 2u + 1u]) * frac;
+
+                        emit_sample(f, s_l, s_r, fade);
+                        st.src_cursor += cursor_step;
+                    }
                 }
-            } else {
-                // Native-rate streaming voice: exact source-rate loop_start/loop_end & full pitch resampling
-                if (!v.stream || !v.stream->decoder_initialized) {
-                    v.finished = true;
-                    continue;
+
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+                if (use_hrtf_this_voice) {
+                    const glm::vec3 d = v.pos - listener.origin;
+                    const float len = glm::length(d);
+                    const glm::vec3 wdir = (len > 1e-3f) ? (d / len) : listener.forward;
+                    IPLBinauralEffectParams bp{};
+                    bp.direction = IPLVector3{ glm::dot(wdir, listener.right), glm::dot(wdir, listener_up),
+                                               -glm::dot(wdir, listener.forward) };
+                    bp.interpolation = IPL_HRTFINTERPOLATION_NEAREST;
+                    bp.spatialBlend = 1.0f;
+                    bp.hrtf = active_acoustics->hrtf();
+                    bp.peakDelays = nullptr;
+                    steam_audio_api.binaural_effect_apply(binaural_effect, &bp, &ipl_mono_buf, &ipl_stereo_buf);
+                    for (uint32_t f = 0; f < chunk_frames; ++f) {
+                        const float bl = ipl_stereo_buf.data[0][f];
+                        const float br = ipl_stereo_buf.data[1][f];
+                        chunk_out[f * 2u] += bl;
+                        chunk_out[f * 2u + 1u] += br;
+                        spatial_wet_bus[f * 2u] += bl;
+                        spatial_wet_bus[f * 2u + 1u] += br;
+                    }
                 }
-                auto& st = *v.stream;
-                const double loop_len = (loop_end > loop_start) ? static_cast<double>(loop_end - loop_start) : 0.0;
+#endif
+            }
 
-                for (uint32_t f = 0; f < frame_count; ++f) {
-                    const float fade = step_fade();
-                    if (v.finished) break;
-
-                    if (v.looping && loop_end > 0u && loop_len > 0.0 && st.src_cursor >= static_cast<double>(loop_end)) {
-                        st.src_cursor = static_cast<double>(loop_start) +
-                                        std::fmod(st.src_cursor - static_cast<double>(loop_start), loop_len);
-                    }
-
-                    const uint64_t idx0 = static_cast<uint64_t>(std::max(0.0, st.src_cursor));
-                    if (!ensure_stream_frames_available(st, v.looping, loop_start, loop_end, idx0)) {
-                        v.finished = true;
-                        break;
-                    }
-
-                    const uint64_t eff_idx0 = static_cast<uint64_t>(std::max(0.0, st.src_cursor));
-                    if (eff_idx0 < st.buf_start_src_frame || eff_idx0 >= st.buf_start_src_frame + st.buf_frames) {
-                        v.finished = true;
-                        break;
-                    }
-                    const uint32_t local0 = static_cast<uint32_t>(eff_idx0 - st.buf_start_src_frame);
-                    const uint32_t local1 = (local0 + 1u < st.buf_frames) ? (local0 + 1u) : local0;
-                    const float frac = static_cast<float>(st.src_cursor - static_cast<double>(eff_idx0));
-
-                    const float s_l = st.buf[local0 * 2u] + (st.buf[local1 * 2u] - st.buf[local0 * 2u]) * frac;
-                    const float s_r = st.buf[local0 * 2u + 1u] + (st.buf[local1 * 2u + 1u] - st.buf[local0 * 2u + 1u]) * frac;
-
-                    out[f * 2u] += s_l * gain_l * fade;
-                    out[f * 2u + 1u] += s_r * gain_r * fade;
-                    st.src_cursor += cursor_step;
+            // 2b. Apply zero-alloc wet room reverb ONLY to spatial_wet_bus (global music & ambience stay 100% dry)
+            if (use_steam_audio && cached_acoustic_output.has_reverb) {
+                const float avg_rt60 = (cached_acoustic_output.reverb_times[0] + cached_acoustic_output.reverb_times[1] +
+                                        cached_acoustic_output.reverb_times[2]) *
+                                       (1.0f / 3.0f);
+                const float feedback = std::clamp(0.15f + avg_rt60 * 0.22f, 0.15f, 0.65f);
+                const float wet_mix = std::clamp(0.06f + avg_rt60 * 0.05f, 0.04f, 0.18f);
+                constexpr uint32_t k_tap_l = 1657u;
+                constexpr uint32_t k_tap_r = 2111u;
+                for (uint32_t f = 0; f < chunk_frames; ++f) {
+                    const uint32_t rl_idx = (reverb_write_idx + k_reverb_buf_len - k_tap_l) % k_reverb_buf_len;
+                    const uint32_t rr_idx = (reverb_write_idx + k_reverb_buf_len - k_tap_r) % k_reverb_buf_len;
+                    const float dl = reverb_buf_l[rl_idx];
+                    const float dr = reverb_buf_r[rr_idx];
+                    const float in_l = spatial_wet_bus[f * 2u];
+                    const float in_r = spatial_wet_bus[f * 2u + 1u];
+                    reverb_buf_l[reverb_write_idx] = in_l + dr * feedback;
+                    reverb_buf_r[reverb_write_idx] = in_r + dl * feedback;
+                    reverb_write_idx = (reverb_write_idx + 1u) % k_reverb_buf_len;
+                    chunk_out[f * 2u] += dl * wet_mix;
+                    chunk_out[f * 2u + 1u] += dr * wet_mix;
                 }
             }
         }
@@ -1042,30 +1124,6 @@ struct AudioEngine::Impl {
             }
         }
         voices.resize(write_idx);
-
-        // 2b. Apply lightweight zero-alloc wet room reverb driven by Steam Audio ray-traced reverbTimes
-        if (use_steam_audio && cached_acoustic_output.has_reverb) {
-            const float avg_rt60 = (cached_acoustic_output.reverb_times[0] + cached_acoustic_output.reverb_times[1] +
-                                    cached_acoustic_output.reverb_times[2]) *
-                                   (1.0f / 3.0f);
-            const float feedback = std::clamp(0.15f + avg_rt60 * 0.22f, 0.15f, 0.65f);
-            const float wet_mix = std::clamp(0.06f + avg_rt60 * 0.05f, 0.04f, 0.18f);
-            constexpr uint32_t k_tap_l = 1657u;
-            constexpr uint32_t k_tap_r = 2111u;
-            for (uint32_t f = 0; f < frame_count; ++f) {
-                const uint32_t rl_idx = (reverb_write_idx + k_reverb_buf_len - k_tap_l) % k_reverb_buf_len;
-                const uint32_t rr_idx = (reverb_write_idx + k_reverb_buf_len - k_tap_r) % k_reverb_buf_len;
-                const float dl = reverb_buf_l[rl_idx];
-                const float dr = reverb_buf_r[rr_idx];
-                const float in_l = out[f * 2u];
-                const float in_r = out[f * 2u + 1u];
-                reverb_buf_l[reverb_write_idx] = in_l + dr * feedback;
-                reverb_buf_r[reverb_write_idx] = in_r + dl * feedback;
-                reverb_write_idx = (reverb_write_idx + 1u) % k_reverb_buf_len;
-                out[f * 2u] = in_l + dl * wet_mix;
-                out[f * 2u + 1u] = in_r + dr * wet_mix;
-            }
-        }
 
         // 3. Apply click-free master gain & mute ramp (~50 ms) with finite-sample sanitization
         const bool active_audio = enabled.load(std::memory_order_acquire) &&
@@ -1201,8 +1259,13 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
                                                            const formats::EntityList& entities,
                                                            std::string_view game_mount_key,
                                                            const formats::BspFile* bsp, std::string_view map_stem,
-                                                           std::filesystem::path cache_dir) {
-    m_impl->prep_cancel.store(false, std::memory_order_release);
+                                                           std::filesystem::path cache_dir,
+                                                           std::span<const std::string> extra_sound_keys,
+                                                           std::atomic<bool>* cancel_flag) {
+    std::atomic<bool>& eff_cancel = cancel_flag ? *cancel_flag : m_impl->prep_cancel;
+    if (!cancel_flag) {
+        m_impl->prep_cancel.store(false, std::memory_order_release);
+    }
 
     // 1. Briefly snapshot existing scripts & cache pointers under lock, then release lock for ALL I/O & decoding.
     std::string target_mount_key;
@@ -1265,7 +1328,7 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         out->surface_props = surf_table;
     }
 
-    auto resolve_asset_off_lock = [&](std::string_view norm_path) -> std::shared_ptr<AudioAsset> {
+    auto resolve_asset_off_lock = [&](std::string_view norm_path, bool count_missing = true) -> std::shared_ptr<AudioAsset> {
         if (norm_path.empty()) return nullptr;
         if (auto it = out->new_assets.find(norm_path); it != out->new_assets.end()) {
             out->pinned_keys.emplace(norm_path);
@@ -1278,10 +1341,15 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         if (out->new_missing_keys.contains(norm_path)) {
             return nullptr;
         }
+        if (!count_missing && !vfs.exists(norm_path)) {
+            return nullptr;
+        }
         auto asset = decode_asset_from_vfs(vfs, norm_path, pcm_threshold);
         if (!asset) {
-            out->new_missing_keys.emplace(norm_path);
-            ++out->missing_assets;
+            if (count_missing) {
+                out->new_missing_keys.emplace(norm_path);
+                ++out->missing_assets;
+            }
             return nullptr;
         }
         out->pinned_keys.emplace(asset->key);
@@ -1351,29 +1419,39 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
         out->soundscape_meta.emplace(info.entity_index, std::move(sc_lower));
     }
 
-    // 5. Pre-decode common footstep & bird reaction waves off-lock so discrete events play with zero disk I/O
-    if (ss_table) {
-        auto predecode_ss_key = [&](std::string_view key) {
+    // 5. Pre-decode common footstep, bird reaction, VCD dialogue & MDL event waves off-lock
+    {
+        auto predecode_key_or_wave = [&](std::string_view key) {
+            if (key.empty()) return;
             const std::string lk = util::to_lower_ascii(key);
-            if (auto it = ss_table->find(lk); it != ss_table->end()) {
-                for (const auto& w : it->second.waves) {
-                    (void)resolve_asset_off_lock(w);
+            if (ss_table) {
+                if (auto it = ss_table->find(lk); it != ss_table->end()) {
+                    for (const auto& w : it->second.waves) {
+                        (void)resolve_asset_off_lock(w, false);
+                    }
+                    return;
                 }
             }
+            if (auto norm = formats::normalize_sound_path(key)) {
+                (void)resolve_asset_off_lock(*norm, false);
+            }
         };
-        predecode_ss_key("NPC_Crow.Alert");
-        predecode_ss_key("NPC_Crow.Pain");
-        predecode_ss_key("NPC_Crow.Flap");
-        predecode_ss_key("NPC_Pigeon.Idle");
-        predecode_ss_key("NPC_Seagull.Pain");
-        predecode_ss_key("Test.Dialogue");
+        predecode_key_or_wave("NPC_Crow.Alert");
+        predecode_key_or_wave("NPC_Crow.Pain");
+        predecode_key_or_wave("NPC_Crow.Flap");
+        predecode_key_or_wave("NPC_Pigeon.Idle");
+        predecode_key_or_wave("NPC_Seagull.Pain");
+        for (const auto& extra : extra_sound_keys) {
+            if (eff_cancel.load(std::memory_order_relaxed)) break;
+            predecode_key_or_wave(extra);
+        }
         if (surf_table) {
             constexpr std::string_view k_common_surfs[] = { "default", "concrete", "metal", "wood", "dirt", "grass",
                                                             "gravel",  "tile",     "glass", "water" };
             for (auto sname : k_common_surfs) {
-                if (auto sl = surf_table->resolve_footstep_sound(sname, true); !sl.empty()) predecode_ss_key(sl);
+                if (auto sl = surf_table->resolve_footstep_sound(sname, true); !sl.empty()) predecode_key_or_wave(sl);
                 if (auto sr_snd = surf_table->resolve_footstep_sound(sname, false); !sr_snd.empty())
-                    predecode_ss_key(sr_snd);
+                    predecode_key_or_wave(sr_snd);
             }
         }
     }
@@ -1381,10 +1459,10 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
     // 6. Build Steam Audio BSP static mesh & load/bake pathing probes off-lock (cancellable)
     const AcousticsQuality acq = m_impl->acoustics_quality.load(std::memory_order_relaxed);
     if (bsp != nullptr && acq != AcousticsQuality::Off && m_impl->steam_audio_api.is_loaded() &&
-        !m_impl->prep_cancel.load(std::memory_order_relaxed)) {
+        !eff_cancel.load(std::memory_order_relaxed)) {
         const formats::SurfacePropertyTable empty_sp;
         const auto mesh = build_bsp_acoustic_mesh(*bsp, vfs, surf_table ? *surf_table : empty_sp);
-        if (!mesh.indices.empty() && !m_impl->prep_cancel.load(std::memory_order_relaxed)) {
+        if (!mesh.indices.empty() && !eff_cancel.load(std::memory_order_relaxed)) {
             auto ac = std::make_unique<SteamAudioAcoustics>();
             AcousticsInitParams ip{};
             ip.sample_rate = sr;
@@ -1393,15 +1471,19 @@ Result<PreparedMapAudioPtr> AudioEngine::prepare_map_audio(const vfs::FileSystem
             ip.cache_dir = eff_cache_dir;
             ip.map_stem = std::string(map_stem);
             ip.map_revision = bsp->map_revision;
-            if (auto ir = ac->init(&m_impl->steam_audio_api, ip); ir.has_value()) {
-                if (auto mr = ac->set_static_mesh(mesh); mr.has_value()) {
-                    if (acq == AcousticsQuality::High) {
-                        (void)ac->load_or_bake_probes(mesh, m_impl->prep_cancel);
+            if (auto ir = ac->init(&m_impl->steam_audio_api, ip); !ir.has_value()) {
+                log::warn("Steam Audio acoustics init failed ({}); using dry stereo fallback", ir.error().message);
+            } else if (auto mr = ac->set_static_mesh(mesh); !mr.has_value()) {
+                log::warn("Steam Audio static mesh build failed ({}); using dry stereo fallback", mr.error().message);
+            } else {
+                if (acq == AcousticsQuality::High) {
+                    if (auto pr = ac->load_or_bake_probes(mesh, eff_cancel); !pr.has_value()) {
+                        log::warn("Steam Audio probe bake warning: {}", pr.error().message);
                     }
-                    if (!m_impl->prep_cancel.load(std::memory_order_relaxed)) {
-                        ac->start_worker();
-                        out->acoustics = std::move(ac);
-                    }
+                }
+                if (!eff_cancel.load(std::memory_order_relaxed)) {
+                    ac->start_worker();
+                    out->acoustics = std::move(ac);
                 }
             }
         }
@@ -1470,8 +1552,9 @@ void AudioEngine::commit_prepared_map_audio(PreparedMapAudioPtr prepared) {
 
 VoidResult AudioEngine::load_map_audio(const vfs::FileSystem& vfs, const formats::EntityList& entities,
                                        const formats::BspFile* bsp, std::string_view map_stem,
-                                       std::filesystem::path cache_dir) {
-    auto prep = prepare_map_audio(vfs, entities, {}, bsp, map_stem, std::move(cache_dir));
+                                       std::filesystem::path cache_dir,
+                                       std::span<const std::string> extra_sound_keys) {
+    auto prep = prepare_map_audio(vfs, entities, {}, bsp, map_stem, std::move(cache_dir), extra_sound_keys, nullptr);
     if (!prep) return std::unexpected(prep.error());
     commit_prepared_map_audio(std::move(*prep));
     return {};
@@ -1761,6 +1844,15 @@ void AudioEngine::set_output_mode(AudioOutputMode mode) noexcept {
 
 void AudioEngine::set_acoustics_quality(AcousticsQuality quality) noexcept {
     m_impl->acoustics_quality.store(quality, std::memory_order_release);
+    std::lock_guard lock(m_impl->mutex);
+    if (quality != AcousticsQuality::Off && !m_impl->steam_audio_api.is_loaded()) {
+        if (auto sr = m_impl->steam_audio_api.load(); !sr) {
+            log::warn("Steam Audio unavailable ({}); staying on dry stereo fallback", sr.error().message);
+        }
+    }
+    if (m_impl->active_acoustics) {
+        m_impl->active_acoustics->set_quality(quality);
+    }
 }
 
 void AudioEngine::set_paused_mute(bool muted) noexcept {

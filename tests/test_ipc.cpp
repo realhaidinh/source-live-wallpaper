@@ -54,8 +54,14 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     tel.desktop_mode = "ClassicWorkerW";
     tel.last_load_ms = 84.2f;
     tel.last_load_cache_hit = true;
+    tel.steam_audio_active = true;
+    tel.embree_active = true;
+    tel.probe_bake_in_progress = false;
+    tel.probe_count = 128u;
+    tel.audio_active_voices = 7u;
 
-    auto tel_out = slw::ipc::deserialize_telemetry(slw::ipc::serialize_telemetry(tel));
+    const auto tel_bytes = slw::ipc::serialize_telemetry(tel);
+    auto tel_out = slw::ipc::deserialize_telemetry(tel_bytes);
     REQUIRE(tel_out.has_value());
     CHECK(tel_out->fps == doctest::Approx(59.8));
     CHECK(tel_out->fps_cap == 60u);
@@ -63,6 +69,20 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(tel_out->total_frames == 12345u);
     CHECK(tel_out->current_map == "background02");
     CHECK(tel_out->last_load_cache_hit == true);
+    CHECK(tel_out->steam_audio_active == true);
+    CHECK(tel_out->embree_active == true);
+    CHECK(tel_out->probe_bake_in_progress == false);
+    CHECK(tel_out->probe_count == 128u);
+    CHECK(tel_out->audio_active_voices == 7u);
+
+    // Backward-compatible legacy TelemetryPayload without trailing 11-byte audio stats
+    REQUIRE(tel_bytes.size() > 11u);
+    auto legacy_tel = slw::ipc::deserialize_telemetry(
+        std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - 11u));
+    REQUIRE(legacy_tel.has_value());
+    CHECK(legacy_tel->current_map == "background02");
+    CHECK(legacy_tel->steam_audio_active == false);
+    CHECK(legacy_tel->probe_count == 0u);
 
     // ConfigData with custom GraphicsConfig
     slw::Config cfg{};

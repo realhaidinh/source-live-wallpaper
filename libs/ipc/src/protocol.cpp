@@ -355,6 +355,11 @@ std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p) {
     w.write_string(p.desktop_mode);
     w.write_pod(p.last_load_ms);
     w.write_bool(p.last_load_cache_hit);
+    w.write_bool(p.steam_audio_active);
+    w.write_bool(p.embree_active);
+    w.write_bool(p.probe_bake_in_progress);
+    w.write_pod(p.probe_count);
+    w.write_pod(p.audio_active_voices);
     return w.take_bytes();
 }
 
@@ -366,8 +371,15 @@ Result<TelemetryPayload> deserialize_telemetry(std::span<const std::byte> bytes)
         !r.read_pod(p.recoveries) || !r.read_bool(p.paused) || !r.read_string(p.pause_reasons, k_max_str_bytes) ||
         !r.read_string(p.current_map, k_max_str_bytes) || !r.read_string(p.active_monitor, k_max_str_bytes) ||
         !r.read_string(p.desktop_mode, k_max_str_bytes) || !r.read_pod(p.last_load_ms) ||
-        !r.read_bool(p.last_load_cache_hit) || !r.at_end()) {
+        !r.read_bool(p.last_load_cache_hit)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry payload");
+    }
+    if (!r.at_end()) {
+        if (!r.read_bool(p.steam_audio_active) || !r.read_bool(p.embree_active) ||
+            !r.read_bool(p.probe_bake_in_progress) || !r.read_pod(p.probe_count) ||
+            !r.read_pod(p.audio_active_voices) || !r.at_end()) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry audio stats tail");
+        }
     }
     return p;
 }

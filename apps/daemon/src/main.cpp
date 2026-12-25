@@ -7,6 +7,9 @@
 #include "slw/core/pause_state.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/core/thread_pool.hpp"
+#include "slw/formats/bsp.hpp"
+#include "slw/formats/vcd.hpp"
+#include "slw/formats/vmt.hpp"
 #include "slw/host/audio_mute_watcher.hpp"
 #include "slw/host/desktop_host.hpp"
 #include "slw/ipc/pipe_win32.hpp"
@@ -317,6 +320,8 @@ struct AsyncLoadResult {
     slw::Config config;
     slw::Result<slw::scene::WorldScene> scene_res = slw::make_error(slw::ErrorCode::IoError, "Not loaded");
     slw::sim::NavCollisionBvh nav_bvh;
+    std::vector<std::string> surface_names;
+    std::vector<std::pair<std::string, slw::formats::ParsedVcdScene>> vcd_scenes;
     slw::audio::PreparedMapAudioPtr prepared_audio;
     slw::scene::SceneCacheStats cache_stats{};
     std::optional<std::vector<std::string>> available_maps;
@@ -341,17 +346,16 @@ public:
     AsyncMapLoader& operator=(const AsyncMapLoader&) = delete;
 
     uint64_t enqueue(const slw::Config& cfg) {
-        if (m_audio) {
-            m_audio->cancel_pending_map_prep();
-        }
         uint64_t gen = 0;
         {
             std::scoped_lock lock(m_mutex);
+            if (m_active_cancel) m_active_cancel->store(true, std::memory_order_release);
             if (!m_thread.joinable()) {
                 m_thread = std::jthread([this](std::stop_token st) { run(st); });
             }
             gen = ++m_generation;
-            m_pending = Request{ gen, cfg };
+            auto tok = std::make_shared<std::atomic<bool>>(false);
+            m_pending = Request{ gen, cfg, std::move(tok) };
             m_completed.reset();
         }
         m_cv.notify_one();
@@ -359,16 +363,16 @@ public:
     }
 
     void cancel() {
-        if (m_audio) {
-            m_audio->cancel_pending_map_prep();
-        }
         std::scoped_lock lock(m_mutex);
+        if (m_active_cancel) m_active_cancel->store(true, std::memory_order_release);
+        if (m_pending && m_pending->cancel) m_pending->cancel->store(true, std::memory_order_release);
         ++m_generation;
         m_pending.reset();
         m_completed.reset();
     }
 
     void stop() {
+        cancel();
         if (m_thread.joinable()) {
             m_thread.request_stop();
             m_cv.notify_all();
@@ -396,13 +400,15 @@ public:
 
     // Synchronous helper used only by --reinit-test (runs directly on the calling thread).
     [[nodiscard]] AsyncLoadResult load_sync(const slw::Config& cfg) {
-        return execute_load(0u, cfg);
+        auto tok = std::make_shared<std::atomic<bool>>(false);
+        return execute_load(0u, cfg, tok.get());
     }
 
 private:
     struct Request {
         uint64_t generation = 0;
         slw::Config config;
+        std::shared_ptr<std::atomic<bool>> cancel;
     };
 
     slw::VoidResult ensure_vfs_mounted(const slw::Config& cfg, std::optional<std::vector<std::string>>& out_maps,
@@ -439,7 +445,7 @@ private:
         return {};
     }
 
-    AsyncLoadResult execute_load(uint64_t gen, const slw::Config& cfg) {
+    AsyncLoadResult execute_load(uint64_t gen, const slw::Config& cfg, std::atomic<bool>* cancel_flag) {
         AsyncLoadResult result{};
         result.generation = gen;
         result.config = cfg;
@@ -468,24 +474,122 @@ private:
                 : slw::scene::load_world_scene_from_vfs(m_vfs, resolved_map_name, build_opts);
 
         if (result.scene_res) {
+            // Load BSP once if needed for surface-aware footsteps and/or Steam Audio acoustic geometry
+            std::optional<slw::formats::BspFile> map_bsp;
+            if (m_audio) {
+                const std::string bsp_vpath = slw::util::normalize_map_virtual_path(resolved_map_name);
+                if (auto bsp_file = m_vfs.read_file(bsp_vpath)) {
+                    if (auto parsed = slw::formats::parse_bsp(bsp_file->data)) {
+                        map_bsp = std::move(*parsed);
+                    }
+                }
+            }
+
+            // Build NavCollisionBvh with per-triangle $surfaceprop indices for surface-aware footsteps
             std::vector<glm::vec3> col_pos;
             std::vector<uint32_t> col_idx;
-            slw::scene::extract_solid_world_triangles(*result.scene_res, col_pos, col_idx);
-            result.nav_bvh.build(col_pos, col_idx);
+            std::vector<uint16_t> col_surfs;
+            result.surface_names.push_back("default");
+            if (map_bsp && !map_bsp->models.empty()) {
+                std::unordered_map<std::string, uint16_t, slw::util::TransparentStringHash, std::equal_to<>> surf_map;
+                surf_map.emplace("default", uint16_t{ 0u });
+                std::unordered_map<std::string, uint16_t, slw::util::TransparentStringHash, std::equal_to<>> mat_surf;
+                const auto& wm = map_bsp->models[0];
+                const uint32_t f0 = static_cast<uint32_t>(std::max(0, wm.first_face));
+                const uint32_t fn = static_cast<uint32_t>(std::max(0, wm.num_faces));
+                std::vector<glm::vec3> fverts;
+                for (uint32_t fi = 0; fi < fn; ++fi) {
+                    const uint32_t idx = f0 + fi;
+                    if (idx >= map_bsp->faces.size()) break;
+                    const auto& face = map_bsp->faces[idx];
+                    if (face.num_edges < 3 || face.first_edge < 0) continue;
+                    const std::string_view mname = map_bsp->get_face_material_name(face);
+                    uint16_t sidx = 0u;
+                    if (!mname.empty()) {
+                        const std::string ml = slw::util::to_lower_ascii(mname);
+                        if (auto it = mat_surf.find(ml); it != mat_surf.end()) {
+                            sidx = it->second;
+                        } else {
+                            if (auto vmt = slw::formats::load_and_resolve_vmt(m_vfs, ml, 4u);
+                                vmt && !vmt->surface_prop.empty()) {
+                                auto sit = surf_map.find(vmt->surface_prop);
+                                if (sit == surf_map.end() && result.surface_names.size() < 65535u) {
+                                    sidx = static_cast<uint16_t>(result.surface_names.size());
+                                    surf_map.emplace(vmt->surface_prop, sidx);
+                                    result.surface_names.push_back(vmt->surface_prop);
+                                } else if (sit != surf_map.end()) {
+                                    sidx = sit->second;
+                                }
+                            }
+                            mat_surf.emplace(ml, sidx);
+                        }
+                    }
+                    fverts.clear();
+                    for (int32_t e = 0; e < face.num_edges; ++e) {
+                        const size_t sei = static_cast<size_t>(face.first_edge) + static_cast<size_t>(e);
+                        if (sei >= map_bsp->surf_edges.size()) break;
+                        const int32_t se = map_bsp->surf_edges[sei];
+                        const size_t ei =
+                            (se >= 0) ? static_cast<size_t>(se) : static_cast<size_t>(-static_cast<int64_t>(se));
+                        if (ei >= map_bsp->edges.size()) break;
+                        const uint16_t vi = (se >= 0) ? map_bsp->edges[ei].v0 : map_bsp->edges[ei].v1;
+                        if (vi >= map_bsp->vertices.size()) break;
+                        fverts.push_back(map_bsp->vertices[vi]);
+                    }
+                    if (fverts.size() < 3u) continue;
+                    const uint32_t base_v = static_cast<uint32_t>(col_pos.size());
+                    for (const auto& p : fverts) col_pos.push_back(p);
+                    for (uint32_t k = 1u; k + 1u < static_cast<uint32_t>(fverts.size()); ++k) {
+                        col_idx.push_back(base_v);
+                        col_idx.push_back(base_v + k);
+                        col_idx.push_back(base_v + k + 1u);
+                        col_surfs.push_back(sidx);
+                    }
+                }
+            }
+            if (!col_idx.empty()) {
+                result.nav_bvh.build(col_pos, col_idx, col_surfs);
+            } else {
+                slw::scene::extract_solid_world_triangles(*result.scene_res, col_pos, col_idx);
+                result.nav_bvh.build(col_pos, col_idx);
+            }
+
+            // Load choreographed .vcd scenes (via scenes.image + loose VFS) and collect extra sound keys
+            std::vector<std::string> extra_sound_keys;
             if (m_audio) {
-                std::optional<slw::formats::BspFile> acoustic_bsp;
-                if (cfg.audio_acoustics_quality != slw::AcousticsQuality::Off) {
-                    const std::string bsp_vpath = slw::util::normalize_map_virtual_path(resolved_map_name);
-                    if (auto bsp_file = m_vfs.read_file(bsp_vpath)) {
-                        if (auto parsed = slw::formats::parse_bsp(bsp_file->data)) {
-                            acoustic_bsp = std::move(*parsed);
+                if (m_scenes_image_dir != m_mounted_game_dir) {
+                    m_scenes_image.clear();
+                    (void)m_scenes_image.load_from_vfs(m_vfs);
+                    m_scenes_image_dir = m_mounted_game_dir;
+                }
+                for (const auto& ent : result.scene_res->entities.entities) {
+                    if (!slw::util::equals_ignore_case(ent.class_name(), "logic_choreographed_scene")) continue;
+                    auto sf = ent.find_string("SceneFile");
+                    if (!sf || sf->empty()) continue;
+                    if (auto sc = slw::formats::load_scene_from_vfs(m_vfs, &m_scenes_image, *sf)) {
+                        for (const auto& sp : sc->speak_events) {
+                            if (!sp.sound_name.empty()) extra_sound_keys.push_back(sp.sound_name);
+                        }
+                        result.vcd_scenes.emplace_back(std::string(*sf), std::move(*sc));
+                    }
+                }
+                for (const auto& skel : result.scene_res->skeletons) {
+                    for (const auto& seq : skel.sequences) {
+                        for (const auto& ev : seq.events) {
+                            if (!ev.options.empty() &&
+                                (slw::util::equals_ignore_case(ev.event_name, "AE_CL_PLAYSOUND") ||
+                                 slw::util::equals_ignore_case(ev.event_name, "AE_SV_PLAYSOUND") ||
+                                 ev.event == 5004 || ev.event == 1008)) {
+                                extra_sound_keys.push_back(ev.options);
+                            }
                         }
                     }
                 }
+
                 const std::string_view map_stem = slw::util::strip_map_path_to_stem(resolved_map_name);
-                auto prep = m_audio->prepare_map_audio(m_vfs, result.scene_res->entities, m_mounted_game_dir.string(),
-                                                       acoustic_bsp ? &*acoustic_bsp : nullptr, map_stem,
-                                                       resolve_cache_dir(cfg));
+                auto prep = m_audio->prepare_map_audio(
+                    m_vfs, result.scene_res->entities, m_mounted_game_dir.string(), map_bsp ? &*map_bsp : nullptr,
+                    map_stem, resolve_cache_dir(cfg), extra_sound_keys, cancel_flag);
                 if (prep) {
                     result.prepared_audio = std::move(*prep);
                 } else {
@@ -513,14 +617,16 @@ private:
                 }
                 req = std::move(*m_pending);
                 m_pending.reset();
+                m_active_cancel = req.cancel;
                 m_active = true;
             }
 
-            AsyncLoadResult res = execute_load(req.generation, req.config);
+            AsyncLoadResult res = execute_load(req.generation, req.config, req.cancel.get());
             bool notify = false;
             {
                 std::scoped_lock lock(m_mutex);
                 m_active = false;
+                m_active_cancel.reset();
                 if (req.generation == m_generation && !st.stop_requested()) {
                     m_completed = std::move(res);
                     notify = true;
@@ -541,6 +647,9 @@ private:
     std::filesystem::path m_base_game_dir;
     std::filesystem::path m_enumerated_base_dir;
     std::filesystem::path m_mounted_game_dir;
+    slw::formats::ScenesImage m_scenes_image;
+    std::filesystem::path m_scenes_image_dir;
+    std::shared_ptr<std::atomic<bool>> m_active_cancel;
     bool m_mounted_via_auto_detect = false;
 
     mutable std::mutex m_mutex;
@@ -761,6 +870,12 @@ struct RenderRuntime {
             sim_world.set_skeleton_data(scene.skeletons, skel_bindings);
         }
         sim_world.set_navigation_data(scene.nav_graph, std::move(loaded.nav_bvh));
+        if (!loaded.surface_names.empty()) {
+            sim_world.set_surface_names(std::move(loaded.surface_names));
+        }
+        for (auto& [spath, vcd] : loaded.vcd_scenes) {
+            sim_world.register_choreographed_scene(spath, std::move(vcd));
+        }
         if (audio_engine && loaded.prepared_audio) {
             audio_engine->commit_prepared_map_audio(std::move(loaded.prepared_audio));
         }
@@ -1930,6 +2045,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             const uint32_t mask = shared.pause_state.reasons();
             tel.paused = (mask != 0u);
             tel.pause_reasons = slw::format_pause_reasons(mask);
+            {
+                const auto astats = audio_engine.stats();
+                tel.steam_audio_active = astats.steam_audio_active;
+                tel.embree_active = astats.embree_active;
+                tel.probe_bake_in_progress = astats.probe_bake_in_progress;
+                tel.probe_count = astats.probe_count;
+                tel.audio_active_voices = astats.active_voices;
+            }
 
             slw::ipc::Frame f{};
             f.msg_type = slw::ipc::MsgType::Telemetry;

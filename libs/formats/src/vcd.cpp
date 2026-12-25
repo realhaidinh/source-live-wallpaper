@@ -461,13 +461,21 @@ VoidResult ScenesImage::load_from_bytes(std::vector<std::byte> raw_bytes) {
         return make_error(ErrorCode::OutOfBounds, "scenes.image entry table out of bounds");
     }
 
+    constexpr size_t k_max_total_string_bytes = 16ull * 1024ull * 1024ull;
+    size_t total_string_bytes = 0u;
     m_strings.reserve(num_strings);
     for (uint32_t i = 0; i < num_strings; ++i) {
         const uint32_t str_off = util::read_u32_le(span, k_header_size + static_cast<size_t>(i) * 4u);
         if (str_off >= span.size()) {
             m_strings.emplace_back();
         } else {
-            m_strings.push_back(util::read_cstr_bounded(span, str_off, 1024u));
+            std::string s = util::read_cstr_bounded(span, str_off, 1024u);
+            total_string_bytes += s.size();
+            if (total_string_bytes > k_max_total_string_bytes) {
+                clear();
+                return make_error(ErrorCode::OutOfBounds, "scenes.image string table exceeds 16 MiB cap");
+            }
+            m_strings.push_back(std::move(s));
         }
     }
 

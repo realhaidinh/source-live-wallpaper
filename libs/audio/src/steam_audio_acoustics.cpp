@@ -67,8 +67,8 @@ constexpr uint32_t k_surf_hint = 0x0100u;
 constexpr uint32_t k_surf_skip = 0x0200u;
 constexpr uint32_t k_surf_trigger = 0x1000u;
 
-bool should_skip_material_for_acoustics(std::string_view mat_name, int32_t surf_flags) noexcept {
-    if ((static_cast<uint32_t>(surf_flags) &
+bool should_skip_material_for_acoustics(std::string_view mat_name, uint32_t surf_flags) noexcept {
+    if ((surf_flags &
          (k_surf_sky2d | k_surf_sky | k_surf_nodraw | k_surf_hint | k_surf_skip | k_surf_trigger)) != 0u) {
         return true;
     }
@@ -157,7 +157,7 @@ AcousticMeshData build_bsp_acoustic_mesh(const formats::BspFile& bsp, const vfs:
         if (face_idx >= bsp.faces.size()) break;
         const auto& face = bsp.faces[face_idx];
 
-        int32_t surf_flags = 0;
+        uint32_t surf_flags = 0u;
         if (face.tex_info >= 0 && static_cast<size_t>(face.tex_info) < bsp.tex_info.size()) {
             surf_flags = bsp.tex_info[static_cast<size_t>(face.tex_info)].flags;
         }
@@ -170,7 +170,7 @@ AcousticMeshData build_bsp_acoustic_mesh(const formats::BspFile& bsp, const vfs:
             const size_t se_idx = static_cast<size_t>(face.first_edge) + static_cast<size_t>(e);
             if (se_idx >= bsp.surf_edges.size()) break;
             const int32_t se = bsp.surf_edges[se_idx];
-            const size_t edge_idx = static_cast<size_t>(se >= 0 ? se : -se);
+            const size_t edge_idx = (se >= 0) ? static_cast<size_t>(se) : static_cast<size_t>(-static_cast<int64_t>(se));
             if (edge_idx >= bsp.edges.size()) break;
             const uint16_t vi = (se >= 0) ? bsp.edges[edge_idx].v0 : bsp.edges[edge_idx].v1;
             if (vi >= bsp.vertices.size()) break;
@@ -281,6 +281,7 @@ VoidResult SteamAudioAcoustics::init(const SteamAudioApi* api, const AcousticsIn
     }
     m_api = api;
     m_params = params;
+    m_quality.store(params.quality, std::memory_order_release);
 
     IPLContextSettings ctx_settings{};
     ctx_settings.version = STEAMAUDIO_VERSION;
@@ -334,6 +335,7 @@ VoidResult SteamAudioAcoustics::init(const SteamAudioApi* api, const AcousticsIn
     sim_settings.maxOrder = is_high ? 2 : 1;
     sim_settings.maxNumSources = static_cast<IPLint32>(k_max_acoustic_sources + 1u);
     sim_settings.numThreads = is_high ? 2 : 1;
+    sim_settings.numVisSamples = is_high ? 16 : 0;
     sim_settings.samplingRate = audio_settings.samplingRate;
     sim_settings.frameSize = audio_settings.frameSize;
 
@@ -471,7 +473,8 @@ VoidResult SteamAudioAcoustics::load_or_bake_probes(const AcousticMeshData& mesh
 
     // 1. Try loading from disk cache (strict 64 MiB cap)
     constexpr size_t k_max_cache_bytes = 64ull * 1024ull * 1024ull;
-    if (!cache_file.empty() && std::filesystem::exists(cache_file)) {
+    std::error_code exist_ec;
+    if (!cache_file.empty() && std::filesystem::exists(cache_file, exist_ec) && !exist_ec) {
         std::error_code ec;
         const auto fsize = std::filesystem::file_size(cache_file, ec);
         if (!ec && fsize > 0 && fsize <= k_max_cache_bytes) {
@@ -535,15 +538,15 @@ VoidResult SteamAudioAcoustics::load_or_bake_probes(const AcousticMeshData& mesh
     gen.type = IPL_PROBEGENERATIONTYPE_UNIFORMFLOOR;
     gen.spacing = 3.0f;
     gen.height = 1.5f;
-    // Column-major / row-major 4x4 TRS matrix in Steam Audio (row-major elements[row][col])
+    // Steam Audio maps the unit cube [0, 1]^3 via transform -> [bmin, bmin + extent]
     std::memset(&gen.transform, 0, sizeof(gen.transform));
     gen.transform.elements[0][0] = extent.x;
     gen.transform.elements[1][1] = extent.y;
     gen.transform.elements[2][2] = extent.z;
     gen.transform.elements[3][3] = 1.0f;
-    gen.transform.elements[0][3] = center.x;
-    gen.transform.elements[1][3] = center.y;
-    gen.transform.elements[2][3] = center.z;
+    gen.transform.elements[0][3] = bmin.x;
+    gen.transform.elements[1][3] = bmin.y;
+    gen.transform.elements[2][3] = bmin.z;
     m_api->probe_array_generate_probes(probe_array, m_scene, &gen);
 
     IPLProbeBatch batch = nullptr;
@@ -552,6 +555,7 @@ VoidResult SteamAudioAcoustics::load_or_bake_probes(const AcousticMeshData& mesh
         return make_error(ErrorCode::Internal, "iplProbeBatchCreate failed");
     }
 
+    m_used_fallback_probes = false;
     const IPLint32 generated = m_api->probe_array_get_num_probes(probe_array);
     if (generated > 0) {
         const uint32_t stride =
@@ -563,6 +567,7 @@ VoidResult SteamAudioAcoustics::load_or_bake_probes(const AcousticMeshData& mesh
             m_api->probe_batch_add_probe(batch, probe);
         }
     } else {
+        m_used_fallback_probes = true;
         // Fallback interior probes for synthetic / un-floored meshes
         for (int ix = -1; ix <= 1; ++ix) {
             for (int iz = -1; iz <= 1; ++iz) {
@@ -713,8 +718,6 @@ void SteamAudioAcoustics::worker_loop(std::stop_token st) {
 #else
     using Clock = std::chrono::steady_clock;
     auto last_refl = Clock::now() - std::chrono::seconds(1);
-    const auto refl_interval =
-        (m_params.quality == AcousticsQuality::High) ? std::chrono::milliseconds(75) : std::chrono::milliseconds(150);
 
     while (!st.stop_requested()) {
         AcousticSimInput input{};
@@ -730,7 +733,10 @@ void SteamAudioAcoustics::worker_loop(std::stop_token st) {
 
         if (!m_initialized || !m_api || !m_simulator) break;
 
-        const bool is_high = (m_params.quality == AcousticsQuality::High);
+        const AcousticsQuality cur_q = m_quality.load(std::memory_order_acquire);
+        if (cur_q == AcousticsQuality::Off) continue;
+        const bool is_high = (cur_q == AcousticsQuality::High);
+        const auto refl_interval = is_high ? std::chrono::milliseconds(75) : std::chrono::milliseconds(150);
         const bool has_probes = (is_high && m_probe_batch != nullptr && m_probe_count.load(std::memory_order_relaxed) > 0u);
         const auto now = Clock::now();
         const bool run_refl = (now - last_refl >= refl_interval);
@@ -778,6 +784,9 @@ void SteamAudioAcoustics::worker_loop(std::stop_token st) {
             IPLSimulationInputs rin{};
             rin.flags = IPL_SIMULATIONFLAGS_REFLECTIONS;
             rin.source = shared.listener;
+            rin.reverbScale[0] = 1.0f;
+            rin.reverbScale[1] = 1.0f;
+            rin.reverbScale[2] = 1.0f;
             m_api->source_set_inputs(m_reverb_source, IPL_SIMULATIONFLAGS_REFLECTIONS, &rin);
         }
 
@@ -890,6 +899,7 @@ void SteamAudioAcoustics::shutdown() {
     m_initialized = false;
     m_embree_active = false;
     m_loaded_probes_from_cache = false;
+    m_used_fallback_probes = false;
     m_probe_count.store(0u, std::memory_order_relaxed);
     m_probe_bake_in_progress.store(false, std::memory_order_relaxed);
 }

@@ -66,6 +66,81 @@ void SteamAudioApi::unload() noexcept {
         close_shared_lib(m_module);
         m_module = nullptr;
     }
+#ifdef SLW_HAS_STEAM_AUDIO_HEADERS
+    context_create = nullptr;
+    context_release = nullptr;
+    serialized_object_create = nullptr;
+    serialized_object_release = nullptr;
+    serialized_object_get_size = nullptr;
+    serialized_object_get_data = nullptr;
+    embree_device_create = nullptr;
+    embree_device_release = nullptr;
+    scene_create = nullptr;
+    scene_release = nullptr;
+    scene_commit = nullptr;
+    static_mesh_create = nullptr;
+    static_mesh_release = nullptr;
+    static_mesh_add = nullptr;
+    static_mesh_remove = nullptr;
+    audio_buffer_allocate = nullptr;
+    audio_buffer_free = nullptr;
+    audio_buffer_interleave = nullptr;
+    audio_buffer_deinterleave = nullptr;
+    audio_buffer_mix = nullptr;
+    hrtf_create = nullptr;
+    hrtf_release = nullptr;
+    binaural_effect_create = nullptr;
+    binaural_effect_release = nullptr;
+    binaural_effect_reset = nullptr;
+    binaural_effect_apply = nullptr;
+    direct_effect_create = nullptr;
+    direct_effect_release = nullptr;
+    direct_effect_reset = nullptr;
+    direct_effect_apply = nullptr;
+    reflection_effect_create = nullptr;
+    reflection_effect_release = nullptr;
+    reflection_effect_reset = nullptr;
+    reflection_effect_apply = nullptr;
+    path_effect_create = nullptr;
+    path_effect_release = nullptr;
+    path_effect_reset = nullptr;
+    path_effect_apply = nullptr;
+    ambisonics_decode_effect_create = nullptr;
+    ambisonics_decode_effect_release = nullptr;
+    ambisonics_decode_effect_reset = nullptr;
+    ambisonics_decode_effect_apply = nullptr;
+    probe_array_create = nullptr;
+    probe_array_release = nullptr;
+    probe_array_generate_probes = nullptr;
+    probe_array_get_num_probes = nullptr;
+    probe_array_get_probe = nullptr;
+    probe_batch_create = nullptr;
+    probe_batch_release = nullptr;
+    probe_batch_load = nullptr;
+    probe_batch_save = nullptr;
+    probe_batch_get_num_probes = nullptr;
+    probe_batch_add_probe = nullptr;
+    probe_batch_add_probe_array = nullptr;
+    probe_batch_commit = nullptr;
+    path_baker_bake = nullptr;
+    path_baker_cancel_bake = nullptr;
+    simulator_create = nullptr;
+    simulator_release = nullptr;
+    simulator_set_scene = nullptr;
+    simulator_add_probe_batch = nullptr;
+    simulator_remove_probe_batch = nullptr;
+    simulator_set_shared_inputs = nullptr;
+    simulator_commit = nullptr;
+    simulator_run_direct = nullptr;
+    simulator_run_reflections = nullptr;
+    simulator_run_pathing = nullptr;
+    source_create = nullptr;
+    source_release = nullptr;
+    source_add = nullptr;
+    source_remove = nullptr;
+    source_set_inputs = nullptr;
+    source_get_outputs = nullptr;
+#endif
     m_loaded = false;
 }
 
@@ -88,8 +163,13 @@ VoidResult SteamAudioApi::load(std::optional<std::filesystem::path> explicit_pat
         const auto exe_dir = get_executable_dir();
         if (!exe_dir.empty()) {
             const auto local_dll = exe_dir / L"phonon.dll";
-            if (std::filesystem::exists(local_dll)) {
+            std::error_code ec;
+            if (std::filesystem::exists(local_dll, ec) && !ec) {
                 mod = open_shared_lib(local_dll);
+                if (!mod) {
+                    return make_error(ErrorCode::IoError, "Failed to load local Steam Audio library '{}'",
+                                      local_dll.string());
+                }
             }
         }
         if (!mod) {
@@ -105,10 +185,16 @@ VoidResult SteamAudioApi::load(std::optional<std::filesystem::path> explicit_pat
         }
     }
 
+    std::string missing_syms;
+    uint32_t missing_count = 0u;
     auto bind = [&]<typename Fn>(Fn& out, const char* name) -> bool {
         void* sym = resolve_symbol(mod, name);
         if (!sym) {
-            log::warn("Steam Audio library missing required symbol '{}'", name);
+            if (missing_count < 4u) {
+                if (!missing_syms.empty()) missing_syms += ", ";
+                missing_syms += name;
+            }
+            ++missing_count;
             return false;
         }
         out = reinterpret_cast<Fn>(sym);
@@ -192,7 +278,9 @@ VoidResult SteamAudioApi::load(std::optional<std::filesystem::path> explicit_pat
 
     if (!ok) {
         close_shared_lib(mod);
-        return make_error(ErrorCode::InvalidFormat, "Steam Audio library ABI mismatch (missing symbols)");
+        unload();
+        return make_error(ErrorCode::InvalidFormat, "Steam Audio ABI mismatch ({} missing symbols, e.g. {})",
+                          missing_count, missing_syms);
     }
 
     m_module = mod;
