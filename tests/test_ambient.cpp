@@ -361,6 +361,72 @@ TEST_CASE("M11: Mouse head tracking and empty-desktop click SoundStimulus") {
     const auto& crow_bc = world.registry().get<slw::sim::BirdComponent>(crow_h);
     CHECK((crow_bc.state == slw::sim::BirdState::Takeoff || crow_bc.state == slw::sim::BirdState::Flying));
 
+    // 2b. Direct ray-vs-bird hit testing: distant sky bird, occluded bird, and flying loop bird evade burst.
+    {
+        slw::formats::EntityList bird_list;
+        bird_list.entities.push_back(make_ent("point_viewcontrol", "cam", { 0, 0, 0 }, { { "angles", "0 0 0" } }));
+        bird_list.entities.push_back(make_ent("npc_crow", "far_sky_crow", { 2000, 0, 0 }));
+        bird_list.entities.push_back(make_ent("npc_pigeon", "loop_pigeon", { 600, 0, 0 }));
+        bird_list.entities.push_back(make_ent("path_corner", "pc_1", { 1200, 0, 0 }));
+        bird_list.entities.push_back(make_ent("npc_seagull", "off_ray_gull", { 800, 500, 0 }));
+
+        slw::sim::SimWorld far_world;
+        far_world.load(bird_list);
+        far_world.set_navigation_data({}, {}); // Empty BVH = open sky (640 u fallback is 1360 u short of far_sky_crow)
+
+        const entt::entity sky_h = far_world.find_first_handle_by_target("far_sky_crow");
+        const entt::entity pig_h = far_world.find_first_handle_by_target("loop_pigeon");
+        const entt::entity gull_h = far_world.find_first_handle_by_target("off_ray_gull");
+        REQUIRE((sky_h != entt::null && pig_h != entt::null && gull_h != entt::null));
+
+        // Put loop_pigeon into scripted Flying state on the ray along pc_1, and off_ray_gull into Flying off-center.
+        far_world.dispatch_input("loop_pigeon", "FlyAway", "pc_1");
+        far_world.dispatch_input("off_ray_gull", "FlyAway", "");
+        for (int i = 0; i < 20; ++i) {
+            far_world.step(slw::sim::k_sim_dt);
+        }
+        auto& pig_wt = far_world.registry().get<slw::ecs::WorldTransform>(pig_h);
+        pig_wt.pos = glm::vec3(600.0f, 0.0f, 0.0f);
+        auto& pig_bc_before = far_world.registry().get<slw::sim::BirdComponent>(pig_h);
+        pig_bc_before.state = slw::sim::BirdState::Flying;
+        pig_bc_before.fly_velocity = glm::vec3(0.0f, 100.0f, 0.0f);
+        const glm::vec3 pig_vel_before = pig_bc_before.fly_velocity;
+        const entt::entity pig_pc_before = pig_bc_before.flight_path_corner;
+
+        auto& gull_bc_before = far_world.registry().get<slw::sim::BirdComponent>(gull_h);
+        gull_bc_before.state = slw::sim::BirdState::Flying;
+        const glm::vec3 gull_vel_before = gull_bc_before.fly_velocity;
+
+        // Click dead center (0.5, 0.5): hits far_sky_crow (2000 u) and loop_pigeon (flying on ray),
+        // but misses off_ray_gull.
+        REQUIRE(far_world.handle_screen_click(0.5f, 0.5f, 16.0f / 9.0f));
+        CHECK(far_world.registry().get<slw::sim::BirdComponent>(sky_h).state == slw::sim::BirdState::Takeoff);
+        const auto& pig_bc_after = far_world.registry().get<slw::sim::BirdComponent>(pig_h);
+        CHECK(pig_bc_after.state == slw::sim::BirdState::Flying);
+        CHECK(pig_bc_after.flight_path_corner == pig_pc_before);
+        CHECK(glm::length(pig_bc_after.fly_velocity - pig_vel_before) > 50.0f);
+        CHECK(glm::length(far_world.registry().get<slw::sim::BirdComponent>(gull_h).fly_velocity - gull_vel_before) <
+              1e-3f);
+
+        // Occluded bird behind a solid wall at x = 600 must NOT startle when clicking the wall.
+        slw::formats::EntityList wall_list;
+        wall_list.entities.push_back(make_ent("point_viewcontrol", "cam", { 0, 0, 0 }, { { "angles", "0 0 0" } }));
+        wall_list.entities.push_back(make_ent("npc_crow", "behind_wall", { 1600, 0, 0 }));
+        const std::vector<glm::vec3> wall_tris = {
+            { 600, -500, -500 }, { 600, 500, -500 }, { 600, 500, 500 },
+            { 600, -500, -500 }, { 600, 500, 500 },  { 600, -500, 500 },
+        };
+        slw::sim::NavCollisionBvh wall_bvh;
+        wall_bvh.build_from_triangles(wall_tris);
+        slw::sim::SimWorld wall_world;
+        wall_world.load(wall_list);
+        wall_world.set_navigation_data({}, std::move(wall_bvh));
+        const entt::entity bw_h = wall_world.find_first_handle_by_target("behind_wall");
+        REQUIRE((bw_h != entt::null));
+        REQUIRE(wall_world.handle_screen_click(0.5f, 0.5f, 16.0f / 9.0f));
+        CHECK(wall_world.registry().get<slw::sim::BirdComponent>(bw_h).state == slw::sim::BirdState::IdleOnGround);
+    }
+
     const auto& watcher_npc = world.registry().get<slw::sim::NpcComponent>(watcher_h);
     CHECK(watcher_npc.has_look_override);
     CHECK(watcher_npc.ambient_state == slw::sim::AmbientFsmState::InvestigateSound);

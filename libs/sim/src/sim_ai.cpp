@@ -1,3 +1,4 @@
+#include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/sim/sim_world.hpp"
@@ -1687,6 +1688,11 @@ void SimWorld::run_bird_system(float fdt) {
                 lt.angles.z = bc.current_bank_deg;
                 lt.local_quat = qangle_to_quat(lt.angles);
 
+                // Reset temporary startled flap boost once the burst window expires.
+                if (ac && ac->playback_rate > 1.0f && m_sim_time >= bc.next_flap_toggle_time) {
+                    ac->playback_rate = 1.0f;
+                }
+
                 // Alternate naturally between flapping (Fly) and gliding (Soar)
                 if (ac && bc.fly_seq >= 0 && bc.soar_seq >= 0 && m_sim_time >= bc.next_flap_toggle_time) {
                     bc.soaring = (!bc.soaring && bc.fly_velocity.z <= 15.0f);
@@ -2025,10 +2031,76 @@ void SimWorld::emit_sound_stimulus(const SoundStimulus& stimulus) {
 
 bool SimWorld::handle_screen_click(float norm_x, float norm_y, float aspect) {
     if (!m_enable_click_stimulus) return false;
-    glm::vec3 world_pos{ 0.0f };
-    if (!unproject_screen_point(norm_x, norm_y, aspect, world_pos, 640.0f)) {
+
+    glm::vec3 ray_origin{};
+    glm::vec3 ray_dir{};
+    if (!compute_screen_ray(norm_x, norm_y, aspect, ray_origin, ray_dir)) {
         return false;
     }
+
+    constexpr float k_max_click_ray_dist = 16384.0f;
+    float max_bird_dist = k_max_click_ray_dist;
+    glm::vec3 world_pos = ray_origin + ray_dir * 640.0f;
+    if (!m_collision_bvh.empty()) {
+        if (auto hit = m_collision_bvh.trace_segment(ray_origin, ray_origin + ray_dir * k_max_click_ray_dist)) {
+            world_pos = hit->point;
+            max_bird_dist = hit->t * k_max_click_ray_dist;
+        }
+    }
+
+    // 1. Direct ray-vs-bird proximity test so clicking perched/distant/sky or already-flying birds works
+    //    regardless of camera distance (many HL2 background birds sit 1,000-8,000 u from the camera).
+    uint32_t direct_bird_hits = 0u;
+    auto bird_view = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility,
+                                     NpcComponent, BirdComponent>();
+    for (auto [h, id, wt, vis, npc, bc] : bird_view.each()) {
+        if (!vis.alive || npc.is_template) continue;
+
+        const glm::vec3 bird_center = wt.pos + glm::vec3(0.0f, 0.0f, 8.0f);
+        const glm::vec3 to_bird = bird_center - ray_origin;
+        const float proj_t = glm::dot(to_bird, ray_dir);
+        if (proj_t <= 0.0f || proj_t > k_max_click_ray_dist) continue;
+        // Skip birds clearly occluded behind solid world geometry (with small tolerance for ledge perches).
+        if (proj_t > max_bird_dist + 32.0f) continue;
+
+        const glm::vec3 closest_pt = ray_origin + ray_dir * proj_t;
+        const glm::vec3 ray_to_bird = bird_center - closest_pt;
+        const float perp_dist = glm::length(ray_to_bird);
+        // ~2.0 deg half-angle cone (min 32 u) gives a consistent clickable target across distances.
+        const float hit_radius = std::max(32.0f, proj_t * 0.035f);
+        if (perp_dist > hit_radius) continue;
+
+        direct_bird_hits += 1u;
+        if (bc.state == BirdState::IdleOnGround || bc.state == BirdState::Landing) {
+            trigger_bird_fly_away(h, {}, &closest_pt);
+        } else {
+            // Already airborne (Takeoff or Flying): apply an immediate startled evade burst away from the
+            // click ray without destroying scripted path_corner loops.
+            glm::vec3 away_xy(ray_to_bird.x, ray_to_bird.y, 0.0f);
+            const float hlen = std::hypot(away_xy.x, away_xy.y);
+            if (hlen > 1e-3f) {
+                away_xy /= hlen;
+            } else {
+                const float a = (static_cast<float>(next_random()) / 4294967296.0f) * 6.2831853f;
+                away_xy = glm::vec3(std::cos(a), std::sin(a), 0.0f);
+            }
+            bc.fly_velocity += away_xy * (bc.cruise_speed * 1.25f) + glm::vec3(0.0f, 0.0f, 110.0f);
+            bc.soaring = false;
+            bc.next_flap_toggle_time = m_sim_time + 2.0;
+            if (auto* ac = m_registry.try_get<AnimComponent>(h)) {
+                if (bc.fly_seq >= 0 && ac->seq != bc.fly_seq) {
+                    start_sequence_on_entity(h, *ac, bc.fly_seq, false, id.value);
+                }
+                ac->playback_rate = 1.6f;
+            }
+        }
+    }
+
+    if (direct_bird_hits > 0u) {
+        log::debug("Screen click ({:.3f}, {:.3f}) directly startled {} bird(s)", norm_x, norm_y, direct_bird_hits);
+    }
+
+    // 2. Classic 3D SoundStimulus for nearby grounded birds & humanoids around the world hit point.
     emit_sound_stimulus(SoundStimulus{ world_pos, 768.0f, 1.0f });
     return true;
 }

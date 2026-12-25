@@ -392,38 +392,37 @@ private:
         slw::Config config;
     };
 
-    slw::VoidResult ensure_vfs_mounted(const slw::Config& cfg, std::optional<std::vector<std::string>>& out_maps) {
+    slw::VoidResult ensure_vfs_mounted(const slw::Config& cfg, std::optional<std::vector<std::string>>& out_maps,
+                                       std::string& out_resolved_map) {
         const bool want_auto = cfg.game_dir.empty();
-        if (want_auto && m_mounted_via_auto_detect && m_vfs.game_mount_count() > 0) {
-            return {};
-        }
-
-        std::filesystem::path desired_dir = cfg.game_dir;
-        if (want_auto) {
+        std::filesystem::path base_dir = cfg.game_dir;
+        if (want_auto && m_mounted_via_auto_detect && !m_base_game_dir.empty()) {
+            base_dir = m_base_game_dir;
+        } else if (want_auto) {
             auto found = slw::vfs::find_hl2_game_dir();
             if (!found) return std::unexpected(found.error());
-            desired_dir = *found;
-        }
-        if (desired_dir == m_mounted_game_dir && m_vfs.game_mount_count() > 0) {
-            m_mounted_via_auto_detect = want_auto;
-            return {};
+            base_dir = *found;
         }
 
-        m_vfs.clear_game_mounts();
-        if (auto r = m_vfs.mount_game_directory(desired_dir); !r) {
-            return r;
-        }
-        m_mounted_game_dir = desired_dir;
+        const auto resolved = slw::vfs::resolve_hl2_map_game_dir(base_dir, cfg.map);
+        out_resolved_map = resolved.map_name;
+
+        const bool base_changed = (base_dir != m_enumerated_base_dir);
+        m_base_game_dir = base_dir;
         m_mounted_via_auto_detect = want_auto;
 
-        auto raw_maps = m_vfs.list_files("maps/", ".bsp", false);
-        std::vector<std::string> map_names;
-        map_names.reserve(raw_maps.size());
-        for (const auto& p : raw_maps) {
-            const std::string_view stem = slw::util::strip_map_path_to_stem(p);
-            if (!stem.empty()) map_names.emplace_back(stem);
+        if (resolved.game_dir != m_mounted_game_dir || m_vfs.game_mount_count() == 0) {
+            m_vfs.clear_game_mounts();
+            if (auto r = m_vfs.mount_game_directory(resolved.game_dir); !r) {
+                return r;
+            }
+            m_mounted_game_dir = resolved.game_dir;
         }
-        out_maps = std::move(map_names);
+
+        if (base_changed) {
+            m_enumerated_base_dir = base_dir;
+            out_maps = slw::vfs::list_hl2_available_maps(base_dir);
+        }
         return {};
     }
 
@@ -433,11 +432,12 @@ private:
         result.config = cfg;
 
         const auto load_start = std::chrono::steady_clock::now();
-        if (auto r = ensure_vfs_mounted(cfg, result.available_maps); !r) {
+        std::string resolved_map_name;
+        if (auto r = ensure_vfs_mounted(cfg, result.available_maps, resolved_map_name); !r) {
             result.scene_res = std::unexpected(r.error());
             return result;
         }
-        result.mounted_game_dir = m_mounted_game_dir;
+        result.mounted_game_dir = m_base_game_dir;
         result.mounted_via_auto_detect = m_mounted_via_auto_detect;
 
         struct PakfileUnmountGuard {
@@ -450,9 +450,9 @@ private:
 
         result.scene_res =
             cfg.enable_disk_cache
-                ? slw::scene::load_world_scene_cached(m_vfs, cfg.map, resolve_cache_dir(cfg), build_opts,
-                                                      &result.cache_stats)
-                : slw::scene::load_world_scene_from_vfs(m_vfs, cfg.map, build_opts);
+                ? slw::scene::load_world_scene_cached(m_vfs, resolved_map_name, resolve_cache_dir(cfg), build_opts,
+                                                      &result.cache_stats, cfg.map)
+                : slw::scene::load_world_scene_from_vfs(m_vfs, resolved_map_name, build_opts);
 
         if (result.scene_res) {
             std::vector<glm::vec3> col_pos;
@@ -504,6 +504,8 @@ private:
 
     // Owned exclusively by the Loader thread (or sync caller when stopped).
     slw::vfs::FileSystem m_vfs;
+    std::filesystem::path m_base_game_dir;
+    std::filesystem::path m_enumerated_base_dir;
     std::filesystem::path m_mounted_game_dir;
     bool m_mounted_via_auto_detect = false;
 
@@ -1855,16 +1857,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     if (auto found = slw::vfs::find_hl2_game_dir()) desired_dir = *found;
                 }
                 if (!desired_dir.empty()) {
-                    slw::vfs::FileSystem tmp_vfs;
-                    if (tmp_vfs.mount_game_directory(desired_dir)) {
-                        for (const auto& p : tmp_vfs.list_files("maps/", ".bsp", false)) {
-                            const std::string_view stem = slw::util::strip_map_path_to_stem(p);
-                            if (!stem.empty()) maps.emplace_back(stem);
-                        }
-                        if (!maps.empty()) {
-                            std::scoped_lock lock(shared.mutex);
-                            if (shared.available_maps.empty()) shared.available_maps = maps;
-                        }
+                    maps = slw::vfs::list_hl2_available_maps(desired_dir);
+                    if (!maps.empty()) {
+                        std::scoped_lock lock(shared.mutex);
+                        if (shared.available_maps.empty()) shared.available_maps = maps;
                     }
                 }
             }
@@ -1940,6 +1936,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                     const float aspect =
                                                         static_cast<float>(std::max<uint32_t>(1u, iw)) /
                                                         static_cast<float>(std::max<uint32_t>(1u, ih));
+                                                    slw::log::info("Desktop click ({:.3f}, {:.3f}) -> sim", norm_x,
+                                                                   norm_y);
                                                     shared.active_sim_thread->push_screen_click(norm_x, norm_y, aspect);
                                                 });
         !di_res) {

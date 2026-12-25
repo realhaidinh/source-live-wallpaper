@@ -524,4 +524,100 @@ TEST_CASE("Optional real HL2 installation smoke test (skipped if HL2 not install
     const uint64_t fp3 = vfs.compute_mount_fingerprint("maps/background02.bsp");
     CHECK(fp1 == fp2);
     CHECK(fp1 != fp3);
+
+    // 20th Anniversary bundled episodes discovery & map resolution (skipped cleanly if absent).
+    const auto ep_dirs = slw::vfs::discover_hl2_episode_dirs(*hl2_dir);
+    CHECK(ep_dirs.size() >= 1u);
+    const auto all_maps = slw::vfs::list_hl2_available_maps(*hl2_dir);
+    CHECK(std::find(all_maps.begin(), all_maps.end(), "background01") != all_maps.end());
+    const auto root_parent = hl2_dir->parent_path();
+    if (std::filesystem::is_regular_file(root_parent / "episodic" / "gameinfo.txt")) {
+        CHECK(std::find(all_maps.begin(), all_maps.end(), "ep1_background01") != all_maps.end());
+        const auto ep1_res = slw::vfs::resolve_hl2_map_game_dir(*hl2_dir, "ep1_background01");
+        CHECK(ep1_res.game_dir.filename() == "episodic");
+        CHECK(ep1_res.map_name == "ep1_background01");
+        slw::vfs::FileSystem ep1_vfs;
+        REQUIRE(ep1_vfs.mount_game_directory(ep1_res.game_dir).has_value());
+        CHECK(ep1_vfs.exists("maps/ep1_background01.bsp"));
+    }
+    if (std::filesystem::is_regular_file(root_parent / "ep2" / "gameinfo.txt")) {
+        CHECK(std::find(all_maps.begin(), all_maps.end(), "ep2_background01") != all_maps.end());
+        const auto ep2_res = slw::vfs::resolve_hl2_map_game_dir(*hl2_dir, "ep2_background01");
+        CHECK(ep2_res.game_dir.filename() == "ep2");
+        CHECK(ep2_res.map_name == "ep2_background01");
+        slw::vfs::FileSystem ep2_vfs;
+        REQUIRE(ep2_vfs.mount_game_directory(ep2_res.game_dir).has_value());
+        CHECK(ep2_vfs.exists("maps/ep2_background01.bsp"));
+    }
+    if (std::filesystem::is_regular_file(root_parent / "lostcoast" / "gameinfo.txt")) {
+        CHECK(std::find(all_maps.begin(), all_maps.end(), "d2_lostcoast") != all_maps.end());
+        CHECK(std::find(all_maps.begin(), all_maps.end(), "lostcoast:background01") != all_maps.end());
+        const auto lc_res = slw::vfs::resolve_hl2_map_game_dir(*hl2_dir, "lostcoast:background01");
+        CHECK(lc_res.game_dir.filename() == "lostcoast");
+        CHECK(lc_res.map_name == "background01");
+    }
+}
+
+TEST_CASE("HL2 20th Anniversary bundled episodes discovery, resolution, and collision disambiguation") {
+    TempDirGuard tmp("hl2_episodes");
+    const auto make_mod = [&](const char* mod, std::initializer_list<const char*> map_files) {
+        const auto mod_dir = tmp.path / mod;
+        std::filesystem::create_directories(mod_dir / "maps");
+        write_text_file(mod_dir / "gameinfo.txt", "\"GameInfo\" { FileSystem { SearchPaths { } } }");
+        for (const char* m : map_files) {
+            write_text_file(mod_dir / "maps" / m, "BSP");
+        }
+    };
+
+    make_mod("hl2", { "background01.bsp", "d1_trainstation_01.bsp", "credits.bsp" });
+    make_mod("episodic", { "ep1_background01.bsp", "credits.bsp" });
+    make_mod("ep2", { "ep2_background01.bsp", "ep2_outland_01.bsp" });
+    make_mod("lostcoast", { "background01.bsp", "d2_lostcoast.bsp" });
+
+    const auto hl2_dir = tmp.path / "hl2";
+    const auto ep_dirs = slw::vfs::discover_hl2_episode_dirs(hl2_dir);
+    REQUIRE(ep_dirs.size() == 4u);
+    CHECK(ep_dirs[0].filename() == "hl2");
+    CHECK(ep_dirs[1].filename() == "episodic");
+    CHECK(ep_dirs[2].filename() == "ep2");
+    CHECK(ep_dirs[3].filename() == "lostcoast");
+
+    // Passing the Half-Life 2 root directory also discovers all 4 sibling mods.
+    CHECK(slw::vfs::discover_hl2_episode_dirs(tmp.path).size() == 4u);
+
+    const auto maps = slw::vfs::list_hl2_available_maps(hl2_dir);
+    CHECK(std::find(maps.begin(), maps.end(), "background01") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "d1_trainstation_01") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "credits") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "ep1_background01") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "episodic:credits") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "ep2_background01") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "d2_lostcoast") != maps.end());
+    CHECK(std::find(maps.begin(), maps.end(), "lostcoast:background01") != maps.end());
+
+    // Unqualified "background01" resolves to HL2; qualified "lostcoast:background01" resolves to lostcoast.
+    const auto r_hl2 = slw::vfs::resolve_hl2_map_game_dir(hl2_dir, "background01");
+    CHECK(r_hl2.game_dir.filename() == "hl2");
+    CHECK(r_hl2.map_name == "background01");
+
+    const auto r_lc = slw::vfs::resolve_hl2_map_game_dir(hl2_dir, "lostcoast:background01");
+    CHECK(r_lc.game_dir.filename() == "lostcoast");
+    CHECK(r_lc.map_name == "background01");
+
+    const auto r_ep1 = slw::vfs::resolve_hl2_map_game_dir(hl2_dir, "ep1_background01");
+    CHECK(r_ep1.game_dir.filename() == "episodic");
+    CHECK(r_ep1.map_name == "ep1_background01");
+
+    const auto r_ep2 = slw::vfs::resolve_hl2_map_game_dir(hl2_dir, "ep2_background01");
+    CHECK(r_ep2.game_dir.filename() == "ep2");
+    CHECK(r_ep2.map_name == "ep2_background01");
+
+    // Standalone custom mod directory does not scan unrelated siblings.
+    TempDirGuard solo("solo_mod");
+    std::filesystem::create_directories(solo.path / "mymod" / "maps");
+    write_text_file(solo.path / "mymod" / "gameinfo.txt", "\"GameInfo\" { FileSystem { SearchPaths { } } }");
+    write_text_file(solo.path / "mymod" / "maps" / "custom01.bsp", "BSP");
+    const auto solo_dirs = slw::vfs::discover_hl2_episode_dirs(solo.path / "mymod");
+    REQUIRE(solo_dirs.size() == 1u);
+    CHECK(solo_dirs[0].filename() == "mymod");
 }

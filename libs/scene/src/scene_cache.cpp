@@ -1062,14 +1062,15 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
 
 Result<WorldScene> load_world_scene_cached(vfs::FileSystem& vfs, std::string_view map_name_or_path,
                                            const std::filesystem::path& cache_dir, const SceneBuildOptions& options,
-                                           SceneCacheStats* out_stats) {
+                                           SceneCacheStats* out_stats, std::string_view cache_key) {
     if (out_stats) *out_stats = SceneCacheStats{};
 
     const std::string virtual_path = util::normalize_map_virtual_path(map_name_or_path);
     const uint64_t fingerprint = vfs.compute_mount_fingerprint(virtual_path);
     if (out_stats) out_stats->source_fingerprint = fingerprint;
 
-    const std::filesystem::path cache_path = scene_cache_path_for_map(cache_dir, map_name_or_path);
+    const std::string_view effective_key = cache_key.empty() ? map_name_or_path : cache_key;
+    const std::filesystem::path cache_path = scene_cache_path_for_map(cache_dir, effective_key);
 
     if (!cache_dir.empty()) {
         auto cached = load_scene_cache(cache_path, fingerprint, options);

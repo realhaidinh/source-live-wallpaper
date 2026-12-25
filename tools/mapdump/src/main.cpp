@@ -224,10 +224,18 @@ int main(int argc, char** argv) {
         opt.hl2_dir = *found;
     }
 
-    std::printf("HL2 Game Dir: %s\n", opt.hl2_dir.string().c_str());
+    std::filesystem::path mount_dir = opt.hl2_dir;
+    std::string resolved_map_name = opt.map_name;
+    if (!opt.all_backgrounds) {
+        const auto resolved = slw::vfs::resolve_hl2_map_game_dir(opt.hl2_dir, opt.map_name);
+        mount_dir = resolved.game_dir;
+        resolved_map_name = resolved.map_name;
+    }
+
+    std::printf("HL2 Game Dir: %s\n", mount_dir.string().c_str());
 
     slw::vfs::FileSystem vfs;
-    if (auto res = vfs.mount_game_directory(opt.hl2_dir); !res) {
+    if (auto res = vfs.mount_game_directory(mount_dir); !res) {
         std::fprintf(stderr, "Failed to mount game directory: %s\n", res.error().message.c_str());
         return 1;
     }
@@ -238,7 +246,7 @@ int main(int argc, char** argv) {
             maps.push_back("maps/background0" + std::to_string(i) + ".bsp");
         }
     } else {
-        maps.push_back(slw::util::normalize_map_virtual_path(opt.map_name, false));
+        maps.push_back(slw::util::normalize_map_virtual_path(resolved_map_name, false));
     }
 
     int failures = 0;

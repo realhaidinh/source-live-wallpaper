@@ -545,12 +545,18 @@ int main(int argc, char** argv) {
         hl2_dir = *found;
     }
 
-    slw::log::info("slw-viewer (M3) | map='{}' | {}x{} | exposure={:.2f} | hl2='{}'", map_name, opt.width, opt.height,
-                   exposure, hl2_dir.string());
+    const auto resolved_map = opt.preview_model.empty()
+                                  ? slw::vfs::resolve_hl2_map_game_dir(hl2_dir, map_name)
+                                  : slw::vfs::ResolvedMapMount{ hl2_dir, map_name };
+    const std::filesystem::path mount_dir = resolved_map.game_dir;
+    const std::string& resolved_map_name = resolved_map.map_name;
+
+    slw::log::info("slw-viewer (M3) | map='{}' | {}x{} | exposure={:.2f} | game='{}'", map_name, opt.width, opt.height,
+                   exposure, mount_dir.string());
 
     // Load WorldScene from VFS before opening Vulkan window
     slw::vfs::FileSystem vfs;
-    if (auto r = vfs.mount_game_directory(hl2_dir); !r) {
+    if (auto r = vfs.mount_game_directory(mount_dir); !r) {
         slw::log::error("MountGameDirectory failed: {}", r.error().message);
         return 1;
     }
@@ -712,7 +718,7 @@ int main(int argc, char** argv) {
     } else {
         slw::scene::SceneBuildOptions build_opts{};
         build_opts.thread_pool = thread_pool.get();
-        scene_res = slw::scene::load_world_scene_from_vfs(vfs, map_name, build_opts);
+        scene_res = slw::scene::load_world_scene_from_vfs(vfs, resolved_map_name, build_opts);
     }
     if (!scene_res) {
         slw::log::error("LoadWorldSceneFromVfs('{}') failed: {}", map_name, scene_res.error().message);

@@ -532,7 +532,7 @@ void draw_ui(UiAppState& app) {
                 ImGui::Spacing();
 
                 ImGui::SetNextItemWidth(-190.0f);
-                ImGui::InputTextWithHint("##MapFilter", "Search maps (e.g. background01)...", app.map_filter,
+                ImGui::InputTextWithHint("##MapFilter", "Search maps (e.g. background01, ep1_, ep2_)...", app.map_filter,
                                          sizeof(app.map_filter));
                 ImGui::SameLine();
                 if (ImGui::Button("Refresh", ImVec2(80, 0))) {
@@ -552,47 +552,61 @@ void draw_ui(UiAppState& app) {
                 if (app.maps.empty()) {
                     ImGui::TextDisabled("No maps reported yet. Waiting for VFS mount or check game_dir.");
                 } else {
-                    // Show HL2 background01..07 maps first for convenience
-                    bool any_bg = false;
-                    for (size_t i = 0; i < app.maps.size(); ++i) {
-                        const auto& m = app.maps[i];
-                        const auto& ml = app.maps_lower[i];
-                        if (!ml.starts_with("background")) continue;
-                        if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
-                        if (!any_bg) {
-                            ImGui::TextColored(k_vgui_gold, "HL2 Background Maps");
-                            any_bg = true;
-                        }
-                        const bool is_selected = (app.selected_map == m);
-                        const bool is_active = (app.telemetry.current_map == m);
-                        const std::string& label = is_active ? app.maps_active_label[i] : m;
-                        if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
-                            app.selected_map = m;
-                            if (ImGui::IsMouseDoubleClicked(0)) {
-                                app.send_load_map(m);
+                    auto is_bg_map = [](const std::string& ml) {
+                        return ml.starts_with("background") || ml.starts_with("ep1_background") ||
+                               ml.starts_with("ep2_background") || ml.starts_with("lostcoast:background");
+                    };
+                    auto is_ep1_map = [](const std::string& ml) {
+                        return ml.starts_with("ep1_") || ml.starts_with("episodic:");
+                    };
+                    auto is_ep2_map = [](const std::string& ml) {
+                        return ml.starts_with("ep2_") || ml.starts_with("ep2:");
+                    };
+                    auto is_lc_map = [](const std::string& ml) {
+                        return ml.starts_with("lostcoast:") || ml == "d2_lostcoast" || ml == "vst_lostcoast" ||
+                               ml == "test_hardware";
+                    };
+                    auto draw_group = [&](const char* header, auto&& pred, bool add_sep) {
+                        bool any = false;
+                        for (size_t i = 0; i < app.maps.size(); ++i) {
+                            const auto& m = app.maps[i];
+                            const auto& ml = app.maps_lower[i];
+                            if (!pred(ml)) continue;
+                            if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
+                            if (!any) {
+                                if (add_sep) {
+                                    ImGui::Spacing();
+                                    ImGui::Separator();
+                                }
+                                ImGui::TextColored(k_vgui_gold, "%s", header);
+                                any = true;
+                            }
+                            const bool is_selected = (app.selected_map == m);
+                            const bool is_active = (app.telemetry.current_map == m);
+                            const std::string& label = is_active ? app.maps_active_label[i] : m;
+                            if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
+                                app.selected_map = m;
+                                if (ImGui::IsMouseDoubleClicked(0)) {
+                                    app.send_load_map(m);
+                                }
                             }
                         }
-                    }
-                    if (any_bg) {
-                        ImGui::Spacing();
-                        ImGui::Separator();
-                        ImGui::TextColored(k_vgui_gold, "All Maps");
-                    }
-                    for (size_t i = 0; i < app.maps.size(); ++i) {
-                        const auto& m = app.maps[i];
-                        const auto& ml = app.maps_lower[i];
-                        if (ml.starts_with("background")) continue;
-                        if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
-                        const bool is_selected = (app.selected_map == m);
-                        const bool is_active = (app.telemetry.current_map == m);
-                        const std::string& label = is_active ? app.maps_active_label[i] : m;
-                        if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
-                            app.selected_map = m;
-                            if (ImGui::IsMouseDoubleClicked(0)) {
-                                app.send_load_map(m);
-                            }
-                        }
-                    }
+                        return any;
+                    };
+
+                    bool shown = draw_group("Background Maps", is_bg_map, false);
+                    shown |= draw_group("Half-Life 2",
+                                        [&](const std::string& ml) {
+                                            return !is_bg_map(ml) && !is_ep1_map(ml) && !is_ep2_map(ml) &&
+                                                   !is_lc_map(ml);
+                                        },
+                                        shown);
+                    shown |= draw_group(
+                        "Episode One", [&](const std::string& ml) { return !is_bg_map(ml) && is_ep1_map(ml); }, shown);
+                    shown |= draw_group(
+                        "Episode Two", [&](const std::string& ml) { return !is_bg_map(ml) && is_ep2_map(ml); }, shown);
+                    (void)draw_group(
+                        "Lost Coast", [&](const std::string& ml) { return !is_bg_map(ml) && is_lc_map(ml); }, shown);
                 }
                 ImGui::EndChild();
                 ImGui::EndTabItem();

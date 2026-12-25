@@ -43,7 +43,8 @@ struct SceneCacheStats {
 [[nodiscard]] Result<WorldScene> load_world_scene_cached(vfs::FileSystem& vfs, std::string_view map_name_or_path,
                                                          const std::filesystem::path& cache_dir,
                                                          const SceneBuildOptions& options = {},
-                                                         SceneCacheStats* out_stats = nullptr);
+                                                         SceneCacheStats* out_stats = nullptr,
+                                                         std::string_view cache_key = {});
 
 // Removes all .slwcache and pipeline_cache.bin files in cache_dir. Returns number of files removed.
 [[nodiscard]] Result<uint32_t> clear_disk_cache(const std::filesystem::path& cache_dir);

@@ -2,7 +2,9 @@
 #include "slw/core/string_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
+#include <unordered_set>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -242,6 +244,167 @@ Result<std::filesystem::path> find_hl2_game_dir() {
     }
 
     return make_error(ErrorCode::IoError, "Half-Life 2 (app 220) installation not found in Steam libraries");
+}
+
+namespace {
+
+constexpr std::array<std::string_view, 4> k_bundled_hl2_mods = { "hl2", "episodic", "ep2", "lostcoast" };
+
+bool is_bundled_hl2_mod_name(std::string_view name) noexcept {
+    for (const std::string_view mod : k_bundled_hl2_mods) {
+        if (util::equals_ignore_case(name, mod)) return true;
+    }
+    return false;
+}
+
+std::filesystem::path clean_dir_path(const std::filesystem::path& p) {
+    auto out = p.lexically_normal();
+    while (!out.empty() && !out.has_filename() && out != out.root_path()) {
+        out = out.parent_path();
+    }
+    return out;
+}
+
+// Splits an optional "<mod>:<map>" specifier without misinterpreting a Windows drive letter ("C:\...").
+std::pair<std::string_view, std::string_view> split_qualified_map(std::string_view spec) noexcept {
+    const size_t colon = spec.find(':');
+    if (colon == std::string_view::npos || colon <= 1u) {
+        return { {}, spec };
+    }
+    const std::string_view prefix = spec.substr(0, colon);
+    if (!is_bundled_hl2_mod_name(prefix)) {
+        return { {}, spec };
+    }
+    return { prefix, spec.substr(colon + 1) };
+}
+
+bool mod_has_bsp_file(const std::filesystem::path& mod_dir, std::string_view map_name_or_path) {
+    std::error_code ec;
+    const std::string rel = util::normalize_map_virtual_path(map_name_or_path, false);
+    if (std::filesystem::is_regular_file(mod_dir / std::filesystem::path(rel), ec)) {
+        return true;
+    }
+    const std::string rel_lower = util::normalize_map_virtual_path(map_name_or_path, true);
+    return rel_lower != rel && std::filesystem::is_regular_file(mod_dir / std::filesystem::path(rel_lower), ec);
+}
+
+} // namespace
+
+std::vector<std::filesystem::path> discover_hl2_episode_dirs(const std::filesystem::path& game_dir) {
+    std::vector<std::filesystem::path> dirs;
+    if (game_dir.empty()) return dirs;
+
+    std::error_code ec;
+    const std::filesystem::path cleaned = clean_dir_path(game_dir);
+    std::filesystem::path root;
+
+    if (std::filesystem::is_regular_file(cleaned / "gameinfo.txt", ec)) {
+        if (!is_bundled_hl2_mod_name(cleaned.filename().string())) {
+            dirs.push_back(cleaned);
+            return dirs;
+        }
+        root = cleaned.parent_path();
+    } else if (std::filesystem::is_regular_file(cleaned / "hl2" / "gameinfo.txt", ec)) {
+        // User passed the Half-Life 2 install root instead of .../hl2.
+        root = cleaned;
+    } else {
+        dirs.push_back(cleaned);
+        return dirs;
+    }
+
+    for (const std::string_view mod : k_bundled_hl2_mods) {
+        const std::filesystem::path candidate = root / mod;
+        if (std::filesystem::is_regular_file(candidate / "gameinfo.txt", ec)) {
+            dirs.push_back(candidate);
+        }
+    }
+    if (dirs.empty()) {
+        dirs.push_back(cleaned);
+    }
+    return dirs;
+}
+
+ResolvedMapMount resolve_hl2_map_game_dir(const std::filesystem::path& base_game_dir,
+                                          std::string_view map_name_or_path) {
+    const auto [mod_prefix, bare_map] = split_qualified_map(map_name_or_path);
+    const auto episode_dirs = discover_hl2_episode_dirs(base_game_dir);
+
+    if (!mod_prefix.empty()) {
+        for (const auto& dir : episode_dirs) {
+            if (util::equals_ignore_case(dir.filename().string(), mod_prefix)) {
+                return ResolvedMapMount{ dir, std::string(bare_map) };
+            }
+        }
+    }
+
+    for (const auto& dir : episode_dirs) {
+        if (mod_has_bsp_file(dir, bare_map)) {
+            return ResolvedMapMount{ dir, std::string(bare_map) };
+        }
+    }
+
+    // Fallback inference when the map file is absent from loose maps/ (e.g., packed or error reporting).
+    const std::string_view stem = util::strip_map_path_to_stem(bare_map);
+    std::string_view preferred_mod;
+    if (util::starts_with_ignore_case(stem, "ep1_")) {
+        preferred_mod = "episodic";
+    } else if (util::starts_with_ignore_case(stem, "ep2_")) {
+        preferred_mod = "ep2";
+    } else if (util::starts_with_ignore_case(stem, "d2_lostcoast") ||
+               util::starts_with_ignore_case(stem, "vst_lostcoast")) {
+        preferred_mod = "lostcoast";
+    }
+    if (!preferred_mod.empty()) {
+        for (const auto& dir : episode_dirs) {
+            if (util::equals_ignore_case(dir.filename().string(), preferred_mod)) {
+                return ResolvedMapMount{ dir, std::string(bare_map) };
+            }
+        }
+    }
+
+    return ResolvedMapMount{ episode_dirs.empty() ? base_game_dir : episode_dirs.front(), std::string(bare_map) };
+}
+
+std::vector<std::string> list_hl2_available_maps(const std::filesystem::path& base_game_dir) {
+    const auto episode_dirs = discover_hl2_episode_dirs(base_game_dir);
+    std::vector<std::string> out;
+    std::unordered_set<std::string> seen_stems;
+    std::error_code ec;
+
+    for (const auto& dir : episode_dirs) {
+        const std::string mod_name = util::to_lower_ascii(dir.filename().string());
+        const std::filesystem::path maps_dir = dir / "maps";
+        if (!std::filesystem::is_directory(maps_dir, ec)) {
+            ec.clear();
+            continue;
+        }
+
+        std::vector<std::string> dir_stems;
+        for (const auto& entry : std::filesystem::directory_iterator(maps_dir, ec)) {
+            if (!entry.is_regular_file(ec)) {
+                ec.clear();
+                continue;
+            }
+            const std::string filename = entry.path().filename().string();
+            if (!util::ends_with_ignore_case(filename, ".bsp")) continue;
+            const std::string stem = util::to_lower_ascii(entry.path().stem().string());
+            if (!stem.empty()) {
+                dir_stems.push_back(stem);
+            }
+        }
+        std::sort(dir_stems.begin(), dir_stems.end());
+
+        for (const std::string& stem : dir_stems) {
+            if (seen_stems.insert(stem).second) {
+                out.push_back(stem);
+            } else {
+                out.push_back(mod_name + ":" + stem);
+            }
+        }
+    }
+
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 } // namespace slw::vfs
