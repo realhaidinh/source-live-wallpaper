@@ -119,6 +119,8 @@ public:
     void bind_global_water_materials_buffer(BufferHandle handle);
     // Updates Set 0 binding 7 (no UPDATE_AFTER_BIND_BIT); caller must ensure GPU is idle (e.g. wait_idle).
     void bind_global_depth_msaa(TextureHandle handle);
+    // Updates Set 0 binding 0 slot 0 (LinearWrapAniso); caller must ensure GPU is idle (e.g. wait_idle).
+    [[nodiscard]] VoidResult set_texture_filter(TextureFilter filter);
     // Updates Set 0 bindings 8..12 (clustered forward + skeletal skinning SSBOs); caller must ensure GPU is idle.
     void bind_global_lights_buffer(BufferHandle handle);
     void bind_global_cluster_buffers(BufferHandle aabbs, BufferHandle grid, BufferHandle indices);
@@ -128,6 +130,8 @@ public:
     [[nodiscard]] uint32_t swapchain_width() const noexcept;
     [[nodiscard]] uint32_t swapchain_height() const noexcept;
     [[nodiscard]] bool supports_format_as_hdr_color_target(TextureFormat format) const noexcept;
+    [[nodiscard]] SampleCount clamp_supported_msaa(SampleCount requested, TextureFormat color_fmt) const noexcept;
+    [[nodiscard]] bool supports_sampled_depth(SampleCount samples) const noexcept;
     [[nodiscard]] bool supports_sampled_msaa_depth() const noexcept;
     [[nodiscard]] bool supports_demote_to_helper_invocation() const noexcept;
     [[nodiscard]] VkDevice raw_device() const noexcept;

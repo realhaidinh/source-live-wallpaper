@@ -49,7 +49,16 @@ enum TextureUsageFlags : uint32_t {
 
 enum class SampleCount : uint8_t {
     Count1 = 1,
+    Count2 = 2,
     Count4 = 4,
+};
+
+enum class TextureFilter : uint8_t {
+    Bilinear = 0,
+    Trilinear = 1,
+    Aniso4x = 2,
+    Aniso8x = 3,
+    Aniso16x = 4,
 };
 
 enum class CullMode : uint8_t {

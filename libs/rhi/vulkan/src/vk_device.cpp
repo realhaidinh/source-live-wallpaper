@@ -54,7 +54,15 @@ bool has_extension(std::span<const VkExtensionProperties> exts, const char* name
 }
 
 VkSampleCountFlagBits to_vk_samples(SampleCount s) noexcept {
-    return (s == SampleCount::Count4) ? VK_SAMPLE_COUNT_4_BIT : VK_SAMPLE_COUNT_1_BIT;
+    switch (s) {
+    case SampleCount::Count1:
+        return VK_SAMPLE_COUNT_1_BIT;
+    case SampleCount::Count2:
+        return VK_SAMPLE_COUNT_2_BIT;
+    case SampleCount::Count4:
+        return VK_SAMPLE_COUNT_4_BIT;
+    }
+    return VK_SAMPLE_COUNT_1_BIT;
 }
 
 VkCullModeFlags to_vk_cull_mode(CullMode c) noexcept {
@@ -241,6 +249,9 @@ struct VkDeviceContext::Impl {
     VkDevice device = VK_NULL_HANDLE;
     float timestamp_period_ns = 0.0f;
     uint32_t timestamp_valid_bits = 0;
+    float max_sampler_anisotropy = 1.0f;
+    VkSampleCountFlags framebuffer_sample_counts = VK_SAMPLE_COUNT_1_BIT;
+    VkSampleCountFlags sampled_depth_sample_counts = 0;
     bool supports_sampled_msaa_depth = false;
     bool supports_demote_to_helper_invocation = false;
     bool prefer_mailbox_present = false;
@@ -723,16 +734,23 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     VkPhysicalDeviceProperties chosen_props{};
     vkGetPhysicalDeviceProperties(m_impl->physical_device, &chosen_props);
     m_impl->timestamp_period_ns = (m_impl->timestamp_valid_bits > 0u) ? chosen_props.limits.timestampPeriod : 0.0f;
+    m_impl->max_sampler_anisotropy = std::max(1.0f, chosen_props.limits.maxSamplerAnisotropy);
+    m_impl->framebuffer_sample_counts =
+        chosen_props.limits.framebufferColorSampleCounts & chosen_props.limits.framebufferDepthSampleCounts;
     {
         VkImageFormatProperties img_props{};
         const VkResult ifr = vkGetPhysicalDeviceImageFormatProperties(
             m_impl->physical_device, VK_FORMAT_D32_SFLOAT, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 0, &img_props);
-        m_impl->supports_sampled_msaa_depth =
-            (ifr == VK_SUCCESS) && ((img_props.sampleCounts & VK_SAMPLE_COUNT_4_BIT) != 0);
+        m_impl->sampled_depth_sample_counts = (ifr == VK_SUCCESS) ? img_props.sampleCounts : 0u;
+        m_impl->supports_sampled_msaa_depth = (m_impl->sampled_depth_sample_counts & VK_SAMPLE_COUNT_4_BIT) != 0u;
     }
-    log::info("Selected Vulkan 1.3 GPU: {} (sampledDepth4x={})", chosen_props.deviceName,
-              m_impl->supports_sampled_msaa_depth ? "yes" : "no");
+    log::info("Selected Vulkan 1.3 GPU: {} (sampledDepth4x={}, sampledDepth2x={}, sampledDepth1x={}, maxAniso={:.0f})",
+              chosen_props.deviceName,
+              (m_impl->sampled_depth_sample_counts & VK_SAMPLE_COUNT_4_BIT) != 0u ? "yes" : "no",
+              (m_impl->sampled_depth_sample_counts & VK_SAMPLE_COUNT_2_BIT) != 0u ? "yes" : "no",
+              (m_impl->sampled_depth_sample_counts & VK_SAMPLE_COUNT_1_BIT) != 0u ? "yes" : "no",
+              m_impl->max_sampler_anisotropy);
 
     // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout,
     // and shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard).
@@ -1781,7 +1799,8 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
         }
         VkDescriptorImageInfo img_desc{};
         img_desc.imageView = vk_view;
-        img_desc.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        img_desc.imageLayout = is_depth_format(desc.format) ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                                                            : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
         write.dstSet = m_impl->bindless_set;
@@ -2126,6 +2145,72 @@ void VkDeviceContext::bind_global_depth_msaa(TextureHandle handle) {
     vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
 }
 
+VoidResult VkDeviceContext::set_texture_filter(TextureFilter filter) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindless_set == VK_NULL_HANDLE) {
+        return make_error(ErrorCode::RhiError, "VkDeviceContext not initialized for set_texture_filter");
+    }
+
+    VkSamplerCreateInfo s0{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    s0.magFilter = VK_FILTER_LINEAR;
+    s0.minFilter = VK_FILTER_LINEAR;
+    s0.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    s0.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    s0.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    s0.maxLod = VK_LOD_CLAMP_NONE;
+
+    switch (filter) {
+    case TextureFilter::Bilinear:
+        s0.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        s0.anisotropyEnable = VK_FALSE;
+        s0.maxAnisotropy = 1.0f;
+        break;
+    case TextureFilter::Trilinear:
+        s0.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        s0.anisotropyEnable = VK_FALSE;
+        s0.maxAnisotropy = 1.0f;
+        break;
+    case TextureFilter::Aniso4x:
+        s0.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        s0.anisotropyEnable = VK_TRUE;
+        s0.maxAnisotropy = std::min(4.0f, m_impl->max_sampler_anisotropy);
+        break;
+    case TextureFilter::Aniso8x:
+        s0.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        s0.anisotropyEnable = VK_TRUE;
+        s0.maxAnisotropy = std::min(8.0f, m_impl->max_sampler_anisotropy);
+        break;
+    case TextureFilter::Aniso16x:
+        s0.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        s0.anisotropyEnable = VK_TRUE;
+        s0.maxAnisotropy = std::min(16.0f, m_impl->max_sampler_anisotropy);
+        break;
+    }
+
+    VkSampler new_sampler = VK_NULL_HANDLE;
+    const VkResult res = vkCreateSampler(m_impl->device, &s0, nullptr, &new_sampler);
+    if (res != VK_SUCCESS) {
+        return make_error(ErrorCode::RhiError, "vkCreateSampler failed in set_texture_filter (VkResult {})",
+                          static_cast<int>(res));
+    }
+
+    VkDescriptorImageInfo samp_info{};
+    samp_info.sampler = new_sampler;
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.dstSet = m_impl->bindless_set;
+    write.dstBinding = 0;
+    write.dstArrayElement = 0;
+    write.descriptorCount = 1;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    write.pImageInfo = &samp_info;
+    vkUpdateDescriptorSets(m_impl->device, 1, &write, 0, nullptr);
+
+    if (m_impl->samplers[0] != VK_NULL_HANDLE) {
+        vkDestroySampler(m_impl->device, m_impl->samplers[0], nullptr);
+    }
+    m_impl->samplers[0] = new_sampler;
+    return {};
+}
+
 void VkDeviceContext::bind_global_lights_buffer(BufferHandle handle) {
     bind_global_buffer(8u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, handle);
 }
@@ -2158,8 +2243,46 @@ void VkDeviceContext::bind_global_bone_matrices_buffer(BufferHandle handle) {
     bind_global_buffer(12u, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, handle);
 }
 
+SampleCount VkDeviceContext::clamp_supported_msaa(SampleCount requested, TextureFormat color_fmt) const noexcept {
+    if (!m_impl || m_impl->physical_device == VK_NULL_HANDLE || requested == SampleCount::Count1) {
+        return SampleCount::Count1;
+    }
+    const VkFormat vk_color = to_vk_format(color_fmt);
+    if (vk_color == VK_FORMAT_UNDEFINED) return SampleCount::Count1;
+
+    VkImageFormatProperties color_props{};
+    VkImageFormatProperties depth_props{};
+    if (vkGetPhysicalDeviceImageFormatProperties(m_impl->physical_device, vk_color, VK_IMAGE_TYPE_2D,
+                                                 VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0,
+                                                 &color_props) != VK_SUCCESS) {
+        return SampleCount::Count1;
+    }
+    if (vkGetPhysicalDeviceImageFormatProperties(m_impl->physical_device, VK_FORMAT_D32_SFLOAT, VK_IMAGE_TYPE_2D,
+                                                 VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                                                 0, &depth_props) != VK_SUCCESS) {
+        return SampleCount::Count1;
+    }
+    const VkSampleCountFlags supported =
+        m_impl->framebuffer_sample_counts & color_props.sampleCounts & depth_props.sampleCounts;
+
+    if (requested == SampleCount::Count4) {
+        if ((supported & VK_SAMPLE_COUNT_4_BIT) != 0u) return SampleCount::Count4;
+        if ((supported & VK_SAMPLE_COUNT_2_BIT) != 0u) return SampleCount::Count2;
+        return SampleCount::Count1;
+    }
+    if (requested == SampleCount::Count2) {
+        if ((supported & VK_SAMPLE_COUNT_2_BIT) != 0u) return SampleCount::Count2;
+        return SampleCount::Count1;
+    }
+    return SampleCount::Count1;
+}
+
+bool VkDeviceContext::supports_sampled_depth(SampleCount samples) const noexcept {
+    return m_impl && ((m_impl->sampled_depth_sample_counts & to_vk_samples(samples)) != 0u);
+}
+
 bool VkDeviceContext::supports_sampled_msaa_depth() const noexcept {
-    return m_impl && m_impl->supports_sampled_msaa_depth;
+    return supports_sampled_depth(SampleCount::Count4);
 }
 
 bool VkDeviceContext::supports_demote_to_helper_invocation() const noexcept {
