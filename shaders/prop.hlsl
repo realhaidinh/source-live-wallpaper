@@ -203,6 +203,24 @@ float4 PSMain(VSOutput input) : SV_Target0
         float toCamLen = length(toCam);
         float3 V = (toCamLen > 1e-4f) ? (toCam / toCamLen) : float3(0.0f, 0.0f, 1.0f);
 
+        // Pre-fetch $phong / $rimlight parameters once so clustered diffuse + specular share a single loop.
+        float phongExp = pd.phongParams.x;
+        float phongBoost = pd.phongParams.y;
+        float rimExp = pd.phongParams.z;
+        float rimBoost = pd.phongParams.w;
+        float rimMask = 1.0f;
+        float albedoTintMask = 0.0f;
+        if ((pd.extraFlags & (SLW_PROP_PHONG | SLW_PROP_RIMLIGHT)) != 0u &&
+            (pd.extraFlags & SLW_PROP_PHONG_EXP_TEX) != 0u)
+        {
+            float4 expTex = SampleBindless2D(pd.phongExpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+            phongExp = max(expTex.r * 150.0f, 1.0f);
+            albedoTintMask = expTex.g;
+            rimMask = expTex.a;
+        }
+        float3 precomputedPhongSpec = float3(0.0f, 0.0f, 0.0f);
+        bool didCombinedPhongLoop = false;
+
         float3 litRgb;
         if ((pd.flags & SLW_MAT_PROP_VHV) != 0u)
         {
@@ -243,8 +261,20 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
             else
             {
-                irradiance += EvalClusteredPropIrradiance(
-                    input.position.xy, input.viewDepth, input.worldPos, n);
+                if ((pd.extraFlags & SLW_PROP_PHONG) != 0u)
+                {
+                    float3 clusteredDiff;
+                    EvalClusteredPropDiffuseAndSpecular(
+                        input.position.xy, input.viewDepth, input.worldPos, n, V, phongExp,
+                        clusteredDiff, precomputedPhongSpec);
+                    irradiance += clusteredDiff;
+                    didCombinedPhongLoop = true;
+                }
+                else
+                {
+                    irradiance += EvalClusteredPropIrradiance(
+                        input.position.xy, input.viewDepth, input.worldPos, n);
+                }
                 if ((pd.flags & SLW_MAT_HALF_LAMBERT) != 0u)
                 {
                     // Gentle Valve-style wrap ambient fill for softer character shading.
@@ -262,21 +292,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         // Source VertexLitGeneric $phong and $rimlight specular lighting
         if ((pd.extraFlags & (SLW_PROP_PHONG | SLW_PROP_RIMLIGHT)) != 0u)
         {
-            float phongExp = pd.phongParams.x;
-            float phongBoost = pd.phongParams.y;
-            float rimExp = pd.phongParams.z;
-            float rimBoost = pd.phongParams.w;
             float phongMask = ((pd.flags & SLW_MAT_HAS_BUMP) != 0u) ? bumpAlpha : 1.0f;
-            float rimMask = 1.0f;
-            float albedoTintMask = 0.0f;
-
-            if ((pd.extraFlags & SLW_PROP_PHONG_EXP_TEX) != 0u)
-            {
-                float4 expTex = SampleBindless2D(pd.phongExpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
-                phongExp = max(expTex.r * 150.0f, 1.0f);
-                albedoTintMask = expTex.g;
-                rimMask = expTex.a;
-            }
 
             float ndotv = saturate(dot(n, V));
             float fresnel = EvalSourceFresnel(ndotv, pd.phongFresnelAndSiMin.xyz);
@@ -286,9 +302,9 @@ float4 PSMain(VSOutput input) : SV_Target0
 
             if ((pd.extraFlags & SLW_PROP_PHONG) != 0u)
             {
-                float3 specAccum = float3(0.0f, 0.0f, 0.0f);
+                float3 specAccum = precomputedPhongSpec;
 #ifndef SLW_PLANAR_CLIP
-                if ((pd.flags & SLW_MAT_SKY3D) == 0u)
+                if ((pd.flags & SLW_MAT_SKY3D) == 0u && !didCombinedPhongLoop)
                 {
                     specAccum += EvalClusteredPropSpecular(
                         input.position.xy, input.viewDepth, input.worldPos, n, V, phongExp);

@@ -111,6 +111,7 @@ constexpr uint32_t k_frame_meta_flag_contact_shadow = 1u << 1u;
 constexpr uint32_t k_frame_meta_flag_static_vol = 1u << 2u;
 constexpr uint32_t k_frame_meta_flag_froxel_parity = 1u << 3u;
 constexpr uint32_t k_frame_meta_flag_static_cam = 1u << 4u;
+constexpr uint32_t k_frame_meta_flag_local_shadow_or_cookie = 1u << 5u;
 
 // 96 bytes exact (matches ShadowSlotData in shaders/common/types.hlsli)
 struct ShadowSlotDataGpu {
@@ -6428,11 +6429,16 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         };
 
         if (atmosphere && atmosphere->has_lights_override) {
+            // Partition non-baked lights first so [0 .. non_baked_point_spot_count) is strictly non-baked.
             for (const auto& dl : atmosphere->lights) {
-                const bool is_non_baked = (dl.flags & ecs::k_light_flag_baked_in_lightmap) == 0u;
+                if ((dl.flags & ecs::k_light_flag_baked_in_lightmap) != 0u) continue;
                 push_light(dl.position, dl.direction, dl.linear_color, dl.intensity, dl.radius, dl.kind, dl.flags,
-                           dl.constant_attn, dl.linear_attn, dl.quadratic_attn, dl.stop_dot, dl.stop_dot2,
-                           is_non_baked);
+                           dl.constant_attn, dl.linear_attn, dl.quadratic_attn, dl.stop_dot, dl.stop_dot2, true);
+            }
+            for (const auto& dl : atmosphere->lights) {
+                if ((dl.flags & ecs::k_light_flag_baked_in_lightmap) == 0u) continue;
+                push_light(dl.position, dl.direction, dl.linear_color, dl.intensity, dl.radius, dl.kind, dl.flags,
+                           dl.constant_attn, dl.linear_attn, dl.quadratic_attn, dl.stop_dot, dl.stop_dot2, false);
             }
         } else {
             auto dyn_light_view = m_impl->render_registry.view<const RenderLightComponent, const DynamicLightTag>();
@@ -6440,11 +6446,17 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 if (!rl.starts_on || (rl.gpu.flags & ecs::k_light_flag_enabled) == 0u) continue;
                 if (rl.is_directional) {
                     if (dir_lights.size() < k_max_directional_lights) dir_lights.push_back(rl.gpu);
-                } else if (gpu_lights.size() < k_max_gpu_lights) {
+                } else if ((rl.gpu.flags & ecs::k_light_flag_baked_in_lightmap) == 0u &&
+                           gpu_lights.size() < k_max_gpu_lights) {
                     gpu_lights.push_back(rl.gpu);
-                    if ((rl.gpu.flags & ecs::k_light_flag_baked_in_lightmap) == 0u) {
-                        non_baked_point_spot_count += 1u;
-                    }
+                    non_baked_point_spot_count += 1u;
+                }
+            }
+            for (auto [ent, rl] : dyn_light_view.each()) {
+                if (!rl.starts_on || (rl.gpu.flags & ecs::k_light_flag_enabled) == 0u || rl.is_directional) continue;
+                if ((rl.gpu.flags & ecs::k_light_flag_baked_in_lightmap) != 0u &&
+                    gpu_lights.size() < k_max_gpu_lights) {
+                    gpu_lights.push_back(rl.gpu);
                 }
             }
         }
@@ -6780,6 +6792,13 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             static_cam_froxel = true;
         }
     }
+    bool has_local_shadow_or_cookie = false;
+    for (uint32_t i = 0; i < dir_light_offset; ++i) {
+        if ((gpu_lights[i].flags & (ecs::k_light_flag_casts_shadow | ecs::k_light_flag_projected_tex)) != 0u) {
+            has_local_shadow_or_cookie = true;
+            break;
+        }
+    }
     const bool ov_static_vol = m_impl->map_override ? m_impl->map_override->enable_static_light_volumetrics : true;
     const uint32_t cur_froxel_parity = m_impl->froxel_parity & 1u;
     const uint32_t meta_flags =
@@ -6787,7 +6806,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         ((gfx.shadow_quality == ShadowQuality::Contact) ? k_frame_meta_flag_contact_shadow : 0u) |
         (ov_static_vol ? k_frame_meta_flag_static_vol : 0u) |
         (cur_froxel_parity ? k_frame_meta_flag_froxel_parity : 0u) |
-        (static_cam_froxel ? k_frame_meta_flag_static_cam : 0u);
+        (static_cam_froxel ? k_frame_meta_flag_static_cam : 0u) |
+        (has_local_shadow_or_cookie ? k_frame_meta_flag_local_shadow_or_cookie : 0u);
     fg.volumetric_params = glm::vec4(ov_vol_density, ov_vol_aniso, ov_vol_max_dist, ov_godray_strength);
     fg.shadow_and_vol_meta = glm::uvec4(sun_cascade_count, sun_cascade_slot_offset,
                                         static_cast<uint32_t>(gfx.volumetric_quality), meta_flags);
@@ -6921,7 +6941,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     uint32_t push_bytes = 0;
     const auto t_after_cull = std::chrono::steady_clock::now();
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdResetQueryPool(cmd, gpu_query->pool, gpu_query->first_query, 9u);
+        vkCmdResetQueryPool(cmd, gpu_query->pool, gpu_query->first_query, FrameGpuQuery::k_query_count);
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 0u);
     }
 
@@ -7787,6 +7807,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         // 3. 2D Skybox at z=1.0
         draw_sky2d_with(sky2d_view_proj, rw, rh, m_impl->vk_skybox_pipe);
 
+        if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool,
+                                 gpu_query->first_query + 4u);
+        }
+
         if (!has_water_draws) {
             // Single-pass path: draw translucent + sprites directly before resolving into hdrResolveTex
             if (has_sky3d_draws && (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty())) {
@@ -7813,10 +7838,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             }
         }
 
+        if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool,
+                                 gpu_query->first_query + 5u);
+        }
+
         vkCmdEndRendering(cmd);
     }
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 4u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 6u);
     }
 
     // Optional Pass B (only when scene has visible Water): sample hdrRefractTex, draw water + translucent + sprites, resolve to hdrResolveTex.
@@ -8165,7 +8195,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
     t_after_pass2 = std::chrono::steady_clock::now();
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 5u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 7u);
     }
 
     // Transition resolved HDR texture for sampling in exposure compute / tonemap passes
@@ -8567,7 +8597,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                            (bloom_has_spd || bloom_has_legacy) &&
                            m_impl->vk_bloom_upsample_cs_pipe != VK_NULL_HANDLE && m_impl->bloom_tex[0].is_valid();
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 6u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 8u);
     }
     if (use_bloom) {
         const VkShaderStageFlags k_push_stages =
@@ -8726,7 +8756,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         m_impl->bloom_initialized = true;
     }
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 7u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 9u);
     }
 
     // -----------------------------------------------------------------------
@@ -8887,7 +8917,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         vkCmdEndRendering(cmd);
     }
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 8u);
+        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 10u);
     }
     const auto t_after_pass3 = std::chrono::steady_clock::now();
 

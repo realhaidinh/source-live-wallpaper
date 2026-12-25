@@ -41,6 +41,7 @@ static const uint SLW_SHADOW_FLAG_DYNAMIC_ONLY = 1u << 0u;
 static const uint SLW_FROXEL_X                = 160u;
 static const uint SLW_FROXEL_Y                = 90u;
 static const uint SLW_FROXEL_Z                = 64u;
+static const uint SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE = 1u << 5u;
 
 float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)
 {

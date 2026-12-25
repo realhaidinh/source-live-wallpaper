@@ -66,6 +66,9 @@ VSOutput VSMain(VSInput input)
     return o;
 }
 
+#ifdef SLW_WORLD_SIMPLE
+[earlydepthstencil]
+#endif
 float4 PSMain(VSOutput input) : SV_Target0
 {
     WorldDrawData wd = g_worldDraws[input.drawIndex];
@@ -262,28 +265,31 @@ float4 PSMain(VSOutput input) : SV_Target0
                 bumpAlpha = rawBumpSample.a;
             }
 
-            if ((wd.flags & SLW_MAT_SSBUMP) != 0u)
+            if (!useSeamless || input.bumpLmStrideU > 0.0f)
             {
-                float3 ssN = rawBumpSample.x * kBumpBasis0 + rawBumpSample.y * kBumpBasis1 + rawBumpSample.z * kBumpBasis2;
-                float ssLen = length(ssN);
-                bumpTangentNormal = (ssLen > 1e-4f) ? (ssN / ssLen) : float3(0.0f, 0.0f, 1.0f);
-                hasBumpTangentNormal = true;
-            }
-            else
-            {
-                float3 nSample;
-                if ((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+                if ((wd.flags & SLW_MAT_SSBUMP) != 0u)
                 {
-                    float2 xy = rawBumpSample.xy;
-                    nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+                    float3 ssN = rawBumpSample.x * kBumpBasis0 + rawBumpSample.y * kBumpBasis1 + rawBumpSample.z * kBumpBasis2;
+                    float ssLen = length(ssN);
+                    bumpTangentNormal = (ssLen > 1e-4f) ? (ssN / ssLen) : float3(0.0f, 0.0f, 1.0f);
+                    hasBumpTangentNormal = true;
                 }
                 else
                 {
-                    nSample = rawBumpSample.xyz * 2.0f - 1.0f;
+                    float3 nSample;
+                    if ((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+                    {
+                        float2 xy = rawBumpSample.xy;
+                        nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+                    }
+                    else
+                    {
+                        nSample = rawBumpSample.xyz * 2.0f - 1.0f;
+                    }
+                    float nLen = length(nSample);
+                    bumpTangentNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
+                    hasBumpTangentNormal = true;
                 }
-                float nLen = length(nSample);
-                bumpTangentNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
-                hasBumpTangentNormal = true;
             }
         }
 

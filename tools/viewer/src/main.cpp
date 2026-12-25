@@ -1332,7 +1332,7 @@ int main(int argc, char** argv) {
         if (period_ns > 0.0f && valid_bits > 0u) {
             VkQueryPoolCreateInfo qp_info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
             qp_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qp_info.queryCount = 9;
+            qp_info.queryCount = slw::renderer::FrameGpuQuery::k_query_count;
             const VkResult qp_res = vkCreateQueryPool(dev, &qp_info, nullptr, &qp);
             if (qp_res != VK_SUCCESS) {
                 slw::log::warn("vkCreateQueryPool failed (VkResult {}); GPU timing unavailable",
@@ -1343,8 +1343,9 @@ int main(int argc, char** argv) {
 
         const uint32_t warmup = 10;
         const uint32_t total = warmup + opt.bench_frames;
-        double gpu_cull_l = 0.0, gpu_refl = 0.0, gpu_p1_opq = 0.0, gpu_p1_sky = 0.0, gpu_p2 = 0.0, gpu_pre_bloom = 0.0,
-               gpu_bloom = 0.0, gpu_p3_tone = 0.0, gpu_tot = 0.0, gpu_max = 0.0;
+        double gpu_cull_l = 0.0, gpu_refl = 0.0, gpu_p1_opq = 0.0, gpu_p1_sky = 0.0, gpu_p1_trans = 0.0,
+               gpu_p1_res = 0.0, gpu_p2 = 0.0, gpu_pre_bloom = 0.0, gpu_bloom = 0.0, gpu_p3_tone = 0.0, gpu_tot = 0.0,
+               gpu_max = 0.0;
         double cpu_cull = 0.0, cpu_p1 = 0.0, cpu_p2 = 0.0, cpu_p3 = 0.0, cpu_tot = 0.0, cpu_max = 0.0;
         double wall_ms_sum = 0.0;
         uint32_t valid_gpu = 0;
@@ -1407,23 +1408,29 @@ int main(int argc, char** argv) {
             completed_frames += 1u;
 
             if (qp != VK_NULL_HANDLE) {
-                uint64_t ts[9]{};
-                if (vkGetQueryPoolResults(dev, qp, 0, 9, sizeof(ts), ts, sizeof(uint64_t),
+                uint64_t ts[slw::renderer::FrameGpuQuery::k_query_count]{};
+                if (vkGetQueryPoolResults(dev, qp, 0, slw::renderer::FrameGpuQuery::k_query_count, sizeof(ts), ts,
+                                          sizeof(uint64_t),
                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
                     const double to_ms = static_cast<double>(period_ns) * 1e-6;
                     const double cull_l = static_cast<double>((ts[1] - ts[0]) & ts_mask) * to_ms;
                     const double refl = static_cast<double>((ts[2] - ts[1]) & ts_mask) * to_ms;
                     const double p1_opq = static_cast<double>((ts[3] - ts[2]) & ts_mask) * to_ms;
                     const double p1_sky = static_cast<double>((ts[4] - ts[3]) & ts_mask) * to_ms;
-                    const double p2 = static_cast<double>((ts[5] - ts[4]) & ts_mask) * to_ms;
-                    const double pre_bloom = static_cast<double>((ts[6] - ts[5]) & ts_mask) * to_ms;
-                    const double bloom = static_cast<double>((ts[7] - ts[6]) & ts_mask) * to_ms;
-                    const double p3_tone = static_cast<double>((ts[8] - ts[7]) & ts_mask) * to_ms;
-                    const double tot = cull_l + refl + p1_opq + p1_sky + p2 + pre_bloom + bloom + p3_tone;
+                    const double p1_trans = static_cast<double>((ts[5] - ts[4]) & ts_mask) * to_ms;
+                    const double p1_res = static_cast<double>((ts[6] - ts[5]) & ts_mask) * to_ms;
+                    const double p2 = static_cast<double>((ts[7] - ts[6]) & ts_mask) * to_ms;
+                    const double pre_bloom = static_cast<double>((ts[8] - ts[7]) & ts_mask) * to_ms;
+                    const double bloom = static_cast<double>((ts[9] - ts[8]) & ts_mask) * to_ms;
+                    const double p3_tone = static_cast<double>((ts[10] - ts[9]) & ts_mask) * to_ms;
+                    const double tot = cull_l + refl + p1_opq + p1_sky + p1_trans + p1_res + p2 + pre_bloom + bloom +
+                                       p3_tone;
                     gpu_cull_l += cull_l;
                     gpu_refl += refl;
                     gpu_p1_opq += p1_opq;
                     gpu_p1_sky += p1_sky;
+                    gpu_p1_trans += p1_trans;
+                    gpu_p1_res += p1_res;
                     gpu_p2 += p2;
                     gpu_pre_bloom += pre_bloom;
                     gpu_bloom += bloom;
@@ -1444,13 +1451,13 @@ int main(int argc, char** argv) {
                     "BENCH '{}' ({}x{}, {} frames, stressL={}, stressE={}) | draws={} (pipeBinds={}, push={} B) | "
                     "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
                     "GPU avg={:.3f}ms max={:.3f}ms (cull_l={:.3f}, refl={:.3f}, p1_opq={:.3f}, p1_sky={:.3f}, "
-                    "p2_water_trans={:.3f}, p2b_exp_vol={:.3f}, p2c_bloom={:.3f}, p3_tone={:.3f}) | "
-                    "sync_wall={:.3f}ms",
+                    "p1_trans={:.3f}, p1_res={:.3f}, p2_water_trans={:.3f}, p2b_exp_vol={:.3f}, p2c_bloom={:.3f}, "
+                    "p3_tone={:.3f}) | sync_wall={:.3f}ms",
                     map_name, opt.width, opt.height, completed_frames, opt.stress_lights, opt.stress_entities,
                     st.draw_calls, st.pipeline_binds, st.push_constant_bytes, cpu_tot / n, cpu_max, cpu_cull / n,
                     cpu_p1 / n, cpu_p2 / n, cpu_p3 / n, gpu_tot / gn, gpu_max, gpu_cull_l / gn, gpu_refl / gn,
-                    gpu_p1_opq / gn, gpu_p1_sky / gn, gpu_p2 / gn, gpu_pre_bloom / gn, gpu_bloom / gn,
-                    gpu_p3_tone / gn, wall_ms_sum / n);
+                    gpu_p1_opq / gn, gpu_p1_sky / gn, gpu_p1_trans / gn, gpu_p1_res / gn, gpu_p2 / gn,
+                    gpu_pre_bloom / gn, gpu_bloom / gn, gpu_p3_tone / gn, wall_ms_sum / n);
             } else {
                 slw::log::info(
                     "BENCH '{}' ({}x{}, {} frames, stressL={}, stressE={}) | draws={} (pipeBinds={}, push={} B) | "

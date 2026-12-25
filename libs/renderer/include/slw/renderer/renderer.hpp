@@ -155,16 +155,19 @@ struct RendererStats {
 
 struct FrameGpuQuery {
     VkQueryPool pool = VK_NULL_HANDLE;
-    // Needs 9 consecutive timestamp slots:
-    //   [0] start (before light upload + cluster build/cull)
-    //   [1] after_cluster_cull
-    //   [2] after_planar_refl
-    //   [3] after_pass_a_world_opq (intra-pass split)
-    //   [4] after_pass_a_sky_and_resolve
-    //   [5] after_pass_b_water_trans_resolve
-    //   [6] before_bloom (after exposure + depth/volumetrics + godray composite)
-    //   [7] after_bloom (Pass 2c compute bloom)
-    //   [8] after_tonemap (Pass 3 tonemap + fused contact shadow/froxel/LUT + post_aa)
+    // Needs 11 consecutive timestamp slots:
+    //   [0]  start (before light upload + cluster build/cull)
+    //   [1]  after_cluster_cull
+    //   [2]  after_planar_refl
+    //   [3]  after_pass_a_world_opq (intra-pass split)
+    //   [4]  after_pass_a_sky (3D + 2D skybox, intra-pass split)
+    //   [5]  after_pass_a_trans (Pass A translucent + sprites when no water, before resolve)
+    //   [6]  after_pass_a_resolve (after vkCmdEndRendering MSAA resolve)
+    //   [7]  after_pass_b_water_trans_resolve
+    //   [8]  before_bloom (after exposure + depth/volumetrics + godray composite)
+    //   [9]  after_bloom (Pass 2c compute bloom)
+    //   [10] after_tonemap (Pass 3 tonemap + fused contact shadow/froxel/LUT + post_aa)
+    static constexpr uint32_t k_query_count = 11u;
     uint32_t first_query = 0;
 };
 
