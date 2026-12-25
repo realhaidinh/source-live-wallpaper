@@ -13,7 +13,7 @@
 
 namespace slw::scene {
 
-inline constexpr uint32_t k_max_pose_params = 8u;
+inline constexpr uint32_t k_max_pose_params = 16u;
 
 // Local-space bone transform in TRS (position + unit rotation quaternion).
 struct BonePose {
@@ -58,6 +58,7 @@ struct SkeletonPoseScratch {
 
     std::vector<BonePose> pose;
     std::vector<BonePose> prev_pose;
+    std::vector<BonePose> autoplay_pose;
     std::array<Level, k_max_depth> levels{};
     std::vector<SkinMatrix3x4> world_mats;
     std::vector<uint8_t> visit_state;
@@ -65,6 +66,7 @@ struct SkeletonPoseScratch {
     void clear() noexcept {
         pose.clear();
         prev_pose.clear();
+        autoplay_pose.clear();
         for (auto& lvl : levels) {
             lvl.row0_right.clear();
             lvl.row1.clear();

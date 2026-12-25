@@ -80,6 +80,14 @@ Result<Config> parse_config(std::string_view toml_text) {
         cfg.cache_dir = std::filesystem::path(*cache_dir);
     }
 
+    if (auto head_track = tbl["enable_head_tracking"].value<bool>()) {
+        cfg.enable_head_tracking = *head_track;
+    }
+
+    if (auto desktop_click = tbl["enable_desktop_click"].value<bool>()) {
+        cfg.enable_desktop_click = *desktop_click;
+    }
+
     if (const toml::table* cam_tbl = tbl["camera_override"].as_table()) {
         CameraOverride cam{};
         auto origin = parse_vec3((*cam_tbl)["origin"].as_array(), "camera_override.origin");
@@ -119,6 +127,8 @@ std::string serialize_config(const Config& cfg) {
     root.insert("pause_on_battery", cfg.pause_on_battery);
     root.insert("monitor", cfg.monitor);
     root.insert("enable_disk_cache", cfg.enable_disk_cache);
+    root.insert("enable_head_tracking", cfg.enable_head_tracking);
+    root.insert("enable_desktop_click", cfg.enable_desktop_click);
     if (!cfg.cache_dir.empty()) {
         root.insert("cache_dir", cfg.cache_dir.generic_string());
     }

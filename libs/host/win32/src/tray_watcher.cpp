@@ -265,6 +265,12 @@ struct TrayWatcherWindow::Impl {
             }
             return 0;
 
+        case WM_INPUT:
+            if (callbacks.on_raw_input) {
+                callbacks.on_raw_input(l_param);
+            }
+            return 0;
+
         case WM_ENDSESSION:
             if (w_param) {
                 if (callbacks.on_end_session)

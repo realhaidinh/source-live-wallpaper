@@ -55,6 +55,8 @@ struct CliOptions {
     bool no_lm = false;
     bool debug_clusters = false;
     float sim_time = 0.0f;
+    std::optional<glm::vec2> cursor_norm;
+    std::optional<glm::vec2> click_norm;
 };
 
 void print_usage() {
@@ -65,6 +67,8 @@ void print_usage() {
                 "  --seq <name>          Sequence name for --preview-model\n"
                 "  --anim-time <sec>     Animation timestamp in seconds for --screenshot\n"
                 "  --sim-time <sec>      Step SimWorld for N seconds before --screenshot/--bench (M10 AI)\n"
+                "  --cursor-norm <u,v>   Normalized cursor position [0..1],[0..1] for M11 head tracking\n"
+                "  --click-norm <u,v>    Trigger M11 SoundStimulus click at normalized [0..1],[0..1]\n"
                 "  --config <path>       TOML config file (camera_override, exposure, game_dir, map)\n"
                 "  --exposure <val>      Tonemap exposure multiplier (finite >= 0, default: 1.0)\n"
                 "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
@@ -129,6 +133,27 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 return false;
             }
             opt.sim_time = *parsed;
+        } else if (arg == "--cursor-norm" || arg == "--click-norm") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            const std::string_view sv(val);
+            const size_t comma = sv.find(',');
+            if (comma == std::string_view::npos) {
+                std::fprintf(stderr, "Invalid %.*s value: '%s' (expected u,v)\n", static_cast<int>(arg.size()),
+                             arg.data(), val);
+                return false;
+            }
+            const auto u = slw::util::parse_float(sv.substr(0, comma));
+            const auto v = slw::util::parse_float(sv.substr(comma + 1u));
+            if (!u || !v) {
+                std::fprintf(stderr, "Invalid %.*s value: '%s'\n", static_cast<int>(arg.size()), arg.data(), val);
+                return false;
+            }
+            const glm::vec2 pt(std::clamp(*u, 0.0f, 1.0f), std::clamp(*v, 0.0f, 1.0f));
+            if (arg == "--cursor-norm")
+                opt.cursor_norm = pt;
+            else
+                opt.click_norm = pt;
         } else if (arg == "--config") {
             const char* val = require_value(i, arg);
             if (!val) return false;
@@ -290,6 +315,8 @@ struct ViewerState {
     bool running = true;
     bool resized = false;
     bool right_mouse_down = false;
+    bool has_pending_click = false;
+    glm::vec2 pending_click_norm{ 0.5f, 0.5f };
     POINT last_mouse{};
     uint32_t width = 1280;
     uint32_t height = 720;
@@ -324,6 +351,17 @@ LRESULT CALLBACK viewer_wnd_proc(HWND hwnd, UINT msg, WPARAM w_param, LPARAM l_p
             if (w_param == VK_ESCAPE) {
                 st->running = false;
                 PostQuitMessage(0);
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (st->width > 0 && st->height > 0) {
+                const int x = static_cast<int16_t>(LOWORD(l_param));
+                const int y = static_cast<int16_t>(HIWORD(l_param));
+                st->pending_click_norm.x =
+                    std::clamp(static_cast<float>(x) / static_cast<float>(st->width), 0.0f, 1.0f);
+                st->pending_click_norm.y =
+                    std::clamp(static_cast<float>(y) / static_cast<float>(st->height), 0.0f, 1.0f);
+                st->has_pending_click = true;
             }
             return 0;
         case WM_RBUTTONDOWN:
@@ -640,8 +678,9 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time
-    const bool use_local_sim = (opt.stress_lights > 0u || opt.stress_entities > 0u || opt.sim_time > 0.0f);
+    // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time / M11 interaction
+    const bool use_local_sim = (opt.stress_lights > 0u || opt.stress_entities > 0u || opt.sim_time > 0.0f ||
+                                opt.cursor_norm.has_value() || opt.click_norm.has_value());
     slw::sim::SimWorld sim_world;
     slw::sim::SimSnapshot sim_snap{};
     std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
@@ -678,9 +717,20 @@ int main(int argc, char** argv) {
         if (opt.stress_lights > 0u) sim_world.spawn_stress_lights(opt.stress_lights, stress_center);
         if (opt.stress_entities > 0u) sim_world.spawn_stress_entities(opt.stress_entities, stress_center);
 
+        const float viewer_aspect = static_cast<float>(std::max<uint32_t>(1u, opt.width)) /
+                                    static_cast<float>(std::max<uint32_t>(1u, opt.height));
+        sim_world.set_camera_override(true, camera.origin, camera.angles, camera.fov43);
+        if (opt.cursor_norm.has_value()) {
+            sim_world.set_cursor_look(slw::sim::CursorLookInput{ true, *opt.cursor_norm, viewer_aspect });
+        }
+
         const uint32_t steps =
             std::max<uint32_t>(1u, static_cast<uint32_t>(std::round(opt.sim_time / slw::sim::k_sim_dt)));
+        const uint32_t click_step = (steps > 2u) ? (steps / 2u) : 0u;
         for (uint32_t s = 0; s < steps; ++s) {
+            if (opt.click_norm.has_value() && s == click_step) {
+                sim_world.handle_screen_click(opt.click_norm->x, opt.click_norm->y, viewer_aspect);
+            }
             sim_world.step(slw::sim::k_sim_dt);
         }
         sim_world.write_snapshot(sim_snap);
@@ -1053,6 +1103,24 @@ int main(int argc, char** argv) {
         atmo.delta_time_seconds = dt;
         atmo.debug_clusters = opt.debug_clusters;
         if (use_local_sim) {
+            const float cur_aspect = static_cast<float>(std::max<uint32_t>(1u, frame.width)) /
+                                     static_cast<float>(std::max<uint32_t>(1u, frame.height));
+            sim_world.set_camera_override(true, camera.origin, camera.angles, camera.fov43);
+            if (!state.right_mouse_down && GetForegroundWindow() == hwnd) {
+                POINT cur{};
+                if (GetCursorPos(&cur) && ScreenToClient(hwnd, &cur) && cur.x >= 0 && cur.y >= 0 &&
+                    cur.x < static_cast<LONG>(frame.width) && cur.y < static_cast<LONG>(frame.height)) {
+                    sim_world.set_cursor_look(slw::sim::CursorLookInput{
+                        true,
+                        glm::vec2(static_cast<float>(cur.x) / static_cast<float>(frame.width),
+                                  static_cast<float>(cur.y) / static_cast<float>(frame.height)),
+                        cur_aspect });
+                }
+            }
+            if (state.has_pending_click) {
+                state.has_pending_click = false;
+                sim_world.handle_screen_click(state.pending_click_norm.x, state.pending_click_norm.y, cur_aspect);
+            }
             sim_world.step(dt);
             sim_world.write_snapshot(sim_snap);
             fill_from_snapshot(sim_snap);

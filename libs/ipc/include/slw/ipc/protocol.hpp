@@ -105,6 +105,8 @@ struct SetSettingsPayload {
     bool enable_disk_cache = true;
     std::string game_dir;
     bool persist = true;
+    bool enable_head_tracking = true;
+    bool enable_desktop_click = true;
 };
 
 struct TelemetryPayload {

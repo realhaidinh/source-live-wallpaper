@@ -147,6 +147,8 @@ std::vector<std::byte> serialize_set_settings(const SetSettingsPayload& p) {
     w.write_bool(p.enable_disk_cache);
     w.write_string(p.game_dir);
     w.write_bool(p.persist);
+    w.write_bool(p.enable_head_tracking);
+    w.write_bool(p.enable_desktop_click);
     return w.take_bytes();
 }
 
@@ -154,9 +156,13 @@ Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> b
     util::BinaryReader r(bytes);
     SetSettingsPayload p{};
     if (!r.read_pod(p.exposure) || !r.read_bool(p.pause_on_battery) || !r.read_string(p.monitor, k_max_str_bytes) ||
-        !r.read_bool(p.enable_disk_cache) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.read_bool(p.persist) ||
-        !r.at_end()) {
+        !r.read_bool(p.enable_disk_cache) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.read_bool(p.persist)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings payload");
+    }
+    if (!r.at_end()) {
+        if (!r.read_bool(p.enable_head_tracking) || !r.read_bool(p.enable_desktop_click) || !r.at_end()) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings M11 flags");
+        }
     }
     return p;
 }
@@ -211,6 +217,8 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
         w.write_pod(cfg.camera_override->angles);
         w.write_pod(cfg.camera_override->fov);
     }
+    w.write_bool(cfg.enable_head_tracking);
+    w.write_bool(cfg.enable_desktop_click);
     return w.take_bytes();
 }
 
@@ -236,7 +244,9 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
         cfg.camera_override = cam;
     }
     if (!r.at_end()) {
-        return make_error(ErrorCode::InvalidFormat, "Trailing bytes in ConfigData");
+        if (!r.read_bool(cfg.enable_head_tracking) || !r.read_bool(cfg.enable_desktop_click) || !r.at_end()) {
+            return make_error(ErrorCode::InvalidFormat, "Trailing bytes in ConfigData");
+        }
     }
     return cfg;
 }

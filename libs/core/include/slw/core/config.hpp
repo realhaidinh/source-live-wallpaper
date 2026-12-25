@@ -27,6 +27,8 @@ struct Config {
     std::string monitor; // "" or "primary" = primary monitor; "all"/"span" = virtual desktop; or device name/index
     bool enable_disk_cache = true;
     std::filesystem::path cache_dir; // Empty = <exe_dir>/cache
+    bool enable_head_tracking = true;
+    bool enable_desktop_click = true;
     std::optional<CameraOverride> camera_override;
 };
 

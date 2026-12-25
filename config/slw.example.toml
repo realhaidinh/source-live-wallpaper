@@ -22,6 +22,12 @@ monitor = ""
 # Enable persistent disk cache for processed Scene IR and VkPipelineCache (<exe_dir>/cache)
 enable_disk_cache = true
 
+# Enable NPC mouse head tracking (head_yaw / head_pitch)
+enable_head_tracking = true
+
+# Enable empty-desktop click interaction (UI Automation hit-test -> SoundStimulus / FlyAway birds)
+enable_desktop_click = true
+
 # Optional custom cache directory (leave empty for portable <exe_dir>/cache)
 # cache_dir = ""
 

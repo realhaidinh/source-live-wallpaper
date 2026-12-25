@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/formats/entity.hpp"
+#include "slw/sim/sim_snapshot.hpp"
 
 #include <entt/entt.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -191,8 +192,8 @@ struct AnimComponent {
     float min_anim_time = 5.0f;
     float max_anim_time = 10.0f;
     double next_random_time = 0.0;
-    std::array<float, 8> prev_pose_params{};
-    std::array<float, 8> pose_params{};
+    std::array<float, k_max_anim_pose_params> prev_pose_params{};
+    std::array<float, k_max_anim_pose_params> pose_params{};
     uint8_t pose_param_count = 0;
 };
 
@@ -208,15 +209,56 @@ enum class NpcGoalKind : uint8_t {
     ActBusy = 3,
     ActBusyLeave = 4,
     PathCorner = 5,
+    Ambient = 6,
+    FlyAway = 7,
+};
+
+enum class AmbientFsmState : uint8_t {
+    Idle = 0,
+    ReserveHintNode = 1,
+    MoveTo = 2,
+    PerformHint = 3,
+    InvestigateSound = 4,
+};
+
+enum class BirdState : uint8_t {
+    IdleOnGround = 0,
+    Takeoff = 1,
+    Flying = 2,
+    Landing = 3,
+};
+
+struct BirdComponent {
+    BirdState state = BirdState::IdleOnGround;
+    double state_end_time = 0.0;
+    glm::vec3 home_pos{ 0.0f };
+    glm::vec3 takeoff_target{ 0.0f };
+    glm::vec3 fly_velocity{ 0.0f };
+    float cruise_speed = 210.0f;
+    float current_bank_deg = 0.0f;
+    float current_pitch_deg = 0.0f;
+    bool scripted_fly_away = false;
+    bool soaring = false;
+    double next_flap_toggle_time = 0.0;
+    int32_t eat_seq = -1;
+    int32_t hop_seq = -1;
+    int32_t takeoff_seq = -1;
+    int32_t fly_seq = -1;
+    int32_t soar_seq = -1;
+    int32_t land_seq = -1;
+    entt::entity flight_path_corner = entt::null;
 };
 
 struct NpcComponent {
     NpcHullKind hull = NpcHullKind::Ground;
     bool is_template = false;
+    bool is_stationary = false; // e.g. npc_combine_camera, npc_turret_floor
     uint32_t template_entity_id = UINT32_MAX;
     entt::entity owner_maker = entt::null;
     std::string hint_group;
     std::string initial_path_target;
+    glm::vec3 spawn_origin{ 0.0f };
+    glm::vec3 spawn_angles{ 0.0f };
 
     float walk_speed = 68.0f;
     float run_speed = 160.0f;
@@ -248,6 +290,23 @@ struct NpcComponent {
     double busy_finish_time = 0.0;
     uint8_t script_phase = 0; // 0=Idle, 1=MoveTo, 2=Entry, 3=Play, 4=PostIdle
     bool grounded_once = false;
+
+    // M11 Ambient FSM & desktop interaction state
+    AmbientFsmState ambient_state = AmbientFsmState::Idle;
+    double ambient_timer = 0.0;
+    bool has_look_override = false;
+    glm::vec3 look_override_pos{ 0.0f };
+    double look_override_until = 0.0;
+
+    // Cached pose parameter indices for head/aim tracking (-1 = absent)
+    int8_t head_yaw_param = -1;
+    int8_t head_pitch_param = -1;
+    int8_t body_yaw_param = -1;
+    int8_t spine_yaw_param = -1;
+    int8_t aim_yaw_param = -1;
+    int8_t aim_pitch_param = -1;
+    float head_yaw_cur = 0.0f;
+    float head_pitch_cur = 0.0f;
 };
 
 struct NpcMakerComponent {

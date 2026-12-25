@@ -73,6 +73,21 @@ public:
     void spawn_stress_lights(uint32_t count, const glm::vec3& center);
     void spawn_stress_entities(uint32_t count, const glm::vec3& center);
 
+    // M11 Desktop interaction: mouse cursor head tracking & empty-desktop click SoundStimulus.
+    void set_cursor_look(const CursorLookInput& cursor) noexcept;
+    void set_camera_override(bool active, const glm::vec3& origin, const glm::vec3& angles, float fov43) noexcept;
+    void set_interaction_options(bool enable_head_tracking, bool enable_click_stimulus) noexcept;
+    [[nodiscard]] bool unproject_screen_point(float norm_x, float norm_y, float aspect, glm::vec3& out_world_pos,
+                                              float fallback_distance = 768.0f) const noexcept;
+    void emit_sound_stimulus(const SoundStimulus& stimulus);
+    bool handle_screen_click(float norm_x, float norm_y, float aspect);
+    bool trigger_bird_fly_away(entt::entity npc_handle, std::string_view target_name = {},
+                               const glm::vec3* away_from = nullptr);
+
+    [[nodiscard]] glm::vec3 cursor_world_target() const noexcept { return m_cursor_world_target; }
+    [[nodiscard]] bool has_cursor_world_target() const noexcept { return m_cursor_world_valid; }
+    [[nodiscard]] uint64_t sound_stimulus_count() const noexcept { return m_sound_stimulus_count; }
+
     [[nodiscard]] double sim_time() const noexcept { return m_sim_time; }
     [[nodiscard]] uint64_t tick_index() const noexcept { return m_tick_index; }
     [[nodiscard]] entt::registry& registry() noexcept { return m_registry; }
@@ -105,7 +120,13 @@ private:
     void run_npc_maker_system();
     void run_act_busy_system();
     void run_scripted_sequence_system();
+    void run_ambient_fsm_system();
+    void run_bird_system(float fdt);
     void run_npc_navigation_system(float fdt);
+    void run_head_tracking_system(float fdt);
+    [[nodiscard]] bool compute_screen_ray(float norm_x, float norm_y, float aspect, glm::vec3& out_origin,
+                                          glm::vec3& out_dir) const noexcept;
+    void update_cursor_world_target() noexcept;
     void resolve_npc_sequences(entt::entity handle, NpcComponent& npc, const AnimComponent& ac);
     int32_t find_sequence_for_activity_or_name(uint32_t skeleton_index, std::string_view name_or_activity,
                                                int32_t fallback_seq) const;
@@ -169,6 +190,7 @@ private:
     std::vector<entt::entity> m_scratch_despawn;
     std::vector<entt::entity> m_scratch_dest_candidates;
     std::vector<ActiveNpcPos> m_scratch_ground_npcs;
+    std::vector<int32_t> m_scratch_nav_nodes;
 
     double m_prev_sim_time = 0.0;
     double m_sim_time = 0.0;
@@ -185,6 +207,20 @@ private:
     float m_default_fov43 = 75.0f;
     uint32_t m_next_stress_entity_id = 0x80000000u;
     uint32_t m_next_dynamic_npc_id = 500000u;
+
+    // M11 Interaction state
+    CursorLookInput m_cursor_input{};
+    bool m_has_camera_override = false;
+    glm::vec3 m_camera_override_origin{ 0.0f };
+    glm::vec3 m_camera_override_angles{ 0.0f };
+    float m_camera_override_fov43 = 75.0f;
+    bool m_enable_head_tracking = true;
+    bool m_enable_click_stimulus = true;
+    bool m_cursor_world_valid = false;
+    glm::vec3 m_cursor_world_target{ 0.0f };
+    glm::vec3 m_cursor_ray_origin{ 0.0f };
+    glm::vec3 m_cursor_ray_dir{ 1.0f, 0.0f, 0.0f };
+    uint64_t m_sound_stimulus_count = 0;
 
     NavGraph m_nav_graph;
     NavCollisionBvh m_collision_bvh;

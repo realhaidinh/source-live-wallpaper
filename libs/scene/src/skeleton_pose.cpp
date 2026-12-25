@@ -412,6 +412,41 @@ void evaluate_skeleton_pose(const formats::ParsedSkeleton& skel, const AnimEvalP
         evaluate_sequence_pose(skel, params.prev_sequence, params.prev_cycle, pose_span, prev_pose, 0u, scratch);
         blend_poses_trs(out_pose, prev_pose, 1.0f - w);
     }
+
+    // Apply Source STUDIO_AUTOPLAY delta layers (e.g. head_rot_z/y/x, spine_rot_z, body_rot_z driven by
+    // head_yaw/head_pitch/spine_yaw/body_yaw pose parameters). Skipped for bind-pose evaluation (sequence < 0).
+    if (params.sequence >= 0 && static_cast<size_t>(params.sequence) < skel.sequences.size() && !pose_span.empty()) {
+        std::vector<BonePose> local_auto_pose;
+        std::vector<BonePose>& auto_pose =
+            (scratch && &out_pose != &scratch->autoplay_pose) ? scratch->autoplay_pose : local_auto_pose;
+
+        for (size_t s = 0; s < skel.sequences.size(); ++s) {
+            const auto& auto_seq = skel.sequences[s];
+            if ((auto_seq.flags & formats::k_studio_autoplay) == 0u || !auto_seq.is_delta()) continue;
+            if (static_cast<int32_t>(s) == params.sequence) continue;
+
+            // Fast-skip 1D pose-parameter autoplay deltas when their controlling parameter is at neutral 0.
+            const int32_t p0 = auto_seq.param_index[0];
+            if (p0 >= 0 && auto_seq.param_index[1] < 0 && auto_seq.group_size[1] <= 1) {
+                const float pv =
+                    (static_cast<size_t>(p0) < pose_span.size()) ? pose_span[static_cast<size_t>(p0)] : 0.0f;
+                float p_start = auto_seq.param_start[0];
+                float p_end = auto_seq.param_end[0];
+                if (std::abs(p_end - p_start) <= 1e-5f && static_cast<size_t>(p0) < skel.pose_params.size()) {
+                    p_start = skel.pose_params[static_cast<size_t>(p0)].start;
+                    p_end = skel.pose_params[static_cast<size_t>(p0)].end;
+                }
+                const float lo = std::min(p_start, p_end);
+                const float hi = std::max(p_start, p_end);
+                if (lo < 0.0f && hi > 0.0f && std::abs(pv) <= 1e-4f) {
+                    continue;
+                }
+            }
+
+            evaluate_sequence_pose(skel, static_cast<int32_t>(s), 0.0f, pose_span, auto_pose, 1u, scratch);
+            accumulate_delta_pose(out_pose, auto_pose, 1.0f, auto_seq.bone_weights);
+        }
+    }
 }
 
 void compute_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const BonePose> local_poses,

@@ -1,5 +1,6 @@
 add_library(slw_host_win32 STATIC
     src/desktop_host_win32.cpp
+    src/desktop_interaction_win32.cpp
     src/tray_watcher.cpp
     src/auto_pause_win32.cpp
 )
@@ -14,4 +15,7 @@ target_link_libraries(slw_host_win32
         dwmapi
         wtsapi32
         advapi32
+        ole32
+        oleaut32
+        uuid
 )

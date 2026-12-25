@@ -130,6 +130,18 @@ void SimWorld::clear() {
     m_default_fov43 = 75.0f;
     m_next_stress_entity_id = 0x80000000u;
     m_next_dynamic_npc_id = 500000u;
+    m_cursor_input = {};
+    m_has_camera_override = false;
+    m_camera_override_origin = glm::vec3(0.0f);
+    m_camera_override_angles = glm::vec3(0.0f);
+    m_camera_override_fov43 = 75.0f;
+    m_enable_head_tracking = true;
+    m_enable_click_stimulus = true;
+    m_cursor_world_valid = false;
+    m_cursor_world_target = glm::vec3(0.0f);
+    m_cursor_ray_origin = glm::vec3(0.0f);
+    m_cursor_ray_dir = glm::vec3(1.0f, 0.0f, 0.0f);
+    m_sound_stimulus_count = 0;
     m_nav_graph.clear();
     m_collision_bvh.clear();
     m_scratch_lower.clear();
@@ -141,6 +153,7 @@ void SimWorld::clear() {
     m_scratch_despawn.clear();
     m_scratch_dest_candidates.clear();
     m_scratch_ground_npcs.clear();
+    m_scratch_nav_nodes.clear();
     m_rng_state = k_default_rng_seed;
 }
 
@@ -422,13 +435,15 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         }
         case SimEntityKind::Npc: {
             NpcComponent npc{};
-            const bool is_flyer = util::equals_ignore_case(class_name, "npc_cscanner") ||
-                                  util::equals_ignore_case(class_name, "npc_crow") ||
-                                  util::equals_ignore_case(class_name, "npc_pigeon") ||
-                                  util::equals_ignore_case(class_name, "npc_seagull") ||
+            const bool is_bird = util::equals_ignore_case(class_name, "npc_crow") ||
+                                 util::equals_ignore_case(class_name, "npc_pigeon") ||
+                                 util::equals_ignore_case(class_name, "npc_seagull");
+            const bool is_flyer = is_bird || util::equals_ignore_case(class_name, "npc_cscanner") ||
                                   util::equals_ignore_case(class_name, "npc_helicopter") ||
                                   util::equals_ignore_case(class_name, "npc_combinegunship");
             npc.hull = is_flyer ? NpcHullKind::Air : NpcHullKind::Ground;
+            npc.is_stationary = util::equals_ignore_case(class_name, "npc_combine_camera") ||
+                                util::equals_ignore_case(class_name, "npc_turret_floor");
             npc.walk_speed = is_flyer ? 130.0f : 68.0f;
             npc.run_speed = is_flyer ? 220.0f : 160.0f;
             npc.walk_ref_speed = npc.walk_speed;
@@ -436,11 +451,22 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             npc.is_template = (spawn_flags & 2048) != 0;
             npc.hint_group = std::string(src.find_string("hintgroup").value_or(""));
             npc.initial_path_target = std::string(src.find_string("target").value_or(""));
+            npc.spawn_origin = origin;
+            npc.spawn_angles = angles;
             npc.last_progress_pos = origin;
+            npc.ambient_timer = 1.5 + 3.0 * (static_cast<double>(next_random()) / 4294967296.0);
             if (npc.is_template) {
                 vis.visible = false;
             }
             m_registry.emplace<NpcComponent>(h, std::move(npc));
+            if (is_bird) {
+                BirdComponent bc{};
+                bc.home_pos = origin;
+                bc.cruise_speed = util::equals_ignore_case(class_name, "npc_seagull") ? 220.0f : 200.0f;
+                bc.state = BirdState::IdleOnGround;
+                bc.state_end_time = 2.0 + 4.0 * (static_cast<double>(next_random()) / 4294967296.0);
+                m_registry.emplace<BirdComponent>(h, bc);
+            }
             break;
         }
         case SimEntityKind::NpcTemplateMaker: {
@@ -1030,6 +1056,37 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                             t_vis->enabled = true;
                             if (t_vis->render_tracked) t_vis->visible = true;
                         }
+                        if (auto* t_npc = m_registry.try_get<NpcComponent>(t_h); t_npc && !t_npc->is_template) {
+                            release_npc_hint(t_h);
+                            t_npc->goal_kind = NpcGoalKind::None;
+                            t_npc->goal_entity = entt::null;
+                            t_npc->has_move_goal = false;
+                            t_npc->waypoints.clear();
+                            t_npc->velocity = glm::vec3(0.0f);
+                            const glm::quat spawn_rot = qangle_to_quat(t_npc->spawn_angles);
+                            if (auto* t_lt = m_registry.try_get<ecs::LocalTransform>(t_h)) {
+                                t_lt->origin = t_npc->spawn_origin;
+                                t_lt->angles = t_npc->spawn_angles;
+                                t_lt->local_quat = spawn_rot;
+                            }
+                            if (auto* t_wt = m_registry.try_get<ecs::WorldTransform>(t_h)) {
+                                t_wt->pos = t_npc->spawn_origin;
+                                t_wt->prev_pos = t_npc->spawn_origin;
+                                t_wt->angles = t_npc->spawn_angles;
+                                t_wt->rot = spawn_rot;
+                                t_wt->prev_rot = spawn_rot;
+                            }
+                            if (auto* t_bird = m_registry.try_get<BirdComponent>(t_h)) {
+                                t_bird->state = BirdState::IdleOnGround;
+                                t_bird->home_pos = t_npc->spawn_origin;
+                                t_bird->fly_velocity = glm::vec3(0.0f);
+                                t_bird->current_bank_deg = 0.0f;
+                                t_bird->current_pitch_deg = 0.0f;
+                                t_bird->scripted_fly_away = false;
+                                t_bird->flight_path_corner = entt::null;
+                                t_bird->state_end_time = m_sim_time + 2.0;
+                            }
+                        }
                     }
                 }
             }
@@ -1309,6 +1366,10 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
 
     case SimEntityKind::PropDynamic:
     case SimEntityKind::Npc:
+        if (kind == SimEntityKind::Npc && util::equals_ignore_case(ev.input, "FlyAway")) {
+            trigger_bird_fly_away(handle, ev.parameter, nullptr);
+            break;
+        }
         if (auto* ac = m_registry.try_get<AnimComponent>(handle); ac && ac->skeleton_index < m_skeletons.size()) {
             const auto& skel = m_skeletons[ac->skeleton_index];
             auto find_seq = [&](std::string_view name) -> int32_t {
@@ -1948,7 +2009,10 @@ void SimWorld::step(double dt) {
     run_npc_maker_system();
     run_act_busy_system();
     run_scripted_sequence_system();
+    run_ambient_fsm_system();
+    run_bird_system(fdt);
     run_npc_navigation_system(fdt);
+    run_head_tracking_system(fdt);
     run_anim_system(fdt);
 
     // 3b. Drain 0-delay outputs queued by timers/doors/tracks on this same tick
@@ -1960,6 +2024,7 @@ void SimWorld::step(double dt) {
     update_camera_snapshot();
     update_fog_snapshot();
     update_tonemap_snapshot();
+    update_cursor_world_target();
 }
 
 void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {

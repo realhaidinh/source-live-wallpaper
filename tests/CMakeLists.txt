@@ -9,6 +9,7 @@ add_executable(slw_tests
     test_ipc.cpp
     test_ani.cpp
     test_nav.cpp
+    test_ambient.cpp
 )
 
 target_compile_options(slw_tests
@@ -31,6 +32,7 @@ target_link_libraries(slw_tests
         slw_scene
         slw_sim
         slw_ipc
+        $<$<BOOL:${WIN32}>:slw_host_win32>
         doctest::doctest
         miniz::miniz
         LibLZMA::LibLZMA

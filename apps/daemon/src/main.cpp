@@ -265,6 +265,7 @@ struct DaemonSharedState {
     HWND wallpaper_hwnd = nullptr;
     uint32_t width = 0;
     uint32_t height = 0;
+    slw::host::MonitorRect monitor_rect{};
 
     slw::Config config;
     std::filesystem::path shader_dir;
@@ -584,6 +585,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         HWND hwnd = nullptr;
         uint32_t width = 0;
         uint32_t height = 0;
+        slw::host::MonitorRect monitor_rect{};
         bool do_release = false;
         bool do_resize = false;
         bool do_reload = false;
@@ -617,6 +619,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 hwnd = shared.wallpaper_hwnd;
                 width = shared.width;
                 height = shared.height;
+                monitor_rect = shared.monitor_rect;
                 cfg_copy = shared.config;
                 shader_dir_copy = shared.shader_dir;
             }
@@ -748,6 +751,28 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             rt.last_sim_acquire_time = sim_now;
         }
         const slw::sim::SimSnapshot& snap = rt.sim_triple.read_buffer();
+
+        // Push current desktop cursor position & interaction options into SimThread (zero work when paused).
+        // Pass rt.camera as override whenever config overrides camera OR map lacks a point_viewcontrol.
+        if (rt.sim_thread.is_running()) {
+            slw::sim::SimInteractionState inter{};
+            inter.enable_head_tracking = cfg_copy.enable_head_tracking;
+            inter.enable_click_stimulus = cfg_copy.enable_desktop_click;
+            if (cfg_copy.enable_head_tracking) {
+                const auto cq = slw::host::query_normalized_cursor(monitor_rect);
+                inter.cursor.active = cq.inside_monitor;
+                inter.cursor.norm_pos = glm::vec2(cq.norm_x, cq.norm_y);
+                inter.cursor.viewport_aspect = static_cast<float>(std::max<uint32_t>(1u, frame.width)) /
+                                               static_cast<float>(std::max<uint32_t>(1u, frame.height));
+            }
+            if (cfg_copy.camera_override.has_value() || !snap.camera.active) {
+                inter.has_camera_override = true;
+                inter.camera_origin = rt.camera.origin;
+                inter.camera_angles = rt.camera.angles;
+                inter.camera_fov43 = rt.camera.fov43;
+            }
+            rt.sim_thread.set_interaction_state(inter);
+        }
         const double ref_time =
             (snap.publish_time > 0.0)
                 ? snap.publish_time
@@ -999,7 +1024,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     const DaemonCliOptions cli = parse_command_line();
     const std::filesystem::path config_path = cli.config_path.empty() ? resolve_config_path() : cli.config_path;
 
-    slw::log::info("slw-daemon starting (v0.2 M8)");
+    slw::log::info("slw-daemon starting (v0.3 M11)");
 
     slw::Config config = load_or_default_config(config_path);
     if (!cli.map_override.empty()) config.map = cli.map_override;
@@ -1036,13 +1061,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     shared.config = config;
     shared.shader_dir = shader_dir;
     shared.wallpaper_hwnd = desktop_host->wallpaper_hwnd();
-    shared.width = desktop_host->primary_monitor_screen_rect().width;
-    shared.height = desktop_host->primary_monitor_screen_rect().height;
+    shared.monitor_rect = desktop_host->primary_monitor_screen_rect();
+    shared.width = shared.monitor_rect.width;
+    shared.height = shared.monitor_rect.height;
     shared.active_monitor_name = desktop_host->active_monitor_name();
     shared.desktop_mode_name = std::string(slw::host::desktop_mode_name(desktop_host->mode()));
 
     slw::host::TrayWatcherWindow tray;
     slw::host::AutoPauseWatcher auto_pause;
+    slw::host::DesktopInteractionWatcher desktop_interaction;
     slw::ipc::PipeServer ipc_server;
     std::jthread render_thread;
     bool shutdown_done = false;
@@ -1050,6 +1077,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     auto perform_shutdown = [&]() {
         if (shutdown_done) return;
         shutdown_done = true;
+        desktop_interaction.stop();
         ipc_server.stop();
         {
             std::scoped_lock lock(shared.mutex);
@@ -1064,6 +1092,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         tray.destroy();
     };
 
+    auto sync_interaction_enabled = [&]() {
+        bool click_enabled = false;
+        {
+            std::scoped_lock lock(shared.mutex);
+            click_enabled = shared.config.enable_desktop_click;
+        }
+        desktop_interaction.set_enabled(!shared.pause_state.is_paused() && click_enabled);
+    };
+
     auto update_pause = [&](slw::PauseReason reason, bool active) {
         const uint32_t prev_mask = shared.pause_state.reasons();
         const bool toggled = shared.pause_state.set_reason(reason, active);
@@ -1075,6 +1112,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 slw::log::info("Wallpaper state -> {} (reasons={})", is_paused ? "PAUSED" : "RUNNING", reason_str);
             }
             tray.set_paused_state(is_paused, utf8_to_wide(reason_str));
+            sync_interaction_enabled();
             {
                 std::scoped_lock lock(shared.mutex);
                 if (shared.active_sim_thread) shared.active_sim_thread->notify_state_changed();
@@ -1127,11 +1165,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const auto rect = desktop_host->primary_monitor_screen_rect();
         auto_pause.set_target_monitor(rect, desktop_host->is_spanning_all_monitors());
+        desktop_interaction.set_target_monitor(rect);
         {
             std::scoped_lock lock(shared.mutex);
             shared.reattach_pending = false;
             shared.monitor_switch_pending = false;
             shared.wallpaper_hwnd = desktop_host->wallpaper_hwnd();
+            shared.monitor_rect = rect;
             shared.width = rect.width;
             shared.height = rect.height;
             shared.active_monitor_name = desktop_host->active_monitor_name();
@@ -1156,6 +1196,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             reattach_desktop_host("Monitor setting changed via config reload");
         }
         auto_pause.evaluate_now();
+        sync_interaction_enabled();
         shared.cv.notify_all();
         slw::log::info("Config reloaded: map='{}', fps_cap={}, monitor='{}'", reloaded.map, reloaded.fps_cap,
                        reloaded.monitor.empty() ? "primary" : reloaded.monitor);
@@ -1182,8 +1223,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const auto rect = desktop_host->primary_monitor_screen_rect();
         auto_pause.set_target_monitor(rect, desktop_host->is_spanning_all_monitors());
+        desktop_interaction.set_target_monitor(rect);
         {
             std::scoped_lock lock(shared.mutex);
+            shared.monitor_rect = rect;
             shared.width = rect.width;
             shared.height = rect.height;
             shared.active_monitor_name = desktop_host->active_monitor_name();
@@ -1239,6 +1282,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     callbacks.on_end_session = [&]() {
         slw::log::info("WM_ENDSESSION received -> stopping render thread and restoring wallpaper");
         perform_shutdown();
+    };
+    callbacks.on_raw_input = [&](LPARAM l_param) {
+        desktop_interaction.on_raw_input(l_param);
     };
 
     if (auto res = tray.create(std::move(callbacks)); !res) {
@@ -1393,11 +1439,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 shared.config.pause_on_battery = p->pause_on_battery;
                 shared.config.monitor = p->monitor;
                 shared.config.enable_disk_cache = p->enable_disk_cache;
+                shared.config.enable_head_tracking = p->enable_head_tracking;
+                shared.config.enable_desktop_click = p->enable_desktop_click;
                 shared.config.game_dir = std::filesystem::path(p->game_dir);
                 shared.config_reload_pending = true;
                 if (monitor_changed) shared.monitor_switch_pending = true;
                 snap_cfg = shared.config;
             }
+            sync_interaction_enabled();
             if (p->persist) {
                 if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
                     slw::log::warn("IPC SetSettings: failed to save config: {}", sr.error().message);
@@ -1492,6 +1541,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                        desktop_host->is_spanning_all_monitors());
         !ap_res) {
         slw::log::warn("AutoPauseWatcher failed to start: {}", ap_res.error().message);
+    }
+
+    if (auto di_res = desktop_interaction.start(tray.hwnd(), desktop_host->primary_monitor_screen_rect(),
+                                                [&](float norm_x, float norm_y) {
+                                                    std::scoped_lock lock(shared.mutex);
+                                                    if (shared.pause_state.is_paused() ||
+                                                        !shared.config.enable_desktop_click ||
+                                                        !shared.active_sim_thread) {
+                                                        return;
+                                                    }
+                                                    const float aspect =
+                                                        static_cast<float>(std::max<uint32_t>(1u, shared.width)) /
+                                                        static_cast<float>(std::max<uint32_t>(1u, shared.height));
+                                                    shared.active_sim_thread->push_screen_click(norm_x, norm_y, aspect);
+                                                });
+        !di_res) {
+        slw::log::warn("DesktopInteractionWatcher failed to start: {}", di_res.error().message);
+    } else {
+        sync_interaction_enabled();
     }
 
     if (cli.smoke_test_seconds > 0 && tray.hwnd()) {
