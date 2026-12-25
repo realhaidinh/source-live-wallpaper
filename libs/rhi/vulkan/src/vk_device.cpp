@@ -407,6 +407,25 @@ struct VkDeviceContext::Impl {
                   present_mode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" : "FIFO", extent.width, extent.height,
                   image_count, caps.minImageCount, caps.maxImageCount);
 
+        TextureFormat new_format = TextureFormat::Bgra8Srgb;
+        switch (chosen_fmt.format) {
+        case VK_FORMAT_B8G8R8A8_SRGB:
+            new_format = TextureFormat::Bgra8Srgb;
+            break;
+        case VK_FORMAT_B8G8R8A8_UNORM:
+            new_format = TextureFormat::Bgra8Unorm;
+            break;
+        case VK_FORMAT_R8G8B8A8_SRGB:
+            new_format = TextureFormat::Rgba8Srgb;
+            break;
+        case VK_FORMAT_R8G8B8A8_UNORM:
+            new_format = TextureFormat::Rgba8Unorm;
+            break;
+        default:
+            return make_error(ErrorCode::RhiError, "Unsupported swapchain surface format ({})",
+                              static_cast<int>(chosen_fmt.format));
+        }
+
         VkSwapchainKHR new_swapchain = VK_NULL_HANDLE;
         VkResult res = vkCreateSwapchainKHR(device, &sc_info, nullptr, &new_swapchain);
         if (res == VK_ERROR_DEVICE_LOST) {
@@ -425,23 +444,7 @@ struct VkDeviceContext::Impl {
         }
         swapchain = new_swapchain;
         swapchain_vk_format = chosen_fmt.format;
-        switch (chosen_fmt.format) {
-        case VK_FORMAT_B8G8R8A8_SRGB:
-            swapchain_format = TextureFormat::Bgra8Srgb;
-            break;
-        case VK_FORMAT_B8G8R8A8_UNORM:
-            swapchain_format = TextureFormat::Bgra8Unorm;
-            break;
-        case VK_FORMAT_R8G8B8A8_SRGB:
-            swapchain_format = TextureFormat::Rgba8Srgb;
-            break;
-        case VK_FORMAT_R8G8B8A8_UNORM:
-            swapchain_format = TextureFormat::Rgba8Unorm;
-            break;
-        default:
-            return make_error(ErrorCode::RhiError, "Unsupported swapchain surface format ({})",
-                              static_cast<int>(chosen_fmt.format));
-        }
+        swapchain_format = new_format;
         swapchain_extent = extent;
 
         uint32_t actual_count = 0;
@@ -453,6 +456,15 @@ struct VkDeviceContext::Impl {
         render_finished_semaphores.resize(actual_count, VK_NULL_HANDLE);
 
         VkSemaphoreCreateInfo sem_info{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
+        auto rollback_swapchain = [&]() {
+            destroy_swapchain_views_and_semaphores();
+            swapchain_images.clear();
+            if (swapchain != VK_NULL_HANDLE) {
+                vkDestroySwapchainKHR(device, swapchain, nullptr);
+                swapchain = VK_NULL_HANDLE;
+            }
+            swapchain_extent = { 0, 0 };
+        };
         for (uint32_t i = 0; i < actual_count; ++i) {
             VkImageViewCreateInfo view_info{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
             view_info.image = swapchain_images[i];
@@ -460,9 +472,11 @@ struct VkDeviceContext::Impl {
             view_info.format = swapchain_vk_format;
             view_info.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
             if (vkCreateImageView(device, &view_info, nullptr, &swapchain_views[i]) != VK_SUCCESS) {
+                rollback_swapchain();
                 return make_error(ErrorCode::RhiError, "Failed to create swapchain image view {}", i);
             }
             if (vkCreateSemaphore(device, &sem_info, nullptr, &render_finished_semaphores[i]) != VK_SUCCESS) {
+                rollback_swapchain();
                 return make_error(ErrorCode::RhiError, "Failed to create renderFinished semaphore {}", i);
             }
         }
@@ -880,20 +894,26 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         s0.anisotropyEnable = VK_TRUE;
         s0.maxAnisotropy = std::min(8.0f, chosen_props.limits.maxSamplerAnisotropy);
         s0.maxLod = VK_LOD_CLAMP_NONE;
-        vkCreateSampler(m_impl->device, &s0, nullptr, &m_impl->samplers[0]);
+        if (vkCreateSampler(m_impl->device, &s0, nullptr, &m_impl->samplers[0]) != VK_SUCCESS) {
+            return make_error(ErrorCode::RhiError, "Failed to create linear repeat sampler");
+        }
 
         VkSamplerCreateInfo s1 = s0;
         s1.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         s1.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         s1.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         s1.anisotropyEnable = VK_FALSE;
-        vkCreateSampler(m_impl->device, &s1, nullptr, &m_impl->samplers[1]);
+        if (vkCreateSampler(m_impl->device, &s1, nullptr, &m_impl->samplers[1]) != VK_SUCCESS) {
+            return make_error(ErrorCode::RhiError, "Failed to create linear clamp sampler");
+        }
 
         VkSamplerCreateInfo s2 = s1;
         s2.magFilter = VK_FILTER_NEAREST;
         s2.minFilter = VK_FILTER_NEAREST;
         s2.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        vkCreateSampler(m_impl->device, &s2, nullptr, &m_impl->samplers[2]);
+        if (vkCreateSampler(m_impl->device, &s2, nullptr, &m_impl->samplers[2]) != VK_SUCCESS) {
+            return make_error(ErrorCode::RhiError, "Failed to create nearest clamp sampler");
+        }
     }
 
     // Create Bindless Descriptor Set Layout (Set 0):
@@ -1146,7 +1166,12 @@ void VkDeviceContext::save_pipeline_cache() const {
         if (!ofs.is_open()) return;
         ofs.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         ofs.flush();
-        if (!ofs.good()) return;
+        if (!ofs.good()) {
+            ofs.close();
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_path, rm_ec);
+            return;
+        }
     }
 
     std::filesystem::rename(tmp_path, m_impl->pipeline_cache_path, ec);

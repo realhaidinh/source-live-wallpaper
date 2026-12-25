@@ -1,5 +1,6 @@
 #include "slw/sim/entity_io.hpp"
 
+#include "slw/core/log.hpp"
 #include "slw/core/string_util.hpp"
 
 #include <algorithm>
@@ -8,11 +9,17 @@ namespace slw::sim {
 
 void EntityIoQueue::clear() noexcept {
     m_heap.clear();
+    m_heap.shrink_to_fit();
     m_next_seq = 1;
 }
 
 void EntityIoQueue::schedule(double fire_time, uint32_t activator_id, uint32_t caller_id, std::string target,
                              std::string input, std::string parameter) {
+
+    if (m_heap.size() >= k_max_pending_events) {
+        log::warn("EntityIoQueue reached cap ({}); dropping event '{}' -> '{}'", k_max_pending_events, input, target);
+        return;
+    }
 
     SimIoEvent ev{};
     ev.fire_time = fire_time;
@@ -39,8 +46,8 @@ void EntityIoQueue::fire_output_list(double now, uint32_t activator_id, uint32_t
             out.times_to_fire -= 1;
         }
         const double delay = (out.delay > 0.0f) ? static_cast<double>(out.delay) : 0.0;
-        const std::string param = out.parameter.empty() ? std::string(default_param) : out.parameter;
-        schedule(now + delay, activator_id, caller_id, out.target, out.input, param);
+        schedule(now + delay, activator_id, caller_id, out.target, out.input,
+                 out.parameter.empty() ? std::string(default_param) : out.parameter);
     }
 }
 

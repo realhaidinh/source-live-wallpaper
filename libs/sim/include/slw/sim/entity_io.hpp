@@ -9,6 +9,7 @@
 namespace slw::sim {
 
 inline constexpr uint32_t k_invalid_entity_id = UINT32_MAX;
+inline constexpr size_t k_max_pending_events = 16384u;
 
 struct SimIoEvent {
     double fire_time = 0.0;

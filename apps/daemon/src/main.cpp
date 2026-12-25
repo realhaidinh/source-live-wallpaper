@@ -381,6 +381,11 @@ struct RenderRuntime {
     slw::VoidResult load_scene_into_gpu(const slw::Config& cfg) {
         if (auto r = ensure_vfs_mounted(cfg); !r) return r;
 
+        struct PakfileUnmountGuard {
+            slw::vfs::FileSystem& vfs;
+            ~PakfileUnmountGuard() { vfs.unmount_pakfile(); }
+        } pak_guard{ vfs };
+
         const auto load_start = std::chrono::steady_clock::now();
         slw::scene::SceneCacheStats cache_stats{};
         slw::Result<slw::scene::WorldScene> scene_res =
@@ -408,7 +413,6 @@ struct RenderRuntime {
         if (auto up_res = renderer.upload_scene(*scene_res); !up_res) {
             return up_res;
         }
-        vfs.unmount_pakfile();
         loaded_map = cfg.map;
 
         // Extract solid static world triangles for M10 NPC grounding BVH before freeing vertices/indices.
@@ -1516,5 +1520,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                    shared.last_max_rec_cpu_ms, shared.last_avg_frame_cpu_ms, shared.last_max_frame_cpu_ms,
                    shared.last_draw_calls, query_working_set_mb(), shared.total_device_lost_recoveries);
     slw::log::info("slw-daemon exited cleanly (code={})", exit_code);
+    slw::log::set_log_file({});
     return exit_code;
 }

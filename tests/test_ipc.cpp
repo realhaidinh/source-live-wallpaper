@@ -5,7 +5,9 @@
 #include "slw/ipc/pipe_win32.hpp"
 #endif
 
+#include <array>
 #include <chrono>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -145,3 +147,15 @@ TEST_CASE("Win32 Named Pipe IPC server/client handshake and command round-trip (
     CHECK(!server.is_running());
 }
 #endif
+
+TEST_CASE("IPC list deserializers reject truncated huge counts") {
+    // 4-byte count claiming 10000 maps with 0 trailing bytes
+    const uint32_t huge_count = 10000u;
+    std::array<std::byte, 4> buf{};
+    std::memcpy(buf.data(), &huge_count, sizeof(huge_count));
+    CHECK(!slw::ipc::deserialize_map_list(buf).has_value());
+
+    const uint32_t huge_mons = 200u;
+    std::memcpy(buf.data(), &huge_mons, sizeof(huge_mons));
+    CHECK(!slw::ipc::deserialize_monitor_list(buf).has_value());
+}

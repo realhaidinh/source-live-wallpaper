@@ -13,6 +13,12 @@ void NavGraph::clear() {
     m_nodes.clear();
     m_adj.clear();
     m_link_count = 0;
+    m_g_score.clear();
+    m_came_from.clear();
+    m_closed_stamp.clear();
+    m_g_stamp.clear();
+    m_open.clear();
+    m_search_stamp = 0;
 }
 
 void NavGraph::load(const formats::AinGraph& ain) {
@@ -100,28 +106,41 @@ bool NavGraph::find_path_nodes(int32_t start_node, int32_t goal_node, formats::A
     const uint32_t hull_idx = std::min<uint32_t>(static_cast<uint32_t>(hull), formats::k_ain_num_hulls - 1u);
     const glm::vec3 goal_pos = m_nodes[static_cast<size_t>(goal_node)].origin;
 
-    struct OpenItem {
-        float f_score;
-        int32_t node;
-        bool operator>(const OpenItem& other) const noexcept { return f_score > other.f_score; }
+    if (m_g_score.size() < n_count) {
+        m_g_score.resize(n_count);
+        m_came_from.resize(n_count);
+        m_closed_stamp.resize(n_count, 0u);
+        m_g_stamp.resize(n_count, 0u);
+    }
+    ++m_search_stamp;
+    if (m_search_stamp == 0u) {
+        std::fill(m_closed_stamp.begin(), m_closed_stamp.end(), 0u);
+        std::fill(m_g_stamp.begin(), m_g_stamp.end(), 0u);
+        m_search_stamp = 1u;
+    }
+    const uint32_t stamp = m_search_stamp;
+    m_open.clear();
+
+    const auto open_cmp = [](const OpenItem& a, const OpenItem& b) noexcept {
+        return a > b;
     };
 
-    std::vector<float> g_score(n_count, std::numeric_limits<float>::infinity());
-    std::vector<int32_t> came_from(n_count, -1);
-    std::vector<uint8_t> closed(n_count, 0u);
-    std::priority_queue<OpenItem, std::vector<OpenItem>, std::greater<OpenItem>> open;
+    const size_t s_idx = static_cast<size_t>(start_node);
+    m_g_score[s_idx] = 0.0f;
+    m_g_stamp[s_idx] = stamp;
+    m_came_from[s_idx] = -1;
+    const float h_start = glm::distance(m_nodes[s_idx].origin, goal_pos);
+    m_open.push_back(OpenItem{ h_start, start_node });
+    std::push_heap(m_open.begin(), m_open.end(), open_cmp);
 
-    g_score[static_cast<size_t>(start_node)] = 0.0f;
-    const float h_start = glm::distance(m_nodes[static_cast<size_t>(start_node)].origin, goal_pos);
-    open.push(OpenItem{ h_start, start_node });
-
-    while (!open.empty()) {
-        const OpenItem cur = open.top();
-        open.pop();
+    while (!m_open.empty()) {
+        std::pop_heap(m_open.begin(), m_open.end(), open_cmp);
+        const OpenItem cur = m_open.back();
+        m_open.pop_back();
 
         const size_t u = static_cast<size_t>(cur.node);
-        if (closed[u]) continue;
-        closed[u] = 1u;
+        if (m_closed_stamp[u] == stamp) continue;
+        m_closed_stamp[u] = stamp;
 
         if (cur.node == goal_node) {
             // Reconstruct path from goal_node back to start_node
@@ -129,27 +148,29 @@ bool NavGraph::find_path_nodes(int32_t start_node, int32_t goal_node, formats::A
             while (trace >= 0) {
                 out_waypoints.push_back(node_position(trace, hull));
                 if (trace == start_node) break;
-                trace = came_from[static_cast<size_t>(trace)];
+                trace = m_came_from[static_cast<size_t>(trace)];
             }
             std::reverse(out_waypoints.begin(), out_waypoints.end());
             return true;
         }
 
-        const float g_cur = g_score[u];
+        const float g_cur = m_g_score[u];
         for (const Edge& edge : m_adj[u]) {
             const uint8_t caps = edge.moves[hull_idx];
             if (required_move_mask != 0u && (caps & required_move_mask) == 0u) {
                 continue;
             }
             const size_t v = static_cast<size_t>(edge.to);
-            if (closed[v]) continue;
+            if (m_closed_stamp[v] == stamp) continue;
 
             const float tentative_g = g_cur + edge.cost;
-            if (tentative_g < g_score[v]) {
-                g_score[v] = tentative_g;
-                came_from[v] = cur.node;
+            if (m_g_stamp[v] != stamp || tentative_g < m_g_score[v]) {
+                m_g_score[v] = tentative_g;
+                m_g_stamp[v] = stamp;
+                m_came_from[v] = cur.node;
                 const float h = glm::distance(m_nodes[v].origin, goal_pos);
-                open.push(OpenItem{ tentative_g + h, edge.to });
+                m_open.push_back(OpenItem{ tentative_g + h, edge.to });
+                std::push_heap(m_open.begin(), m_open.end(), open_cmp);
             }
         }
     }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "slw/core/hash.hpp"
 #include "slw/ecs/components.hpp"
 #include "slw/formats/ain.hpp"
 #include "slw/formats/ani.hpp"
@@ -88,6 +89,9 @@ private:
     void drain_ready_events(uint32_t& io_processed);
     void apply_input(entt::entity handle, const SimIoEvent& ev);
     void attach_parent(entt::entity child_handle, entt::entity parent_handle);
+    void kill_entity(entt::entity handle);
+    void kill_entity_hierarchy(entt::entity handle);
+    uint32_t next_hierarchy_stamp();
     void update_entity_world_transform(entt::entity handle, uint32_t visiting_stamp, uint32_t done_stamp);
     void resolve_hierarchy();
     void run_timer_system();
@@ -140,11 +144,31 @@ private:
         std::vector<SimPoseParamMeta> pose_params;
     };
 
+    struct ActiveNpcPos {
+        entt::entity handle = entt::null;
+        glm::vec3 pos{ 0.0f };
+        float radius = 16.0f;
+    };
+
+    static constexpr uint64_t k_default_rng_seed = 0x9E3779B97F4A7C15ull;
+
     std::vector<SimSkeletonMeta> m_skeletons;
     entt::registry m_registry;
     std::unordered_map<uint32_t, entt::entity> m_entity_handles;
-    std::unordered_map<std::string, std::vector<entt::entity>> m_target_index;
+    std::unordered_map<std::string, std::vector<entt::entity>, util::TransparentStringHash, std::equal_to<>>
+        m_target_index;
     EntityIoQueue m_io_queue;
+
+    // Reusable per-tick / per-event scratch buffers (zero steady-state heap allocations).
+    mutable std::string m_scratch_lower;
+    std::vector<entt::entity> m_scratch_targets;
+    std::vector<entt::entity> m_scratch_ready_makers;
+    std::vector<entt::entity> m_scratch_matching_hints;
+    std::vector<glm::vec3> m_scratch_exits;
+    std::vector<std::pair<entt::entity, entt::entity>> m_scratch_actbusy_assign;
+    std::vector<entt::entity> m_scratch_despawn;
+    std::vector<entt::entity> m_scratch_dest_candidates;
+    std::vector<ActiveNpcPos> m_scratch_ground_npcs;
 
     double m_prev_sim_time = 0.0;
     double m_sim_time = 0.0;
@@ -165,7 +189,7 @@ private:
     NavGraph m_nav_graph;
     NavCollisionBvh m_collision_bvh;
 
-    uint64_t m_rng_state = 0x9E3779B97F4A7C15ull; // Deterministic xorshift64* seed
+    uint64_t m_rng_state = k_default_rng_seed; // Deterministic xorshift64* seed
 };
 
 } // namespace slw::sim

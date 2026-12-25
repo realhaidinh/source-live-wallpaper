@@ -1577,11 +1577,13 @@ Result<WorldScene> load_world_scene_from_vfs(vfs::FileSystem& vfs, std::string_v
     auto bsp_res = formats::parse_bsp(raw_bsp->data);
     if (!bsp_res) return std::unexpected(bsp_res.error());
 
+    bool pak_mounted = false;
     auto pak_res = formats::extract_bsp_pakfile(raw_bsp->data);
     if (pak_res && !pak_res->empty()) {
         if (auto m = vfs.mount_pakfile(std::move(*pak_res)); !m) {
             return std::unexpected(m.error());
         }
+        pak_mounted = true;
     } else {
         vfs.unmount_pakfile();
     }
@@ -1589,7 +1591,11 @@ Result<WorldScene> load_world_scene_from_vfs(vfs::FileSystem& vfs, std::string_v
     // Release raw BSP bytes before building textures, lightmaps, and props.
     std::vector<std::byte>().swap(raw_bsp->data);
 
-    return build_world_scene(*bsp_res, vfs, map_name_or_path, options);
+    auto scene_res = build_world_scene(*bsp_res, vfs, map_name_or_path, options);
+    if (!scene_res && pak_mounted) {
+        vfs.unmount_pakfile();
+    }
+    return scene_res;
 }
 
 } // namespace slw::scene

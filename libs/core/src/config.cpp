@@ -167,6 +167,9 @@ VoidResult save_config_file(const std::filesystem::path& path, const Config& cfg
         ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
         ofs.flush();
         if (!ofs.good()) {
+            ofs.close();
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_path, rm_ec);
             return make_error(ErrorCode::IoError, "Failed while writing temp config file: {}", tmp_path.string());
         }
     }

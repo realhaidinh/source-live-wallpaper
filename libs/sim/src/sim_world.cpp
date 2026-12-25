@@ -132,6 +132,16 @@ void SimWorld::clear() {
     m_next_dynamic_npc_id = 500000u;
     m_nav_graph.clear();
     m_collision_bvh.clear();
+    m_scratch_lower.clear();
+    m_scratch_targets.clear();
+    m_scratch_ready_makers.clear();
+    m_scratch_matching_hints.clear();
+    m_scratch_exits.clear();
+    m_scratch_actbusy_assign.clear();
+    m_scratch_despawn.clear();
+    m_scratch_dest_candidates.clear();
+    m_scratch_ground_npcs.clear();
+    m_rng_state = k_default_rng_seed;
 }
 
 uint32_t SimWorld::next_random() noexcept {
@@ -150,7 +160,11 @@ entt::entity SimWorld::find_entity(uint32_t external_id) const noexcept {
 
 entt::entity SimWorld::find_first_handle_by_target(std::string_view target_name) const noexcept {
     if (target_name.empty()) return entt::null;
-    const auto it = m_target_index.find(util::to_lower_ascii(target_name));
+    m_scratch_lower.resize(target_name.size());
+    for (size_t i = 0; i < target_name.size(); ++i) {
+        m_scratch_lower[i] = util::to_lower_ascii_char(target_name[i]);
+    }
+    const auto it = m_target_index.find(m_scratch_lower);
     if (it != m_target_index.end() && !it->second.empty()) {
         return it->second.front();
     }
@@ -685,9 +699,8 @@ void SimWorld::attach_parent(entt::entity child_handle, entt::entity parent_hand
     }
 
     // Ensure both parent and child world transforms reflect any mid-tick motion before computing offsets.
-    m_hierarchy_stamp += 2u;
-    const uint32_t visiting = m_hierarchy_stamp - 1u;
-    const uint32_t done = m_hierarchy_stamp;
+    const uint32_t done = next_hierarchy_stamp();
+    const uint32_t visiting = done - 1u;
     update_entity_world_transform(parent_handle, visiting, done);
     update_entity_world_transform(child_handle, visiting, done);
 
@@ -726,16 +739,63 @@ void SimWorld::update_entity_world_transform(entt::entity handle, uint32_t visit
     visit->stamp = done_stamp;
 }
 
-void SimWorld::resolve_hierarchy() {
+uint32_t SimWorld::next_hierarchy_stamp() {
     m_hierarchy_stamp += 2u;
     if (m_hierarchy_stamp == 0u) {
         auto reset_view = m_registry.view<HierarchyVisit>();
-        for (auto [h, v] : reset_view.each())
+        for (auto [h, v] : reset_view.each()) {
             v.stamp = 0u;
+        }
         m_hierarchy_stamp = 2u;
     }
-    const uint32_t visiting = m_hierarchy_stamp - 1u;
-    const uint32_t done = m_hierarchy_stamp;
+    return m_hierarchy_stamp;
+}
+
+void SimWorld::kill_entity(entt::entity handle) {
+    if (handle == entt::null || !m_registry.valid(handle)) return;
+    auto* vis = m_registry.try_get<ecs::Visibility>(handle);
+    if (!vis || !vis->alive) return;
+
+    if (m_registry.any_of<ScriptedSequenceComponent>(handle)) {
+        cancel_scripted_sequence(handle);
+    }
+
+    if (m_registry.any_of<NpcComponent>(handle)) {
+        despawn_npc(handle);
+    } else {
+        vis->alive = false;
+        vis->enabled = false;
+        vis->visible = false;
+    }
+    if (m_active_cam == handle) m_active_cam = entt::null;
+    if (m_active_zoom == handle) m_active_zoom = entt::null;
+    if (m_active_fog == handle) m_active_fog = entt::null;
+    if (m_active_tonemap == handle) m_active_tonemap = entt::null;
+}
+
+void SimWorld::kill_entity_hierarchy(entt::entity root) {
+    if (root == entt::null || !m_registry.valid(root)) return;
+    std::vector<entt::entity> queue;
+    queue.push_back(root);
+    for (size_t idx = 0; idx < queue.size(); ++idx) {
+        const entt::entity cur = queue[idx];
+        auto pl_view = m_registry.view<const ecs::ParentLink, const ecs::Visibility>();
+        for (auto [ch, pl, cvis] : pl_view.each()) {
+            if (!cvis.alive || pl.parent != cur) continue;
+            if (std::find(queue.begin(), queue.end(), ch) == queue.end()) {
+                queue.push_back(ch);
+            }
+        }
+    }
+    // Kill children first (reverse BFS order) so parent references remain valid during cancel/despawn.
+    for (size_t i = queue.size(); i > 0; --i) {
+        kill_entity(queue[i - 1u]);
+    }
+}
+
+void SimWorld::resolve_hierarchy() {
+    const uint32_t done = next_hierarchy_stamp();
+    const uint32_t visiting = done - 1u;
     auto view = m_registry.view<ecs::WorldTransform, HierarchyVisit>();
     for (auto [h, wt, v] : view.each()) {
         update_entity_world_transform(h, visiting, done);
@@ -764,15 +824,11 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
 
     // Generic lifecycle & hierarchy inputs
     if (util::equals_ignore_case(ev.input, "Kill")) {
-        if (m_registry.any_of<NpcComponent>(handle)) {
-            despawn_npc(handle);
-        } else {
-            vis.alive = false;
-            vis.enabled = false;
-            vis.visible = false;
-        }
-        if (m_active_cam == handle) m_active_cam = entt::null;
-        if (m_active_zoom == handle) m_active_zoom = entt::null;
+        kill_entity(handle);
+        return;
+    }
+    if (util::equals_ignore_case(ev.input, "KillHierarchy")) {
+        kill_entity_hierarchy(handle);
         return;
     }
     if (util::equals_ignore_case(ev.input, "Enable")) {
@@ -825,8 +881,8 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         return;
     }
     auto detach_parent = [&]() {
-        m_hierarchy_stamp += 2u;
-        update_entity_world_transform(handle, m_hierarchy_stamp - 1u, m_hierarchy_stamp);
+        const uint32_t done = next_hierarchy_stamp();
+        update_entity_world_transform(handle, done - 1u, done);
         const auto& wt = m_registry.get<ecs::WorldTransform>(handle);
         auto& lt = m_registry.get<ecs::LocalTransform>(handle);
         m_registry.remove<ecs::ParentLink>(handle);
@@ -1463,6 +1519,11 @@ void SimWorld::update_camera_snapshot() {
 
 void SimWorld::update_fog_snapshot() {
     if (m_active_fog != entt::null && m_registry.valid(m_active_fog)) {
+        const auto* vis = m_registry.try_get<ecs::Visibility>(m_active_fog);
+        if (!vis || !vis->alive) {
+            m_active_fog = entt::null;
+            return;
+        }
         const auto& f = m_registry.get<FogControllerComponent>(m_active_fog);
         m_fog = FogSnapshot{ true,  f.enabled, f.blend, f.radial,      f.color, f.color2,
                              f.dir, f.start,   f.end,   f.max_density, f.far_z };
@@ -1471,6 +1532,11 @@ void SimWorld::update_fog_snapshot() {
 
 void SimWorld::update_tonemap_snapshot() {
     if (m_active_tonemap != entt::null && m_registry.valid(m_active_tonemap)) {
+        const auto* vis = m_registry.try_get<ecs::Visibility>(m_active_tonemap);
+        if (!vis || !vis->alive) {
+            m_active_tonemap = entt::null;
+            return;
+        }
         const auto& t = m_registry.get<TonemapControllerComponent>(m_active_tonemap);
         m_tonemap = TonemapSnapshot{ true, t.auto_exposure_min, t.auto_exposure_max, t.tonemap_rate, t.bloom_scale };
     }
@@ -1479,38 +1545,53 @@ void SimWorld::update_tonemap_snapshot() {
 void SimWorld::drain_ready_events(uint32_t& io_processed) {
     while (m_io_queue.has_ready(m_sim_time) && io_processed < k_max_events_per_tick) {
         SimIoEvent ev = m_io_queue.pop_ready();
-        io_processed += 1u;
 
         if (util::equals_ignore_case(ev.target, "!self") || util::equals_ignore_case(ev.target, "!caller")) {
+            io_processed += 1u;
             apply_input(find_entity(ev.caller_id), ev);
             continue;
         }
         if (util::equals_ignore_case(ev.target, "!activator")) {
+            io_processed += 1u;
             apply_input(find_entity(ev.activator_id), ev);
             continue;
         }
 
         if (!ev.target.empty() && ev.target.back() == '*') {
-            std::vector<entt::entity> matches;
+            m_scratch_targets.clear();
             auto view = m_registry.view<const ecs::NameTag, const ecs::Visibility>();
             for (auto [h, tag, vis] : view.each()) {
                 if (vis.alive && target_name_matches(ev.target, tag.target_name)) {
-                    matches.push_back(h);
+                    m_scratch_targets.push_back(h);
                 }
             }
-            for (entt::entity h : matches) {
+            if (m_scratch_targets.empty()) {
+                io_processed += 1u;
+                continue;
+            }
+            for (entt::entity h : m_scratch_targets) {
+                if (io_processed >= k_max_events_per_tick) break;
                 if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
+                    io_processed += 1u;
                     apply_input(h, ev);
                 }
             }
         } else {
-            const auto it = m_target_index.find(util::to_lower_ascii(ev.target));
-            if (it != m_target_index.end()) {
-                const std::vector<entt::entity> targets = it->second;
-                for (entt::entity h : targets) {
-                    if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
-                        apply_input(h, ev);
-                    }
+            m_scratch_lower.resize(ev.target.size());
+            for (size_t i = 0; i < ev.target.size(); ++i) {
+                m_scratch_lower[i] = util::to_lower_ascii_char(ev.target[i]);
+            }
+            const auto it = m_target_index.find(m_scratch_lower);
+            if (it == m_target_index.end() || it->second.empty()) {
+                io_processed += 1u;
+                continue;
+            }
+            m_scratch_targets.assign(it->second.begin(), it->second.end());
+            for (entt::entity h : m_scratch_targets) {
+                if (io_processed >= k_max_events_per_tick) break;
+                if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
+                    io_processed += 1u;
+                    apply_input(h, ev);
                 }
             }
         }

@@ -95,11 +95,25 @@ int32_t SimWorld::find_sequence_for_activity_or_name(uint32_t skeleton_index, st
         }
     }
 
-    // Substring fallback (e.g. "sit" or "lean" or "idle")
-    const std::string lower = util::to_lower_ascii(name_or_activity);
+    // Zero-allocation ASCII case-insensitive substring fallback (e.g. "sit", "lean", "idle")
+    auto contains_ignore_case = [](std::string_view haystack, std::string_view needle) noexcept -> bool {
+        if (needle.empty()) return true;
+        if (needle.size() > haystack.size()) return false;
+        const size_t limit = haystack.size() - needle.size();
+        for (size_t i = 0; i <= limit; ++i) {
+            bool match = true;
+            for (size_t j = 0; j < needle.size(); ++j) {
+                if (util::to_lower_ascii_char(haystack[i + j]) != util::to_lower_ascii_char(needle[j])) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
+        }
+        return false;
+    };
     for (size_t i = 0; i < seqs.size(); ++i) {
-        const std::string seq_lower = util::to_lower_ascii(seqs[i].name);
-        if (seq_lower.find(lower) != std::string::npos) {
+        if (contains_ignore_case(seqs[i].name, name_or_activity)) {
             return static_cast<int32_t>(i);
         }
     }
@@ -170,11 +184,14 @@ void SimWorld::despawn_npc(entt::entity npc_handle) {
             if (auto* maker = m_registry.try_get<NpcMakerComponent>(npc->owner_maker)) {
                 maker->live_children = std::max(0, maker->live_children - 1);
                 if (maker->all_spawned_fired && maker->live_children == 0) {
-                    if (auto* maker_io = m_registry.try_get<EntityIoComponent>(npc->owner_maker)) {
-                        const uint32_t maker_id = m_registry.get<ecs::EntityId>(npc->owner_maker).value;
-                        const uint32_t npc_id = m_registry.get<ecs::EntityId>(npc_handle).value;
-                        m_io_queue.fire_output_list(m_sim_time, npc_id, maker_id, maker_io->outputs,
-                                                    "OnAllSpawnedDead");
+                    const auto* maker_vis = m_registry.try_get<ecs::Visibility>(npc->owner_maker);
+                    if (maker_vis && maker_vis->alive) {
+                        if (auto* maker_io = m_registry.try_get<EntityIoComponent>(npc->owner_maker)) {
+                            const uint32_t maker_id = m_registry.get<ecs::EntityId>(npc->owner_maker).value;
+                            const uint32_t npc_id = m_registry.get<ecs::EntityId>(npc_handle).value;
+                            m_io_queue.fire_output_list(m_sim_time, npc_id, maker_id, maker_io->outputs,
+                                                        "OnAllSpawnedDead");
+                        }
                     }
                 }
             }
@@ -191,10 +208,17 @@ void SimWorld::despawn_npc(entt::entity npc_handle) {
             m_entity_handles.erase(id->value);
         }
         if (const auto* tag = m_registry.try_get<ecs::NameTag>(npc_handle); tag && !tag->target_name.empty()) {
-            const auto it = m_target_index.find(util::to_lower_ascii(tag->target_name));
+            m_scratch_lower.resize(tag->target_name.size());
+            for (size_t i = 0; i < tag->target_name.size(); ++i) {
+                m_scratch_lower[i] = util::to_lower_ascii_char(tag->target_name[i]);
+            }
+            const auto it = m_target_index.find(m_scratch_lower);
             if (it != m_target_index.end()) {
                 auto& vec = it->second;
                 vec.erase(std::remove(vec.begin(), vec.end(), npc_handle), vec.end());
+                if (vec.empty()) {
+                    m_target_index.erase(it);
+                }
             }
         }
         m_registry.destroy(npc_handle);
@@ -270,10 +294,15 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
     glm::vec3 spawn_angles = maker_wt.angles;
 
     if (!maker->destination_group.empty()) {
-        std::vector<entt::entity> candidates;
+        auto& candidates = m_scratch_dest_candidates;
+        candidates.clear();
         entt::entity earliest_dest = entt::null;
         double earliest_avail = std::numeric_limits<double>::infinity();
-        const auto it = m_target_index.find(util::to_lower_ascii(maker->destination_group));
+        m_scratch_lower.resize(maker->destination_group.size());
+        for (size_t i = 0; i < maker->destination_group.size(); ++i) {
+            m_scratch_lower[i] = util::to_lower_ascii_char(maker->destination_group[i]);
+        }
+        const auto it = m_target_index.find(m_scratch_lower);
         if (it != m_target_index.end()) {
             for (entt::entity dh : it->second) {
                 if (!m_registry.valid(dh)) continue;
@@ -324,12 +353,19 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
 
     // Allocate unique dynamic NPC ID in [500000u, 0x7FFFFFFFu), wrapping safely over multi-day soaks
     uint32_t new_ext_id = m_next_dynamic_npc_id;
+    bool found_free_id = false;
     for (uint32_t probe = 0; probe < 1024u; ++probe) {
         if (m_next_dynamic_npc_id < 500000u || m_next_dynamic_npc_id >= 0x7FFFFFFFu) {
             m_next_dynamic_npc_id = 500000u;
         }
         new_ext_id = m_next_dynamic_npc_id++;
-        if (m_entity_handles.find(new_ext_id) == m_entity_handles.end()) break;
+        if (m_entity_handles.find(new_ext_id) == m_entity_handles.end()) {
+            found_free_id = true;
+            break;
+        }
+    }
+    if (!found_free_id) {
+        return entt::null;
     }
     const uint32_t tpl_ext_id = m_registry.get<ecs::EntityId>(tpl_handle).value;
     const auto tpl_tag = m_registry.get<ecs::NameTag>(tpl_handle);
@@ -382,7 +418,9 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
         m_target_index[util::to_lower_ascii(tpl_tag.target_name)].push_back(h);
     }
 
-    maker->total_spawned += 1;
+    if (!maker->infinite_children) {
+        maker->total_spawned += 1;
+    }
     maker->live_children += 1;
     if (maker->spawn_frequency > 0.0f) {
         maker->next_spawn_time = m_sim_time + maker->spawn_frequency;
@@ -403,7 +441,8 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
 }
 
 void SimWorld::run_npc_maker_system() {
-    std::vector<entt::entity> ready_makers;
+    auto& ready_makers = m_scratch_ready_makers;
+    ready_makers.clear();
     auto view = m_registry.view<const ecs::Visibility, const NpcMakerComponent>();
     for (auto [h, vis, maker] : view.each()) {
         if (!vis.alive || !vis.enabled) continue;
@@ -436,7 +475,8 @@ bool SimWorld::start_act_busy_for_npc(entt::entity goal_handle, entt::entity npc
     release_npc_hint(npc_handle);
 
     const float range_sq = goal->search_range * goal->search_range;
-    std::vector<entt::entity> matching_hints;
+    auto& matching_hints = m_scratch_matching_hints;
+    matching_hints.clear();
     auto hint_view =
         m_registry.view<const ecs::NameTag, const ecs::WorldTransform, const ecs::Visibility, const HintNodeComponent>();
     for (auto [hh, h_tag, h_wt, h_vis, hint] : hint_view.each()) {
@@ -460,7 +500,11 @@ bool SimWorld::start_act_busy_for_npc(entt::entity goal_handle, entt::entity npc
         matching_hints.push_back(hh);
     }
 
-    if (matching_hints.empty()) return false;
+    if (matching_hints.empty()) {
+        // Short backoff so idle NPCs do not rescan all hints every 20 Hz tick while saturated.
+        npc->wait_until = m_sim_time + 1.0;
+        return false;
+    }
 
     // Pick a varied available hint so multiple citizens spread naturally across benches/spots
     const entt::entity chosen_hint = matching_hints[next_random() % matching_hints.size()];
@@ -495,7 +539,8 @@ bool SimWorld::start_act_busy_leave_for_npc(entt::entity goal_handle, entt::enti
     release_npc_hint(npc_handle);
 
     // Search for HINT_NPC_EXIT_POINT (903) nodes first
-    std::vector<glm::vec3> exits;
+    auto& exits = m_scratch_exits;
+    exits.clear();
     auto hint_view = m_registry.view<const ecs::WorldTransform, const ecs::Visibility, const HintNodeComponent>();
     for (auto [hh, h_wt, h_vis, hint] : hint_view.each()) {
         if (!h_vis.alive || hint.disabled) continue;
@@ -547,7 +592,8 @@ bool SimWorld::start_act_busy_leave_for_npc(entt::entity goal_handle, entt::enti
 void SimWorld::run_act_busy_system() {
     // 1. Assign idle actors for active ai_goal_actbusy controllers
     auto goal_view = m_registry.view<const ecs::Visibility, const AiGoalActBusyComponent>();
-    std::vector<std::pair<entt::entity, entt::entity>> to_assign;
+    auto& to_assign = m_scratch_actbusy_assign;
+    to_assign.clear();
     for (auto [gh, g_vis, goal] : goal_view.each()) {
         if (!g_vis.alive || !goal.active || goal.actor_name.empty()) continue;
         auto npc_view = m_registry.view<const ecs::NameTag, const ecs::Visibility, const NpcComponent>();
@@ -565,7 +611,8 @@ void SimWorld::run_act_busy_system() {
     }
 
     // 2. Progress NPCs executing ActBusy or ActBusyLeave
-    std::vector<entt::entity> to_despawn;
+    auto& to_despawn = m_scratch_despawn;
+    to_despawn.clear();
     auto npc_view = m_registry.view<const ecs::EntityId, const ecs::Visibility, NpcComponent>();
     for (auto [nh, id, vis, npc] : npc_view.each()) {
         if (!vis.alive || npc.is_template) continue;
@@ -917,13 +964,8 @@ void SimWorld::run_npc_navigation_system(float fdt) {
     if (fdt <= 0.0f) return;
 
     // Gather active ground NPC positions for fast local separation steering.
-    struct ActiveNpcPos {
-        entt::entity handle;
-        glm::vec3 pos;
-        float radius;
-    };
-    std::vector<ActiveNpcPos> ground_npcs;
-    ground_npcs.reserve(32u);
+    auto& ground_npcs = m_scratch_ground_npcs;
+    ground_npcs.clear();
 
     auto collect_view = m_registry.view<const ecs::LocalTransform, const ecs::Visibility, const NpcComponent>();
     for (auto [h, lt, vis, npc] : collect_view.each()) {

@@ -41,18 +41,19 @@ struct Dx11State {
 
 Dx11State g_dx{};
 
-void create_render_target() {
-    ID3D11Texture2D* back_buffer = nullptr;
-    if (SUCCEEDED(g_dx.swap_chain->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) && back_buffer) {
-        g_dx.device->CreateRenderTargetView(back_buffer, nullptr, &g_dx.rtv);
-        back_buffer->Release();
-    }
-}
-
 void cleanup_render_target() {
     if (g_dx.rtv) {
         g_dx.rtv->Release();
         g_dx.rtv = nullptr;
+    }
+}
+
+void create_render_target() {
+    cleanup_render_target();
+    ID3D11Texture2D* back_buffer = nullptr;
+    if (SUCCEEDED(g_dx.swap_chain->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) && back_buffer) {
+        g_dx.device->CreateRenderTargetView(back_buffer, nullptr, &g_dx.rtv);
+        back_buffer->Release();
     }
 }
 
@@ -86,7 +87,7 @@ bool create_device_d3d(HWND hwnd) {
     if (FAILED(res)) return false;
 
     create_render_target();
-    return true;
+    return g_dx.rtv != nullptr;
 }
 
 void cleanup_device_d3d() {
@@ -177,6 +178,8 @@ struct UiAppState {
     slw::Config config{};
     slw::ipc::TelemetryPayload telemetry{};
     std::vector<std::string> maps;
+    std::vector<std::string> maps_lower;
+    std::vector<std::string> maps_active_label;
     std::vector<slw::ipc::MonitorEntry> monitors;
 
     // Editable UI fields
@@ -243,6 +246,14 @@ struct UiAppState {
         if (auto r = client.send_request(slw::ipc::MsgType::ListMaps); r && r->msg_type == slw::ipc::MsgType::MapList) {
             if (auto ml = slw::ipc::deserialize_map_list(r->payload)) {
                 maps = std::move(*ml);
+                maps_lower.clear();
+                maps_active_label.clear();
+                maps_lower.reserve(maps.size());
+                maps_active_label.reserve(maps.size());
+                for (const auto& m : maps) {
+                    maps_lower.push_back(slw::util::to_lower_ascii(m));
+                    maps_active_label.push_back(m + "  [Active]");
+                }
             }
         }
 
@@ -457,8 +468,9 @@ void draw_ui(UiAppState& app) {
                 } else {
                     // Show HL2 background01..07 maps first for convenience
                     bool any_bg = false;
-                    for (const auto& m : app.maps) {
-                        const std::string ml = slw::util::to_lower_ascii(m);
+                    for (size_t i = 0; i < app.maps.size(); ++i) {
+                        const auto& m = app.maps[i];
+                        const auto& ml = app.maps_lower[i];
                         if (!ml.starts_with("background")) continue;
                         if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
                         if (!any_bg) {
@@ -467,7 +479,7 @@ void draw_ui(UiAppState& app) {
                         }
                         const bool is_selected = (app.selected_map == m);
                         const bool is_active = (app.telemetry.current_map == m);
-                        const std::string label = is_active ? (m + "  [Active]") : m;
+                        const std::string& label = is_active ? app.maps_active_label[i] : m;
                         if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
                             app.selected_map = m;
                             if (ImGui::IsMouseDoubleClicked(0)) {
@@ -480,13 +492,14 @@ void draw_ui(UiAppState& app) {
                         ImGui::Separator();
                         ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "All Maps");
                     }
-                    for (const auto& m : app.maps) {
-                        const std::string ml = slw::util::to_lower_ascii(m);
+                    for (size_t i = 0; i < app.maps.size(); ++i) {
+                        const auto& m = app.maps[i];
+                        const auto& ml = app.maps_lower[i];
                         if (ml.starts_with("background")) continue;
                         if (!filter_lower.empty() && ml.find(filter_lower) == std::string::npos) continue;
                         const bool is_selected = (app.selected_map == m);
                         const bool is_active = (app.telemetry.current_map == m);
-                        const std::string label = is_active ? (m + "  [Active]") : m;
+                        const std::string& label = is_active ? app.maps_active_label[i] : m;
                         if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
                             app.selected_map = m;
                             if (ImGui::IsMouseDoubleClicked(0)) {
@@ -744,10 +757,16 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
 
         if (g_dx.resize_width != 0 && g_dx.resize_height != 0) {
             cleanup_render_target();
-            g_dx.swap_chain->ResizeBuffers(0, g_dx.resize_width, g_dx.resize_height, DXGI_FORMAT_UNKNOWN, 0);
+            const HRESULT rz =
+                g_dx.swap_chain->ResizeBuffers(0, g_dx.resize_width, g_dx.resize_height, DXGI_FORMAT_UNKNOWN, 0);
             g_dx.resize_width = 0;
             g_dx.resize_height = 0;
-            create_render_target();
+            if (SUCCEEDED(rz)) {
+                create_render_target();
+            } else {
+                done = true;
+                break;
+            }
         }
 
         if (app.connected) {

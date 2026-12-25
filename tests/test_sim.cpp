@@ -773,3 +773,80 @@ TEST_CASE("Clustered ECS SimWorld: dynamic light I/O, flicker styles, and stress
     }
     CHECK(moved_count >= 1000);
 }
+
+TEST_CASE("Memory hardening: EntityIoQueue cap and Kill/KillHierarchy cleanup") {
+    // 1. EntityIoQueue enforces k_max_pending_events cap.
+    {
+        slw::sim::EntityIoQueue q;
+        for (size_t i = 0; i < slw::sim::k_max_pending_events + 64u; ++i) {
+            q.schedule(1.0 + static_cast<double>(i), 0u, 0u, "t", "in", "");
+        }
+        CHECK(q.size() == slw::sim::k_max_pending_events);
+        q.clear();
+        CHECK(q.size() == 0u);
+    }
+
+    // 2. KillHierarchy kills descendants, and Kill clears active fog/tonemap controllers.
+    const std::string ent_text = R"(
+{
+"classname" "func_door"
+"targetname" "root_parent"
+"origin" "0 0 0"
+}
+{
+"classname" "func_brush"
+"targetname" "child_a"
+"parentname" "root_parent"
+"origin" "10 0 0"
+}
+{
+"classname" "func_brush"
+"targetname" "grandchild_b"
+"parentname" "child_a"
+"origin" "20 0 0"
+}
+{
+"classname" "env_fog_controller"
+"targetname" "fog_ctrl"
+"fogenable" "1"
+"fogstart" "100"
+"fogend" "800"
+"spawnflags" "1"
+}
+{
+"classname" "env_tonemap_controller"
+"targetname" "tm_ctrl"
+"SetAutoExposureMin" "0.5"
+"SetAutoExposureMax" "2.0"
+}
+)";
+    auto list_res = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(list_res.has_value());
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+
+    const entt::entity h_root = world.find_first_handle_by_target("root_parent");
+    const entt::entity h_child = world.find_first_handle_by_target("child_a");
+    const entt::entity h_grand = world.find_first_handle_by_target("grandchild_b");
+    REQUIRE((h_root != entt::null));
+    REQUIRE((h_child != entt::null));
+    REQUIRE((h_grand != entt::null));
+
+    world.dispatch_input("root_parent", "KillHierarchy");
+    world.dispatch_input("fog_ctrl", "Kill");
+    world.dispatch_input("tm_ctrl", "Kill");
+    world.step();
+
+    CHECK(!world.registry().get<slw::ecs::Visibility>(h_root).alive);
+    CHECK(!world.registry().get<slw::ecs::Visibility>(h_child).alive);
+    CHECK(!world.registry().get<slw::ecs::Visibility>(h_grand).alive);
+
+    // After Kill, fog/tonemap entities must not be re-read on subsequent steps.
+    const entt::entity h_fog = world.find_first_handle_by_target("fog_ctrl");
+    const entt::entity h_tm = world.find_first_handle_by_target("tm_ctrl");
+    REQUIRE((h_fog != entt::null));
+    REQUIRE((h_tm != entt::null));
+    CHECK(!world.registry().get<slw::ecs::Visibility>(h_fog).alive);
+    CHECK(!world.registry().get<slw::ecs::Visibility>(h_tm).alive);
+}

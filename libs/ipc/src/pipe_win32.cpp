@@ -72,6 +72,8 @@ bool read_exact_overlapped(HANDLE pipe, HANDLE stop_event, HANDLE io_event, void
             const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, timeout_ms);
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(pipe, &ov);
+                DWORD dummy = 0;
+                GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                 return false;
             }
             if (!GetOverlappedResult(pipe, &ov, &got, FALSE)) {
@@ -103,6 +105,8 @@ bool write_exact_overlapped(HANDLE pipe, HANDLE stop_event, HANDLE io_event, con
             const DWORD wr = WaitForMultipleObjects(2, waits, FALSE, 5000);
             if (wr != WAIT_OBJECT_0) {
                 CancelIoEx(pipe, &ov);
+                DWORD dummy = 0;
+                GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                 return false;
             }
             if (!GetOverlappedResult(pipe, &ov, &put, FALSE)) {
@@ -202,6 +206,8 @@ struct PipeServer::Impl {
                         connected = GetOverlappedResult(pipe, &ov, &dummy, FALSE);
                     } else {
                         CancelIoEx(pipe, &ov);
+                        DWORD dummy = 0;
+                        GetOverlappedResult(pipe, &ov, &dummy, TRUE);
                         CloseHandle(pipe);
                         break;
                     }
@@ -327,6 +333,7 @@ void PipeServer::stop() {
         CloseHandle(m_impl->ready_event);
         m_impl->ready_event = nullptr;
     }
+    m_impl->handler = nullptr;
     m_impl->running.store(false, std::memory_order_release);
 }
 

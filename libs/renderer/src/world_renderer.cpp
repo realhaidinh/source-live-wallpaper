@@ -3028,6 +3028,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
         // Reclaim despawned runtime NPC clones so RenderRegistry stays bounded over 24h+ soaks.
         if (!m_impl->dynamic_clone_batches.empty()) {
+            bool any_removed = false;
             for (auto cl_it = m_impl->dynamic_clone_batches.begin(); cl_it != m_impl->dynamic_clone_batches.end();) {
                 const uint32_t clone_id = cl_it->first;
                 const auto st_it = m_impl->dynamic_entity_map.find(clone_id);
@@ -3046,16 +3047,18 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     }
                     if (st_it != m_impl->dynamic_entity_map.end()) {
                         const entt::entity st_ent = st_it->second;
-                        m_impl->dirty_dynamic_entities.erase(std::remove(m_impl->dirty_dynamic_entities.begin(),
-                                                                         m_impl->dirty_dynamic_entities.end(), st_ent),
-                                                             m_impl->dirty_dynamic_entities.end());
                         if (m_impl->render_registry.valid(st_ent)) {
                             m_impl->render_registry.destroy(st_ent);
                         }
                         m_impl->dynamic_entity_map.erase(st_it);
+                        any_removed = true;
                     }
                     cl_it = m_impl->dynamic_clone_batches.erase(cl_it);
                 }
+            }
+            if (any_removed) {
+                std::erase_if(m_impl->dirty_dynamic_entities,
+                              [&](entt::entity e) { return !m_impl->render_registry.valid(e); });
             }
         }
 

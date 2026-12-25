@@ -186,17 +186,22 @@ void write_entity_list(util::BinaryWriter& w, const formats::EntityList& list) {
 
 bool read_entity_list(util::BinaryReader& r, formats::EntityList& list) {
     uint32_t count = 0;
-    if (!r.read_pod(count) || count > 262144u) return false;
+    if (!r.read_pod(count) || count > 262144u || count > r.remaining() / (sizeof(uint32_t) * 2u)) return false;
     list.entities.resize(count);
     for (auto& ent : list.entities) {
         uint32_t prop_count = 0;
-        if (!r.read_pod(prop_count) || prop_count > 4096u) return false;
+        if (!r.read_pod(prop_count) || prop_count > 4096u || prop_count > r.remaining() / (sizeof(uint32_t) * 2u)) {
+            return false;
+        }
         ent.properties.resize(prop_count);
         for (auto& p : ent.properties) {
             if (!r.read_string(p.key) || !r.read_string(p.value)) return false;
         }
         uint32_t out_count = 0;
-        if (!r.read_pod(out_count) || out_count > 4096u) return false;
+        if (!r.read_pod(out_count) || out_count > 4096u ||
+            out_count > r.remaining() / (sizeof(uint32_t) * 4u + sizeof(float) + sizeof(int32_t))) {
+            return false;
+        }
         ent.outputs.resize(out_count);
         for (auto& o : ent.outputs) {
             if (!r.read_string(o.output_name) || !r.read_string(o.target) || !r.read_string(o.input) ||
@@ -294,7 +299,7 @@ bool read_skeleton(util::BinaryReader& r, formats::ParsedSkeleton& s) {
     }
 
     uint32_t bone_count = 0;
-    if (!r.read_pod(bone_count) || bone_count > 1024u) return false;
+    if (!r.read_pod(bone_count) || bone_count > 1024u || bone_count > r.remaining() / 64u) return false;
     s.bones.resize(bone_count);
     for (auto& b : s.bones) {
         if (!r.read_string(b.name) || !r.read_pod(b.parent) || !r.read_pod(b.pos) || !r.read_pod(b.quat) ||
@@ -305,7 +310,7 @@ bool read_skeleton(util::BinaryReader& r, formats::ParsedSkeleton& s) {
     }
 
     uint32_t pp_count = 0;
-    if (!r.read_pod(pp_count) || pp_count > 256u) return false;
+    if (!r.read_pod(pp_count) || pp_count > 256u || pp_count > r.remaining() / 20u) return false;
     s.pose_params.resize(pp_count);
     for (auto& p : s.pose_params) {
         if (!r.read_string(p.name) || !r.read_pod(p.flags) || !r.read_pod(p.start) || !r.read_pod(p.end) ||
@@ -315,14 +320,14 @@ bool read_skeleton(util::BinaryReader& r, formats::ParsedSkeleton& s) {
     }
 
     uint32_t anim_count = 0;
-    if (!r.read_pod(anim_count) || anim_count > 16384u) return false;
+    if (!r.read_pod(anim_count) || anim_count > 16384u || anim_count > r.remaining() / 20u) return false;
     s.anims.resize(anim_count);
     for (auto& a : s.anims) {
         if (!r.read_string(a.name) || !r.read_pod(a.fps) || !r.read_pod(a.flags) || !r.read_pod(a.num_frames)) {
             return false;
         }
         uint32_t track_count = 0;
-        if (!r.read_pod(track_count) || track_count > 1024u) return false;
+        if (!r.read_pod(track_count) || track_count > 1024u || track_count > r.remaining() / 13u) return false;
         a.tracks.resize(track_count);
         for (auto& t : a.tracks) {
             if (!r.read_pod(t.bone_index) || !r.read_bool(t.is_delta) || !r.read_pod_vector(t.positions, 65536u) ||
@@ -333,7 +338,7 @@ bool read_skeleton(util::BinaryReader& r, formats::ParsedSkeleton& s) {
     }
 
     uint32_t seq_count = 0;
-    if (!r.read_pod(seq_count) || seq_count > 16384u) return false;
+    if (!r.read_pod(seq_count) || seq_count > 16384u || seq_count > r.remaining() / 64u) return false;
     s.sequences.resize(seq_count);
     for (auto& seq : s.sequences) {
         if (!r.read_string(seq.name) || !r.read_string(seq.activity_name) || !r.read_pod(seq.flags) ||
@@ -494,6 +499,9 @@ VoidResult save_scene_cache(const std::filesystem::path& cache_path, const World
         }
         ofs.flush();
         if (!ofs.good()) {
+            ofs.close();
+            std::error_code rm_ec;
+            std::filesystem::remove(tmp_path, rm_ec);
             return make_error(ErrorCode::IoError, "Failed while writing cache file: {}", tmp_path.string());
         }
     }
@@ -571,7 +579,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     }
 
     uint32_t skel_count = 0;
-    if (!r.read_pod(skel_count) || skel_count > 4096u) {
+    if (!r.read_pod(skel_count) || skel_count > 4096u || skel_count > r.remaining() / 32u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid skeleton count in cache");
     }
     scene.skeletons.resize(skel_count);
@@ -582,7 +590,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     }
 
     uint32_t mat_count = 0;
-    if (!r.read_pod(mat_count) || mat_count > 65536u) {
+    if (!r.read_pod(mat_count) || mat_count > 65536u || mat_count > r.remaining() / 32u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid material count in cache");
     }
     scene.materials.resize(mat_count);
@@ -593,7 +601,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     }
 
     uint32_t tex_count = 0;
-    if (!r.read_pod(tex_count) || tex_count > 65536u) {
+    if (!r.read_pod(tex_count) || tex_count > 65536u || tex_count > r.remaining() / 16u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid texture count in cache");
     }
     scene.textures.resize(tex_count);
@@ -619,7 +627,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     }
 
     uint32_t static_light_count = 0;
-    if (!r.read_pod(static_light_count) || static_light_count > 65536u) {
+    if (!r.read_pod(static_light_count) || static_light_count > 65536u || static_light_count > r.remaining() / 32u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid static light count in cache");
     }
     scene.static_lights.resize(static_light_count);
@@ -630,7 +638,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     }
 
     uint32_t dyn_light_count = 0;
-    if (!r.read_pod(dyn_light_count) || dyn_light_count > 65536u) {
+    if (!r.read_pod(dyn_light_count) || dyn_light_count > 65536u || dyn_light_count > r.remaining() / 32u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid dynamic light count in cache");
     }
     scene.dynamic_lights.resize(dyn_light_count);

@@ -51,9 +51,23 @@ private:
         std::array<uint8_t, formats::k_ain_num_hulls> moves{};
     };
 
+    struct OpenItem {
+        float f_score = 0.0f;
+        int32_t node = -1;
+        bool operator>(const OpenItem& other) const noexcept { return f_score > other.f_score; }
+    };
+
     std::vector<formats::AinNode> m_nodes;
     std::vector<std::vector<Edge>> m_adj;
     size_t m_link_count = 0;
+
+    // Reusable A* scratch buffers (avoids 4 heap allocations per path query).
+    mutable std::vector<float> m_g_score;
+    mutable std::vector<int32_t> m_came_from;
+    mutable std::vector<uint32_t> m_closed_stamp;
+    mutable std::vector<uint32_t> m_g_stamp;
+    mutable std::vector<OpenItem> m_open;
+    mutable uint32_t m_search_stamp = 0;
 };
 
 } // namespace slw::sim

@@ -254,14 +254,17 @@ std::vector<std::byte> serialize_map_list(const std::vector<std::string>& maps) 
 Result<std::vector<std::string>> deserialize_map_list(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     uint32_t count = 0;
-    if (!r.read_pod(count) || count > k_max_list_entries) {
+    if (!r.read_pod(count) || count > k_max_list_entries || count > r.remaining() / sizeof(uint32_t)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid MapList count");
     }
-    std::vector<std::string> out(count);
-    for (auto& m : out) {
+    std::vector<std::string> out;
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        std::string m;
         if (!r.read_string(m, k_max_str_bytes)) {
             return make_error(ErrorCode::InvalidFormat, "Invalid MapList entry");
         }
+        out.push_back(std::move(m));
     }
     if (!r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Trailing bytes in MapList");
@@ -289,16 +292,20 @@ std::vector<std::byte> serialize_monitor_list(const std::vector<MonitorEntry>& m
 Result<std::vector<MonitorEntry>> deserialize_monitor_list(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     uint32_t count = 0;
-    if (!r.read_pod(count) || count > 256u) {
+    constexpr size_t k_min_monitor_entry_bytes = sizeof(uint32_t) * 7u + 1u;
+    if (!r.read_pod(count) || count > 256u || count > r.remaining() / k_min_monitor_entry_bytes) {
         return make_error(ErrorCode::InvalidFormat, "Invalid MonitorList count");
     }
-    std::vector<MonitorEntry> out(count);
-    for (auto& m : out) {
+    std::vector<MonitorEntry> out;
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        MonitorEntry m{};
         if (!r.read_pod(m.index) || !r.read_string(m.device_name, k_max_str_bytes) ||
             !r.read_string(m.friendly_name, k_max_str_bytes) || !r.read_pod(m.x) || !r.read_pod(m.y) ||
             !r.read_pod(m.width) || !r.read_pod(m.height) || !r.read_bool(m.is_primary)) {
             return make_error(ErrorCode::InvalidFormat, "Invalid MonitorList entry");
         }
+        out.push_back(std::move(m));
     }
     if (!r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Trailing bytes in MonitorList");
