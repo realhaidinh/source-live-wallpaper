@@ -546,7 +546,7 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle prop_light_buffer{};
     std::vector<formats::ParsedSkeleton> skeletons;
     std::vector<scene::SkinMatrix3x4> scratch_bone_matrices;
-    std::vector<scene::BonePose> scratch_bone_pose;
+    scene::SkeletonPoseScratch scratch_pose;
     std::vector<scene::SkinMatrix3x4> scratch_entity_skin_mats;
     std::unordered_map<uint32_t, const DynamicAnimState*> scratch_anim_lookup;
     rhi::BufferHandle water_materials_buffer{};
@@ -740,7 +740,7 @@ struct WorldRenderer::Impl {
         }
         skeletons.clear();
         scratch_bone_matrices.clear();
-        scratch_bone_pose.clear();
+        scratch_pose.clear();
         scratch_entity_skin_mats.clear();
         scratch_anim_lookup.clear();
         if (prop_light_buffer.is_valid()) {
@@ -3612,7 +3612,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 }
 
                 scene::evaluate_skeleton_skin_matrices(skel, eval, m_impl->scratch_entity_skin_mats,
-                                                       &m_impl->scratch_bone_pose);
+                                                       &m_impl->scratch_pose);
                 const uint32_t base_offset = static_cast<uint32_t>(all_bones.size());
                 all_bones.insert(all_bones.end(), m_impl->scratch_entity_skin_mats.begin(),
                                  m_impl->scratch_entity_skin_mats.end());

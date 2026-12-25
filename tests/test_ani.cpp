@@ -480,6 +480,169 @@ TEST_CASE("M9: Real HL2 models (.ani, $includemodel, pose params, skinning matri
     }
 }
 
+TEST_CASE("SkeletonPoseScratch matches un-scratched evaluation and retains capacity") {
+    formats::ParsedSkeleton skel;
+    skel.bones.resize(3u);
+    skel.bones[0].name = "root";
+    skel.bones[0].parent = -1;
+    skel.bones[1].name = "spine";
+    skel.bones[1].parent = 0;
+    skel.bones[1].pos = glm::vec3(0.0f, 0.0f, 10.0f);
+    skel.bones[2].name = "head";
+    skel.bones[2].parent = 1;
+    skel.bones[2].pos = glm::vec3(0.0f, 0.0f, 8.0f);
+
+    formats::PoseParamDesc pp_x{};
+    pp_x.name = "yaw";
+    pp_x.start = -1.0f;
+    pp_x.end = 1.0f;
+    skel.pose_params.push_back(pp_x);
+
+    formats::PoseParamDesc pp_y{};
+    pp_y.name = "pitch";
+    pp_y.start = -1.0f;
+    pp_y.end = 1.0f;
+    skel.pose_params.push_back(pp_y);
+
+    auto make_clip = [&](const glm::vec3& p0, const glm::vec3& p1, float rz0, float rz1, bool is_delta = false) {
+        formats::AnimClip clip;
+        clip.num_frames = 2u;
+        clip.fps = 30.0f;
+        clip.flags = is_delta ? formats::k_studio_delta : 0u;
+        formats::BoneAnimTrack t;
+        t.bone_index = 1u;
+        t.positions = { p0, p1 };
+        t.rotations = { glm::angleAxis(rz0, glm::vec3(0.0f, 0.0f, 1.0f)),
+                        glm::angleAxis(rz1, glm::vec3(0.0f, 0.0f, 1.0f)) };
+        clip.tracks.push_back(t);
+        const int32_t idx = static_cast<int32_t>(skel.anims.size());
+        skel.anims.push_back(std::move(clip));
+        return idx;
+    };
+
+    const int32_t a00 = make_clip(glm::vec3(0.0f, 0.0f, 10.0f), glm::vec3(2.0f, 0.0f, 10.0f), 0.0f, 0.3f);
+    const int32_t a10 = make_clip(glm::vec3(0.0f, 4.0f, 10.0f), glm::vec3(2.0f, 4.0f, 10.0f), -0.2f, 0.4f);
+    const int32_t a01 = make_clip(glm::vec3(-2.0f, 2.0f, 10.0f), glm::vec3(0.0f, 2.0f, 10.0f), 0.1f, -0.1f);
+    const int32_t a11 = make_clip(glm::vec3(1.0f, 5.0f, 10.0f), glm::vec3(3.0f, 5.0f, 10.0f), 0.2f, 0.6f);
+    const int32_t a_prev = make_clip(glm::vec3(-1.0f, 0.0f, 10.0f), glm::vec3(1.0f, 0.0f, 10.0f), 0.1f, 0.5f);
+    const int32_t a_delta1 = make_clip(glm::vec3(0.0f, 0.0f, 2.0f), glm::vec3(0.0f, 0.0f, 4.0f), 0.0f, 0.2f, true);
+    const int32_t a_delta2 = make_clip(glm::vec3(0.5f, 0.0f, 0.0f), glm::vec3(1.5f, 0.0f, 0.0f), -0.1f, 0.1f, true);
+
+    auto make_full_layer = [](int32_t seq_idx) {
+        formats::AutoLayerDesc al{};
+        al.sequence_index = seq_idx;
+        al.flags = formats::k_studio_al_no_blend;
+        al.start = 0.0f;
+        al.peak = 0.0f;
+        al.tail = 1.0f;
+        al.end = 1.0f;
+        return al;
+    };
+
+    // seq 0: depth-2 delta layer (leaf)
+    formats::SequenceDesc layer2_seq;
+    layer2_seq.name = "layer2";
+    layer2_seq.flags = formats::k_studio_delta;
+    layer2_seq.group_size = { 1, 1 };
+    layer2_seq.anim_indices = { a_delta2 };
+    skel.sequences.push_back(layer2_seq);
+
+    // seq 1: depth-1 delta layer that chains to seq 0 (depth 2)
+    formats::SequenceDesc layer1_seq;
+    layer1_seq.name = "layer1";
+    layer1_seq.flags = formats::k_studio_delta;
+    layer1_seq.group_size = { 1, 1 };
+    layer1_seq.anim_indices = { a_delta1 };
+    layer1_seq.auto_layers.push_back(make_full_layer(0));
+    skel.sequences.push_back(layer1_seq);
+
+    // seq 2: 2x2 blend grid + nested autolayer (exercises row0_right, row1, row1_right, levels[0..1].layer_pose)
+    formats::SequenceDesc main_seq;
+    main_seq.name = "main";
+    main_seq.group_size = { 2, 2 };
+    main_seq.param_index = { 0, 1 };
+    main_seq.param_start = { -1.0f, -1.0f };
+    main_seq.param_end = { 1.0f, 1.0f };
+    main_seq.anim_indices = { a00, a10, a01, a11 };
+    main_seq.auto_layers.push_back(make_full_layer(1));
+    skel.sequences.push_back(main_seq);
+
+    // seq 3: crossfade source
+    formats::SequenceDesc prev_seq;
+    prev_seq.name = "prev";
+    prev_seq.group_size = { 1, 1 };
+    prev_seq.anim_indices = { a_prev };
+    skel.sequences.push_back(prev_seq);
+
+    scene::AnimEvalParams params{};
+    params.sequence = 2;
+    params.cycle = 0.4f;
+    params.prev_sequence = 3;
+    params.prev_cycle = 0.7f;
+    params.blend_weight = 0.6f;
+    params.pose_param_count = 2u;
+    params.pose_params[0] = 0.25f;
+    params.pose_params[1] = -0.35f;
+
+    std::vector<scene::SkinMatrix3x4> ref_mats;
+    scene::evaluate_skeleton_skin_matrices(skel, params, ref_mats);
+
+    scene::SkeletonPoseScratch scratch;
+    std::vector<scene::SkinMatrix3x4> scratch_mats;
+    scene::evaluate_skeleton_skin_matrices(skel, params, scratch_mats, &scratch);
+
+    REQUIRE(scratch_mats.size() == ref_mats.size());
+    for (size_t i = 0; i < ref_mats.size(); ++i) {
+        for (size_t r = 0; r < 3u; ++r) {
+            CHECK(glm::length(scratch_mats[i].rows[r] - ref_mats[i].rows[r]) < 1e-5f);
+        }
+    }
+
+    // Verify all scratch buffers retained capacity across the 2x2 grid, nested autolayers, and crossfade.
+    const size_t pose_cap = scratch.pose.capacity();
+    const size_t prev_cap = scratch.prev_pose.capacity();
+    const size_t world_cap = scratch.world_mats.capacity();
+    const size_t state_cap = scratch.visit_state.capacity();
+    CHECK(pose_cap >= skel.bones.size());
+    CHECK(prev_cap >= skel.bones.size());
+    CHECK(world_cap >= skel.bones.size());
+    CHECK(state_cap >= skel.bones.size());
+    CHECK(scratch.levels[0].row0_right.capacity() >= skel.bones.size());
+    CHECK(scratch.levels[0].row1.capacity() >= skel.bones.size());
+    CHECK(scratch.levels[0].row1_right.capacity() >= skel.bones.size());
+    CHECK(scratch.levels[0].layer_pose.capacity() >= skel.bones.size());
+    CHECK(scratch.levels[1].layer_pose.capacity() >= skel.bones.size());
+
+    // Second evaluation reuses exact same allocations with stable buffer pointers (no swap).
+    const auto* pose_ptr = scratch.pose.data();
+    const auto* prev_ptr = scratch.prev_pose.data();
+    const auto* world_ptr = scratch.world_mats.data();
+    scene::evaluate_skeleton_skin_matrices(skel, params, scratch_mats, &scratch);
+    CHECK(scratch.pose.data() == pose_ptr);
+    CHECK(scratch.prev_pose.data() == prev_ptr);
+    CHECK(scratch.world_mats.data() == world_ptr);
+    CHECK(scratch.pose.capacity() == pose_cap);
+    CHECK(scratch.prev_pose.capacity() == prev_cap);
+
+    // Caller-owned out_pose retains its own buffer when passed alongside &scratch.
+    std::vector<scene::BonePose> ext_pose;
+    ext_pose.reserve(8u);
+    const auto* ext_ptr = ext_pose.data();
+    scene::evaluate_skeleton_pose(skel, params, ext_pose, &scratch);
+    CHECK(ext_pose.data() == ext_ptr);
+    CHECK(scratch.prev_pose.data() == prev_ptr);
+
+    // Aliasing guard: passing scratch.prev_pose as out_pose still produces correct output.
+    std::vector<scene::BonePose> ref_pose;
+    scene::evaluate_skeleton_pose(skel, params, ref_pose);
+    scene::evaluate_skeleton_pose(skel, params, scratch.prev_pose, &scratch);
+    REQUIRE(scratch.prev_pose.size() == ref_pose.size());
+    for (size_t i = 0; i < ref_pose.size(); ++i) {
+        CHECK(glm::length(scratch.prev_pose[i].pos - ref_pose[i].pos) < 1e-5f);
+        CHECK(std::abs(glm::dot(scratch.prev_pose[i].rot, ref_pose[i].rot)) > 0.99999f);
+    }
+}
+
 TEST_CASE("SIMD: LightmapAtlasPacker F16C parity on odd/even sizes and extreme exponents") {
     scene::LightmapAtlasPacker packer(64u, 256u);
     std::vector<formats::ColorRGBExp32> samples(19u); // Odd count (19 = 9*2 + 1) to exercise SIMD + tail

@@ -313,12 +313,16 @@ void sample_anim_clip(const formats::ParsedSkeleton& skel, int32_t anim_idx, flo
 }
 
 void evaluate_sequence_pose(const formats::ParsedSkeleton& skel, int32_t seq_idx, float cycle,
-                            std::span<const float> pose_params, std::vector<BonePose>& out_pose, uint32_t depth) {
+                            std::span<const float> pose_params, std::vector<BonePose>& out_pose, uint32_t depth,
+                            SkeletonPoseScratch* scratch) {
 
     if (seq_idx < 0 || static_cast<size_t>(seq_idx) >= skel.sequences.size()) {
         fill_rest_pose(skel, false, out_pose);
         return;
     }
+
+    SkeletonPoseScratch::Level* lvl =
+        (scratch && depth < SkeletonPoseScratch::k_max_depth) ? &scratch->levels[depth] : nullptr;
 
     const formats::SequenceDesc& seq = skel.sequences[static_cast<size_t>(seq_idx)];
     const int32_t gx = std::max(1, seq.group_size[0]);
@@ -338,25 +342,29 @@ void evaluate_sequence_pose(const formats::ParsedSkeleton& skel, int32_t seq_idx
     sample_anim_clip(skel, a00, c, out_pose);
 
     if (x1 != x0 && fx > 1e-5f) {
-        std::vector<BonePose> row0_right;
+        std::vector<BonePose> local_row0_right;
+        std::vector<BonePose>& row0_right = lvl ? lvl->row0_right : local_row0_right;
         sample_anim_clip(skel, get_anim(x1, y0), c, row0_right);
         blend_poses_trs(out_pose, row0_right, fx);
     }
 
     if (y1 != y0 && fy > 1e-5f) {
-        std::vector<BonePose> row1;
+        std::vector<BonePose> local_row1;
+        std::vector<BonePose>& row1 = lvl ? lvl->row1 : local_row1;
         sample_anim_clip(skel, get_anim(x0, y1), c, row1);
         if (x1 != x0 && fx > 1e-5f) {
-            std::vector<BonePose> row1_right;
+            std::vector<BonePose> local_row1_right;
+            std::vector<BonePose>& row1_right = lvl ? lvl->row1_right : local_row1_right;
             sample_anim_clip(skel, get_anim(x1, y1), c, row1_right);
             blend_poses_trs(row1, row1_right, fx);
         }
         blend_poses_trs(out_pose, row1, fy);
     }
 
-    // Apply autolayers (non-recursive guard depth < 2)
-    if (depth < 2u && !seq.auto_layers.empty()) {
-        std::vector<BonePose> layer_pose;
+    // Apply autolayers (non-recursive guard depth < k_max_autolayer_depth)
+    if (depth < SkeletonPoseScratch::k_max_autolayer_depth && !seq.auto_layers.empty()) {
+        std::vector<BonePose> local_layer_pose;
+        std::vector<BonePose>& layer_pose = lvl ? lvl->layer_pose : local_layer_pose;
         for (const auto& al : seq.auto_layers) {
             if (al.sequence_index < 0 || static_cast<size_t>(al.sequence_index) >= skel.sequences.size() ||
                 al.sequence_index == seq_idx) {
@@ -377,7 +385,7 @@ void evaluate_sequence_pose(const formats::ParsedSkeleton& skel, int32_t seq_idx
             }
 
             const auto& al_seq = skel.sequences[static_cast<size_t>(al.sequence_index)];
-            evaluate_sequence_pose(skel, al.sequence_index, layer_cycle, pose_params, layer_pose, depth + 1u);
+            evaluate_sequence_pose(skel, al.sequence_index, layer_cycle, pose_params, layer_pose, depth + 1u, scratch);
             if (al_seq.is_delta()) {
                 accumulate_delta_pose(out_pose, layer_pose, w, al_seq.bone_weights);
             } else {
@@ -388,33 +396,39 @@ void evaluate_sequence_pose(const formats::ParsedSkeleton& skel, int32_t seq_idx
 }
 
 void evaluate_skeleton_pose(const formats::ParsedSkeleton& skel, const AnimEvalParams& params,
-                            std::vector<BonePose>& out_pose) {
+                            std::vector<BonePose>& out_pose, SkeletonPoseScratch* scratch) {
 
     const std::span<const float> pose_span(params.pose_params.data(),
                                            std::min<size_t>(params.pose_param_count, params.pose_params.size()));
 
-    evaluate_sequence_pose(skel, params.sequence, params.cycle, pose_span, out_pose, 0u);
+    evaluate_sequence_pose(skel, params.sequence, params.cycle, pose_span, out_pose, 0u, scratch);
 
     const float w = std::clamp(params.blend_weight, 0.0f, 1.0f);
     if (params.prev_sequence >= 0 && params.prev_sequence != params.sequence &&
         static_cast<size_t>(params.prev_sequence) < skel.sequences.size() && w < 0.9999f) {
-        std::vector<BonePose> prev_pose;
-        evaluate_sequence_pose(skel, params.prev_sequence, params.prev_cycle, pose_span, prev_pose, 0u);
-        blend_poses_trs(prev_pose, out_pose, w);
-        out_pose = std::move(prev_pose);
+        std::vector<BonePose> local_prev_pose;
+        std::vector<BonePose>& prev_pose =
+            (scratch && &out_pose != &scratch->prev_pose) ? scratch->prev_pose : local_prev_pose;
+        evaluate_sequence_pose(skel, params.prev_sequence, params.prev_cycle, pose_span, prev_pose, 0u, scratch);
+        blend_poses_trs(out_pose, prev_pose, 1.0f - w);
     }
 }
 
 void compute_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const BonePose> local_poses,
-                           std::vector<SkinMatrix3x4>& out_matrices) {
+                           std::vector<SkinMatrix3x4>& out_matrices, SkeletonPoseScratch* scratch) {
 
     const size_t n = skel.bones.size();
     out_matrices.resize(n);
     if (n == 0u) return;
 
-    std::vector<SkinMatrix3x4> world_mats(n);
+    std::vector<SkinMatrix3x4> local_world_mats;
+    std::vector<SkinMatrix3x4>& world_mats = scratch ? scratch->world_mats : local_world_mats;
+    world_mats.resize(n);
+
     // 0 = unvisited, 1 = visiting (cycle guard), 2 = computed
-    std::vector<uint8_t> state(n, 0u);
+    std::vector<uint8_t> local_state;
+    std::vector<uint8_t>& state = scratch ? scratch->visit_state : local_state;
+    state.assign(n, 0u);
 
     auto compute_world = [&](auto& self, size_t b) -> const SkinMatrix3x4& {
         if (state[b] != 0u) return world_mats[b];
@@ -442,12 +456,12 @@ void compute_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const 
 }
 
 void evaluate_skeleton_skin_matrices(const formats::ParsedSkeleton& skel, const AnimEvalParams& params,
-                                     std::vector<SkinMatrix3x4>& out_matrices, std::vector<BonePose>* scratch_pose) {
+                                     std::vector<SkinMatrix3x4>& out_matrices, SkeletonPoseScratch* scratch) {
 
     std::vector<BonePose> local_buf;
-    std::vector<BonePose>& pose = scratch_pose ? *scratch_pose : local_buf;
-    evaluate_skeleton_pose(skel, params, pose);
-    compute_skin_matrices(skel, pose, out_matrices);
+    std::vector<BonePose>& pose = scratch ? scratch->pose : local_buf;
+    evaluate_skeleton_pose(skel, params, pose, scratch);
+    compute_skin_matrices(skel, pose, out_matrices, scratch);
 }
 
 } // namespace slw::scene
