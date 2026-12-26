@@ -333,6 +333,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_bool(m.self_illum);
     w.write_bool(m.self_illum_fresnel);
     w.write_bool(m.mod2x);
+    w.write_bool(m.monitor_slate);
     w.write_bool(m.no_srgb);
     w.write_bool(m.no_fog);
     w.write_bool(m.base_alpha_env_map_mask);
@@ -396,7 +397,8 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
            r.read_pod(m.ambient_occl_texture_idx) &&
            r.read_bool(m.alpha_test) && r.read_pod(m.alpha_test_reference) && r.read_bool(m.translucent) &&
            r.read_bool(m.additive) && r.read_bool(m.no_cull) && r.read_bool(m.self_illum) &&
-           r.read_bool(m.self_illum_fresnel) && r.read_bool(m.mod2x) && r.read_bool(m.no_srgb) &&
+           r.read_bool(m.self_illum_fresnel) && r.read_bool(m.mod2x) && r.read_bool(m.monitor_slate) &&
+           r.read_bool(m.no_srgb) &&
            r.read_bool(m.no_fog) && r.read_bool(m.base_alpha_env_map_mask) &&
            r.read_bool(m.normal_map_alpha_env_map_mask) && r.read_bool(m.ss_bump) && r.read_bool(m.phong) &&
            r.read_bool(m.phong_albedo_tint) && r.read_bool(m.rim_light) && r.read_bool(m.half_lambert) &&

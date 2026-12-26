@@ -141,6 +141,7 @@ struct SceneMaterial {
     bool self_illum = false;
     bool self_illum_fresnel = false;
     bool mod2x = false;
+    bool monitor_slate = false;
     bool no_srgb = false;
     bool no_fog = false;
     bool base_alpha_env_map_mask = false;

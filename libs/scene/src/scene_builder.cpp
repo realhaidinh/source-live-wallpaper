@@ -598,6 +598,19 @@ struct BuilderContext {
         const std::string& primary_tex = (!vmt.base_texture.empty()) ? vmt.base_texture : vmt.hdr_compressed_texture;
         sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo);
         sm.base_texture2_idx = get_or_load_texture(vmt.base_texture2, want_srgb_albedo);
+        // background01's camera_tv_breen looks at brush_breen_combineslate. Use its poster
+        // for the three curved monitor layers until the renderer supports live camera targets.
+        if (vmt.shader == formats::ShaderKind::UnlitTwoTexture && primary_tex.empty() && vmt.additive &&
+            sm.base_texture2_idx != k_invalid_index &&
+            (vmt_path == "materials/dev/dev_combinemonitor_3.vmt" ||
+             vmt_path == "materials/dev/dev_combinemonitor_b.vmt") &&
+            util::equals_ignore_case(util::strip_map_path_to_stem(scene.map_name), "background01")) {
+            auto slate = formats::load_and_resolve_vmt(vfs, "props/paperposter003a");
+            if (slate) {
+                sm.base_texture_idx = get_or_load_texture(slate->base_texture, true);
+                sm.monitor_slate = sm.base_texture_idx != k_invalid_index;
+            }
+        }
         const bool anim_water_normal = (vmt.shader == formats::ShaderKind::Water && vmt.water_normal_fps > 0.0f);
         sm.bump_texture_idx = get_or_load_texture(vmt.bump_map, false, anim_water_normal);
         sm.normal_texture_idx = get_or_load_texture(vmt.normal_map, false, anim_water_normal);

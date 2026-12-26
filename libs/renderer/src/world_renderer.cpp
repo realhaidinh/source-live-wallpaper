@@ -37,6 +37,7 @@ constexpr uint32_t k_mat_flag_translucent = 1u << 4u;
 constexpr uint32_t k_mat_flag_self_illum = 1u << 5u;
 constexpr uint32_t k_mat_flag_has_bump = 1u << 6u;
 constexpr uint32_t k_mat_flag_prop_vhv = 1u << 7u;
+constexpr uint32_t k_mat_flag_world_monitor = 1u << 7u; // World draws never use prop VHV.
 constexpr uint32_t k_mat_flag_bump_snorm = 1u << 8u;
 constexpr uint32_t k_mat_flag_unlit_two_tex = 1u << 9u;
 constexpr uint32_t k_mat_flag_mod2x = 1u << 10u;
@@ -5224,7 +5225,10 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         if (m.mod2x) {
             gm.base_flags |= k_mat_flag_mod2x;
         }
-        if (m.additive) {
+        const bool monitor = m.monitor_slate && has_base_tex && (gm.base_flags & k_mat_flag_has_base2) != 0u;
+        if (monitor) {
+            gm.base_flags |= k_mat_flag_world_monitor;
+        } else if (m.additive) {
             gm.base_flags |= k_mat_flag_additive;
         }
         if (m.alpha_test && m.pass_kind == scene::RenderPassKind::AlphaTest) {
@@ -5258,7 +5262,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         gm.self_illum_tint_and_max = glm::vec4(m.self_illum_tint, m.self_illum_fresnel_minmax_exp.y);
         gm.self_illum_fresnel_exp = m.self_illum_fresnel_minmax_exp.z;
         gm.no_cull = m.no_cull;
-        gm.additive = m.additive;
+        gm.additive = m.additive && !monitor;
         gm.pass_kind = m.pass_kind;
         gm.packed_env_tint_rg = pack_half2(m.env_map_tint.r, m.env_map_tint.g);
         gm.packed_env_tint_b_mod = static_cast<uint32_t>(scene::float_to_half(m.env_map_tint.b)) |

@@ -270,6 +270,7 @@ static const uint SLW_MAT_TRANSLUCENT       = 1u << 4u;
 static const uint SLW_MAT_SELF_ILLUM        = 1u << 5u;
 static const uint SLW_MAT_HAS_BUMP          = 1u << 6u;
 static const uint SLW_MAT_PROP_VHV          = 1u << 7u;
+static const uint SLW_MAT_WORLD_MONITOR     = 1u << 7u; // World-only alias.
 static const uint SLW_MAT_BUMP_SNORM        = 1u << 8u;
 static const uint SLW_MAT_UNLIT_TWO_TEX     = 1u << 9u;
 static const uint SLW_MAT_MOD2X             = 1u << 10u;

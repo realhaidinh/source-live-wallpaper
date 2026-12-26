@@ -128,7 +128,9 @@ float4 PSMain(VSOutput input) : SV_Target0
 #if defined(SLW_WORLD_BAKED) || defined(SLW_WORLD_LOCAL)
     // Both pipelines exclude triplanar and refractive materials.
     const bool useSeamless = false;
+    const bool monitor = false;
 #else
+    bool monitor = (wd.flags & SLW_MAT_WORLD_MONITOR) != 0u;
     bool useSeamless = ((wd.flags & SLW_MAT_SEAMLESS) != 0u) && (wd.seamlessScale > 0.0f);
 #endif
     float3 triW = geomNormal * geomNormal;
@@ -138,7 +140,14 @@ float4 PSMain(VSOutput input) : SV_Target0
     float2 uvZ = float2(input.worldPos.x, -input.worldPos.y) * wd.seamlessScale;
 
     float4 albedo;
-    if (useSeamless)
+    if (monitor)
+    {
+        // Each curved strip occupies a different tile of the camera UVs. The visible
+        // screen spans U=0.14..0.67 within those tiles and V=-7..-6.
+        float2 slateUv = float2((frac(input.baseUv.x) - 0.14f) / 0.53f, input.baseUv.y + 7.0f);
+        albedo = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_CLAMP, slateUv);
+    }
+    else if (useSeamless)
     {
         float4 ax = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uvX);
         float4 ay = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uvY);
@@ -206,8 +215,20 @@ float4 PSMain(VSOutput input) : SV_Target0
         float2 uv2 = input.baseUv + tex2Scroll * t;
         float4 tex2 = SampleBindless2D(wd.baseTex2Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv2);
         float mult = ((wd.flags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
-        finalRgb = baseRgb * tex2.rgb * mult;
-        outAlpha *= tex2.a;
+        if (monitor)
+        {
+            // Composite the three panes with finite opacity so bright sky cannot erase the image.
+            float luma = dot(baseRgb, float3(0.2126f, 0.7152f, 0.0722f));
+            float intensity = lerp(sqrt(saturate(luma)), luma, 0.35f);
+            float3 emission = float3(0.004f, 0.045f, 0.07f) + float3(1.3f, 3.6f, 4.4f) * intensity;
+            finalRgb = emission * lerp(0.58f, 1.25f, tex2.g);
+            outAlpha = 0.56f * wd.tintAndAlpha.a;
+        }
+        else
+        {
+            finalRgb = baseRgb * tex2.rgb * mult;
+            outAlpha *= tex2.a;
+        }
     }
     else if ((wd.flags & SLW_MAT_UNLIT) != 0u)
     {

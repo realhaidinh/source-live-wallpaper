@@ -13,6 +13,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -350,6 +351,18 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
         CHECK(!res->prop_vertices.empty());
         CHECK(!res->prop_indices.empty());
         CHECK(!res->prop_batches.empty());
+
+        size_t monitor_materials = 0;
+        for (const auto& mat : res->materials) {
+            if (!mat.monitor_slate) continue;
+            ++monitor_materials;
+            CHECK(mat.pass_kind == slw::scene::RenderPassKind::Translucent);
+            REQUIRE(mat.base_texture_idx < res->textures.size());
+            REQUIRE(mat.base_texture2_idx < res->textures.size());
+            CHECK(res->textures[mat.base_texture_idx].vtf_path == "materials/props/paperposter003a.vtf");
+            CHECK(res->textures[mat.base_texture2_idx].vtf_path == "materials/dev/dev_combinescanline.vtf");
+        }
+        CHECK(monitor_materials == 2);
 
         size_t sky3d_batch_count = 0;
         for (const auto& b : res->batches) {
@@ -1165,6 +1178,7 @@ TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)
     CHECK(warm_scene->vertices.size() == cold_scene->vertices.size());
     CHECK(warm_scene->prop_batches.size() == cold_scene->prop_batches.size());
     CHECK(warm_scene->materials.size() == cold_scene->materials.size());
+    CHECK(std::ranges::count(warm_scene->materials, true, &slw::scene::SceneMaterial::monitor_slate) == 2);
     CHECK(warm_ms < 1500.0);
 
     (void)slw::scene::clear_disk_cache(tmp_cache);
