@@ -62,6 +62,19 @@ struct ResolvedCamera {
     bool fov_from_env_zoom = false;
 };
 
+struct MonitorCamera {
+    uint32_t monitor_entity_index = 0;
+    uint32_t camera_entity_index = 0;
+    glm::vec3 origin{ 0.0f };
+    glm::vec3 angles{ 0.0f };
+    float fov = 90.0f;
+    uint32_t resolution = 256;
+    bool start_disabled = false;
+};
+
+// Resolve func_monitor targets to point_camera entities in map order.
+[[nodiscard]] std::vector<MonitorCamera> resolve_monitor_cameras(const EntityList& list);
+
 struct SkyCameraInfo {
     glm::vec3 origin{ 0.0f };
     float scale = 16.0f;

@@ -140,6 +140,35 @@ const Entity* EntityList::find_by_target_name(std::string_view target_name) cons
     return nullptr;
 }
 
+std::vector<MonitorCamera> resolve_monitor_cameras(const EntityList& list) {
+    std::vector<MonitorCamera> result;
+    for (size_t i = 0; i < list.entities.size(); ++i) {
+        const auto& monitor = list.entities[i];
+        if (!util::equals_ignore_case(monitor.class_name(), "func_monitor")) continue;
+        const auto target = monitor.find_string("target");
+        if (!target || target->empty()) continue;
+        for (size_t j = 0; j < list.entities.size(); ++j) {
+            const auto& camera = list.entities[j];
+            if (!util::equals_ignore_case(camera.class_name(), "point_camera") ||
+                !util::equals_ignore_case(camera.target_name(), *target))
+                continue;
+            const float fov = camera.find_float("fov").value_or(90.0f);
+            const int32_t resolution = camera.find_int("resolution").value_or(256);
+            MonitorCamera entry{};
+            entry.monitor_entity_index = static_cast<uint32_t>(i);
+            entry.camera_entity_index = static_cast<uint32_t>(j);
+            entry.origin = camera.origin();
+            entry.angles = camera.angles();
+            entry.fov = std::isfinite(fov) ? std::clamp(fov, 1.0f, 179.0f) : 90.0f;
+            entry.resolution = static_cast<uint32_t>(std::clamp(resolution, 16, 2048));
+            entry.start_disabled = monitor.find_int("StartDisabled").value_or(0) != 0;
+            result.push_back(entry);
+            break;
+        }
+    }
+    return result;
+}
+
 Result<EntityList> parse_entity_lump(std::string_view entity_text) {
     // Strip trailing NUL bytes common in LUMP_ENTITIES
     while (!entity_text.empty() && entity_text.back() == '\0') {

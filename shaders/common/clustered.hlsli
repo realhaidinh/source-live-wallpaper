@@ -349,6 +349,19 @@ bool HasLocalShadowOrCookie()
 
 float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
 {
+#ifdef SLW_MONITOR_CAMERA
+    {
+    float3 direct = float3(0.0f, 0.0f, 0.0f);
+    uint count = min(g_frame.shadowAndVolMeta.y, SLW_MAX_GPU_LIGHTS);
+    for (uint i = 0u; i < count; ++i)
+    {
+        GpuLightData light = g_lights[g_clusterIndices[SLW_MONITOR_LIGHT_INDEX_BASE + i]];
+        if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) == 0u)
+            direct += EvalClusterLightDiffuse(light, worldPos, N);
+    }
+    return direct;
+    }
+#endif
     // lightCountsAndFlags.w holds nonBakedPointSpotCount (sorted first in g_lights & g_clusterIndices).
     uint nonBakedCount = g_frame.lightCountsAndFlags.w;
     float3 accum = float3(0.0f, 0.0f, 0.0f);
@@ -425,6 +438,15 @@ float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 wor
 
 float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
 {
+#ifdef SLW_MONITOR_CAMERA
+    {
+    float3 direct = float3(0.0f, 0.0f, 0.0f);
+    uint count = min(g_frame.shadowAndVolMeta.y, SLW_MAX_GPU_LIGHTS);
+    for (uint i = 0u; i < count; ++i)
+        direct += EvalClusterLightDiffuse(g_lights[g_clusterIndices[SLW_MONITOR_LIGHT_INDEX_BASE + i]], worldPos, N);
+    return direct;
+    }
+#endif
     if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
 
     float3 accum = float3(0.0f, 0.0f, 0.0f);
@@ -546,6 +568,20 @@ void EvalClusteredPropDiffuseAndSpecular(
     out float3 outDiffuse,
     out float3 outSpec)
 {
+#ifdef SLW_MONITOR_CAMERA
+    {
+    outDiffuse = float3(0.0f, 0.0f, 0.0f);
+    outSpec = float3(0.0f, 0.0f, 0.0f);
+    uint count = min(g_frame.shadowAndVolMeta.y, SLW_MAX_GPU_LIGHTS);
+    for (uint i = 0u; i < count; ++i)
+    {
+        GpuLightData light = g_lights[g_clusterIndices[SLW_MONITOR_LIGHT_INDEX_BASE + i]];
+        outDiffuse += EvalClusterLightDiffuse(light, worldPos, N);
+        outSpec += EvalClusterLightSpecular(light, worldPos, N, V, max(phongExp, 1.0f));
+    }
+    return;
+    }
+#endif
     outDiffuse = float3(0.0f, 0.0f, 0.0f);
     outSpec = float3(0.0f, 0.0f, 0.0f);
     if (g_frame.lightCountsAndFlags.x == 0u) return;
@@ -626,6 +662,15 @@ void EvalClusteredPropDiffuseAndSpecular(
 
 float3 EvalClusteredPropSpecular(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N, float3 V, float phongExp)
 {
+#ifdef SLW_MONITOR_CAMERA
+    {
+    float3 direct = float3(0.0f, 0.0f, 0.0f);
+    uint count = min(g_frame.shadowAndVolMeta.y, SLW_MAX_GPU_LIGHTS);
+    for (uint i = 0u; i < count; ++i)
+        direct += EvalClusterLightSpecular(g_lights[g_clusterIndices[SLW_MONITOR_LIGHT_INDEX_BASE + i]], worldPos, N, V, phongExp);
+    return direct;
+    }
+#endif
     if (g_frame.lightCountsAndFlags.x == 0u) return float3(0.0f, 0.0f, 0.0f);
 
     float3 accum = float3(0.0f, 0.0f, 0.0f);

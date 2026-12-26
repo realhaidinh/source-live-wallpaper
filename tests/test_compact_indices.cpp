@@ -1,11 +1,28 @@
 #include <doctest/doctest.h>
 
 #include "../libs/renderer/src/compact_indices.hpp"
+#include "../libs/renderer/src/monitor_light_culling.hpp"
 
 #include <array>
+#include <limits>
+
+#include <glm/gtc/matrix_transform.hpp>
 
 using slw::renderer::detail::compact_indices;
 using slw::scene::PropBatch;
+
+TEST_CASE("Monitor light culling retains intersecting and unbounded lights") {
+    const auto projection = glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 1.0f, 100.0f);
+    const auto frustum = slw::scene::FrustumPlanes::from_view_proj_vulkan_zo(projection);
+    using slw::renderer::detail::monitor_light_may_contribute;
+    CHECK(monitor_light_may_contribute(frustum, { 0.0f, 0.0f, -10.0f }, 1.0f, false));
+    CHECK_FALSE(monitor_light_may_contribute(frustum, { 100.0f, 0.0f, -10.0f }, 1.0f, false));
+    CHECK(monitor_light_may_contribute(frustum, { 100.0f, 0.0f, -10.0f }, 1.0f, true));
+    CHECK(monitor_light_may_contribute(frustum, { 100.0f, 0.0f, -10.0f }, 0.0f, false));
+    CHECK(monitor_light_may_contribute(frustum, { 100.0f, 0.0f, -10.0f }, std::numeric_limits<float>::quiet_NaN(),
+                                       false));
+    CHECK(monitor_light_may_contribute(frustum, { 6.5f, 0.0f, -10.0f }, 2.0f, false));
+}
 
 TEST_CASE("Index packing preserves the full unsigned 16-bit range") {
     const std::array<uint32_t, 3> indices{ 0, 65535, 1 };

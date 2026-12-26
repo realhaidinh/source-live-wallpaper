@@ -22,6 +22,9 @@ static const uint SLW_CLUSTER_Y = 9u;
 static const uint SLW_CLUSTER_Z = 24u;
 static const uint SLW_CLUSTER_COUNT = SLW_CLUSTER_X * SLW_CLUSTER_Y * SLW_CLUSTER_Z; // 3456
 static const uint SLW_MAX_GPU_LIGHTS = 1024u;
+// Tail appended to the main cluster pool for the independently culled monitor view.
+// Must match k_cluster_index_pool_capacity in world_renderer.cpp.
+static const uint SLW_MONITOR_LIGHT_INDEX_BASE = 442368u;
 static const uint SLW_MAX_DIRECTIONAL_LIGHTS = 8u;
 static const uint SLW_MAX_LIGHTS_PER_CLUSTER = 128u;
 

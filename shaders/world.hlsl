@@ -145,7 +145,10 @@ float4 PSMain(VSOutput input) : SV_Target0
         // Each curved strip occupies a different tile of the camera UVs. The visible
         // screen spans U=0.14..0.67 within those tiles and V=-7..-6.
         float2 slateUv = float2((frac(input.baseUv.x) - 0.14f) / 0.53f, input.baseUv.y + 7.0f);
-        albedo = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_CLAMP, slateUv);
+        // The square point_camera target includes margins around the portrait display.
+        // Map its central portrait area to the monitor's curved surface.
+        float2 cameraUv = float2(0.22f + 0.43f * slateUv.x, slateUv.y);
+        albedo = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_CLAMP, cameraUv);
     }
     else if (useSeamless)
     {
@@ -219,7 +222,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         {
             // Composite the three panes with finite opacity so bright sky cannot erase the image.
             float luma = dot(baseRgb, float3(0.2126f, 0.7152f, 0.0722f));
-            float intensity = lerp(sqrt(saturate(luma)), luma, 0.35f);
+            float intensity = min(luma * 0.01f, 1.0f);
             float3 emission = float3(0.004f, 0.045f, 0.07f) + float3(1.3f, 3.6f, 4.4f) * intensity;
             finalRgb = emission * lerp(0.58f, 1.25f, tex2.g);
             outAlpha = 0.56f * wd.tintAndAlpha.a;

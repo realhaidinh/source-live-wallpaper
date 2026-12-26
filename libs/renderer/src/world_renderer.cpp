@@ -1,4 +1,5 @@
 #include "compact_indices.hpp"
+#include "monitor_light_culling.hpp"
 #include "slw/core/binary_reader.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
@@ -100,6 +101,9 @@ constexpr uint32_t k_cluster_count = k_cluster_x * k_cluster_y * k_cluster_z; //
 constexpr uint32_t k_max_gpu_lights = 1024u;
 constexpr uint32_t k_max_directional_lights = 8u;
 constexpr uint32_t k_max_lights_per_cluster = 128u;
+// Compacted cluster light index pool (slot 0 = atomic cursor initialized to 1; 4 MiB max vs 14.15 MiB strided).
+// Keep synchronized with SLW_MONITOR_LIGHT_INDEX_BASE in shaders/common/types.hlsli.
+constexpr uint32_t k_cluster_index_pool_capacity = k_cluster_count * k_max_lights_per_cluster;
 constexpr uint32_t k_max_shadow_slots = 32u;
 constexpr uint32_t k_shadow_atlas_tiles_x = 4u;
 constexpr uint32_t k_shadow_atlas_tiles_y = 4u;
@@ -1159,6 +1163,13 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle bloom_downsample_cs_pipe{};
     rhi::PipelineHandle bloom_upsample_cs_pipe{};
     rhi::PipelineHandle refl_world_cull_back_pipe{};
+    rhi::PipelineHandle monitor_world_pipe{};
+    rhi::PipelineHandle monitor_prop_pipe{};
+    rhi::PipelineHandle monitor_skinned_prop_pipe{};
+    std::array<std::array<rhi::PipelineHandle, 2>, 3> monitor_special_prop_pipe{};
+    std::array<rhi::PipelineHandle, 2> monitor_world_translucent_pipe{};
+    std::array<rhi::PipelineHandle, 2> monitor_prop_translucent_pipe{};
+    std::array<rhi::PipelineHandle, 2> monitor_skinned_translucent_pipe{};
     rhi::PipelineHandle refl_world_no_cull_pipe{};
     rhi::PipelineHandle refl_prop_cull_back_pipe{};
     rhi::PipelineHandle refl_prop_no_cull_pipe{};
@@ -1248,6 +1259,13 @@ struct WorldRenderer::Impl {
     VkPipeline vk_bloom_downsample_cs_pipe = VK_NULL_HANDLE;
     VkPipeline vk_bloom_upsample_cs_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_world_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_monitor_world_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_monitor_prop_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_monitor_skinned_prop_pipe = VK_NULL_HANDLE;
+    std::array<std::array<VkPipeline, 2>, 3> vk_monitor_special_prop_pipe{};
+    std::array<VkPipeline, 2> vk_monitor_world_translucent_pipe{};
+    std::array<VkPipeline, 2> vk_monitor_prop_translucent_pipe{};
+    std::array<VkPipeline, 2> vk_monitor_skinned_translucent_pipe{};
     VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_prop_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_prop_no_cull_pipe = VK_NULL_HANDLE;
@@ -1399,6 +1417,12 @@ struct WorldRenderer::Impl {
     rhi::TextureHandle depth_msaa_tex{};
     rhi::TextureHandle refl_color_tex{};
     rhi::TextureHandle refl_depth_tex{};
+    rhi::TextureHandle monitor_color_tex{};
+    rhi::TextureHandle monitor_depth_tex{};
+    uint32_t monitor_color_bindless = rhi::k_invalid_bindless_index;
+    bool monitor_color_initialized = false;
+    bool monitor_depth_initialized = false;
+    std::vector<formats::MonitorCamera> monitor_cameras;
     uint32_t hdr_resolve_bindless = 0;
     uint32_t hdr_refract_bindless = 0;
     uint32_t refl_color_bindless = 0;
@@ -1480,6 +1504,10 @@ struct WorldRenderer::Impl {
     std::vector<entt::entity> scratch_world_prop_alpha_test;
     std::vector<entt::entity> scratch_world_prop_translucent;
     std::vector<entt::entity> scratch_refl_world_opaque;
+    std::vector<entt::entity> scratch_monitor_world;
+    std::vector<entt::entity> scratch_monitor_props;
+    std::vector<entt::entity> scratch_monitor_translucent_world;
+    std::vector<entt::entity> scratch_monitor_translucent_props;
     std::vector<entt::entity> scratch_refl_world_alpha_test;
     std::vector<entt::entity> scratch_refl_prop_opaque;
     std::vector<entt::entity> scratch_refl_prop_alpha_test;
@@ -1599,6 +1627,33 @@ struct WorldRenderer::Impl {
         hdr_refract_initialized = false;
         refl_color_initialized = false;
         refl_depth_initialized = false;
+    }
+
+    VoidResult create_monitor_targets(uint32_t resolution) {
+        rhi::TextureDesc color{};
+        color.width = resolution;
+        color.height = resolution;
+        color.format = hdr_format;
+        color.samples = rhi::SampleCount::Count1;
+        color.usage = rhi::k_texture_usage_color_attachment | rhi::k_texture_usage_sampled;
+        color.register_bindless = true;
+        auto color_result = rhi->create_texture(color);
+        if (!color_result) return std::unexpected(color_result.error());
+        monitor_color_tex = *color_result;
+        monitor_color_bindless = rhi->get_bindless_index(monitor_color_tex);
+        if (monitor_color_bindless == rhi::k_invalid_bindless_index) {
+            return make_error(ErrorCode::RhiError, "Monitor color target missing bindless slot");
+        }
+        rhi::TextureDesc depth{};
+        depth.width = resolution;
+        depth.height = resolution;
+        depth.format = rhi::TextureFormat::D32Float;
+        depth.samples = rhi::SampleCount::Count1;
+        depth.usage = rhi::k_texture_usage_depth_attachment;
+        auto depth_result = rhi->create_texture(depth);
+        if (!depth_result) return std::unexpected(depth_result.error());
+        monitor_depth_tex = *depth_result;
+        return {};
     }
 
     VoidResult ensure_post_aa_target(uint32_t w, uint32_t h) {
@@ -1842,6 +1897,14 @@ struct WorldRenderer::Impl {
     void destroy_scene_resources() {
         if (!rhi) return;
         rhi->wait_idle();
+        if (monitor_color_tex.is_valid()) rhi->destroy_texture(monitor_color_tex);
+        if (monitor_depth_tex.is_valid()) rhi->destroy_texture(monitor_depth_tex);
+        monitor_color_tex = {};
+        monitor_depth_tex = {};
+        monitor_color_bindless = rhi::k_invalid_bindless_index;
+        monitor_color_initialized = false;
+        monitor_depth_initialized = false;
+        monitor_cameras.clear();
         last_shadow_hash = 0u;
         for (auto& t : scene_textures) {
             if (t.is_valid()) rhi->destroy_texture(t);
@@ -2589,6 +2652,18 @@ struct WorldRenderer::Impl {
         kill(bloom_downsample_cs_pipe, vk_bloom_downsample_cs_pipe);
         kill(bloom_upsample_cs_pipe, vk_bloom_upsample_cs_pipe);
         kill(refl_world_cull_back_pipe, vk_refl_world_cull_back_pipe);
+        kill(monitor_world_pipe, vk_monitor_world_pipe);
+        kill(monitor_prop_pipe, vk_monitor_prop_pipe);
+        kill(monitor_skinned_prop_pipe, vk_monitor_skinned_prop_pipe);
+        for (size_t i = 0; i < monitor_special_prop_pipe.size(); ++i) {
+            for (size_t j = 0; j < monitor_special_prop_pipe[i].size(); ++j)
+                kill(monitor_special_prop_pipe[i][j], vk_monitor_special_prop_pipe[i][j]);
+        }
+        for (size_t i = 0; i < monitor_world_translucent_pipe.size(); ++i) {
+            kill(monitor_world_translucent_pipe[i], vk_monitor_world_translucent_pipe[i]);
+            kill(monitor_prop_translucent_pipe[i], vk_monitor_prop_translucent_pipe[i]);
+            kill(monitor_skinned_translucent_pipe[i], vk_monitor_skinned_translucent_pipe[i]);
+        }
         kill(refl_world_no_cull_pipe, vk_refl_world_no_cull_pipe);
         kill(refl_prop_cull_back_pipe, vk_refl_prop_cull_back_pipe);
         kill(refl_prop_no_cull_pipe, vk_refl_prop_no_cull_pipe);
@@ -2820,7 +2895,7 @@ struct WorldRenderer::Impl {
         return true;
     }
 
-    enum class WorldPass { Full, Reflection, Baked, SimpleLocal };
+    enum class WorldPass { Full, Reflection, Baked, SimpleLocal, Monitor };
 
     void draw_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, const glm::mat4& view_proj,
                          const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind, const CameraParams& camera,
@@ -2894,7 +2969,9 @@ struct WorldRenderer::Impl {
             const auto draw_data = build_world_draw_data(batch, cb, mat, camera);
             const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
             VkPipeline desired_pipe = VK_NULL_HANDLE;
-            if (use_refl_pipes) {
+            if (pass == WorldPass::Monitor) {
+                desired_pipe = vk_monitor_world_pipe;
+            } else if (use_refl_pipes) {
                 desired_pipe = force_no_cull ? vk_refl_world_no_cull_pipe : vk_refl_world_cull_back_pipe;
             } else if (pass_kind == scene::RenderPassKind::Opaque) {
                 constexpr uint32_t k_complex_world_mask =
@@ -2976,7 +3053,8 @@ struct WorldRenderer::Impl {
                               VkBuffer prop_ib, VkBuffer skinned_vb, VkBuffer skinned_ib, const glm::mat4& view_proj,
                               const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind,
                               const CameraParams& camera, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
-                              uint32_t& io_push_bytes, bool use_refl_pipes = false, bool simple_lighting = false) {
+                              uint32_t& io_push_bytes, bool use_refl_pipes = false, bool simple_lighting = false,
+                              bool monitor_pass = false) {
 
         if (batch_entities.empty()) return;
 
@@ -3045,7 +3123,14 @@ struct WorldRenderer::Impl {
             const bool is_eyes = pb.has_eyeball_meta && (mat.prop_extra_flags & k_prop_flag_shader_eyes) != 0u;
             const bool is_eye_refract =
                 pb.has_eyeball_meta && (mat.prop_extra_flags & k_prop_flag_shader_eye_refract) != 0u;
-            if (pass_kind == scene::RenderPassKind::Opaque && (is_teeth || is_eyes || is_eye_refract)) {
+            if (monitor_pass) {
+                if (pass_kind == scene::RenderPassKind::Opaque && (is_teeth || is_eyes || is_eye_refract)) {
+                    const size_t kind = is_eye_refract ? 2u : (is_eyes ? 1u : 0u);
+                    desired_pipe = vk_monitor_special_prop_pipe[kind][pb.is_skinned ? 1u : 0u];
+                } else {
+                    desired_pipe = pb.is_skinned ? vk_monitor_skinned_prop_pipe : vk_monitor_prop_pipe;
+                }
+            } else if (pass_kind == scene::RenderPassKind::Opaque && (is_teeth || is_eyes || is_eye_refract)) {
                 if (use_refl_pipes) {
                     if (is_eye_refract) {
                         desired_pipe =
@@ -3157,7 +3242,8 @@ struct WorldRenderer::Impl {
                                       const std::vector<entt::entity>& prop_list, VkBuffer world_vb, VkBuffer world_ib,
                                       VkBuffer prop_vb, VkBuffer prop_ib, VkBuffer skinned_vb, VkBuffer skinned_ib,
                                       const glm::vec3& ref_pos, const glm::mat4& view_proj, const CameraParams& camera,
-                                      uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes) {
+                                      uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes,
+                                      bool monitor_pass = false) {
 
         auto& items = scratch_translucent_items;
         items.clear();
@@ -3206,7 +3292,9 @@ struct WorldRenderer::Impl {
                 const auto& batch = render_registry.get<RenderWorldBatchComponent>(item.entity);
                 if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
                 const GpuMaterial& mat = gpu_materials[batch.material_index];
-                const VkPipeline pipe = mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe;
+                const VkPipeline pipe = monitor_pass
+                                            ? vk_monitor_world_translucent_pipe[mat.additive ? 1u : 0u]
+                                            : (mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe);
                 if (pipe == VK_NULL_HANDLE) continue;
 
                 const uint32_t draw_idx = alloc_world_draw(build_world_draw_data(batch, cb, mat, camera));
@@ -3261,9 +3349,11 @@ struct WorldRenderer::Impl {
                 } else {
                     if (prop_vb == VK_NULL_HANDLE || prop_ib == VK_NULL_HANDLE) continue;
                 }
-                const VkPipeline pipe =
-                    pb.is_skinned ? (mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe)
-                                  : (mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe);
+                const VkPipeline pipe = monitor_pass
+                    ? (pb.is_skinned ? vk_monitor_skinned_translucent_pipe[mat.additive ? 1u : 0u]
+                                     : vk_monitor_prop_translucent_pipe[mat.additive ? 1u : 0u])
+                    : (pb.is_skinned ? (mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe)
+                                     : (mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe));
                 if (pipe == VK_NULL_HANDLE) continue;
 
                 PropDrawDataGpu pd{};
@@ -3671,8 +3761,9 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         m_impl->cluster_grid_buffer = *g_res;
 
         rhi::BufferDesc i_desc{};
-        i_desc.size_bytes = static_cast<uint64_t>(k_cluster_count) * k_max_lights_per_cluster * sizeof(uint32_t);
-        i_desc.usage = rhi::k_buffer_usage_storage;
+        // Keep a disjoint tail for the monitor camera's frustum-filtered light list.
+        i_desc.size_bytes = static_cast<uint64_t>(k_cluster_index_pool_capacity + k_max_gpu_lights) * sizeof(uint32_t);
+        i_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
         i_desc.host_visible = false;
         auto i_res = rhi.create_buffer(i_desc);
         if (!i_res) {
@@ -3935,6 +4026,106 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             !r) {
             shutdown();
             return r;
+        }
+    }
+
+    // Camera feeds use their own single-sample pipelines and do not share the mirrored winding of water reflections.
+    {
+        auto world_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "world_monitor_ps.spv");
+        auto prop_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "prop_monitor_ps.spv");
+        auto teeth_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "teeth_monitor_ps.spv");
+        auto eyes_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "eyes_monitor_ps.spv");
+        auto eyerefract_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "eyerefract_monitor_ps.spv");
+        if (!world_monitor_ps || !prop_monitor_ps || !teeth_monitor_ps || !eyes_monitor_ps || !eyerefract_monitor_ps) {
+            shutdown();
+            return make_error(ErrorCode::IoError, "Missing compiled monitor SPIR-V shaders in '{}'",
+                              shader_dir.string());
+        }
+        rhi::GraphicsPipelineDesc d{};
+        d.vertex_spirv = m_impl->world_vs_spv;
+        d.fragment_spirv = *world_monitor_ps;
+        d.vertex_bindings = world_bindings;
+        d.vertex_attributes = world_attrs;
+        d.color_format = m_impl->hdr_format;
+        d.depth_format = rhi::TextureFormat::D32Float;
+        d.samples = rhi::SampleCount::Count1;
+        d.cull_mode = rhi::CullMode::None;
+        d.depth_test_enable = true;
+        d.depth_write_enable = true;
+        d.depth_compare = rhi::DepthCompare::LessEqual;
+        if (auto r =
+                assign_pipe(m_impl->monitor_world_pipe, m_impl->vk_monitor_world_pipe, rhi.create_graphics_pipeline(d));
+            !r) {
+            shutdown();
+            return r;
+        }
+        d.vertex_spirv = m_impl->prop_vs_spv;
+        d.fragment_spirv = *prop_monitor_ps;
+        d.vertex_bindings = prop_bindings;
+        d.vertex_attributes = prop_attrs;
+        if (auto r =
+                assign_pipe(m_impl->monitor_prop_pipe, m_impl->vk_monitor_prop_pipe, rhi.create_graphics_pipeline(d));
+            !r) {
+            shutdown();
+            return r;
+        }
+        d.vertex_spirv = m_impl->prop_skinned_vs_spv;
+        d.vertex_bindings = skinned_prop_bindings;
+        d.vertex_attributes = skinned_prop_attrs;
+        if (auto r = assign_pipe(m_impl->monitor_skinned_prop_pipe, m_impl->vk_monitor_skinned_prop_pipe,
+                                 rhi.create_graphics_pipeline(d));
+            !r) {
+            shutdown();
+            return r;
+        }
+        const std::array special_shaders{ &*teeth_monitor_ps, &*eyes_monitor_ps, &*eyerefract_monitor_ps };
+        for (size_t i = 0; i < special_shaders.size(); ++i) {
+            d.fragment_spirv = *special_shaders[i];
+            for (size_t skinned = 0; skinned < 2; ++skinned) {
+                d.vertex_spirv = skinned ? m_impl->prop_skinned_vs_spv : m_impl->prop_vs_spv;
+                d.vertex_bindings = skinned ? skinned_prop_bindings : prop_bindings;
+                d.vertex_attributes = skinned ? skinned_prop_attrs : prop_attrs;
+                if (auto r =
+                        assign_pipe(m_impl->monitor_special_prop_pipe[i][skinned],
+                                    m_impl->vk_monitor_special_prop_pipe[i][skinned], rhi.create_graphics_pipeline(d));
+                    !r) {
+                    shutdown();
+                    return r;
+                }
+            }
+        }
+        d.depth_write_enable = false;
+        for (size_t i = 0; i < 2; ++i) {
+            d.blend_mode = i == 0 ? rhi::BlendMode::AlphaBlend : rhi::BlendMode::Additive;
+            d.vertex_spirv = m_impl->world_vs_spv;
+            d.fragment_spirv = *world_monitor_ps;
+            d.vertex_bindings = world_bindings;
+            d.vertex_attributes = world_attrs;
+            if (auto r = assign_pipe(m_impl->monitor_world_translucent_pipe[i],
+                                     m_impl->vk_monitor_world_translucent_pipe[i], rhi.create_graphics_pipeline(d));
+                !r) {
+                shutdown();
+                return r;
+            }
+            d.vertex_spirv = m_impl->prop_vs_spv;
+            d.fragment_spirv = *prop_monitor_ps;
+            d.vertex_bindings = prop_bindings;
+            d.vertex_attributes = prop_attrs;
+            if (auto r = assign_pipe(m_impl->monitor_prop_translucent_pipe[i],
+                                     m_impl->vk_monitor_prop_translucent_pipe[i], rhi.create_graphics_pipeline(d));
+                !r) {
+                shutdown();
+                return r;
+            }
+            d.vertex_spirv = m_impl->prop_skinned_vs_spv;
+            d.vertex_bindings = skinned_prop_bindings;
+            d.vertex_attributes = skinned_prop_attrs;
+            if (auto r = assign_pipe(m_impl->monitor_skinned_translucent_pipe[i],
+                                     m_impl->vk_monitor_skinned_translucent_pipe[i], rhi.create_graphics_pipeline(d));
+                !r) {
+                shutdown();
+                return r;
+            }
         }
     }
 
@@ -4708,6 +4899,17 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_stats = {};
     };
 
+    m_impl->monitor_cameras = formats::resolve_monitor_cameras(scene.entities);
+    if (!m_impl->monitor_cameras.empty() &&
+        std::ranges::any_of(scene.materials, [](const auto& material) { return material.monitor_slate; })) {
+        if (auto target_result = m_impl->create_monitor_targets(m_impl->monitor_cameras.front().resolution);
+            !target_result) {
+            const auto error = target_result.error();
+            fail_cleanup();
+            return std::unexpected(error);
+        }
+    }
+
     std::vector<int32_t> prop_offsets(scene.prop_batches.size());
     size_t original_bytes = 0;
     size_t uploaded_bytes = 0;
@@ -5228,6 +5430,9 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         const bool monitor = m.monitor_slate && has_base_tex && (gm.base_flags & k_mat_flag_has_base2) != 0u;
         if (monitor) {
             gm.base_flags |= k_mat_flag_world_monitor;
+            if (m_impl->monitor_color_bindless != rhi::k_invalid_bindless_index) {
+                gm.base_tex_bindless = m_impl->monitor_color_bindless;
+            }
         } else if (m.additive) {
             gm.base_flags |= k_mat_flag_additive;
         }
@@ -6933,9 +7138,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         // Cross-frame WAR guard: ensure previous in-flight frame finished reading FrameGlobals before update.
         VkBufferMemoryBarrier2 pre_b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
         pre_b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        pre_b.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
-        pre_b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+        pre_b.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        pre_b.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
         pre_b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         pre_b.buffer = fg_buf;
         pre_b.offset = 0;
@@ -6947,7 +7152,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
         vkCmdUpdateBuffer(cmd, fg_buf, 0, sizeof(fg), &fg);
         VkBufferMemoryBarrier2 b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-        b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        b.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
         b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                          VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -7684,6 +7889,194 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     if (statistics) {
         vkCmdResetQueryPool(cmd, statistics, 0, FrameGpuQuery::k_statistics_count);
         vkCmdBeginQuery(cmd, statistics, 0, 0);
+    }
+    if (m_impl->monitor_color_tex.is_valid() && m_impl->monitor_depth_tex.is_valid() &&
+        !m_impl->monitor_cameras.empty()) {
+        const auto& feed = m_impl->monitor_cameras.front();
+        const auto color = rhi->get_vk_texture(m_impl->monitor_color_tex);
+        const auto depth = rhi->get_vk_texture(m_impl->monitor_depth_tex);
+        const auto feed_basis = math::qangle_to_basis(feed.angles);
+        const auto feed_view = glm::lookAtRH(feed.origin, feed.origin + feed_basis.forward, feed_basis.up);
+        const auto feed_projection = math::make_perspective_vulkan_zo(feed.fov, 1.0f, 4.0f, 16384.0f);
+        const auto feed_vp = feed_projection * feed_view;
+        const auto frustum = scene::FrustumPlanes::from_view_proj_vulkan_zo(feed_vp);
+        auto update_feed_globals = [&](const FrameGlobalsGpu& globals) {
+            VkBufferMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.buffer = fg_buf;
+            barrier.size = sizeof(globals);
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.bufferMemoryBarrierCount = 1;
+            dependency.pBufferMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(cmd, &dependency);
+            vkCmdUpdateBuffer(cmd, fg_buf, 0, sizeof(globals), &globals);
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
+            vkCmdPipelineBarrier2(cmd, &dependency);
+        };
+        FrameGlobalsGpu feed_globals = fg;
+        feed_globals.cam_pos_and_time = glm::vec4(feed.origin, frame_time);
+        feed_globals.cam_forward_and_dt = glm::vec4(feed_basis.forward, frame_dt);
+        feed_globals.viewport_and_sky_scale.x = static_cast<float>(feed.resolution);
+        feed_globals.viewport_and_sky_scale.y = static_cast<float>(feed.resolution);
+        // The monitor shaders evaluate the shared lights directly. Main-view sun cascades
+        // cannot be used for the camera's independent view.
+        feed_globals.shadow_and_vol_meta.x = 0u;
+        feed_globals.fog_flags.x = 0.0f;
+        std::array<uint32_t, k_max_gpu_lights> feed_light_indices{};
+        uint32_t feed_light_count = 0;
+        for (uint32_t i = 0; i < total_gpu_lights; ++i) {
+            const auto& light = gpu_lights[i];
+            if (!detail::monitor_light_may_contribute(frustum, light.position, light.radius, i >= dir_light_offset))
+                continue;
+            feed_light_indices[feed_light_count++] = i;
+        }
+        feed_globals.shadow_and_vol_meta.y = feed_light_count;
+        if (feed_light_count > 0u) {
+            const VkBuffer index_buffer = rhi->get_vk_buffer(m_impl->cluster_indices_buffer);
+            const VkDeviceSize offset = static_cast<VkDeviceSize>(k_cluster_index_pool_capacity) * sizeof(uint32_t);
+            const VkDeviceSize size = static_cast<VkDeviceSize>(feed_light_count) * sizeof(uint32_t);
+            VkBufferMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                   VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                                    VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.buffer = index_buffer;
+            barrier.offset = offset;
+            barrier.size = size;
+            VkDependencyInfo dependency{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+            dependency.bufferMemoryBarrierCount = 1;
+            dependency.pBufferMemoryBarriers = &barrier;
+            vkCmdPipelineBarrier2(cmd, &dependency);
+            vkCmdUpdateBuffer(cmd, index_buffer, offset, size, feed_light_indices.data());
+            barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            barrier.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
+            vkCmdPipelineBarrier2(cmd, &dependency);
+        }
+        update_feed_globals(feed_globals);
+        auto& feed_world = m_impl->scratch_monitor_world;
+        auto& feed_props = m_impl->scratch_monitor_props;
+        auto& feed_world_translucent = m_impl->scratch_monitor_translucent_world;
+        auto& feed_props_translucent = m_impl->scratch_monitor_translucent_props;
+        feed_world.clear();
+        feed_props.clear();
+        feed_world_translucent.clear();
+        feed_props_translucent.clear();
+        auto world_batches = m_impl->render_registry.view<const RenderWorldBatchComponent, const CullBoundsComponent>();
+        for (auto [entity, batch, bounds] : world_batches.each()) {
+            if (bounds.is_3d_skybox || batch.is_water || batch.index_count == 0 ||
+                batch.material_index >= m_impl->gpu_materials.size())
+                continue;
+            const auto& material = m_impl->gpu_materials[batch.material_index];
+            // The feed cannot sample itself or the main view's refraction target while rendering.
+            if ((material.base_flags & (k_mat_flag_world_monitor | k_mat_flag_refract)) != 0u) continue;
+            glm::vec3 bmin = bounds.bounds_min, bmax = bounds.bounds_max;
+            if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(entity)) {
+                if (link->state_entity == entt::null) continue;
+                const auto& state = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                if (!state.active_visible) continue;
+                math::transform_aabb(state.active_model, bounds.bounds_min, bounds.bounds_max, bmin, bmax);
+            }
+            if (frustum.intersects_aabb(bmin, bmax)) {
+                (batch.pass_kind == scene::RenderPassKind::Translucent ? feed_world_translucent : feed_world)
+                    .push_back(entity);
+            }
+        }
+        auto prop_batches = m_impl->render_registry.view<const RenderPropBatchComponent, const CullBoundsComponent>();
+        for (auto [entity, batch, bounds] : prop_batches.each()) {
+            if (bounds.is_3d_skybox || batch.index_count == 0 ||
+                batch.material_index >= m_impl->gpu_materials.size()) continue;
+            if ((m_impl->gpu_materials[batch.material_index].base_flags & k_mat_flag_refract) != 0u) continue;
+            glm::vec3 bmin = bounds.bounds_min, bmax = bounds.bounds_max;
+            if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(entity)) {
+                if (link->state_entity == entt::null) continue;
+                const auto& state = m_impl->render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+                if (!state.active_visible) continue;
+                if (batch.body_part_index != scene::k_invalid_index && batch.body_part_model_count > 1u &&
+                    batch.body_part_base > 0u &&
+                    (state.active_body_group / batch.body_part_base) % batch.body_part_model_count !=
+                        batch.sub_model_index)
+                    continue;
+                math::transform_aabb(state.active_model, bounds.bounds_min, bounds.bounds_max, bmin, bmax);
+            }
+            if (frustum.intersects_aabb(bmin, bmax)) {
+                (batch.pass_kind == scene::RenderPassKind::Translucent ? feed_props_translucent : feed_props)
+                    .push_back(entity);
+            }
+        }
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, color.image, VK_IMAGE_ASPECT_COLOR_BIT,
+            m_impl->monitor_color_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            m_impl->monitor_color_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
+            m_impl->monitor_color_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, depth.image, VK_IMAGE_ASPECT_DEPTH_BIT,
+            m_impl->monitor_depth_initialized ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
+            m_impl->monitor_depth_initialized
+                ? (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
+                : VK_PIPELINE_STAGE_2_NONE,
+            m_impl->monitor_depth_initialized ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0,
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+        m_impl->monitor_color_initialized = true;
+        m_impl->monitor_depth_initialized = true;
+        VkRenderingAttachmentInfo ca{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        ca.imageView = color.view;
+        ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        ca.clearValue.color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
+        VkRenderingAttachmentInfo da{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
+        da.imageView = depth.view;
+        da.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+        da.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        da.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        da.clearValue.depthStencil = { 1.0f, 0u };
+        VkRenderingInfo info{ VK_STRUCTURE_TYPE_RENDERING_INFO };
+        info.renderArea = { { 0, 0 }, { feed.resolution, feed.resolution } };
+        info.layerCount = 1;
+        info.colorAttachmentCount = 1;
+        info.pColorAttachments = &ca;
+        info.pDepthAttachment = &da;
+        vkCmdBeginRendering(cmd, &info);
+        const VkRect2D scissor{ { 0, 0 }, { feed.resolution, feed.resolution } };
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        set_viewport_sized(feed.resolution, feed.resolution, 0.0f, 1.0f);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
+        if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE) {
+            const VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &offset);
+            vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->world_index_type);
+            m_impl->draw_batch_list(cmd, feed_world, feed_vp, feed.origin, scene::RenderPassKind::Opaque, camera,
+                                    draw_calls, pipe_binds, push_bytes, Impl::WorldPass::Monitor);
+        }
+        m_impl->draw_prop_batch_list(cmd, feed_props, pvb, pib, svb, sib, feed_vp, feed.origin,
+                                     scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes, false,
+                                     false, true);
+        m_impl->draw_translucent_interleaved(cmd, feed_world_translucent, feed_props_translucent, vb, ib, pvb, pib,
+                                             svb, sib, feed.origin, feed_vp, camera, draw_calls, pipe_binds,
+                                             push_bytes, true);
+        vkCmdEndRendering(cmd);
+        update_feed_globals(fg);
+        rhi::vk::VkDeviceContext::cmd_transition_image(
+            cmd, color.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
     // Phase 2: 1x planar reflection pass (before Pass A, clipped above dominantPlaneZ)
     if (has_planar_refl) {

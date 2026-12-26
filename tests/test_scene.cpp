@@ -344,6 +344,15 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
     {
         auto res = slw::scene::load_world_scene_from_vfs(vfs, "background01");
         REQUIRE(res.has_value());
+        const auto monitors = slw::formats::resolve_monitor_cameras(res->entities);
+        REQUIRE(monitors.size() == 3);
+        for (const auto& monitor : monitors) {
+            CHECK(monitor.camera_entity_index == monitors.front().camera_entity_index);
+            CHECK(monitor.origin.x == doctest::Approx(914.0f));
+            CHECK(monitor.origin.y == doctest::Approx(7605.0f));
+            CHECK(monitor.fov == doctest::Approx(20.0f));
+            CHECK(monitor.resolution == 256);
+        }
         CHECK(res->skybox_3d.has_value());
         CHECK(res->skybox_2d.is_complete());
         CHECK(res->lightmap_atlas.packed_face_count > 500);
@@ -403,6 +412,25 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
     }
 
     vfs.unmount_pakfile();
+}
+
+TEST_CASE("Monitor cameras resolve targets case insensitively and ignore missing cameras") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+        { "classname" "func_monitor" "target" "CAMERA" "StartDisabled" "1" }
+        { "classname" "func_monitor" "target" "absent" }
+        { "classname" "point_camera" "targetname" "camera" "origin" "1 2 3"
+          "angles" "10 20 30" "fov" "45" "resolution" "512" }
+    )");
+    REQUIRE(entities);
+    const auto monitors = slw::formats::resolve_monitor_cameras(*entities);
+    REQUIRE(monitors.size() == 1);
+    CHECK(monitors[0].monitor_entity_index == 0);
+    CHECK(monitors[0].camera_entity_index == 2);
+    CHECK(monitors[0].origin == glm::vec3(1.0f, 2.0f, 3.0f));
+    CHECK(monitors[0].angles == glm::vec3(10.0f, 20.0f, 30.0f));
+    CHECK(monitors[0].fov == doctest::Approx(45.0f));
+    CHECK(monitors[0].resolution == 512);
+    CHECK(monitors[0].start_disabled);
 }
 
 TEST_CASE("AddBumpedLightmap packs 4 side-by-side blocks with clamped borders") {
