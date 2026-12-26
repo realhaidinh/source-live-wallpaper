@@ -115,6 +115,33 @@ slw_add_hlsl_shader(
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
     STAGE ps
     ENTRY PSMain
+    OUT_NAME world_baked_ps
+    DEFINES SLW_WORLD_BAKED=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_local_ps
+    DEFINES SLW_WORLD_LOCAL=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_terrain_ps
+    DEFINES SLW_WORLD_BAKED=1 SLW_WORLD_TERRAIN=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
     OUT_NAME world_simple_ps
     DEFINES SLW_WORLD_SIMPLE=1
 )
@@ -160,6 +187,15 @@ slw_add_hlsl_shader(
     STAGE ps
     ENTRY PSMain
     OUT_NAME prop_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_simple_ps
+    DEFINES SLW_PROP_SIMPLE=1
 )
 
 slw_add_hlsl_shader(

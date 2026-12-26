@@ -154,3 +154,56 @@
 | **Phase 4** (Tonemap/startup polish) | Small (1h) | ~2.35 ms (~425 FPS) | ~1.65 ms (~605 FPS) |
 | **Phase 5** (1x + CMAA2/SMAA post-AA mode) | Medium (3–4h) | ~1.35 ms (~740 FPS) | ~1.10 ms (~910 FPS) |
 | **Phase 6** (CPU SIMD skinning + SoA culling) | Medium (2–3h) | CPU rec `< 0.06 ms` (scales to 20+ NPCs) | CPU rec `< 0.05 ms` |
+
+## Measured follow-up on Radeon 780M
+
+Run the Release viewer separately for timing and hardware statistics. The optional Vulkan pipeline queries can affect timing. Each counter line describes the final frame, including alpha-tested draws in the world and prop groups. A disabled reflection pass returns zero counts.
+
+```powershell
+$viewer = '.\build\win-clang-release\tools\viewer\slw-viewer.exe'
+& $viewer --map background02 --width 1920 --height 1080 --bench 320
+& $viewer --map background02 --width 1920 --height 1080 --bench 30 --gpu-counters
+```
+
+The driver (AMD 26.11.2) exposed Vulkan pipeline statistics but lacked `VK_KHR_performance_query`. The counters measure submitted primitives and shader invocations. They do not measure cache misses, occupancy or memory traffic.
+
+The comparison below uses the baked-world specialization in both builds. The candidate adds a reflection scissor and a static opaque prop shader for materials without Phong or rim lighting when there are no sun cascades, local shadows or projected textures. Values are medians of four alternating runs per build at 1920×1080 with 4× MSAA. Times are in milliseconds.
+
+| Map | GPU before → after | Opaque before → after | Synchronous wall time before → after |
+| --- | --- | --- | --- |
+| background01 | 2.942 → 2.856 | 1.825 → 1.794 | 3.398 → 3.463 |
+| background02 | 3.653 → 3.535 | 1.456 → 1.440 | 4.300 → 4.169 |
+| background05 | 2.696 → 2.671 | 1.996 → 1.979 | 3.149 → 3.134 |
+
+On `background02`, reflection fragment invocations fell from 3,135,886 to 2,141,733 with 62,873 primitives and 83,676 vertex invocations in both runs. Reflection time fell from 0.666 to 0.594 ms. The smaller opaque differences are within run-to-run variation. The scissor depends on the water shader's plane tolerance, wave amplitude and filter radius. Recheck its bounds when changing those values. Active rotor wash falls back to the full target.
+
+## Radeon GPU Profiler follow-up
+
+Radeon Developer Panel CLI 3.5.1 captured frame 30 of the interactive viewer on the Radeon 780M. The window swapchain was 1920×1055. Start the capture process before the viewer in separate terminals with the AMD suite on PATH.
+
+```powershell
+RadeonDeveloperPanelCLI.exe -p slw-viewer -a frame:30 --rgp-counter-collection --rgp-instruction-tracing -o "$PWD\build\world.rgp"
+.\build\win-clang-release\tools\viewer\slw-viewer.exe --map background02 --width 1920 --height 1080 --frames 130
+```
+
+On this RDNA 3 APU, captures with and without instruction tracing both reported `spm.enabled=false` in TraceConfig. The installed RDP release notes limit APU cache counter collection to RDNA 3.5. Neither cache miss rates nor measured memory bandwidth were available.
+
+In the baseline capture, event 325 drew 11,904 indices for a bumped terrain material with two base textures. Its fragment shader launched 19,811 wave64 wavefronts with 54 active threads per wave on average. RGP reported a theoretical limit of 10 of 16 waves per SIMD from VGPR pressure. It used 46 vector registers (48 allocated). The retained terrain shader used 36 (40 allocated) and no scratch memory. A narrower 27-register variant changed two channel values by one level and was discarded. For the locally lit variant, specializing the directional loop reduced VGPR usage from 94 in the first prototype to 51 in the final trace. These register counts describe resource requirements, not measured average occupancy.
+
+Offscreen Release medians below use four 500-frame runs per build, alternating order, at 1920×1080 with 4× MSAA. Both builds include the previous reflection and prop changes. Timings exclude profiler capture overhead.
+
+| Map | Opaque GPU ms before → after | Total GPU ms before → after | Synchronous wall ms before → after |
+| --- | --- | --- | --- |
+| background01 | 1.863 → 1.760 | 2.952 → 2.848 | 3.614 → 3.474 |
+| background02 | 1.545 → 1.463 | 3.783 → 3.636 | 4.468 → 4.314 |
+| background05 | 2.133 → 1.920 | 2.845 → 2.608 | 3.320 → 3.055 |
+
+The opaque pass was faster in each paired run. Other pass timings also varied, so the total differences include system variability. The terrain shader added four pipeline binds on background02. All 12 Release screenshot pairs matched byte for byte across six maps, including additional water, camera, light, shadow and preset cases on background02.
+
+## Index bandwidth and canal water
+
+The renderer now uses 16-bit indices when the whole buffer fits or when each prop batch can be addressed with a signed base vertex. Wide batches and incompatible ranges retain 32-bit indices. All six tested background maps halved their index upload size. On `background02` the total fell from 955,812 to 477,906 bytes. This measures index payload only. The 12 before/after screenshot pairs matched exactly for index packing alone.
+
+Both full and selective prop depth prepasses reduced fragment invocations but failed to consistently improve GPU time, so neither was retained. The water appearance was then tuned against the supplied canal screenshot. A single bilinear reflection sample replaces the five-tap cross filter. The vertical distortion limit is 0.038 UV, with two extra texels of scissor margin. The sharper, darker reflections are an intentional visual change.
+
+Four alternating 400-frame runs on `background02` at 1920×1080 and 4× MSAA produced the same median GPU frame time of 4.004 ms before and after the combined changes. The water and translucent pass measured 0.926 ms before and 0.934 ms after. There was no demonstrated overall GPU speedup in this comparison.

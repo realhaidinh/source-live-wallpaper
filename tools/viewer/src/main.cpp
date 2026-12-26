@@ -51,6 +51,7 @@ struct CliOptions {
     uint32_t width = 1280;
     uint32_t height = 720;
     uint32_t max_frames = 0;
+    bool gpu_counters = false;
     uint32_t bench_frames = 0;
     uint32_t stress_lights = 0;
     uint32_t stress_entities = 0;
@@ -89,6 +90,7 @@ void print_usage() {
                "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
                "  --height <px>         Viewport height in [1, 16384] (default: 720)\n"
                "  --screenshot <path>   Render offscreen frame to 24-bit BMP and exit\n"
+               "  --gpu-counters        Report last benchmark frame pipeline statistics per pass\n"
                "  --bench <n>           Benchmark N offscreen frames with GPU timestamps and exit\n"
                "  --frames <n>          Exit cleanly after N presented frames\n"
                "  --no-cull             Disable backface culling (debug)\n"
@@ -220,6 +222,8 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             const char* val = require_value(i, arg);
             if (!val) return false;
             opt.screenshot_path = val;
+        } else if (arg == "--gpu-counters") {
+            opt.gpu_counters = true;
         } else if (arg == "--bench") {
             const char* val = require_value(i, arg);
             if (!val) return false;
@@ -907,6 +911,7 @@ int main(int argc, char** argv) {
     dev_info.enable_validation = true;
 #endif
 
+    dev_info.pipeline_statistics = opt.gpu_counters && opt.bench_frames > 0;
     if (auto res = rhi.initialize(dev_info); !res) {
         slw::log::error("RHI init failed: {}", res.error().message);
         return 1;
@@ -1352,8 +1357,20 @@ int main(int argc, char** argv) {
         uint32_t completed_frames = 0;
         bool bench_failed = false;
         slw::renderer::FrameGpuQuery fq{ qp, 0 };
+        if (opt.gpu_counters) {
+            VkQueryPoolCreateInfo info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+            info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+            info.queryCount = fq.k_statistics_count;
+            info.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
+                                      VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+                                      VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+            if (vkCreateQueryPool(dev, &info, nullptr, &fq.statistics) != VK_SUCCESS) {
+                slw::log::error("Failed to create pipeline statistics pool");
+                bench_failed = true;
+            }
+        }
 
-        for (uint32_t i = 0; i < total; ++i) {
+        for (uint32_t i = 0; !bench_failed && i < total; ++i) {
             slw::renderer::AtmosphereParams atmo{};
             atmo.debug_clusters = opt.debug_clusters;
             atmo.time_seconds = static_cast<float>(i) * (1.0f / 60.0f);
@@ -1386,7 +1403,7 @@ int main(int argc, char** argv) {
                     cmd, rtv, camera, exposure,
                     use_local_sim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamic_transforms)
                                   : std::span<const slw::renderer::DynamicDrawTransform>{},
-                    (qp != VK_NULL_HANDLE) ? &fq : nullptr, &atmo);
+                    (qp || fq.statistics) ? &fq : nullptr, &atmo);
             });
             const auto t1 = std::chrono::steady_clock::now();
             if (!draw_res || !record_status) {
@@ -1469,6 +1486,22 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (fq.statistics) {
+            uint64_t counters[fq.k_statistics_count][3]{};
+            constexpr const char* names[] = { "reflection", "world", "props" };
+            if (!bench_failed && completed_frames &&
+                vkGetQueryPoolResults(dev, fq.statistics, 0, fq.k_statistics_count, sizeof(counters), counters,
+                                      sizeof(counters[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                for (uint32_t i = 0; i < fq.k_statistics_count; ++i) {
+                    slw::log::info("COUNTERS {} primitives={} vs={} fs={}", names[i], counters[i][0], counters[i][1],
+                                   counters[i][2]);
+                }
+            } else {
+                slw::log::error("Pipeline statistics unavailable");
+                bench_failed = true;
+            }
+            vkDestroyQueryPool(dev, fq.statistics, nullptr);
+        }
         if (qp != VK_NULL_HANDLE) vkDestroyQueryPool(dev, qp, nullptr);
         rhi.destroy_texture(*cap_tex);
         renderer.shutdown();

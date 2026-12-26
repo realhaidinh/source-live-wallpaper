@@ -141,10 +141,9 @@ float4 PSMain(VSOutput input) : SV_Target0
     const float  reflectAmount = wm.reflectTintAndReflAmt.w;
     const float  refractAmount = wm.refractAmount;
 
-    // Silky two-octave scrolling matching Source Engine's animated 29-frame dev/water_normal.vtf
-    // (dropping the noisy 2.85x 3rd octave restores smooth liquid S-curve reflections).
-    float2 uv0 = input.uv * 0.90f + wm.uvOffset0AndOffset1.xy;
-    float2 uv1 = input.uv * 1.35f + wm.uvOffset0AndOffset1.zw;
+    // Broad swells carry the reflection. A shorter second wave breaks up straight silhouettes.
+    float2 uv0 = input.uv * 0.72f + wm.uvOffset0AndOffset1.xy;
+    float2 uv1 = input.uv * 3.8f + wm.uvOffset0AndOffset1.zw;
 
     // Phase 3: Prioritize $normalmap (animated when VMT has AnimatedTexture) with Whiteout blending.
     // Note: all bindless texture indices below are wave-uniform per draw call.
@@ -189,7 +188,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     float tanSign = (input.worldTan.w < 0.0f) ? -1.0f : 1.0f;
     float3 tanY = cross(geomN, tanX) * tanSign;
 
-    // dev/water_normal.vtf has very subtle slopes (rms ~0.028); scale to match Source liquid S-curves.
+    // Use the same animated surface slope for Fresnel, distortion and specular highlights.
     float2 waveXY = tNormal.xy * 0.95f;
     bool isSky3D = (g_pc.drawFlags & SLW_MAT_SKY3D) != 0u;
 
@@ -260,13 +259,12 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 
     float3 waveN = normalize(geomN + tanX * waveXY.x + tanY * waveXY.y);
-    float3 fresnelN = normalize(lerp(geomN, waveN, 0.5f));
 
     float3 camPos = isSky3D ? g_frame.skyCamPosAndFlags.xyz : g_frame.camPosAndTime.xyz;
     float3 toEye = camPos - input.worldPos;
     float dist = max(length(toEye), 1e-4f);
     float3 V = toEye / dist;
-    float ndotv = saturate(dot(fresnelN, V));
+    float ndotv = saturate(dot(waveN, V));
 
     // Phase 1: Physical water Schlick Fresnel (IOR 1.333 -> F0 = 0.0204, explicit 5th power).
     float oneMinusNdotV = 1.0f - ndotv;
@@ -345,7 +343,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             if (aboveWater)
             {
                 edgeSoftness = smoothstep(0.0f, 20.0f, submergedDepth);
-                fresnel *= smoothstep(0.0f, 10.0f, submergedDepth);
+                fresnel *= smoothstep(0.0f, 36.0f, submergedDepth);
             }
         }
         else
@@ -359,7 +357,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         if (aboveWater && !isSky3D && (g_pc.drawFlags & SLW_MAT_HAS_DEPTH_TEX) != 0u)
         {
             // Smoothly ramp wet-bed darkening from 1.0 at the shoreline so there is no hard step seam.
-            refractCol *= lerp(1.0f, 0.68f, edgeSoftness);
+            refractCol *= lerp(1.0f, 0.33f, edgeSoftness);
         }
 
         if ((wm.flags & SLW_MAT_WATER_FOG) != 0u)
@@ -394,8 +392,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             float2 ndc = reflClip.xy / reflClip.w;
             // Vulkan negative-Y viewport: +Y clip maps to v=0 (top), -Y clip maps to v=1 (bottom).
             float2 reflUv = float2(ndc.x * 0.5f + 0.5f, -ndc.y * 0.5f + 0.5f);
-            // Smooth liquid S-curve reflection perturbation matching HL2's animated water_normal.
-            reflUv += waveXY * float2(0.026f, 0.038f);
+            // Keep the vertical displacement inside the reflection scissor guard.
+            reflUv += clamp(waveXY * float2(0.12f, 0.135f), -0.038f, 0.038f);
 
             float edgeX = min(reflUv.x, 1.0f - reflUv.x);
             float edgeY = min(reflUv.y, 1.0f - reflUv.y);
@@ -404,20 +402,13 @@ float4 PSMain(VSOutput input) : SV_Target0
             {
                 uint reflTexIdx = g_frame.planarReflMeta.x;
                 float2 clampedUv = clamp(reflUv, float2(0.002f, 0.002f), float2(0.998f, 0.998f));
-                // Soft 5-tap cross filter removes mirror-sharp edges on reflected branches, pilings, and barn walls.
-                uint reflW = 1u, reflH = 1u;
-                g_textures[reflTexIdx].GetDimensions(reflW, reflH);
-                float2 blurStep = (1.6f / max(float2(reflW, reflH), float2(1.0f, 1.0f))) * float2(1.25f, 1.6f);
-                float3 r0 = g_textures[reflTexIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], clampedUv).rgb;
-                float3 r1 = g_textures[reflTexIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_CLAMP],
-                    clamp(clampedUv + float2( blurStep.x, 0.0f), float2(0.002f, 0.002f), float2(0.998f, 0.998f))).rgb;
-                float3 r2 = g_textures[reflTexIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_CLAMP],
-                    clamp(clampedUv + float2(-blurStep.x, 0.0f), float2(0.002f, 0.002f), float2(0.998f, 0.998f))).rgb;
-                float3 r3 = g_textures[reflTexIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_CLAMP],
-                    clamp(clampedUv + float2(0.0f,  blurStep.y), float2(0.002f, 0.002f), float2(0.998f, 0.998f))).rgb;
-                float3 r4 = g_textures[reflTexIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_CLAMP],
-                    clamp(clampedUv + float2(0.0f, -blurStep.y), float2(0.002f, 0.002f), float2(0.998f, 0.998f))).rgb;
-                float3 planarCol = (r0 * 0.40f + (r1 + r2 + r3 + r4) * 0.15f) * reflectTint;
+                float3 planarCol = g_textures[reflTexIdx].SampleLevel(
+                    g_samplers[SLW_SAMPLER_LINEAR_CLAMP], clampedUv, 0.0f).rgb;
+                // Soften the reflected sky cast in linear space before applying the material tint.
+                float luma = dot(planarCol, float3(0.2126f, 0.7152f, 0.0722f));
+                float skyWeight = smoothstep(0.03f, 0.32f, luma);
+                planarCol = lerp(planarCol, luma.xxx, 0.46f * skyWeight)
+                          * reflectTint * lerp(0.42f, 0.56f, skyWeight);
                 reflectCol = lerp(reflectCol, planarCol, edgeFade);
             }
         }

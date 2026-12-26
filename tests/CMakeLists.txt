@@ -5,6 +5,7 @@ add_executable(slw_tests
     test_bsp.cpp
     test_materials.cpp
     test_scene.cpp
+    test_compact_indices.cpp
     test_sim.cpp
     test_ecs.cpp
     test_ipc.cpp

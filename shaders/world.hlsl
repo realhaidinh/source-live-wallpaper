@@ -72,6 +72,10 @@ VSOutput VSMain(VSInput input)
 float4 PSMain(VSOutput input) : SV_Target0
 {
     WorldDrawData wd = g_worldDraws[input.drawIndex];
+#ifdef SLW_WORLD_TERRAIN
+    // Only ordinary bumped displacements, with an optional second base texture.
+    wd.flags &= ~SLW_MAT_HAS_ENVMAP;
+#endif
 #ifdef SLW_WORLD_SIMPLE
     // Specialized low-VGPR fast path for opaque world surfaces without bump, envmap, detail, displacement, seamless, refract, or self-illum.
     // Produces bit-identical output to the full ubershader with ~2x higher RDNA 3 wave occupancy.
@@ -121,7 +125,12 @@ float4 PSMain(VSOutput input) : SV_Target0
     float2 uv1 = input.baseUv + baseScroll * t;
 
     float3 geomNormal = normalize(input.worldNormal);
+#if defined(SLW_WORLD_BAKED) || defined(SLW_WORLD_LOCAL)
+    // Both pipelines exclude triplanar and refractive materials.
+    const bool useSeamless = false;
+#else
     bool useSeamless = ((wd.flags & SLW_MAT_SEAMLESS) != 0u) && (wd.seamlessScale > 0.0f);
+#endif
     float3 triW = geomNormal * geomNormal;
     triW /= max(triW.x + triW.y + triW.z, 1e-5f);
     float2 uvX = float2(input.worldPos.y, -input.worldPos.z) * wd.seamlessScale;
@@ -343,7 +352,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
         }
 
-#ifndef SLW_PLANAR_CLIP
+#if !defined(SLW_PLANAR_CLIP) && !defined(SLW_WORLD_BAKED)
         // Clustered forward: layer non-baked dynamic lights cleanly on top of baked BSP lightmaps.
         if ((wd.flags & SLW_MAT_SKY3D) == 0u)
         {
@@ -404,7 +413,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             finalRgb += envRgb * envTint * mask;
         }
 
-#ifndef SLW_PLANAR_CLIP
+#if !defined(SLW_PLANAR_CLIP) && !defined(SLW_WORLD_BAKED) && !defined(SLW_WORLD_LOCAL)
         if ((wd.flags & SLW_MAT_REFRACT) != 0u)
         {
             float3 viewVec = input.worldPos - g_frame.camPosAndTime.xyz;

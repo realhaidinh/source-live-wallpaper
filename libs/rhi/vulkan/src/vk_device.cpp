@@ -856,6 +856,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
     VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     feat2.pNext = &feat12;
+    if (info.pipeline_statistics && !supported2.features.pipelineStatisticsQuery) {
+        return make_error(ErrorCode::RhiError, "GPU lacks pipelineStatisticsQuery");
+    }
+    feat2.features.pipelineStatisticsQuery = info.pipeline_statistics;
     feat2.features.samplerAnisotropy = VK_TRUE;
     feat2.features.multiDrawIndirect = has_mdi ? VK_TRUE : VK_FALSE;
     feat2.features.drawIndirectFirstInstance = has_mdi ? VK_TRUE : VK_FALSE;

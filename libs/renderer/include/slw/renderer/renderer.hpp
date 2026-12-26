@@ -169,6 +169,9 @@ struct FrameGpuQuery {
     //   [10] after_tonemap (Pass 3 tonemap + fused contact shadow/froxel/LUT + post_aa)
     static constexpr uint32_t k_query_count = 11u;
     uint32_t first_query = 0;
+    // Optional pipeline statistics for reflection, opaque world and opaque props (including alpha tests).
+    static constexpr uint32_t k_statistics_count = 3;
+    VkQueryPool statistics = VK_NULL_HANDLE;
 };
 
 // M3 static world renderer (Spec v3.1 Section 7.3):

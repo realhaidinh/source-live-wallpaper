@@ -36,6 +36,7 @@ struct DeviceCreateInfo {
     bool enable_validation = false;
     bool low_priority_queue = false;     // Request VK_QUEUE_GLOBAL_PRIORITY_LOW when supported (yields to DWM)
     bool prefer_mailbox_present = false; // Prefer MAILBOX over FIFO to prevent DWM/VSync stalls under fps_cap
+    bool pipeline_statistics = false;
     std::filesystem::path pipeline_cache_path; // Optional persistent VkPipelineCache file path
 };
 

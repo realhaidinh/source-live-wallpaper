@@ -125,6 +125,10 @@ float EvalSourceFresnel(float ndotv, float3 ranges)
 float4 PSMain(VSOutput input) : SV_Target0
 {
     PropDrawData pd = g_propDraws[input.drawIndex];
+#ifdef SLW_PROP_SIMPLE
+    // Pipeline selection guarantees both features are absent. Keep all other material flags.
+    pd.extraFlags &= ~(SLW_PROP_PHONG | SLW_PROP_RIMLIGHT);
+#endif
 #ifdef SLW_PLANAR_CLIP
     {
         float4 activeClip = ((pd.flags & SLW_MAT_SKY3D) != 0u) ? g_frame.skyClipPlane : g_frame.clipPlane;

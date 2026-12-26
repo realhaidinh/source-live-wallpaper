@@ -1,3 +1,4 @@
+#include "compact_indices.hpp"
 #include "slw/core/binary_reader.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
@@ -209,6 +210,7 @@ struct RenderWorldBatchComponent {
 };
 
 struct RenderPropBatchComponent {
+    int32_t vertex_offset = 0;
     uint32_t first_index = 0u;
     uint32_t index_count = 0u;
     uint32_t material_index = 0u;
@@ -1080,11 +1082,15 @@ struct WorldRenderer::Impl {
     // Retained SPIR-V bytecode for fast in-place MSAA pipeline recreation (via VkPipelineCache)
     std::vector<std::byte> world_vs_spv;
     std::vector<std::byte> world_ps_spv;
+    std::vector<std::byte> world_baked_ps_spv;
+    std::vector<std::byte> world_local_ps_spv;
+    std::vector<std::byte> world_terrain_ps_spv;
     std::vector<std::byte> world_simple_ps_spv;
     std::vector<std::byte> world_alphatest_ps_spv;
     std::vector<std::byte> prop_vs_spv;
     std::vector<std::byte> prop_skinned_vs_spv;
     std::vector<std::byte> prop_ps_spv;
+    std::vector<std::byte> prop_simple_ps_spv;
     std::vector<std::byte> prop_alphatest_ps_spv;
     std::vector<std::byte> teeth_ps_spv;
     std::vector<std::byte> eyes_ps_spv;
@@ -1100,6 +1106,9 @@ struct WorldRenderer::Impl {
     // Pipelines (handles + cached raw VkPipeline to avoid slot/generation lookup per draw)
     rhi::PipelineHandle skybox_pipe{};
     rhi::PipelineHandle world_opaque_cull_back_pipe{};
+    rhi::PipelineHandle world_baked_opaque_cull_back_pipe{};
+    rhi::PipelineHandle world_local_opaque_cull_back_pipe{};
+    rhi::PipelineHandle world_terrain_opaque_cull_back_pipe{};
     rhi::PipelineHandle world_simple_opaque_cull_back_pipe{};
     rhi::PipelineHandle world_opaque_no_cull_pipe{};
     rhi::PipelineHandle world_alpha_test_cull_back_pipe{};
@@ -1107,6 +1116,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle world_translucent_pipe{};
     rhi::PipelineHandle world_additive_pipe{};
     rhi::PipelineHandle prop_opaque_cull_back_pipe{};
+    rhi::PipelineHandle prop_simple_cull_back_pipe{};
     rhi::PipelineHandle prop_opaque_no_cull_pipe{};
     rhi::PipelineHandle prop_alpha_test_cull_back_pipe{};
     rhi::PipelineHandle prop_alpha_test_no_cull_pipe{};
@@ -1185,6 +1195,9 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle depth_froxel_max_1x_pipe{};
     VkPipeline vk_skybox_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_baked_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_local_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_terrain_opaque_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_simple_opaque_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_opaque_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
@@ -1192,6 +1205,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_world_translucent_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_additive_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_simple_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_opaque_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
@@ -1312,6 +1326,7 @@ struct WorldRenderer::Impl {
     bool shadow_atlas_initialized = false;
     uint64_t last_shadow_hash = 0u;
     struct ShadowCasterCmd {
+        int32_t vertex_offset = 0;
         uint32_t index_count = 0;
         uint32_t first_index = 0;
         uint32_t draw_idx = 0;
@@ -1410,6 +1425,10 @@ struct WorldRenderer::Impl {
     // Active scene GPU resources
     bool has_scene = false;
     rhi::BufferHandle vertex_buffer{};
+    VkIndexType world_index_type = VK_INDEX_TYPE_UINT32;
+    VkIndexType water_index_type = VK_INDEX_TYPE_UINT32;
+    VkIndexType prop_index_type = VK_INDEX_TYPE_UINT32;
+    VkIndexType skinned_index_type = VK_INDEX_TYPE_UINT32;
     rhi::BufferHandle index_buffer{};
     uint32_t index_count = 0;
     rhi::BufferHandle water_vertex_buffer{};
@@ -1966,6 +1985,9 @@ struct WorldRenderer::Impl {
         };
         kill(skybox_pipe, vk_skybox_pipe);
         kill(world_opaque_cull_back_pipe, vk_world_opaque_cull_back_pipe);
+        kill(world_baked_opaque_cull_back_pipe, vk_world_baked_opaque_cull_back_pipe);
+        kill(world_local_opaque_cull_back_pipe, vk_world_local_opaque_cull_back_pipe);
+        kill(world_terrain_opaque_cull_back_pipe, vk_world_terrain_opaque_cull_back_pipe);
         kill(world_simple_opaque_cull_back_pipe, vk_world_simple_opaque_cull_back_pipe);
         kill(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe);
         kill(world_alpha_test_cull_back_pipe, vk_world_alpha_test_cull_back_pipe);
@@ -1973,6 +1995,7 @@ struct WorldRenderer::Impl {
         kill(world_translucent_pipe, vk_world_translucent_pipe);
         kill(world_additive_pipe, vk_world_additive_pipe);
         kill(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe);
+        kill(prop_simple_cull_back_pipe, vk_prop_simple_cull_back_pipe);
         kill(prop_opaque_no_cull_pipe, vk_prop_opaque_no_cull_pipe);
         kill(prop_alpha_test_cull_back_pipe, vk_prop_alpha_test_cull_back_pipe);
         kill(prop_alpha_test_no_cull_pipe, vk_prop_alpha_test_no_cull_pipe);
@@ -2072,11 +2095,12 @@ struct WorldRenderer::Impl {
             return rhi->create_graphics_pipeline(d);
         };
 
-        auto make_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
-                                  bool alpha_test) -> Result<rhi::PipelineHandle> {
+        auto make_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend, bool alpha_test,
+                                  bool simple = false) -> Result<rhi::PipelineHandle> {
             rhi::GraphicsPipelineDesc d{};
             d.vertex_spirv = prop_vs_spv;
             d.fragment_spirv = (alpha_test && !use_msaa) ? prop_alphatest_ps_spv : prop_ps_spv;
+            if (simple) d.fragment_spirv = prop_simple_ps_spv;
             d.vertex_bindings = prop_bindings;
             d.vertex_attributes = prop_attrs;
             d.color_format = hdr_format;
@@ -2119,7 +2143,6 @@ struct WorldRenderer::Impl {
         {
             rhi::GraphicsPipelineDesc sd{};
             sd.vertex_spirv = world_vs_spv;
-            sd.fragment_spirv = world_simple_ps_spv;
             sd.vertex_bindings = world_bindings;
             sd.vertex_attributes = world_attrs;
             sd.color_format = hdr_format;
@@ -2131,6 +2154,22 @@ struct WorldRenderer::Impl {
             sd.depth_write_enable = true;
             sd.depth_compare = rhi::DepthCompare::LessEqual;
             sd.blend_mode = rhi::BlendMode::Opaque;
+            sd.fragment_spirv = world_baked_ps_spv;
+            if (auto r = assign_pipe(world_baked_opaque_cull_back_pipe, vk_world_baked_opaque_cull_back_pipe,
+                                     rhi->create_graphics_pipeline(sd));
+                !r)
+                return r;
+            sd.fragment_spirv = world_local_ps_spv;
+            if (auto r = assign_pipe(world_local_opaque_cull_back_pipe, vk_world_local_opaque_cull_back_pipe,
+                                     rhi->create_graphics_pipeline(sd));
+                !r)
+                return r;
+            sd.fragment_spirv = world_terrain_ps_spv;
+            if (auto r = assign_pipe(world_terrain_opaque_cull_back_pipe, vk_world_terrain_opaque_cull_back_pipe,
+                                     rhi->create_graphics_pipeline(sd));
+                !r)
+                return r;
+            sd.fragment_spirv = world_simple_ps_spv;
             if (auto r = assign_pipe(world_simple_opaque_cull_back_pipe, vk_world_simple_opaque_cull_back_pipe,
                                      rhi->create_graphics_pipeline(sd));
                 !r)
@@ -2159,6 +2198,10 @@ struct WorldRenderer::Impl {
 
         if (auto r = assign_pipe(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe,
                                  make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+            !r)
+            return r;
+        if (auto r = assign_pipe(prop_simple_cull_back_pipe, vk_prop_simple_cull_back_pipe,
+                                 make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false, true));
             !r)
             return r;
         if (auto r = assign_pipe(prop_opaque_no_cull_pipe, vk_prop_opaque_no_cull_pipe,
@@ -2611,7 +2654,7 @@ struct WorldRenderer::Impl {
     }
 
     bool push_indirect_cmd(uint32_t cmd_index_count, uint32_t first_index, uint32_t first_instance,
-                           uint32_t& io_cmd_idx) noexcept {
+                           uint32_t& io_cmd_idx, int32_t vertex_offset = 0) noexcept {
         if (!indirect_cmds_mapped || indirect_cmd_cursor >= k_max_indirect_cmds_per_frame) {
             if (!draw_ring_overflow_warned) {
                 draw_ring_overflow_warned = true;
@@ -2625,7 +2668,7 @@ struct WorldRenderer::Impl {
         c.indexCount = cmd_index_count;
         c.instanceCount = 1u;
         c.firstIndex = first_index;
-        c.vertexOffset = 0;
+        c.vertexOffset = vertex_offset;
         c.firstInstance = first_instance;
         return true;
     }
@@ -2776,10 +2819,13 @@ struct WorldRenderer::Impl {
         return true;
     }
 
+    enum class WorldPass { Full, Reflection, Baked, SimpleLocal };
+
     void draw_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, const glm::mat4& view_proj,
                          const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind, const CameraParams& camera,
                          uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes,
-                         bool use_refl_pipes = false) {
+                         WorldPass pass = WorldPass::Full) {
+        const bool use_refl_pipes = pass == WorldPass::Reflection;
 
         if (batch_entities.empty()) return;
 
@@ -2844,6 +2890,7 @@ struct WorldRenderer::Impl {
             if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
             const GpuMaterial& mat = gpu_materials[batch.material_index];
 
+            const auto draw_data = build_world_draw_data(batch, cb, mat, camera);
             const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
             VkPipeline desired_pipe = VK_NULL_HANDLE;
             if (use_refl_pipes) {
@@ -2856,10 +2903,24 @@ struct WorldRenderer::Impl {
                                         batch.env_cubemap_bindless == rhi::k_invalid_bindless_index &&
                                         ((mat.base_flags & k_complex_world_mask) == 0u) &&
                                         vk_world_simple_opaque_cull_back_pipe != VK_NULL_HANDLE;
-                desired_pipe = force_no_cull
-                                   ? vk_world_opaque_no_cull_pipe
-                                   : (use_simple ? vk_world_simple_opaque_cull_back_pipe
-                                                 : vk_world_opaque_cull_back_pipe);
+                if (force_no_cull) {
+                    desired_pipe = vk_world_opaque_no_cull_pipe;
+                } else if (use_simple) {
+                    desired_pipe = vk_world_simple_opaque_cull_back_pipe;
+                } else if ((mat.base_flags & (k_mat_flag_seamless | k_mat_flag_refract)) != 0u) {
+                    desired_pipe = vk_world_opaque_cull_back_pipe;
+                } else if (pass == WorldPass::Baked) {
+                    // Match SLW_WORLD_TERRAIN against the effective flags, including debug and quality overrides.
+                    const auto flags = draw_data.flags;
+                    const bool terrain =
+                        (flags & ~k_mat_flag_has_base2) == (k_mat_flag_displacement | k_mat_flag_has_bump);
+                    desired_pipe =
+                        terrain ? vk_world_terrain_opaque_cull_back_pipe : vk_world_baked_opaque_cull_back_pipe;
+                } else if (pass == WorldPass::SimpleLocal) {
+                    desired_pipe = vk_world_local_opaque_cull_back_pipe;
+                } else {
+                    desired_pipe = vk_world_opaque_cull_back_pipe;
+                }
             } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
                 desired_pipe = force_no_cull ? vk_world_alpha_test_no_cull_pipe : vk_world_alpha_test_cull_back_pipe;
             } else {
@@ -2870,7 +2931,7 @@ struct WorldRenderer::Impl {
             const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
             const bool is_dynamic = (link && link->state_entity != entt::null);
 
-            const uint32_t draw_idx = alloc_world_draw(build_world_draw_data(batch, cb, mat, camera));
+            const uint32_t draw_idx = alloc_world_draw(draw_data);
             if (draw_idx == UINT32_MAX) break;
 
             if (desired_pipe != active_pipe) {
@@ -2914,7 +2975,7 @@ struct WorldRenderer::Impl {
                               VkBuffer prop_ib, VkBuffer skinned_vb, VkBuffer skinned_ib, const glm::mat4& view_proj,
                               const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind,
                               const CameraParams& camera, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
-                              uint32_t& io_push_bytes, bool use_refl_pipes = false) {
+                              uint32_t& io_push_bytes, bool use_refl_pipes = false, bool simple_lighting = false) {
 
         if (batch_entities.empty()) return;
 
@@ -3038,7 +3099,11 @@ struct WorldRenderer::Impl {
                 if (use_refl_pipes) {
                     desired_pipe = force_no_cull ? vk_refl_prop_no_cull_pipe : vk_refl_prop_cull_back_pipe;
                 } else if (pass_kind == scene::RenderPassKind::Opaque) {
-                    desired_pipe = force_no_cull ? vk_prop_opaque_no_cull_pipe : vk_prop_opaque_cull_back_pipe;
+                    const bool use_simple =
+                        simple_lighting && (mat.prop_extra_flags & (k_prop_flag_phong | k_prop_flag_rim_light)) == 0u;
+                    desired_pipe = force_no_cull
+                                       ? vk_prop_opaque_no_cull_pipe
+                                       : (use_simple ? vk_prop_simple_cull_back_pipe : vk_prop_opaque_cull_back_pipe);
                 } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
                     desired_pipe = force_no_cull ? vk_prop_alpha_test_no_cull_pipe : vk_prop_alpha_test_cull_back_pipe;
                 } else {
@@ -3058,10 +3123,10 @@ struct WorldRenderer::Impl {
                 if (active_geo != want_geo) {
                     if (want_geo == 1) {
                         vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
-                        vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
+                        vkCmdBindIndexBuffer(cmd, skinned_ib, 0, skinned_index_type);
                     } else {
                         vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
-                        vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
+                        vkCmdBindIndexBuffer(cmd, prop_ib, 0, prop_index_type);
                     }
                     active_geo = want_geo;
                 }
@@ -3080,7 +3145,7 @@ struct WorldRenderer::Impl {
             }
 
             uint32_t cmd_idx = 0u;
-            if (!push_indirect_cmd(pb.index_count, pb.first_index, draw_idx, cmd_idx)) break;
+            if (!push_indirect_cmd(pb.index_count, pb.first_index, draw_idx, cmd_idx, pb.vertex_offset)) break;
             if (run_count == 0u) run_start = cmd_idx;
             run_count += 1u;
         }
@@ -3151,7 +3216,7 @@ struct WorldRenderer::Impl {
                     run_count = 0u;
                     if (active_geo != 0) {
                         vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb, &vb_offset);
-                        vkCmdBindIndexBuffer(cmd, world_ib, 0, VK_INDEX_TYPE_UINT32);
+                        vkCmdBindIndexBuffer(cmd, world_ib, 0, world_index_type);
                         active_geo = 0;
                     }
                     if (pipe != active_pipe) {
@@ -3211,10 +3276,10 @@ struct WorldRenderer::Impl {
                     if (active_geo != want_geo) {
                         if (want_geo == 2) {
                             vkCmdBindVertexBuffers(cmd, 0, 1, &skinned_vb, &vb_offset);
-                            vkCmdBindIndexBuffer(cmd, skinned_ib, 0, VK_INDEX_TYPE_UINT32);
+                            vkCmdBindIndexBuffer(cmd, skinned_ib, 0, skinned_index_type);
                         } else {
                             vkCmdBindVertexBuffers(cmd, 0, 1, &prop_vb, &vb_offset);
-                            vkCmdBindIndexBuffer(cmd, prop_ib, 0, VK_INDEX_TYPE_UINT32);
+                            vkCmdBindIndexBuffer(cmd, prop_ib, 0, prop_index_type);
                         }
                         active_geo = want_geo;
                     }
@@ -3231,7 +3296,7 @@ struct WorldRenderer::Impl {
                     static_mvp_pushed = true;
                 }
                 uint32_t cmd_idx = 0u;
-                if (!push_indirect_cmd(pb.index_count, pb.first_index, draw_idx, cmd_idx)) break;
+                if (!push_indirect_cmd(pb.index_count, pb.first_index, draw_idx, cmd_idx, pb.vertex_offset)) break;
                 if (run_count == 0u) run_start = cmd_idx;
                 run_count += 1u;
             }
@@ -3269,7 +3334,7 @@ struct WorldRenderer::Impl {
         }
         const VkDeviceSize vb_offset = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &world_vb, &vb_offset);
-        vkCmdBindIndexBuffer(cmd, world_ib, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdBindIndexBuffer(cmd, world_ib, 0, water_index_type);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, active_pipe);
         io_pipe_binds += 1u;
 
@@ -3706,11 +3771,15 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     // 2. Load compiled SPIR-V shaders
     auto world_vs = rhi::vk::load_spirv_file(shader_dir / "world_vs.spv");
     auto world_ps = rhi::vk::load_spirv_file(shader_dir / "world_ps.spv");
+    auto world_baked_ps = rhi::vk::load_spirv_file(shader_dir / "world_baked_ps.spv");
+    auto world_local_ps = rhi::vk::load_spirv_file(shader_dir / "world_local_ps.spv");
+    auto world_terrain_ps = rhi::vk::load_spirv_file(shader_dir / "world_terrain_ps.spv");
     auto world_simple_ps = rhi::vk::load_spirv_file(shader_dir / "world_simple_ps.spv");
     auto world_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "world_alphatest_ps.spv");
     auto prop_vs = rhi::vk::load_spirv_file(shader_dir / "prop_vs.spv");
     auto prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
     auto prop_ps = rhi::vk::load_spirv_file(shader_dir / "prop_ps.spv");
+    auto prop_simple_ps = rhi::vk::load_spirv_file(shader_dir / "prop_simple_ps.spv");
     auto prop_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "prop_alphatest_ps.spv");
     auto teeth_ps = rhi::vk::load_spirv_file(shader_dir / "teeth_ps.spv");
     auto eyes_ps = rhi::vk::load_spirv_file(shader_dir / "eyes_ps.spv");
@@ -3756,27 +3825,30 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto depth_froxel_max_cs = rhi::vk::load_spirv_file(shader_dir / "depth_froxel_max_cs.spv");
     auto depth_froxel_max_1x_cs = rhi::vk::load_spirv_file(shader_dir / "depth_froxel_max_1x_cs.spv");
 
-    if (!world_vs || !world_ps || !world_simple_ps || !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps ||
-        !prop_alphatest_ps || !teeth_ps || !eyes_ps || !eye_refract_ps || !sky_vs || !sky_ps || !water_vs || !water_ps ||
-        !water_1x_ps || !sprite_vs ||
-        !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs ||
-        !tone_vs || !tone_ps || !tone_1x_ps || !post_aa_ps || !bloom_prefilter_ps || !bloom_downsample_ps ||
-        !bloom_upsample_ps || !bloom_prefilter_cs || !bloom_downsample_cs || !bloom_upsample_cs ||
-        !shadow_world_vs || !shadow_prop_vs || !shadow_prop_skinned_vs || !shadow_at_world_ps || !shadow_at_prop_ps ||
-        !froxel_inject_cs || !froxel_integrate_cs || !godray_screen_ps || !vol_composite_ps || !vol_composite_1x_ps ||
-        !contact_shadow_ps || !contact_shadow_1x_ps || !contact_shadow_cs || !depth_froxel_max_cs ||
-        !depth_froxel_max_1x_cs) {
+    if (!world_vs || !world_ps || !world_baked_ps || !world_local_ps || !world_terrain_ps || !world_simple_ps ||
+        !world_alphatest_ps || !prop_vs || !prop_skinned_vs || !prop_ps || !prop_simple_ps || !prop_alphatest_ps ||
+        !teeth_ps || !eyes_ps || !eye_refract_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps ||
+        !sprite_vs || !sprite_ps || !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs || !tone_ps ||
+        !tone_1x_ps || !post_aa_ps || !bloom_prefilter_ps || !bloom_downsample_ps || !bloom_upsample_ps ||
+        !bloom_prefilter_cs || !bloom_downsample_cs || !bloom_upsample_cs || !shadow_world_vs || !shadow_prop_vs ||
+        !shadow_prop_skinned_vs || !shadow_at_world_ps || !shadow_at_prop_ps || !froxel_inject_cs ||
+        !froxel_integrate_cs || !godray_screen_ps || !vol_composite_ps || !vol_composite_1x_ps || !contact_shadow_ps ||
+        !contact_shadow_1x_ps || !contact_shadow_cs || !depth_froxel_max_cs || !depth_froxel_max_1x_cs) {
         shutdown();
         return make_error(ErrorCode::IoError, "Missing compiled SPIR-V shaders in '{}'", shader_dir.string());
     }
 
     m_impl->world_vs_spv = std::move(*world_vs);
     m_impl->world_ps_spv = std::move(*world_ps);
+    m_impl->world_baked_ps_spv = std::move(*world_baked_ps);
+    m_impl->world_local_ps_spv = std::move(*world_local_ps);
+    m_impl->world_terrain_ps_spv = std::move(*world_terrain_ps);
     m_impl->world_simple_ps_spv = std::move(*world_simple_ps);
     m_impl->world_alphatest_ps_spv = std::move(*world_alphatest_ps);
     m_impl->prop_vs_spv = std::move(*prop_vs);
     m_impl->prop_skinned_vs_spv = std::move(*prop_skinned_vs);
     m_impl->prop_ps_spv = std::move(*prop_ps);
+    m_impl->prop_simple_ps_spv = std::move(*prop_simple_ps);
     m_impl->prop_alphatest_ps_spv = std::move(*prop_alphatest_ps);
     m_impl->teeth_ps_spv = std::move(*teeth_ps);
     m_impl->eyes_ps_spv = std::move(*eyes_ps);
@@ -4635,6 +4707,30 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_stats = {};
     };
 
+    std::vector<int32_t> prop_offsets(scene.prop_batches.size());
+    size_t original_bytes = 0;
+    size_t uploaded_bytes = 0;
+    auto upload_index_buffer = [&](std::span<const uint32_t> src, VkIndexType& type, bool props = false,
+                                   bool skinned = false) {
+        auto packed = props ? detail::compact_indices(src, scene.prop_batches, skinned) : detail::compact_indices(src);
+        auto data = std::as_bytes(src);
+        type = VK_INDEX_TYPE_UINT32;
+        if (!packed.indices.empty()) {
+            type = VK_INDEX_TYPE_UINT16;
+            data = std::as_bytes(std::span<const uint16_t>(packed.indices));
+            for (size_t i = 0; i < packed.vertex_offsets.size(); ++i) {
+                if (scene.prop_batches[i].is_skinned == skinned) prop_offsets[i] = packed.vertex_offsets[i];
+            }
+        }
+        original_bytes += src.size_bytes();
+        uploaded_bytes += data.size();
+        rhi::BufferDesc desc{};
+        desc.size_bytes = data.size();
+        desc.usage = rhi::k_buffer_usage_index;
+        desc.host_visible = false;
+        return m_impl->rhi->create_buffer(desc, data);
+    };
+
     // 1. Pack & upload compact GpuWorldVertex buffer (64 B -> 32 B)
     if (!scene.vertices.empty()) {
         std::vector<GpuWorldVertex> gpu_verts;
@@ -4771,12 +4867,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             }
             m_impl->water_vertex_buffer = *wvb_res;
 
-            rhi::BufferDesc wib_desc{};
-            wib_desc.size_bytes = static_cast<uint64_t>(water_indices.size()) * sizeof(uint32_t);
-            wib_desc.usage = rhi::k_buffer_usage_index;
-            wib_desc.host_visible = false;
-            auto wib_res =
-                m_impl->rhi->create_buffer(wib_desc, std::as_bytes(std::span<const uint32_t>(water_indices)));
+            auto wib_res = upload_index_buffer(water_indices, m_impl->water_index_type);
             if (!wib_res) {
                 fail_cleanup();
                 return std::unexpected(wib_res.error());
@@ -4786,11 +4877,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     }
 
     if (!upload_indices.empty()) {
-        rhi::BufferDesc ib_desc{};
-        ib_desc.size_bytes = static_cast<uint64_t>(upload_indices.size()) * sizeof(uint32_t);
-        ib_desc.usage = rhi::k_buffer_usage_index;
-        ib_desc.host_visible = false;
-        auto ib_res = m_impl->rhi->create_buffer(ib_desc, std::as_bytes(upload_indices));
+        auto ib_res = upload_index_buffer(upload_indices, m_impl->world_index_type);
         if (!ib_res) {
             fail_cleanup();
             return std::unexpected(ib_res.error());
@@ -4799,7 +4886,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->index_count = static_cast<uint32_t>(upload_indices.size());
     }
 
-    // 2b. Pack & upload compact static prop vertex/index buffers (44 B -> 24 B) and lighting storage buffer (Set 0, binding 2)
+    // 2b. Pack & upload compact static prop vertex/index buffers (44 B -> 28 B) and lighting storage buffer (Set 0, binding 2)
     if (!scene.prop_vertices.empty()) {
         std::vector<GpuPropVertex> gpu_prop_verts;
         gpu_prop_verts.reserve(scene.prop_vertices.size());
@@ -4820,12 +4907,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     }
 
     if (!scene.prop_indices.empty()) {
-        rhi::BufferDesc pib_desc{};
-        pib_desc.size_bytes = static_cast<uint64_t>(scene.prop_indices.size()) * sizeof(uint32_t);
-        pib_desc.usage = rhi::k_buffer_usage_index;
-        pib_desc.host_visible = false;
-        auto pib_res =
-            m_impl->rhi->create_buffer(pib_desc, std::as_bytes(std::span<const uint32_t>(scene.prop_indices)));
+        auto pib_res = upload_index_buffer(scene.prop_indices, m_impl->prop_index_type, true);
         if (!pib_res) {
             fail_cleanup();
             return std::unexpected(pib_res.error());
@@ -4833,7 +4915,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->prop_index_buffer = *pib_res;
     }
 
-    // 2c. Pack & upload compact GPU-skinned prop vertex/index buffers (64 B -> 28 B)
+    // 2c. Pack & upload compact GPU-skinned prop vertex/index buffers (64 B -> 32 B)
     if (!scene.skinned_vertices.empty()) {
         std::vector<GpuSkinnedVertex> gpu_skinned_verts;
         gpu_skinned_verts.reserve(scene.skinned_vertices.size());
@@ -4853,18 +4935,14 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         m_impl->skinned_vertex_buffer = *svb_res;
     }
     if (!scene.skinned_indices.empty()) {
-        rhi::BufferDesc sib_desc{};
-        sib_desc.size_bytes = static_cast<uint64_t>(scene.skinned_indices.size()) * sizeof(uint32_t);
-        sib_desc.usage = rhi::k_buffer_usage_index;
-        sib_desc.host_visible = false;
-        auto sib_res =
-            m_impl->rhi->create_buffer(sib_desc, std::as_bytes(std::span<const uint32_t>(scene.skinned_indices)));
+        auto sib_res = upload_index_buffer(scene.skinned_indices, m_impl->skinned_index_type, true, true);
         if (!sib_res) {
             fail_cleanup();
             return std::unexpected(sib_res.error());
         }
         m_impl->skinned_index_buffer = *sib_res;
     }
+    log::info("Index buffers: {} bytes uploaded ({} bytes before packing)", uploaded_bytes, original_bytes);
     m_impl->skeletons = scene.skeletons;
 
     if (scene.prop_batches.empty()) {
@@ -5446,6 +5524,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         const entt::entity e = m_impl->render_registry.create();
         RenderPropBatchComponent pc{};
         pc.first_index = pb.first_index;
+        pc.vertex_offset = prop_offsets[i];
         pc.index_count = pb.index_count;
         pc.material_index = pb.material_index;
         pc.light_entry_index = i;
@@ -7317,6 +7396,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 Impl::ShadowCasterCmd sc{};
                 sc.index_count = pb.index_count;
                 sc.first_index = pb.first_index;
+                sc.vertex_offset = pb.vertex_offset;
                 sc.draw_idx = draw_idx;
                 sc.alpha_test = (pb.pass_kind == scene::RenderPassKind::AlphaTest);
                 if (const auto* link = m_impl->render_registry.try_get<DynamicEntityLinkComponent>(ent);
@@ -7371,7 +7451,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 for (const auto& sc : bucket) {
                     if (!frustum.intersects_aabb(sc.bounds_min, sc.bounds_max)) continue;
                     uint32_t cmd_idx = 0u;
-                    if (!m_impl->push_indirect_cmd(sc.index_count, sc.first_index, sc.draw_idx, cmd_idx)) break;
+                    if (!m_impl->push_indirect_cmd(sc.index_count, sc.first_index, sc.draw_idx, cmd_idx,
+                                                   sc.vertex_offset))
+                        break;
                     if (run_count == 0u) run_start = cmd_idx;
                     run_count += 1u;
                 }
@@ -7414,7 +7496,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     const VkBuffer ib = rhi->get_vk_buffer(m_impl->index_buffer);
                     const VkDeviceSize vb_off = 0;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_off);
-                    vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->world_index_type);
 
                     emit_mdi_shadow_bucket(m_impl->scratch_sw_opq, m_impl->vk_shadow_world_pipe, tile_frustum);
                     emit_mdi_shadow_bucket(m_impl->scratch_sw_at, m_impl->vk_shadow_world_at_pipe, tile_frustum);
@@ -7453,7 +7535,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     const VkBuffer ib = rhi->get_vk_buffer(m_impl->prop_index_buffer);
                     const VkDeviceSize vb_off = 0;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_off);
-                    vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->prop_index_type);
                     emit_mdi_shadow_bucket(m_impl->scratch_sp_opq, m_impl->vk_shadow_prop_pipe, tile_frustum);
                     emit_mdi_shadow_bucket(m_impl->scratch_sp_at, m_impl->vk_shadow_prop_at_pipe, tile_frustum);
                 }
@@ -7465,7 +7547,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     const VkBuffer ib = rhi->get_vk_buffer(m_impl->skinned_index_buffer);
                     const VkDeviceSize vb_off = 0;
                     vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_off);
-                    vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+                    vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->skinned_index_type);
                     emit_mdi_shadow_bucket(m_impl->scratch_ssk_opq, m_impl->vk_shadow_prop_skinned_pipe, tile_frustum);
                     emit_mdi_shadow_bucket(m_impl->scratch_ssk_at, m_impl->vk_shadow_prop_skinned_at_pipe,
                                            tile_frustum);
@@ -7594,6 +7676,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         }
     };
 
+    const VkQueryPool statistics = gpu_query ? gpu_query->statistics : VK_NULL_HANDLE;
+    if (statistics) {
+        vkCmdResetQueryPool(cmd, statistics, 0, FrameGpuQuery::k_statistics_count);
+        vkCmdBeginQuery(cmd, statistics, 0, 0);
+    }
     // Phase 2: 1x planar reflection pass (before Pass A, clipped above dominantPlaneZ)
     if (has_planar_refl) {
         rhi::vk::VkDeviceContext::cmd_transition_image(
@@ -7639,6 +7726,21 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
 
         vkCmdBeginRendering(cmd, &r_ri);
         VkRect2D r_sc{ { 0, 0 }, { m_impl->refl_width, m_impl->refl_height } };
+        // Only upward rays from the mirrored eye can reach water within the shader's +/-2 unit band.
+        // In the unmirrored view these are downward rays. Bound the horizon across both screen edges,
+        // accounting for roll, and keep the full target for rotor wash or a near-plane crossing.
+        if (camera.origin.z - dominant_plane_z > 2.1f && fg.rotor_wash_params.x <= 0.0f) {
+            const float up_z = world_view[2][1] / world_proj[1][1];
+            const float min_z = -world_view[2][2] - std::abs(world_view[2][0] / world_proj[0][0]);
+            if (up_z > 0.001f) {
+                // water.hlsl clamps the vertical wave offset to 0.038 UV. Leave room for bilinear filtering.
+                const float top = 0.5f * (1.0f + min_z / up_z) - 0.04f;
+                const float height = static_cast<float>(m_impl->refl_height);
+                const auto skip = static_cast<int32_t>(std::clamp(top * height - 2.0f, 0.0f, height - 1.0f));
+                r_sc.offset.y = skip;
+                r_sc.extent.height -= static_cast<uint32_t>(skip);
+            }
+        }
         vkCmdSetScissor(cmd, 0, 1, &r_sc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
@@ -7647,11 +7749,12 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             (!refl_world_opaque.empty() || !refl_world_alpha_test.empty())) {
             const VkDeviceSize vb_offset = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
-            vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->world_index_type);
             m_impl->draw_batch_list(cmd, refl_world_opaque, refl_view_proj, refl_cam_pos, scene::RenderPassKind::Opaque,
-                                    camera, draw_calls, pipe_binds, push_bytes, true);
+                                    camera, draw_calls, pipe_binds, push_bytes, Impl::WorldPass::Reflection);
             m_impl->draw_batch_list(cmd, refl_world_alpha_test, refl_view_proj, refl_cam_pos,
-                                    scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes, true);
+                                    scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes,
+                                    Impl::WorldPass::Reflection);
         }
         if (has_any_prop_geo && (!refl_prop_opaque.empty() || !refl_prop_alpha_test.empty())) {
             m_impl->draw_prop_batch_list(cmd, refl_prop_opaque, pvb, pib, svb, sib, refl_view_proj, refl_cam_pos,
@@ -7669,13 +7772,13 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 (!refl_sky3d_opaque.empty() || !refl_sky3d_alpha_test.empty())) {
                 const VkDeviceSize vb_offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
-                vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->world_index_type);
                 m_impl->draw_batch_list(cmd, refl_sky3d_opaque, refl_sky3d_view_proj, sky_ref,
                                         scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes,
-                                        true);
+                                        Impl::WorldPass::Reflection);
                 m_impl->draw_batch_list(cmd, refl_sky3d_alpha_test, refl_sky3d_view_proj, sky_ref,
                                         scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes,
-                                        true);
+                                        Impl::WorldPass::Reflection);
             }
             if (has_any_prop_geo && (!refl_sky3d_prop_opaque.empty() || !refl_sky3d_prop_alpha_test.empty())) {
                 m_impl->draw_prop_batch_list(cmd, refl_sky3d_prop_opaque, pvb, pib, svb, sib, refl_sky3d_view_proj,
@@ -7696,6 +7799,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
+    if (statistics) vkCmdEndQuery(cmd, statistics, 0);
     if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 2u);
     }
@@ -7755,27 +7859,45 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         vkCmdSetScissor(cmd, 0, 1, &sc);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
 
+        if (statistics) vkCmdBeginQuery(cmd, statistics, 1, 0);
         // 1. Main World Opaque + AlphaTest in [0.000, worldMaxDepth]
         set_depth_range_viewport(0.0f, world_max_depth);
         if (m_impl->has_scene) {
             if (vb != VK_NULL_HANDLE && ib != VK_NULL_HANDLE) {
                 const VkDeviceSize vb_offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
-                vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->world_index_type);
+                // Match EvalClusteredWorldDiffuse, including directional lights outside the cluster grid.
+                const bool baked_only =
+                    non_baked_point_spot_count == 0u && std::ranges::all_of(dir_lights, [](const auto& light) {
+                        return (light.flags & ecs::k_light_flag_baked_in_lightmap) != 0u;
+                    });
+                const auto world_pass =
+                    baked_only ? Impl::WorldPass::Baked
+                               : (has_local_shadow_or_cookie ? Impl::WorldPass::Full : Impl::WorldPass::SimpleLocal);
                 m_impl->draw_batch_list(cmd, vis.world_opaque, world_view_proj, camera.origin,
-                                        scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes);
+                                        scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes,
+                                        world_pass);
                 m_impl->draw_batch_list(cmd, vis.world_alpha_test, world_view_proj, camera.origin,
                                         scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes);
             }
+        }
+        if (statistics) {
+            vkCmdEndQuery(cmd, statistics, 1);
+            vkCmdBeginQuery(cmd, statistics, 2, 0);
+        }
+        if (m_impl->has_scene) {
             if (has_any_prop_geo && (!world_prop_opaque.empty() || !world_prop_alpha_test.empty())) {
                 m_impl->draw_prop_batch_list(cmd, world_prop_opaque, pvb, pib, svb, sib, world_view_proj, camera.origin,
-                                             scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes);
+                                             scene::RenderPassKind::Opaque, camera, draw_calls, pipe_binds, push_bytes,
+                                             false, !has_local_shadow_or_cookie && sun_cascade_count == 0u);
                 m_impl->draw_prop_batch_list(cmd, world_prop_alpha_test, pvb, pib, svb, sib, world_view_proj,
                                              camera.origin, scene::RenderPassKind::AlphaTest, camera, draw_calls,
                                              pipe_binds, push_bytes);
             }
         }
 
+        if (statistics) vkCmdEndQuery(cmd, statistics, 2);
         t_after_pass1 = std::chrono::steady_clock::now();
         if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
             vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool,
@@ -7789,9 +7911,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 (!vis.sky3d_opaque.empty() || !vis.sky3d_alpha_test.empty())) {
                 const VkDeviceSize vb_offset = 0;
                 vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &vb_offset);
-                vkCmdBindIndexBuffer(cmd, ib, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdBindIndexBuffer(cmd, ib, 0, m_impl->world_index_type);
                 m_impl->draw_batch_list(cmd, vis.sky3d_opaque, sky3d_view_proj, sky_ref, scene::RenderPassKind::Opaque,
-                                        camera, draw_calls, pipe_binds, push_bytes);
+                                        camera, draw_calls, pipe_binds, push_bytes, Impl::WorldPass::Baked);
                 m_impl->draw_batch_list(cmd, vis.sky3d_alpha_test, sky3d_view_proj, sky_ref,
                                         scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes);
             }

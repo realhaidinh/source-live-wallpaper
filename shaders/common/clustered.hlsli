@@ -118,7 +118,11 @@ float SampleShadowSlotPcf(uint slotIdx, float3 worldPos, float3 N)
 
 float SampleSunCsmShadow(float3 worldPos, float3 N, float viewDepth)
 {
+#ifdef SLW_PROP_SIMPLE
+    const uint cascadeCount = 0u;
+#else
     uint cascadeCount = g_frame.shadowAndVolMeta.x;
+#endif
     if (cascadeCount == 0u || viewDepth > g_frame.csmSplits.w)
     {
         return 1.0f;
@@ -334,6 +338,15 @@ float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
     return light.color * cookieTint * (ndotl * atten * shadow);
 }
 
+bool HasLocalShadowOrCookie()
+{
+#if defined(SLW_PROP_SIMPLE) || defined(SLW_WORLD_LOCAL)
+    return false;
+#else
+    return (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE) != 0u;
+#endif
+}
+
 float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
 {
     // lightCountsAndFlags.w holds nonBakedPointSpotCount (sorted first in g_lights & g_clusterIndices).
@@ -341,7 +354,7 @@ float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 wor
     float3 accum = float3(0.0f, 0.0f, 0.0f);
     if (nonBakedCount > 0u)
     {
-        bool hasSpecial = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE) != 0u;
+        bool hasSpecial = HasLocalShadowOrCookie();
         uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
         if (WaveActiveAllEqual(clusterIdx))
         {
@@ -399,7 +412,13 @@ float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 wor
     {
         GpuLightData light = g_lights[dirOffset + d];
         if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+#ifdef SLW_WORLD_LOCAL
+        // The renderer packs only directional lights after dirOffset. Avoid inlining the spot shadow path.
+        if ((light.flags & SLW_LIGHT_FLAG_ENABLED) != 0u)
+            accum += light.color * saturate(dot(N, light.position));
+#else
         accum += EvalClusterLightDiffuse(light, worldPos, N);
+#endif
     }
     return accum;
 }
@@ -427,7 +446,7 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
     // Clustered point & spot lights (both baked BspWorldLights and dynamic/stress lights).
     if (dirOffset > 0u)
     {
-        bool hasSpecial = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE) != 0u;
+        bool hasSpecial = HasLocalShadowOrCookie();
         uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
         if (WaveActiveAllEqual(clusterIdx))
         {
@@ -551,7 +570,7 @@ void EvalClusteredPropDiffuseAndSpecular(
 
     if (dirOffset > 0u)
     {
-        bool hasSpecial = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE) != 0u;
+        bool hasSpecial = HasLocalShadowOrCookie();
         uint clusterIdx = GetClusterIndex(fragCoordXY, viewDepth);
         if (WaveActiveAllEqual(clusterIdx))
         {
