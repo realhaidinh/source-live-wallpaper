@@ -16,6 +16,7 @@ namespace slw::sim {
 void SimWorld::set_navigation_data(const formats::AinGraph& ain, NavCollisionBvh collision_bvh) {
     m_nav_graph.load(ain);
     m_collision_bvh = std::move(collision_bvh);
+    m_collision_bvh.prepare_ground_queries();
 
     // Immediately ground all alive non-template ground NPCs (and perched birds near a floor) so frame 0 has no clipping.
     if (!m_collision_bvh.empty()) {

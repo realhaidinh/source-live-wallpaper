@@ -2366,7 +2366,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
 
     // 7d. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
     ctx.flush_pending_textures();
-    build_cubemap_probes(scene);
+    build_cubemap_probes(scene, options.solid_world_bvh);
 
     // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)
     {

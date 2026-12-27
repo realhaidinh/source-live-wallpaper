@@ -23,6 +23,9 @@ struct SceneBuildOptions {
     // Optional non-owning thread pool for parallel cold-load asset decoding (VTF, MDL, VHV, skeletons).
     // Ignored safely if null or if called from inside a worker thread.
     ThreadPool* thread_pool = nullptr;
+    // Optional caller-owned output. Reuse the probe tree on cold loads and
+    // reconstruct it from cached geometry on warm loads. Not a cache key.
+    geometry::TriangleBvh* solid_world_bvh = nullptr;
 };
 
 // Builds a GPU-ready WorldScene IR from a parsed BspFile and mounted VFS (with map pakfile mounted).

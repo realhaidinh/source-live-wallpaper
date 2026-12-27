@@ -659,6 +659,12 @@ int main(int argc, char** argv) {
         thread_pool = std::make_unique<slw::ThreadPool>();
         slw::log::info("ThreadPool enabled ({} workers)", thread_pool->worker_count());
     }
+    // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time / M11 interaction / --enable-audio
+    const bool enable_viewer_audio =
+        opt.enable_audio && opt.screenshot_path.empty() && opt.bench_frames == 0u && !opt.test_graphics_switch;
+    const bool use_local_sim = (opt.stress_lights > 0u || opt.stress_entities > 0u || opt.sim_time > 0.0f ||
+                                opt.cursor_norm.has_value() || opt.click_norm.has_value() || enable_viewer_audio);
+    slw::sim::NavCollisionBvh nav_bvh;
     slw::Result<slw::scene::WorldScene> scene_res = slw::scene::WorldScene{};
     if (!opt.preview_model.empty()) {
         auto mdl_res = slw::formats::load_static_model_from_vfs(vfs, opt.preview_model);
@@ -839,6 +845,7 @@ int main(int argc, char** argv) {
     } else {
         slw::scene::SceneBuildOptions build_opts{};
         build_opts.thread_pool = thread_pool.get();
+        if (use_local_sim) build_opts.solid_world_bvh = &nav_bvh;
         scene_res = slw::scene::load_world_scene_from_vfs(vfs, resolved_map_name, build_opts);
     }
     if (!scene_res) {
@@ -929,11 +936,6 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time / M11 interaction / --enable-audio
-    const bool enable_viewer_audio =
-        opt.enable_audio && opt.screenshot_path.empty() && opt.bench_frames == 0u && !opt.test_graphics_switch;
-    const bool use_local_sim = (opt.stress_lights > 0u || opt.stress_entities > 0u || opt.sim_time > 0.0f ||
-                                opt.cursor_norm.has_value() || opt.click_norm.has_value() || enable_viewer_audio);
     slw::audio::AudioEngine audio_engine;
     if (enable_viewer_audio) {
         slw::audio::AudioConfig acfg{};
@@ -987,13 +989,6 @@ int main(int argc, char** argv) {
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
     std::vector<slw::renderer::DynamicAnimState> dynamic_anims;
     if (use_local_sim) {
-        slw::sim::NavCollisionBvh nav_bvh;
-        {
-            std::vector<glm::vec3> col_pos;
-            std::vector<uint32_t> col_idx;
-            slw::scene::extract_solid_world_triangles(*scene_res, col_pos, col_idx);
-            nav_bvh.build(col_pos, col_idx);
-        }
         std::vector<slw::sim::EntityBounds> ent_bounds;
         std::vector<slw::sim::EntitySkeletonBinding> skel_bindings;
         ent_bounds.reserve(scene_res->dynamic_entities.size());

@@ -1,9 +1,11 @@
 #include "slw/core/triangle_bvh.hpp"
+#include "slw/core/simd.hpp"
 
 #include <glm/geometric.hpp>
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 
@@ -14,6 +16,9 @@ namespace {
 inline constexpr uint32_t k_max_leaf_tris = 4u;
 inline constexpr uint32_t k_max_bvh_depth = 48u;
 inline constexpr uint32_t k_max_bvh_stack = 64u;
+inline constexpr uint32_t k_leaf_bit = 1u << 31;
+inline constexpr float k_ground_normal_z = 0.55f;
+inline constexpr uint32_t k_sah_levels = 8;
 
 [[nodiscard]] bool intersect_ray_aabb(const glm::vec3& origin, const glm::vec3& inv_dir, float t_max,
                                       const glm::vec3& b_min, const glm::vec3& b_max, float& out_t_min) noexcept {
@@ -47,6 +52,7 @@ struct TriangleBvh::BuildTri {
 };
 
 void TriangleBvh::clear() {
+    m_ground_nodes.clear();
     m_surfaces.clear();
     m_tris.clear();
     m_nodes.clear();
@@ -176,6 +182,122 @@ void TriangleBvh::subdivide(uint32_t node_idx, std::span<const BuildTri> triangl
     subdivide(left_child_idx + 1u, triangles, tri_indices, first + left_count, count - left_count, depth + 1u);
 }
 
+void TriangleBvh::prepare_ground_queries() {
+    if (!m_ground_nodes.empty() || m_nodes.size() < 32 || m_nodes.size() >= k_leaf_bit) return;
+
+    // Preserve the binary walk's high-Z-first order, including ties. A
+    // spatial re-sort can change normals and footstep IDs on shared edges.
+    struct Bounds {
+        glm::vec3 lo{ std::numeric_limits<float>::max() };
+        glm::vec3 hi{ std::numeric_limits<float>::lowest() };
+        void include(const Bounds& other) {
+            lo = glm::min(lo, other.lo);
+            hi = glm::max(hi, other.hi);
+        }
+        float area() const {
+            const auto d = hi - lo;
+            return d.x * d.y + d.y * d.z + d.z * d.x;
+        }
+    };
+    struct Leaf {
+        Bounds box;
+        uint32_t index;
+    };
+    std::vector<Leaf> leaves;
+    leaves.reserve(m_nodes.size() / 2 + 1);
+    auto collect = [&](auto& self, uint32_t index) -> void {
+        const auto& node = m_nodes[index];
+        if (node.tri_count == 0) {
+            const uint32_t l = node.left_first;
+            const bool left_first = m_nodes[l].b_max.z >= m_nodes[l + 1].b_max.z;
+            self(self, left_first ? l : l + 1);
+            self(self, left_first ? l + 1 : l);
+            return;
+        }
+        Bounds box;
+        for (uint32_t i = 0; i < node.tri_count; ++i) {
+            const auto& tri = m_tris[node.left_first + i];
+            if (tri.normal.z < k_ground_normal_z) continue;
+            box.include({ glm::vec3(tri.b_min, node.b_min.z), glm::vec3(tri.b_max, node.b_max.z) });
+        }
+        if (box.lo.x <= box.hi.x) leaves.push_back({ box, index });
+    };
+    collect(collect, 0u);
+    if (leaves.empty()) return;
+
+    // Eight-bin SAH over contiguous ranges of the ordered leaves. Splitting
+    // each range twice gives up to four children without permuting triangles.
+    using Range = std::span<const Leaf>;
+    auto split = [](Range range, uint32_t depth) -> size_t {
+        constexpr size_t k_bins = 8;
+        const size_t n = range.size();
+        if (n < k_bins || depth >= k_sah_levels) return (n + 1) / 2;
+        std::array<Bounds, k_bins> bins;
+        auto boundary = [n](size_t i) {
+            return n * i / k_bins;
+        };
+        for (size_t i = 0; i < k_bins; ++i)
+            for (size_t j = boundary(i); j < boundary(i + 1); ++j)
+                bins[i].include(range[j].box);
+        std::array<float, k_bins> right{};
+        Bounds suffix;
+        for (size_t i = k_bins - 1; i > 0; --i) {
+            suffix.include(bins[i]);
+            right[i] = suffix.area() * static_cast<float>(n - boundary(i));
+        }
+        Bounds prefix;
+        float best = std::numeric_limits<float>::max();
+        size_t mid = n / 2;
+        for (size_t i = 1; i < k_bins; ++i) {
+            prefix.include(bins[i - 1]);
+            const float cost = prefix.area() * static_cast<float>(boundary(i)) + right[i];
+            if (cost < best) {
+                best = cost;
+                mid = boundary(i);
+            }
+        }
+        return mid;
+    };
+    m_ground_nodes.reserve(leaves.size() / 2 + 1);
+    auto emit = [&](auto& self, Range range, uint32_t depth, Bounds& bounds) -> uint32_t {
+        if (range.size() == 1 && depth != 0) {
+            bounds = range.front().box;
+            return k_leaf_bit | range.front().index;
+        }
+        const auto index = static_cast<uint32_t>(m_ground_nodes.size());
+        m_ground_nodes.emplace_back();
+        GroundNode node{};
+        size_t lane = 0;
+        const auto mid = split(range, depth);
+        for (auto side : { range.first(mid), range.subspan(mid) }) {
+            const auto cut = split(side, depth);
+            for (auto child : { side.first(cut), side.subspan(cut) }) {
+                if (child.empty()) continue;
+                Bounds box;
+                node.children[lane] = self(self, child, depth + 1, box);
+                bounds.include(box);
+                node.min_x[lane] = box.lo.x;
+                node.max_x[lane] = box.hi.x;
+                node.min_y[lane] = box.lo.y;
+                node.max_y[lane] = box.hi.y;
+                node.min_z[lane] = box.lo.z;
+                node.max_z[lane] = box.hi.z;
+                ++lane;
+            }
+        }
+        for (; lane < 4; ++lane) {
+            node.min_x[lane] = 1.0f;
+            node.max_x[lane] = -1.0f;
+        }
+        m_ground_nodes[index] = node;
+        return index;
+    };
+    Bounds root;
+    emit(emit, leaves, 0u, root);
+    // Keep the long-lived index compact when recursive emission outgrew its estimate.
+    if (m_ground_nodes.capacity() > m_ground_nodes.size() + m_ground_nodes.size() / 8) m_ground_nodes.shrink_to_fit();
+}
+
 std::optional<GroundHit> TriangleBvh::trace_ground(const glm::vec3& pos, float step_up, float max_drop,
                                                    float min_normal_z) const noexcept {
     if (m_nodes.empty() || !std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
@@ -189,12 +311,41 @@ std::optional<GroundHit> TriangleBvh::trace_ground(const glm::vec3& pos, float s
     uint16_t best_surface = 0u;
     bool found = false;
 
-    std::array<uint32_t, k_max_bvh_stack> stack{};
+    const bool wide = !m_ground_nodes.empty() && min_normal_z >= k_ground_normal_z;
+    // At most eight SAH levels then 16 balanced four-way levels for a
+    // 32-bit leaf count, with at most three deferred siblings per level.
+    std::array<uint32_t, 1 + 3 * (k_sah_levels + 16)> stack;
+    static_assert(stack.size() >= k_max_bvh_stack);
     uint32_t sp = 0u;
     stack[sp++] = 0u;
 
     while (sp > 0u) {
-        const BvhNode& node = m_nodes[stack[--sp]];
+        const auto index = stack[--sp];
+        if (wide && !(index & k_leaf_bit)) {
+            const auto& n = m_ground_nodes[index];
+            const float bottom = found ? best_z : z_bottom;
+#if SLW_ARCH_X86_64
+            const auto x = _mm_set1_ps(pos.x), y = _mm_set1_ps(pos.y);
+            const auto mx = _mm_and_ps(_mm_cmple_ps(_mm_load_ps(n.min_x), x), _mm_cmple_ps(x, _mm_load_ps(n.max_x)));
+            const auto my = _mm_and_ps(_mm_cmple_ps(_mm_load_ps(n.min_y), y), _mm_cmple_ps(y, _mm_load_ps(n.max_y)));
+            const auto mz = _mm_and_ps(_mm_cmple_ps(_mm_load_ps(n.min_z), _mm_set1_ps(z_top)),
+                                       _mm_cmple_ps(_mm_set1_ps(bottom), _mm_load_ps(n.max_z)));
+            auto mask = static_cast<uint32_t>(_mm_movemask_ps(_mm_and_ps(_mm_and_ps(mx, my), mz)));
+            while (mask) {
+                const auto lane = std::bit_width(mask) - 1;
+                stack[sp++] = n.children[lane];
+                mask ^= 1u << lane;
+            }
+#else
+            for (int i = 3; i >= 0; --i) {
+                if (pos.x >= n.min_x[i] && pos.x <= n.max_x[i] && pos.y >= n.min_y[i] && pos.y <= n.max_y[i] &&
+                    z_top >= n.min_z[i] && bottom <= n.max_z[i])
+                    stack[sp++] = n.children[i];
+            }
+#endif
+            continue;
+        }
+        const BvhNode& node = m_nodes[wide ? index & ~k_leaf_bit : index];
         // Fast vertical-ray AABB rejection (zero divisions)
         if (pos.x < node.b_min.x || pos.x > node.b_max.x || pos.y < node.b_min.y || pos.y > node.b_max.y ||
             node.b_max.z < (found ? best_z : z_bottom) || node.b_min.z > z_top) {

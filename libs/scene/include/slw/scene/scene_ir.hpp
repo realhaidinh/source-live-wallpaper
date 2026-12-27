@@ -21,6 +21,10 @@
 #include <string>
 #include <vector>
 
+namespace slw::geometry {
+class TriangleBvh;
+}
+
 namespace slw::scene {
 
 inline constexpr uint32_t k_invalid_index = UINT32_MAX;
@@ -465,7 +469,10 @@ struct WorldScene {
 };
 
 // Resolve baked map cubemaps and fit their proxy boxes against static world geometry.
-void build_cubemap_probes(WorldScene& scene);
+void build_cubemap_probes(WorldScene& scene, geometry::TriangleBvh* solid_world_bvh = nullptr);
+
+// Use the same solid brush/displacement mesh for probes and navigation.
+void build_solid_world_bvh(const WorldScene& scene, geometry::TriangleBvh& bvh);
 
 // Extracts solid static world brush + displacement triangles (excluding 3D skybox, water, and
 // translucent surfaces) for M10 NavCollisionBvh grounding raycasts.

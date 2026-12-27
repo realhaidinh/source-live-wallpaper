@@ -41,6 +41,10 @@ public:
     [[nodiscard]] size_t triangle_count() const noexcept { return m_tris.size(); }
     [[nodiscard]] size_t node_count() const noexcept { return m_nodes.size(); }
 
+    // Optional acceleration for repeated walkable-ground queries. Segment
+    // queries and less restrictive slopes still use the original tree.
+    void prepare_ground_queries();
+
     // Casts a vertical downward ray from (pos.x, pos.y, pos.z + step_up) down to
     // (pos.x, pos.y, pos.z - max_drop), returning the highest walkable surface
     // (normal.z >= min_normal_z).
@@ -82,6 +86,12 @@ private:
     std::vector<Tri> m_tris;
     std::vector<uint16_t> m_surfaces; // Optional, indexed in leaf order.
     std::vector<BvhNode> m_nodes;
+
+    struct alignas(16) GroundNode {
+        float min_x[4], max_x[4], min_y[4], max_y[4], min_z[4], max_z[4];
+        uint32_t children[4];
+    };
+    std::vector<GroundNode> m_ground_nodes;
 };
 
 } // namespace slw::geometry

@@ -287,6 +287,43 @@ TEST_CASE("Triangle BVH visits equal-distance siblings at a shared ridge") {
     CHECK(right->surface_index == 77);
 }
 
+TEST_CASE("Ordered BVH4 ground traversal preserves binary hits on overlapping tagged surfaces") {
+    std::vector<glm::vec3> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<uint16_t> surfaces;
+    for (int i = 0; i < 256; ++i) {
+        const float x = static_cast<float>((i * 13) % 32);
+        const float z = static_cast<float>((i / 32) % 4);
+        const auto base = static_cast<uint32_t>(vertices.size());
+        vertices.insert(vertices.end(), { { x, -1, z }, { x + 2, -1, z }, { x, 1, z } });
+        indices.insert(indices.end(), { base, base + 1, base + 2 });
+        surfaces.push_back(static_cast<uint16_t>(i + 1));
+    }
+    slw::geometry::TriangleBvh reference;
+    reference.build(vertices, indices, surfaces);
+    REQUIRE(reference.node_count() > 32);
+    auto wide = reference;
+    wide.prepare_ground_queries();
+    wide.prepare_ground_queries();
+    for (int i = -2; i < 70; ++i) {
+        for (float z : { 0.0f, 1.5f, 3.0f }) {
+            for (float slope : { -1.0f, 0.55f, 1.0f }) {
+                const glm::vec3 pos{ static_cast<float>(i) * 0.5f, 0, z };
+                const auto expected = reference.trace_ground(pos, 0, 4, slope);
+                const auto actual = wide.trace_ground(pos, 0, 4, slope);
+                REQUIRE(actual.has_value() == expected.has_value());
+                if (expected) {
+                    CHECK(actual->z == expected->z);
+                    CHECK(actual->normal == expected->normal);
+                    CHECK(actual->surface_index == expected->surface_index);
+                }
+            }
+        }
+    }
+    wide.build_from_triangles(std::span<const glm::vec3>(vertices).first(3));
+    CHECK_FALSE(wide.trace_ground({ 20, 0, 3 }));
+}
+
 TEST_CASE("M10: NavGraph A* shortest path and hull capability filtering") {
     using namespace slw::formats;
 

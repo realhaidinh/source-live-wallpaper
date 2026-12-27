@@ -1185,6 +1185,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
         return make_error(ErrorCode::InvalidFormat, "Unexpected trailing bytes in cache");
     }
 
+    if (expected_options.solid_world_bvh) build_solid_world_bvh(scene, *expected_options.solid_world_bvh);
     return scene;
 }
 

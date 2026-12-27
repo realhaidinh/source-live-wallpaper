@@ -466,6 +466,9 @@ private:
 
         slw::scene::SceneBuildOptions build_opts{};
         build_opts.thread_pool = m_pool;
+        // Audio uses tagged BSP face fans, which can differ from the
+        // tessellated solids used for probes. Only share identical inputs.
+        if (!m_audio) build_opts.solid_world_bvh = &result.nav_bvh;
 
         result.scene_res =
             cfg.enable_disk_cache
@@ -549,10 +552,10 @@ private:
             }
             if (!col_idx.empty()) {
                 result.nav_bvh.build(col_pos, col_idx, col_surfs);
-            } else {
-                slw::scene::extract_solid_world_triangles(*result.scene_res, col_pos, col_idx);
-                result.nav_bvh.build(col_pos, col_idx);
+            } else if (!build_opts.solid_world_bvh) {
+                slw::scene::build_solid_world_bvh(*result.scene_res, result.nav_bvh);
             }
+            result.nav_bvh.prepare_ground_queries();
 
             // Load choreographed .vcd scenes (via scenes.image + loose VFS) and collect extra sound keys
             std::vector<std::string> extra_sound_keys;

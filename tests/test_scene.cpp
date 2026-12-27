@@ -3,6 +3,7 @@
 #include "slw/core/hash.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/thread_pool.hpp"
+#include "slw/core/triangle_bvh.hpp"
 #include "slw/formats/mdl.hpp"
 #include "slw/scene/lightmap_atlas.hpp"
 #include "slw/scene/scene_builder.hpp"
@@ -1243,8 +1244,13 @@ TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)
 
     // Cold load -> saves cache
     slw::scene::SceneCacheStats cold_stats{};
-    auto cold_scene = slw::scene::load_world_scene_cached(vfs, "background01", tmp_cache, {}, &cold_stats);
+    slw::geometry::TriangleBvh cold_bvh;
+    slw::scene::SceneBuildOptions opts{};
+    opts.solid_world_bvh = &cold_bvh;
+    auto cold_scene = slw::scene::load_world_scene_cached(vfs, "background01", tmp_cache, opts, &cold_stats);
     REQUIRE(cold_scene.has_value());
+    REQUIRE_FALSE(cold_bvh.empty());
+    REQUIRE_FALSE(cold_scene->cubemap_probes.empty());
     CHECK(!cold_stats.cache_hit);
     CHECK(cold_stats.cache_bytes > 0);
     vfs.unmount_pakfile();
@@ -1252,10 +1258,20 @@ TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)
     // Warm load -> hits cache and must be < 1.5 s (v0.2 DoD SLO)
     const auto t0 = std::chrono::steady_clock::now();
     slw::scene::SceneCacheStats warm_stats{};
-    auto warm_scene = slw::scene::load_world_scene_cached(vfs, "background01", tmp_cache, {}, &warm_stats);
+    slw::geometry::TriangleBvh warm_bvh;
+    opts.solid_world_bvh = &warm_bvh;
+    auto warm_scene = slw::scene::load_world_scene_cached(vfs, "background01", tmp_cache, opts, &warm_stats);
     const double warm_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     REQUIRE(warm_scene.has_value());
     CHECK(warm_stats.cache_hit);
+    CHECK(warm_bvh.triangle_count() == cold_bvh.triangle_count());
+    CHECK(warm_bvh.node_count() == cold_bvh.node_count());
+    for (const auto& probe : cold_scene->cubemap_probes) {
+        const auto from_bsp = cold_bvh.trace_segment(probe.origin, probe.box_min);
+        const auto from_cache = warm_bvh.trace_segment(probe.origin, probe.box_min);
+        REQUIRE(from_bsp.has_value() == from_cache.has_value());
+        if (from_bsp) CHECK(from_bsp->t == from_cache->t);
+    }
     CHECK(warm_scene->vertices.size() == cold_scene->vertices.size());
     CHECK(warm_scene->prop_batches.size() == cold_scene->prop_batches.size());
     CHECK(warm_scene->materials.size() == cold_scene->materials.size());

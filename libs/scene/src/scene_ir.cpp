@@ -318,7 +318,14 @@ VisibleBatchLists WorldScene::collect_visible_batches(const glm::vec3& camera_po
     return out;
 }
 
-void build_cubemap_probes(WorldScene& scene) {
+void build_solid_world_bvh(const WorldScene& scene, geometry::TriangleBvh& bvh) {
+    std::vector<glm::vec3> positions;
+    std::vector<uint32_t> indices;
+    extract_solid_world_triangles(scene, positions, indices);
+    bvh.build(positions, indices);
+}
+
+void build_cubemap_probes(WorldScene& scene, geometry::TriangleBvh* solid_world_bvh) {
     scene.cubemap_probes.clear();
     const auto stem = util::strip_map_path_to_stem(scene.map_name);
     const std::string prefix = "materials/maps/" + std::string(stem.substr(stem.find_last_of("/\\") + 1)) + "/c";
@@ -328,7 +335,10 @@ void build_cubemap_probes(WorldScene& scene) {
         if (auto origin = capture_origin(tex.vtf_path, prefix))
             scene.cubemap_probes.push_back(CubemapProbe{ .origin = *origin, .texture_idx = i });
     }
-    if (scene.cubemap_probes.empty()) return;
+    if (scene.cubemap_probes.empty() && !solid_world_bvh) return;
+    geometry::TriangleBvh scratch;
+    auto& bvh = solid_world_bvh ? *solid_world_bvh : scratch;
+    build_solid_world_bvh(scene, bvh);
 
     // Compiled maps often omit the original env_cubemap entities entirely.
     if (scene.cubemap_origins.empty()) {
@@ -336,11 +346,6 @@ void build_cubemap_probes(WorldScene& scene) {
             scene.cubemap_origins.push_back(probe.origin);
     }
 
-    geometry::TriangleBvh bvh;
-    std::vector<glm::vec3> positions;
-    std::vector<uint32_t> indices;
-    extract_solid_world_triangles(scene, positions, indices);
-    bvh.build(positions, indices);
     for (auto& probe : scene.cubemap_probes) {
         float nearest = 1024.0f;
         for (const auto& other : scene.cubemap_origins) {
