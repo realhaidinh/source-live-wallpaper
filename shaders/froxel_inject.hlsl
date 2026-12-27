@@ -35,6 +35,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     uint curSlot = (g_frame.shadowAndVolMeta.w >> 3u) & 1u;
     uint histSlot = curSlot ^ 1u;
     bool staticCam = ((g_frame.shadowAndVolMeta.w & 16u) != 0u);
+    bool hasSpecial = ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE) != 0u);
     bool hasSunCsm = (g_frame.shadowAndVolMeta.x > 0u);
 
     float zNear = max(g_frame.clusterZParams.x, 1.0f);
@@ -116,46 +117,53 @@ void CSMain(uint3 id : SV_DispatchThreadID)
             float zSliceF = (logZNear + zNorm * ratioLn) * g_frame.clusterZParams.z + g_frame.clusterZParams.w;
             uint tileZ = min(uint(max(zSliceF, 0.0f)), cDimsZ - 1u);
             uint clusterIdx = cTileXY + tileZ * cSliceStride;
-            bool uniformCluster = WaveActiveAllEqual(clusterIdx);
-            uint cIdx = uniformCluster ? WaveReadLaneFirst(clusterIdx) : clusterIdx;
-            ClusterGridEntry entry = g_clusterGrid[cIdx];
-            uint maxCount = min(entry.count, 64u);
-            for (uint i = 0u; i < maxCount; ++i)
+            for (;;)
             {
-                uint rawIdx = g_clusterIndices[entry.offset + i];
-                uint lightIdx = uniformCluster ? WaveReadLaneFirst(rawIdx) : rawIdx;
-                GpuLightData light = g_lights[lightIdx];
-                if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
-                if (!enableStaticLights && (light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
-                if (light.type == SLW_LIGHT_DIRECTIONAL) continue;
-
-                float3 toLight = light.position - worldPos;
-                float distSq = max(dot(toLight, toLight), 16.0f);
-                float dist = sqrt(distSq);
-                if (light.radius > 0.0f && dist >= light.radius) continue;
-
-                float3 L = toLight / dist;
-                float atten = ComputeLightAttenuation(dist, distSq, light);
-                if (light.type == SLW_LIGHT_SPOT)
+                uint uCluster = WaveReadLaneFirst(clusterIdx);
+                if (uCluster == clusterIdx)
                 {
-                    float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
-                    float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
-                    float coneCos = dot(-L, light.spotDir);
-                    atten *= smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
-                }
-                if (atten <= 1e-4f) continue;
-
-                float shadow = 1.0f;
-                if ((light.flags & SLW_LIGHT_FLAG_CASTS_SHADOW) != 0u)
-                {
-                    uint slotIdx = UnpackLightShadowSlot(light.flags);
-                    if (slotIdx != SLW_INVALID_SHADOW_SLOT)
+                    ClusterGridEntry entry = g_clusterGrid[uCluster];
+                    uint maxCount = min(entry.count, SLW_MAX_LIGHTS_PER_CLUSTER);
+                    for (uint i = 0u; i < maxCount; ++i)
                     {
-                        shadow = SampleShadowSlot1TapAir(slotIdx, worldPos);
+                        uint lightIdx = WaveReadLaneFirst(g_clusterIndices[entry.offset + i]);
+                        GpuLightData light = g_lights[lightIdx];
+                        if (!enableStaticLights && (light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+
+                        float3 toLight = light.position - worldPos;
+                        float distSq = max(dot(toLight, toLight), 16.0f);
+                        float radSq = light.radius * light.radius;
+                        if (distSq >= radSq) continue;
+
+                        float invDist = rsqrt(distSq);
+                        float3 L = toLight * invDist;
+                        float cone = 1.0f;
+                        if (light.type == SLW_LIGHT_SPOT)
+                        {
+                            float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
+                            float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
+                            float coneCos = dot(-L, light.spotDir);
+                            cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+                            if (cone <= 0.0f) continue;
+                        }
+                        float r2 = distSq / radSq;
+                        float atten = ComputeLightAttenuationSimpleR2(distSq, r2, invDist, light) * cone;
+                        if (atten <= 1e-4f) continue;
+
+                        float shadow = 1.0f;
+                        if (hasSpecial && (light.flags & SLW_LIGHT_FLAG_CASTS_SHADOW) != 0u)
+                        {
+                            uint slotIdx = UnpackLightShadowSlot(light.flags);
+                            if (slotIdx != SLW_INVALID_SHADOW_SLOT)
+                            {
+                                shadow = SampleShadowSlot1TapAir(slotIdx, worldPos);
+                            }
+                        }
+                        float phase = HenyeyGreenstein(dot(rayDir, L), aniso);
+                        scatter += light.color * (atten * phase * shadow * 0.65f);
                     }
+                    break;
                 }
-                float phase = HenyeyGreenstein(dot(rayDir, L), aniso);
-                scatter += light.color * (atten * phase * shadow * 0.65f);
             }
         }
 

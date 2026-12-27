@@ -143,6 +143,11 @@ float4 PSMain(VSOutput input) : SV_Target0
         float toCamLen = length(toCam);
         float3 V = (toCamLen > 1e-4f) ? (toCam / toCamLen) : float3(0.0f, 0.0f, 1.0f);
 
+        // Wet enamel specular highlight (stronger and sharper when $bumpmap + $phongexponent are provided, e.g. Alyx).
+        float specExp = hasBump ? max(pd.phongParams.x, 12.0f) : 48.0f;
+        float specScale = hasBump ? (0.45f * max(pd.phongParams.y, 0.25f)) : 0.18f;
+        float3 specAccum = float3(0.0f, 0.0f, 0.0f);
+
         float3 irradiance = EvalAmbientCube(n, entry);
 #ifdef SLW_PLANAR_CLIP
         if (g_frame.sunDirAndIntensity.w > 0.0f)
@@ -154,22 +159,21 @@ float4 PSMain(VSOutput input) : SV_Target0
             irradiance += g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * diff);
         }
 #else
-        irradiance += EvalClusteredPropIrradiance(input.position.xy, input.viewDepth, input.worldPos, n);
+        float3 oppositeAmb = ((pd.flags & SLW_MAT_HALF_LAMBERT) != 0u)
+            ? (EvalAmbientCube(-n, entry) * 0.14f)
+            : float3(0.0f, 0.0f, 0.0f);
+        float3 clusteredDiff;
+        EvalClusteredPropDiffuseAndSpecular(
+            input.position.xy, input.viewDepth, input.worldPos, n, V, specExp,
+            clusteredDiff, specAccum);
+        irradiance += clusteredDiff;
         if ((pd.flags & SLW_MAT_HALF_LAMBERT) != 0u)
         {
-            irradiance += EvalAmbientCube(-n, entry) * 0.14f;
+            irradiance += oppositeAmb;
         }
 #endif
 
         finalRgb = baseRgb * irradiance * mouthIllum;
-
-        // Wet enamel specular highlight (stronger and sharper when $bumpmap + $phongexponent are provided, e.g. Alyx).
-        float specExp = hasBump ? max(pd.phongParams.x, 12.0f) : 48.0f;
-        float specScale = hasBump ? (0.45f * max(pd.phongParams.y, 0.25f)) : 0.18f;
-        float3 specAccum = float3(0.0f, 0.0f, 0.0f);
-#ifndef SLW_PLANAR_CLIP
-        specAccum += EvalClusteredPropSpecular(input.position.xy, input.viewDepth, input.worldPos, n, V, specExp);
-#endif
         float3 lumaW = float3(0.2126f, 0.7152f, 0.0722f);
         float3 domVec = float3(
             dot(entry.ambientCube[0].rgb - entry.ambientCube[1].rgb, lumaW),

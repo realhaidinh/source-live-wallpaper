@@ -122,6 +122,19 @@ float EvalSourceFresnel(float ndotv, float3 ranges)
         : lerp(ranges.y, ranges.z, (t - 0.5f) * 2.0f);
 }
 
+float3 ComputePropViewDir(float3 worldPos, uint flags)
+{
+    float3 camPos = ((flags & SLW_MAT_SKY3D) != 0u)
+        ? g_frame.skyCamPosAndFlags.xyz
+        : g_frame.camPosAndTime.xyz;
+    float3 toCam = camPos - worldPos;
+    float toCamLen = length(toCam);
+    return (toCamLen > 1e-4f) ? (toCam / toCamLen) : float3(0.0f, 0.0f, 1.0f);
+}
+
+#if defined(SLW_PROP_SIMPLE) && !defined(SLW_PLANAR_CLIP) && !defined(SLW_ALPHA_TEST_DISCARD) && !defined(SLW_PROP_ZERO_COVERAGE)
+[earlydepthstencil]
+#endif
 float4 PSMain(VSOutput input) : SV_Target0
 {
     PropDrawData pd = g_propDraws[input.drawIndex];
@@ -151,6 +164,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             pd.detailScale, pd.detailBlendFactor, pd.detailBlendMode);
     }
 
+#if !defined(SLW_PROP_SIMPLE) || defined(SLW_PLANAR_CLIP) || defined(SLW_ALPHA_TEST_DISCARD) || defined(SLW_PROP_ZERO_COVERAGE)
     if ((pd.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
 #if defined(SLW_PLANAR_CLIP) || defined(SLW_ALPHA_TEST_DISCARD)
@@ -161,7 +175,17 @@ float4 PSMain(VSOutput input) : SV_Target0
 #endif
         float fw = max(fwidth(outAlpha), 1e-4f);
         outAlpha = saturate((outAlpha - pd.alphaTestRef) / fw + 0.5f);
+#ifdef SLW_PROP_ZERO_COVERAGE
+        // Zero alpha-to-coverage cannot write any color/depth samples. Keep the coverage ramp
+        // unchanged and skip lighting only for exactly zero coverage. Vulkan 1.3 DXC emits
+        // demote-to-helper here, preserving quad derivatives for surviving fragments.
+        if (outAlpha == 0.0f)
+        {
+            discard;
+        }
+#endif
     }
+#endif
 
     float3 finalRgb;
     if ((pd.flags & SLW_MAT_UNLIT) != 0u)
@@ -174,38 +198,41 @@ float4 PSMain(VSOutput input) : SV_Target0
         float3 n = geomN;
         float bumpAlpha = 1.0f;
 
-        // Compute screen-space derivatives in draw-uniform control flow for normal mapping.
-        float3 dp1 = ddx(input.worldPos);
-        float3 dp2 = ddy(input.worldPos);
-        float2 duv1 = ddx(input.uv);
-        float2 duv2 = ddy(input.uv);
-
-        if ((pd.flags & SLW_MAT_HAS_BUMP) != 0u)
+        // Compute screen-space derivatives only for waves that actually contain bump-mapped props.
+        bool hasBump = (pd.flags & SLW_MAT_HAS_BUMP) != 0u;
+        if (WaveActiveAnyTrue(hasBump))
         {
-            float4 rawBump = SampleBindless2D(pd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
-            bumpAlpha = rawBump.a;
-            float3 nSample;
-            if ((pd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+            float3 dp1 = ddx(input.worldPos);
+            float3 dp2 = ddy(input.worldPos);
+            float2 duv1 = ddx(input.uv);
+            float2 duv2 = ddy(input.uv);
+            if (hasBump)
             {
-                float2 xy = rawBump.xy;
-                nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+                float4 rawBump = SampleBindless2D(pd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+                bumpAlpha = rawBump.a;
+                float3 nSample;
+                if ((pd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+                {
+                    float2 xy = rawBump.xy;
+                    nSample = float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+                }
+                else
+                {
+                    nSample = rawBump.xyz * 2.0f - 1.0f;
+                }
+                float nLen = length(nSample);
+                float3 tNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
+                n = PerturbNormalCotangent(geomN, dp1, dp2, duv1, duv2, tNormal);
             }
-            else
-            {
-                nSample = rawBump.xyz * 2.0f - 1.0f;
-            }
-            float nLen = length(nSample);
-            float3 tNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
-            n = PerturbNormalCotangent(geomN, dp1, dp2, duv1, duv2, tNormal);
         }
 
-        PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
-        float3 camPos = ((pd.flags & SLW_MAT_SKY3D) != 0u)
-            ? g_frame.skyCamPosAndFlags.xyz
-            : g_frame.camPosAndTime.xyz;
-        float3 toCam = camPos - input.worldPos;
-        float toCamLen = length(toCam);
-        float3 V = (toCamLen > 1e-4f) ? (toCam / toCamLen) : float3(0.0f, 0.0f, 1.0f);
+        bool needViewDir =
+            ((pd.extraFlags & (SLW_PROP_PHONG | SLW_PROP_RIMLIGHT)) != 0u) ||
+            ((pd.flags & (SLW_MAT_HAS_ENVMAP | SLW_MAT_REFRACT)) != 0u) ||
+            (((pd.flags & SLW_MAT_SELF_ILLUM) != 0u) &&
+             ((pd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u) &&
+             ((pd.extraFlags & SLW_PROP_SELFILLUM_FRESNEL) != 0u));
+        float3 V = needViewDir ? ComputePropViewDir(input.worldPos, pd.flags) : float3(0.0f, 0.0f, 1.0f);
 
         // Pre-fetch $phong / $rimlight parameters once so clustered diffuse + specular share a single loop.
         float phongExp = pd.phongParams.x;
@@ -241,7 +268,15 @@ float4 PSMain(VSOutput input) : SV_Target0
         }
         else
         {
+            // Evaluate ambient cube faces before the clustered loop so the 96-byte PropLightingEntry
+            // dies prior to light iteration (frees ~21 VGPRs while preserving exact addition order).
+            PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
             float3 irradiance = EvalAmbientCube(n, entry);
+#ifndef SLW_PLANAR_CLIP
+            float3 oppositeAmb = ((pd.flags & SLW_MAT_SKY3D) == 0u && (pd.flags & SLW_MAT_HALF_LAMBERT) != 0u)
+                ? (EvalAmbientCube(-n, entry) * 0.14f)
+                : float3(0.0f, 0.0f, 0.0f);
+#endif
 
 #ifdef SLW_PLANAR_CLIP
             // Planar reflection pass skips clustered lookups; keep lightweight directional sun.
@@ -282,8 +317,7 @@ float4 PSMain(VSOutput input) : SV_Target0
                 if ((pd.flags & SLW_MAT_HALF_LAMBERT) != 0u)
                 {
                     // Gentle Valve-style wrap ambient fill for softer character shading.
-                    float3 oppositeAmb = EvalAmbientCube(-n, entry);
-                    irradiance += oppositeAmb * 0.14f;
+                    irradiance += oppositeAmb;
                 }
             }
 #endif
@@ -296,6 +330,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         // Source VertexLitGeneric $phong and $rimlight specular lighting
         if ((pd.extraFlags & (SLW_PROP_PHONG | SLW_PROP_RIMLIGHT)) != 0u)
         {
+            PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
             float phongMask = ((pd.flags & SLW_MAT_HAS_BUMP) != 0u) ? bumpAlpha : 1.0f;
 
             float ndotv = saturate(dot(n, V));

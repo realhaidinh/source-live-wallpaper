@@ -13,7 +13,7 @@
 //   binding 8: global GpuLightData buffer (clustered forward, 1024 max x 64 B)
 //   binding 9: cluster view-space AABBs (3456 x 32 B)
 //   binding 10: cluster grid (offset, count) (3456 x 8 B)
-//   binding 11: cluster light index list (3456 * 128 uints)
+//   binding 11: compacted cluster light index pool (slot 0 = atomic counter), followed by monitor indices
 //   binding 12: GPU skinning bone matrices (M9: 3 x float4 row-major 3x4 per bone)
 //   binding 13: per-draw WorldDrawData[] SSBO (multi-draw indirect)
 //   binding 14: per-draw PropDrawData[] SSBO (multi-draw indirect)
@@ -22,11 +22,11 @@ static const uint SLW_CLUSTER_Y = 9u;
 static const uint SLW_CLUSTER_Z = 24u;
 static const uint SLW_CLUSTER_COUNT = SLW_CLUSTER_X * SLW_CLUSTER_Y * SLW_CLUSTER_Z; // 3456
 static const uint SLW_MAX_GPU_LIGHTS = 1024u;
+static const uint SLW_MAX_LIGHTS_PER_CLUSTER = SLW_MAX_GPU_LIGHTS;
 // Tail appended to the main cluster pool for the independently culled monitor view.
 // Must match k_cluster_index_pool_capacity in world_renderer.cpp.
-static const uint SLW_MONITOR_LIGHT_INDEX_BASE = 442368u;
+static const uint SLW_MONITOR_LIGHT_INDEX_BASE = 1u + SLW_CLUSTER_COUNT * SLW_MAX_LIGHTS_PER_CLUSTER;
 static const uint SLW_MAX_DIRECTIONAL_LIGHTS = 8u;
-static const uint SLW_MAX_LIGHTS_PER_CLUSTER = 128u;
 
 static const uint SLW_LIGHT_POINT       = 0u;
 static const uint SLW_LIGHT_SPOT        = 1u;
@@ -45,6 +45,7 @@ static const uint SLW_FROXEL_X                = 160u;
 static const uint SLW_FROXEL_Y                = 90u;
 static const uint SLW_FROXEL_Z                = 64u;
 static const uint SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE = 1u << 5u;
+static const uint SLW_FRAME_META_HAS_NONBAKED_DIR       = 1u << 6u;
 
 float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)
 {
@@ -360,11 +361,16 @@ float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
     float3 camPos = isSky3D ? g_frame.skyCamPosAndFlags.xyz : g_frame.camPosAndTime.xyz;
 #endif
     float distScale = isSky3D ? max(g_frame.viewportAndSkyScale.z, 1e-3f) : 1.0f;
-    float3 delta = samplePos - camPos;
-    float distLen = length(delta);
-
     float radial = isSky3D ? g_frame.skyFogFlags.z : g_frame.fogFlags.z;
-    float eyeDist = (radial > 0.5f) ? distLen : max(0.0f, viewDepth);
+    float3 delta = float3(0.0f, 0.0f, 0.0f);
+    float distLen = 0.0f;
+    float eyeDist = max(0.0f, viewDepth);
+    if (radial > 0.5f)
+    {
+        delta = samplePos - camPos;
+        distLen = length(delta);
+        eyeDist = distLen;
+    }
     eyeDist *= distScale;
 
     float fogStart = isSky3D ? g_frame.skyFogColorAndStart.w : g_frame.fogColorAndStart.w;
@@ -386,12 +392,20 @@ float3 EvalFog(float3 samplePos, float viewDepth, float3 color, uint flags)
 
     float3 fc = isSky3D ? g_frame.skyFogColorAndStart.rgb : g_frame.fogColorAndStart.rgb;
     float blend = isSky3D ? g_frame.skyFogFlags.y : g_frame.fogFlags.y;
-    if (blend > 0.5f && distLen > 1e-4f)
+    if (blend > 0.5f)
     {
-        float3 fc2 = isSky3D ? g_frame.skyFogColor2AndEnd.rgb : g_frame.fogColor2AndEnd.rgb;
-        float3 fDir = isSky3D ? g_frame.skyFogDirAndMaxDens.xyz : g_frame.fogDirAndMaxDensity.xyz;
-        float d = saturate(dot(delta / distLen, fDir) * 0.5f + 0.5f);
-        fc = lerp(fc2, fc, d);
+        if (radial <= 0.5f)
+        {
+            delta = samplePos - camPos;
+            distLen = length(delta);
+        }
+        if (distLen > 1e-4f)
+        {
+            float3 fc2 = isSky3D ? g_frame.skyFogColor2AndEnd.rgb : g_frame.fogColor2AndEnd.rgb;
+            float3 fDir = isSky3D ? g_frame.skyFogDirAndMaxDens.xyz : g_frame.fogDirAndMaxDensity.xyz;
+            float d = saturate(dot(delta / distLen, fDir) * 0.5f + 0.5f);
+            fc = lerp(fc2, fc, d);
+        }
     }
 
     // Source Engine DX9 perceptual (gamma-space) fog blend:
@@ -530,7 +544,7 @@ struct ClusterCullPushConstants
     uint lightCount;
     uint maxLightsPerCluster;
     uint clusterCount;
-    uint _pad;
+    uint maxTotalIndices;
 };
 
 #endif

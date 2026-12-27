@@ -1488,7 +1488,7 @@ int main(int argc, char** argv) {
 
         if (fq.statistics) {
             uint64_t counters[fq.k_statistics_count][3]{};
-            constexpr const char* names[] = { "reflection", "world", "props" };
+            constexpr const char* names[] = { "reflection", "props_opaque", "world", "props_alpha" };
             if (!bench_failed && completed_frames &&
                 vkGetQueryPoolResults(dev, fq.statistics, 0, fq.k_statistics_count, sizeof(counters), counters,
                                       sizeof(counters[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {

@@ -66,7 +66,7 @@ VSOutput VSMain(VSInput input)
     return o;
 }
 
-#ifdef SLW_WORLD_SIMPLE
+#if defined(SLW_WORLD_SIMPLE) || defined(SLW_WORLD_BAKED) || defined(SLW_WORLD_LOCAL)
 [earlydepthstencil]
 #endif
 float4 PSMain(VSOutput input) : SV_Target0
@@ -94,11 +94,14 @@ float4 PSMain(VSOutput input) : SV_Target0
     {
         float3 lm = g_textures[wd.lightmapTexIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv).rgb;
-        if ((wd.flags & SLW_MAT_SKY3D) == 0u && g_frame.lightCountsAndFlags.w > 0u)
+#ifndef SLW_WORLD_BAKED
+        if ((wd.flags & SLW_MAT_SKY3D) == 0u &&
+            (g_frame.lightCountsAndFlags.w > 0u || (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_HAS_NONBAKED_DIR) != 0u))
         {
             lm += EvalClusteredWorldDiffuse(
                 input.position.xy, input.viewDepth, input.worldPos, normalize(input.worldNormal));
         }
+#endif
         finalRgb = baseRgb * lm;
     }
 
@@ -199,6 +202,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             wd.detailScale, wd.detailBlendFactor, wd.detailBlendMode);
     }
 
+#if !defined(SLW_WORLD_BAKED) && !defined(SLW_WORLD_LOCAL)
     if ((wd.flags & SLW_MAT_ALPHA_TEST) != 0u)
     {
 #if defined(SLW_PLANAR_CLIP) || defined(SLW_ALPHA_TEST_DISCARD)
@@ -211,6 +215,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         float fw = max(fwidth(outAlpha), 1e-4f);
         outAlpha = saturate((outAlpha - wd.alphaTestRef) / fw + 0.5f);
     }
+#endif
 
     float3 finalRgb;
     if ((wd.flags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (wd.flags & SLW_MAT_HAS_BASE2) != 0u)

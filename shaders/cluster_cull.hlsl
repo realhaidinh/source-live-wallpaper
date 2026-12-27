@@ -4,9 +4,12 @@
 [[vk::push_constant]]
 ClusterCullPushConstants g_pc;
 
-static const uint kBatchSize = 144u; // 16 * 9 threads per workgroup
+static const uint kBatchSize = 96u; // Match k_cluster_cull_group_size in world_renderer.cpp.
+static const uint kHitMaskWords = (SLW_MAX_GPU_LIGHTS + 31u) / 32u;
 groupshared float4 s_lightBounds[kBatchSize]; // xyz = view-space position, w = radius (< 0 if skipped)
 groupshared float4 s_lightCones[kBatchSize];  // xyz = view-space spotDir, w = cos(outerHalfAngle) (<-1 = point sphere)
+// Column-major [word][thread] keeps neighboring lanes contiguous. Total shared storage is 15,360 B.
+groupshared uint s_hitMask[kHitMaskWords][kBatchSize];
 
 bool SphereIntersectsAabb(float3 center, float radius, float3 bMin, float3 bMax)
 {
@@ -40,12 +43,11 @@ bool ConeIntersectsAabb(float3 apex, float range, float3 axis, float cosHalfAngl
     return !(angleCull || frontCull || backCull);
 }
 
-[numthreads(16, 9, 1)]
+[numthreads(kBatchSize, 1, 1)]
 void CSMain(uint3 dtid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
 {
-    uint clusterIdx = dtid.x + dtid.y * SLW_CLUSTER_X + dtid.z * (SLW_CLUSTER_X * SLW_CLUSTER_Y);
-    bool validCluster = (dtid.x < SLW_CLUSTER_X && dtid.y < SLW_CLUSTER_Y && dtid.z < SLW_CLUSTER_Z &&
-                         clusterIdx < g_pc.clusterCount);
+    uint clusterIdx = dtid.x;
+    bool validCluster = clusterIdx < g_pc.clusterCount;
 
     float3 bMin = float3(0.0f, 0.0f, 0.0f);
     float3 bMax = float3(0.0f, 0.0f, 0.0f);
@@ -57,8 +59,12 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
     }
 
     uint localCount = 0u;
-    uint baseOffset = clusterIdx * g_pc.maxLightsPerCluster;
-    uint totalLights = g_pc.lightCount;
+    uint totalLights = min(g_pc.lightCount, SLW_MAX_GPU_LIGHTS);
+    uint wordCount = (totalLights + 31u) >> 5u;
+    for (uint w = 0u; w < wordCount; ++w)
+    {
+        s_hitMask[w][gIndex] = 0u;
+    }
 
     for (uint batchStart = 0u; batchStart < totalLights; batchStart += kBatchSize)
     {
@@ -108,7 +114,8 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
                 }
                 if (hit)
                 {
-                    g_clusterIndicesRW[baseOffset + localCount] = batchStart + i;
+                    uint lightIdx = batchStart + i;
+                    s_hitMask[lightIdx >> 5u][gIndex] |= (1u << (lightIdx & 31u));
                     localCount += 1u;
                     if (localCount >= g_pc.maxLightsPerCluster) break;
                 }
@@ -117,11 +124,41 @@ void CSMain(uint3 dtid : SV_DispatchThreadID, uint gIndex : SV_GroupIndex)
         GroupMemoryBarrierWithGroupSync();
     }
 
+    // Wave-aggregated atomic allocation into compacted index pool (slot 0 = atomic cursor initialized to 1).
+    uint allocCount = validCluster ? min(localCount, g_pc.maxLightsPerCluster) : 0u;
+    uint waveTotal = WaveActiveSum(allocCount);
+    uint waveBase = 0u;
+    if (WaveIsFirstLane() && waveTotal > 0u)
+    {
+        InterlockedAdd(g_clusterIndicesRW[0], waveTotal, waveBase);
+    }
+    waveBase = WaveReadLaneFirst(waveBase);
+    uint myOffset = waveBase + WavePrefixSum(allocCount);
+
+    uint writeCount = 0u;
+    if (allocCount > 0u && myOffset < g_pc.maxTotalIndices)
+    {
+        writeCount = min(allocCount, g_pc.maxTotalIndices - myOffset);
+    }
+
     if (validCluster)
     {
+        uint outIdx = 0u;
+        for (uint w = 0u; w < wordCount && outIdx < writeCount; ++w)
+        {
+            uint m = s_hitMask[w][gIndex];
+            while (m != 0u && outIdx < writeCount)
+            {
+                uint bit = firstbitlow(m);
+                m &= (m - 1u);
+                g_clusterIndicesRW[myOffset + outIdx] = (w << 5u) | bit;
+                outIdx += 1u;
+            }
+        }
+
         ClusterGridEntry entry;
-        entry.offset = baseOffset;
-        entry.count = localCount;
+        entry.offset = (writeCount > 0u) ? myOffset : 0u;
+        entry.count = writeCount;
         g_clusterGridRW[clusterIdx] = entry;
     }
 }

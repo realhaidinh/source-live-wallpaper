@@ -33,10 +33,8 @@ float ComputeLightAttenuation(float dist, float distSq, GpuLightData light)
     return atten;
 }
 
-float ComputeLightAttenuationSimple(float distSq, float invDist, GpuLightData light)
+float ComputeLightAttenuationSimpleR2(float distSq, float r2, float invDist, GpuLightData light)
 {
-    float r2 = distSq / (light.radius * light.radius);
-    if (r2 >= 1.0f) return 0.0f;
     float denom = light.constantAttn + light.quadraticAttn * distSq;
     if (light.linearAttn != 0.0f)
     {
@@ -45,6 +43,13 @@ float ComputeLightAttenuationSimple(float distSq, float invDist, GpuLightData li
     float atten = (denom > 1e-4f) ? rcp(denom) : 0.0f;
     float win = 1.0f - r2 * r2;
     return atten * (win * win);
+}
+
+float ComputeLightAttenuationSimple(float distSq, float invDist, GpuLightData light)
+{
+    float r2 = distSq / (light.radius * light.radius);
+    if (r2 >= 1.0f) return 0.0f;
+    return ComputeLightAttenuationSimpleR2(distSq, r2, invDist, light);
 }
 
 uint UnpackLightShadowSlot(uint flags)
@@ -205,11 +210,13 @@ float3 EvalClusterLightDiffuseSimple(GpuLightData light, float3 worldPos, float3
 {
     float3 toLight = light.position - worldPos;
     float distSq = max(dot(toLight, toLight), 1.0f);
-    if (distSq >= light.radius * light.radius) return float3(0.0f, 0.0f, 0.0f);
+    float radSq = light.radius * light.radius;
+    if (distSq >= radSq) return float3(0.0f, 0.0f, 0.0f);
+    float ndotlRaw = dot(N, toLight);
+    if (ndotlRaw <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
 
     float invDist = rsqrt(distSq);
-    float3 L = toLight * invDist;
-    float ndotl = saturate(dot(N, L));
+    float ndotl = min(ndotlRaw * invDist, 1.0f);
     if (ndotl <= 1e-4f) return float3(0.0f, 0.0f, 0.0f);
 
     float cone = 1.0f;
@@ -217,12 +224,13 @@ float3 EvalClusterLightDiffuseSimple(GpuLightData light, float3 worldPos, float3
     {
         float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
         float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
-        float coneCos = dot(-L, light.spotDir);
+        float coneCos = dot(-toLight * invDist, light.spotDir);
         cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
         if (cone <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
     }
 
-    float atten = ComputeLightAttenuationSimple(distSq, invDist, light) * cone;
+    float r2 = distSq / radSq;
+    float atten = ComputeLightAttenuationSimpleR2(distSq, r2, invDist, light) * cone;
     return light.color * (ndotl * atten);
 }
 
@@ -238,12 +246,15 @@ void EvalClusterLightDiffSpecSimple(
 {
     float3 toLight = light.position - worldPos;
     float distSq = max(dot(toLight, toLight), 1.0f);
-    if (distSq >= light.radius * light.radius) return;
+    float radSq = light.radius * light.radius;
+    if (distSq >= radSq) return;
+    float ndotlRaw = dot(N, toLight);
+    if (ndotlRaw <= 0.0f) return;
 
     float invDist = rsqrt(distSq);
-    float3 L = toLight * invDist;
-    float ndotl = saturate(dot(N, L));
+    float ndotl = min(ndotlRaw * invDist, 1.0f);
     if (ndotl <= 1e-4f) return;
+    float3 L = toLight * invDist;
 
     float cone = 1.0f;
     if (light.type == SLW_LIGHT_SPOT)
@@ -255,7 +266,8 @@ void EvalClusterLightDiffSpecSimple(
         if (cone <= 0.0f) return;
     }
 
-    float atten = ComputeLightAttenuationSimple(distSq, invDist, light) * cone;
+    float r2 = distSq / radSq;
+    float atten = ComputeLightAttenuationSimpleR2(distSq, r2, invDist, light) * cone;
     float3 rad = light.color * (ndotl * atten);
     outDiff += rad;
 
@@ -347,6 +359,8 @@ bool HasLocalShadowOrCookie()
 #endif
 }
 
+// Broadcast light indices only when the active lanes use the same cluster.
+// Mixed clusters each walk their own list without subgroup operations inside the loop.
 float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 worldPos, float3 N)
 {
 #ifdef SLW_MONITOR_CAMERA
@@ -419,19 +433,22 @@ float3 EvalClusteredWorldDiffuse(float2 fragCoordXY, float viewDepth, float3 wor
     }
 
     // Non-baked directional lights (if any)
-    uint dirOffset = g_frame.lightCountsAndFlags.z;
-    uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
-    for (uint d = 0u; d < dirCount; ++d)
+    if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_HAS_NONBAKED_DIR) != 0u)
     {
-        GpuLightData light = g_lights[dirOffset + d];
-        if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+        uint dirOffset = g_frame.lightCountsAndFlags.z;
+        uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
+        for (uint d = 0u; d < dirCount; ++d)
+        {
+            GpuLightData light = g_lights[dirOffset + d];
+            if ((light.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
 #ifdef SLW_WORLD_LOCAL
-        // The renderer packs only directional lights after dirOffset. Avoid inlining the spot shadow path.
-        if ((light.flags & SLW_LIGHT_FLAG_ENABLED) != 0u)
-            accum += light.color * saturate(dot(N, light.position));
+            // The renderer packs only directional lights after dirOffset. Avoid inlining the spot shadow path.
+            if ((light.flags & SLW_LIGHT_FLAG_ENABLED) != 0u)
+                accum += light.color * saturate(dot(N, light.position));
 #else
-        accum += EvalClusterLightDiffuse(light, worldPos, N);
+            accum += EvalClusterLightDiffuse(light, worldPos, N);
 #endif
+        }
     }
     return accum;
 }
