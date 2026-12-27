@@ -1,5 +1,6 @@
 add_library(slw_core STATIC
     src/log.cpp
+    src/triangle_bvh.cpp
     src/thread_pool.cpp
     src/config.cpp
     src/map_override.cpp

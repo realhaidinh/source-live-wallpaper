@@ -354,6 +354,7 @@ struct VkDeviceContext::Impl {
     uint32_t next_bindless_index = 0;
     std::vector<uint32_t> free_cubemap_indices;
     uint32_t next_cubemap_index = 0;
+    uint32_t cubemap_capacity = 0;
 
     // Resource pools
     std::vector<BufferSlot> buffers;
@@ -632,7 +633,7 @@ struct VkDeviceContext::Impl {
             free_cubemap_indices.pop_back();
             return idx;
         }
-        if (next_cubemap_index >= k_max_bindless_cubemaps) {
+        if (next_cubemap_index >= cubemap_capacity) {
             return k_invalid_bindless_index;
         }
         return next_cubemap_index++;
@@ -1042,7 +1043,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 0: 4 samplers (0=LinearWrapAniso, 1=LinearClamp, 2=PointClamp, 3=ShadowCompare)
     //   binding 1: k_max_bindless_textures sampled 2D images (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
     //   binding 2: 1 global storage buffer (prop lighting table, PARTIALLY_BOUND)
-    //   binding 3: k_max_bindless_cubemaps sampled cube images (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
+    //   binding 3: device-sized sampled cube array (UPDATE_AFTER_BIND | PARTIALLY_BOUND)
     //   binding 4: 1 global uniform buffer (FrameGlobals)
     //   binding 5: 1 RW storage buffer (auto-exposure state float)
     //   binding 6: 1 global storage buffer (water material parameters table, full fp32)
@@ -1088,7 +1089,6 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
         bindings[3].binding = 3;
         bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        bindings[3].descriptorCount = k_max_bindless_cubemaps;
         bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
 
         bindings[4].binding = 4;
@@ -1191,6 +1191,39 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[23].descriptorCount = 4;
         bindings[23].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
+        // Reserve all non-cube bindings first. Counting the entire set against
+        // each stage is conservative and keeps the pool and layout in sync.
+        VkPhysicalDeviceDescriptorIndexingProperties indexing{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES
+        };
+        VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        properties.pNext = &indexing;
+        vkGetPhysicalDeviceProperties2(m_impl->physical_device, &properties);
+        VkDescriptorPoolSize pool_sizes[] = { { VK_DESCRIPTOR_TYPE_SAMPLER, 0 },
+                                              { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0 },
+                                              { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0 },
+                                              { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0 },
+                                              { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 0 } };
+        uint32_t reserved = 0;
+        for (const auto& binding : bindings) {
+            reserved += binding.descriptorCount;
+            for (auto& size : pool_sizes) {
+                if (size.type == binding.descriptorType) size.descriptorCount += binding.descriptorCount;
+            }
+        }
+        const uint32_t image_limit = std::min(indexing.maxDescriptorSetUpdateAfterBindSampledImages,
+                                              indexing.maxPerStageDescriptorUpdateAfterBindSampledImages);
+        const uint32_t resource_limit =
+            std::min(indexing.maxPerStageUpdateAfterBindResources, indexing.maxUpdateAfterBindDescriptorsInAllPools);
+        auto& images = pool_sizes[1].descriptorCount;
+        if (image_limit <= images || resource_limit <= reserved)
+            return make_error(ErrorCode::RhiError, "Insufficient bindless descriptor budget for cubemaps");
+        // Packed world/prop indices reserve 0xffff for an absent cubemap.
+        m_impl->cubemap_capacity = std::min({ 0xffffu, image_limit - images, resource_limit - reserved });
+        bindings[3].descriptorCount = m_impl->cubemap_capacity;
+        images += m_impl->cubemap_capacity;
+        log::info("Bindless cubemap capacity: {} slots", m_impl->cubemap_capacity);
+
         VkDescriptorBindingFlags bind_flags[k_binding_count]{};
         for (uint32_t i = 1; i < k_binding_count; ++i) {
             bind_flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
@@ -1215,17 +1248,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
             return make_error(ErrorCode::RhiError, "Failed to create bindless descriptor set layout");
         }
 
-        VkDescriptorPoolSize pool_sizes[5] = {
-            { VK_DESCRIPTOR_TYPE_SAMPLER, static_cast<uint32_t>(m_impl->samplers.size()) },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, k_max_bindless_textures + k_max_bindless_cubemaps + 6u },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 12 },
-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 15 }
-        };
         VkDescriptorPoolCreateInfo dp_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dp_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         dp_info.maxSets = 1;
-        dp_info.poolSizeCount = 5;
+        dp_info.poolSizeCount = static_cast<uint32_t>(std::size(pool_sizes));
         dp_info.pPoolSizes = pool_sizes;
         if (vkCreateDescriptorPool(m_impl->device, &dp_info, nullptr, &m_impl->bindless_pool) != VK_SUCCESS) {
             return make_error(ErrorCode::RhiError, "Failed to create bindless descriptor pool");
@@ -1976,7 +2002,7 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
                 vkDestroyImageView(m_impl->device, vk_view, nullptr);
                 vmaDestroyImage(m_impl->allocator, vk_img, vma_alloc);
                 return make_error(ErrorCode::RhiError, "Bindless cubemap descriptor array exhausted (max={})",
-                                  k_max_bindless_cubemaps);
+                                  m_impl->cubemap_capacity);
             }
         } else {
             bindless_idx = m_impl->allocate_bindless_index();

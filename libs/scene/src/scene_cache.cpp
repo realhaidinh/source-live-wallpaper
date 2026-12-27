@@ -1103,7 +1103,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     if (!r.read_string(scene.skybox_2d.sky_name) || !r.read_pod(scene.skybox_2d.face_texture_indices) ||
         !r.read_bool(scene.skybox_2d.is_hdr) || !r.read_optional_pod(scene.skybox_3d) ||
         !r.read_optional_pod(scene.fog_controller) || !r.read_optional_pod(scene.initial_camera) ||
-        !r.read_pod_vector(scene.cubemap_origins) || !r.read_pod_vector(scene.cubemap_probes, 4096u) ||
+        !r.read_pod_vector(scene.cubemap_origins) || !r.read_pod_vector(scene.cubemap_probes, 65535u) ||
         !r.read_pod_vector(scene.sprites) || !r.read_optional_pod(scene.sun_light)) {
         return make_error(ErrorCode::InvalidFormat, "Corrupt atmosphere/skybox section in cache");
     }

@@ -77,7 +77,7 @@ float EvalEnvFresnel(float ndotv, uint packedMinMax, float expVal)
 }
 
 // O(1) box-projected (parallax-corrected) reflection lookup indexed directly by cubemap bindless slot.
-// g_frame.postMeta.z holds the table capacity (e.g. k_max_bindless_cubemaps = 128).
+// g_frame.postMeta.z is one past the highest populated slot in this scene.
 float3 ParallaxCorrectDir(float3 reflDir, float3 worldPos, uint cubeIdx)
 {
     if (cubeIdx >= g_frame.postMeta.z)
@@ -91,29 +91,29 @@ float3 ParallaxCorrectDir(float3 reflDir, float3 worldPos, uint cubeIdx)
     }
     float3 bMin = probe.boxMin.xyz;
     float3 bMax = probe.boxMax.xyz;
-    if (any(worldPos < bMin) || any(worldPos > bMax))
-    {
-        return reflDir;
-    }
+    // Continue from the nearest point on the proxy outside the room, fading
+    // across a bounded margin instead of snapping at a wall or doorway.
+    float3 start = clamp(worldPos, bMin, bMax);
+    float3 margin = clamp((bMax - bMin) * 0.125f, 16.0f, 192.0f);
+    float3 outside = (worldPos - start) / margin;
+    float distanceSq = dot(outside, outside);
+    if (distanceSq >= 1.0f) return reflDir;
     float3 safeDir = float3(
         abs(reflDir.x) > 1e-4f ? reflDir.x : (reflDir.x >= 0.0f ? 1e-4f : -1e-4f),
         abs(reflDir.y) > 1e-4f ? reflDir.y : (reflDir.y >= 0.0f ? 1e-4f : -1e-4f),
         abs(reflDir.z) > 1e-4f ? reflDir.z : (reflDir.z >= 0.0f ? 1e-4f : -1e-4f));
-    float3 tMax = (bMax - worldPos) / safeDir;
-    float3 tMin = (bMin - worldPos) / safeDir;
-    float3 tLargest = max(tMax, tMin);
+    float3 tMax = (bMax - start) / safeDir;
+    float3 tMin = (bMin - start) / safeDir;
+    float3 tLargest = select(abs(reflDir) < 1e-6f, 1e20f.xxx, max(tMax, tMin));
     float tHit = min(min(tLargest.x, tLargest.y), tLargest.z);
-    if (tHit > 0.0f)
-    {
-        float3 hitPos = worldPos + reflDir * tHit;
-        float3 corr = hitPos - probe.originAndTexIdx.xyz;
-        float len = length(corr);
-        if (len > 1e-4f)
-        {
-            return corr / len;
-        }
-    }
-    return reflDir;
+    float3 corr = start + reflDir * max(tHit, 0.0f) - probe.originAndTexIdx.xyz;
+    float lenSq = dot(corr, corr);
+    if (lenSq < 1e-8f) return reflDir;
+    corr *= rsqrt(lenSq);
+    if (distanceSq == 0.0f) return corr;
+    float3 blended = lerp(corr, reflDir, smoothstep(0.0f, 1.0f, sqrt(distanceSq)));
+    float normSq = dot(blended, blended);
+    return normSq > 1e-8f ? blended * rsqrt(normSq) : reflDir;
 }
 
 float3 SampleCubemapBlended(float3 worldPos, float3 reflDir, uint cubeIdx1, uint packedCube2AndBlend)

@@ -1,4 +1,4 @@
-#include "slw/sim/nav_collision.hpp"
+#include "slw/core/triangle_bvh.hpp"
 
 #include <glm/geometric.hpp>
 
@@ -7,7 +7,7 @@
 #include <cmath>
 #include <limits>
 
-namespace slw::sim {
+namespace slw::geometry {
 
 namespace {
 
@@ -38,17 +38,17 @@ inline constexpr uint32_t k_max_bvh_stack = 64u;
 
 } // namespace
 
-void NavCollisionBvh::clear() {
+void TriangleBvh::clear() {
     m_tris.clear();
     m_nodes.clear();
 }
 
-void NavCollisionBvh::build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices) {
+void TriangleBvh::build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices) {
     build(positions, indices, {});
 }
 
-void NavCollisionBvh::build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices,
-                            std::span<const uint16_t> tri_surfaces) {
+void TriangleBvh::build(std::span<const glm::vec3> positions, std::span<const uint32_t> indices,
+                        std::span<const uint16_t> tri_surfaces) {
     clear();
     const size_t tri_count = indices.size() / 3u;
     if (tri_count == 0u || positions.empty()) return;
@@ -101,7 +101,7 @@ void NavCollisionBvh::build(std::span<const glm::vec3> positions, std::span<cons
     m_tris = std::move(reordered);
 }
 
-void NavCollisionBvh::build_from_triangles(std::span<const glm::vec3> tri_verts) {
+void TriangleBvh::build_from_triangles(std::span<const glm::vec3> tri_verts) {
     const size_t n = (tri_verts.size() / 3u) * 3u;
     std::vector<uint32_t> indices(n);
     for (uint32_t i = 0; i < static_cast<uint32_t>(n); ++i) {
@@ -110,8 +110,8 @@ void NavCollisionBvh::build_from_triangles(std::span<const glm::vec3> tri_verts)
     build(tri_verts.first(n), indices);
 }
 
-void NavCollisionBvh::subdivide(uint32_t node_idx, std::vector<uint32_t>& tri_indices, uint32_t first, uint32_t count,
-                                uint32_t depth) {
+void TriangleBvh::subdivide(uint32_t node_idx, std::vector<uint32_t>& tri_indices, uint32_t first, uint32_t count,
+                            uint32_t depth) {
     glm::vec3 b_min(std::numeric_limits<float>::max());
     glm::vec3 b_max(std::numeric_limits<float>::lowest());
     glm::vec3 c_min(std::numeric_limits<float>::max());
@@ -168,8 +168,8 @@ void NavCollisionBvh::subdivide(uint32_t node_idx, std::vector<uint32_t>& tri_in
     subdivide(left_child_idx + 1u, tri_indices, first + left_count, count - left_count, depth + 1u);
 }
 
-std::optional<GroundHit> NavCollisionBvh::trace_ground(const glm::vec3& pos, float step_up, float max_drop,
-                                                       float min_normal_z) const noexcept {
+std::optional<GroundHit> TriangleBvh::trace_ground(const glm::vec3& pos, float step_up, float max_drop,
+                                                   float min_normal_z) const noexcept {
     if (m_nodes.empty() || !std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z)) {
         return std::nullopt;
     }
@@ -241,7 +241,7 @@ std::optional<GroundHit> NavCollisionBvh::trace_ground(const glm::vec3& pos, flo
     return GroundHit{ best_z, best_normal, best_surface };
 }
 
-std::optional<RayHit> NavCollisionBvh::trace_segment(const glm::vec3& start, const glm::vec3& end) const noexcept {
+std::optional<RayHit> TriangleBvh::trace_segment(const glm::vec3& start, const glm::vec3& end) const noexcept {
     if (m_nodes.empty() || !std::isfinite(start.x) || !std::isfinite(start.y) || !std::isfinite(start.z) ||
         !std::isfinite(end.x) || !std::isfinite(end.y) || !std::isfinite(end.z)) {
         return std::nullopt;
@@ -322,4 +322,4 @@ std::optional<RayHit> NavCollisionBvh::trace_segment(const glm::vec3& start, con
     return RayHit{ best_t, start + dir * best_t, best_normal };
 }
 
-} // namespace slw::sim
+} // namespace slw::geometry

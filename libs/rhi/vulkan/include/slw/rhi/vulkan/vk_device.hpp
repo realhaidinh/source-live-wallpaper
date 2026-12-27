@@ -20,7 +20,6 @@ namespace slw::rhi::vk {
 
 inline constexpr uint32_t k_frames_in_flight = 2;
 inline constexpr uint32_t k_max_bindless_textures = 2048;
-inline constexpr uint32_t k_max_bindless_cubemaps = 128;
 inline constexpr uint32_t k_max_push_constant_bytes = 128;
 
 // Standalone loader check (used by M1 daemon scaffold).

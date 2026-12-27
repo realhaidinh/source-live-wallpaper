@@ -396,28 +396,6 @@ struct BuilderContext {
         pending_textures.clear();
     }
 
-    void record_cubemap_probe(const glm::vec3& origin, uint32_t tex_idx) {
-        if (tex_idx == k_invalid_index) return;
-        for (const auto& p : scene.cubemap_probes) {
-            if (p.texture_idx == tex_idx) return;
-        }
-        // Estimate a conservative room-sized proxy AABB from nearest neighboring env_cubemap spacing.
-        float nearest_dist = 1024.0f;
-        for (const auto& other : scene.cubemap_origins) {
-            const float d = glm::length(other - origin);
-            if (d > 16.0f && d < nearest_dist) {
-                nearest_dist = d;
-            }
-        }
-        const float half_ext = std::clamp(nearest_dist * 0.75f, 160.0f, 1024.0f);
-        CubemapProbe probe{};
-        probe.origin = origin;
-        probe.box_min = origin - glm::vec3(half_ext, half_ext, half_ext * 0.55f);
-        probe.box_max = origin + glm::vec3(half_ext, half_ext, half_ext * 0.55f);
-        probe.texture_idx = tex_idx;
-        scene.cubemap_probes.push_back(probe);
-    }
-
     void find_nearest_two_cubemaps(const glm::vec3& pos, uint32_t& out_idx1, uint32_t& out_idx2, float& out_blend) {
         out_idx1 = k_invalid_index;
         out_idx2 = k_invalid_index;
@@ -450,7 +428,6 @@ struct BuilderContext {
                 "maps/" + map_base + "/c" + std::to_string(ix) + "_" + std::to_string(iy) + "_" + std::to_string(iz);
             const uint32_t idx = get_or_load_cubemap(env_name);
             if (idx == k_invalid_index) continue;
-            record_cubemap_probe(o, idx);
             if (out_idx1 == k_invalid_index) {
                 out_idx1 = idx;
                 d1 = std::sqrt(std::max(cands[k].first, 0.0f));
@@ -2389,6 +2366,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
 
     // 7d. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
     ctx.flush_pending_textures();
+    build_cubemap_probes(scene);
 
     // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)
     {

@@ -1,4 +1,5 @@
 #include "common/types.hlsli"
+#include "common/materials.hlsli"
 #include "common/clustered.hlsli"
 
 [[vk::push_constant]]
@@ -378,6 +379,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     if ((g_pc.drawFlags & SLW_MAT_HAS_ENVMAP) != 0u)
     {
         float3 R = reflect(-V, waveN);
+        R = ParallaxCorrectDir(R, input.worldPos, g_pc.cubemapIndex);
         reflectCol = g_cubemaps[g_pc.cubemapIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], R).rgb * reflectTint;
     }

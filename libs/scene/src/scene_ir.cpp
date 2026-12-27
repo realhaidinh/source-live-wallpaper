@@ -1,14 +1,57 @@
 #include "slw/scene/scene_ir.hpp"
 #include "slw/core/simd.hpp"
+#include "slw/core/string_util.hpp"
+#include "slw/core/triangle_bvh.hpp"
 
 #include <glm/geometric.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace slw::scene {
 
 namespace {
+
+// VBSP patches materials to reference maps/<map>/cX_Y_Z[.hdr].vtf directly.
+// These captures need the same treatment as runtime nearest-probe selections.
+std::optional<glm::vec3> capture_origin(std::string_view path, std::string_view prefix) {
+    if (!util::starts_with_ignore_case(path, prefix) || !util::ends_with_ignore_case(path, ".vtf") ||
+        path.size() <= prefix.size() + 4)
+        return std::nullopt;
+    path.remove_prefix(prefix.size());
+    path.remove_suffix(4);
+    if (util::ends_with_ignore_case(path, ".hdr")) path.remove_suffix(4);
+    glm::vec3 origin{};
+    for (int axis = 0; axis < 3; ++axis) {
+        const auto sep = path.find('_');
+        if ((sep == path.npos) != (axis == 2)) return std::nullopt;
+        const auto coord = util::parse_int(path.substr(0, sep));
+        if (!coord || *coord < -32768 || *coord > 32768) return std::nullopt;
+        origin[axis] = static_cast<float>(*coord);
+        if (axis < 2) path.remove_prefix(sep + 1);
+    }
+    return origin;
+}
+
+float measure_face(const geometry::TriangleBvh& bvh, const glm::vec3& origin, int axis, float sign, float fallback) {
+    if (bvh.empty()) return fallback;
+    // A narrow fan rejects isolated obstructions and small holes. Use the
+    // axial distance, so all five samples agree on an axis-aligned wall.
+    constexpr float k_range = 4096.0f;
+    std::array<float, 5> distances{};
+    size_t count = 0;
+    for (int i = 0; i < 5; ++i) {
+        glm::vec3 dir(0.0f);
+        dir[axis] = sign;
+        if (i != 0) dir[(axis + (i <= 2 ? 1 : 2)) % 3] = (i % 2 ? 0.1f : -0.1f);
+        if (auto hit = bvh.trace_segment(origin, origin + k_range * dir); hit && hit->t * k_range >= 1.0f)
+            distances[count++] = hit->t * k_range;
+    }
+    if (count < 3) return fallback;
+    std::sort(distances.begin(), distances.begin() + static_cast<ptrdiff_t>(count));
+    return distances[count / 2];
+}
 
 glm::vec4 normalize_plane(const glm::vec4& p) noexcept {
     const float len = glm::length(glm::vec3(p));
@@ -273,6 +316,44 @@ VisibleBatchLists WorldScene::collect_visible_batches(const glm::vec3& camera_po
     }
 
     return out;
+}
+
+void build_cubemap_probes(WorldScene& scene) {
+    scene.cubemap_probes.clear();
+    const auto stem = util::strip_map_path_to_stem(scene.map_name);
+    const std::string prefix = "materials/maps/" + std::string(stem.substr(stem.find_last_of("/\\") + 1)) + "/c";
+    for (uint32_t i = 0; i < scene.textures.size(); ++i) {
+        const auto& tex = scene.textures[i];
+        if (!tex.is_cubemap) continue;
+        if (auto origin = capture_origin(tex.vtf_path, prefix))
+            scene.cubemap_probes.push_back(CubemapProbe{ .origin = *origin, .texture_idx = i });
+    }
+    if (scene.cubemap_probes.empty()) return;
+
+    // Compiled maps often omit the original env_cubemap entities entirely.
+    if (scene.cubemap_origins.empty()) {
+        for (const auto& probe : scene.cubemap_probes)
+            scene.cubemap_origins.push_back(probe.origin);
+    }
+
+    geometry::TriangleBvh bvh;
+    std::vector<glm::vec3> positions;
+    std::vector<uint32_t> indices;
+    extract_solid_world_triangles(scene, positions, indices);
+    bvh.build(positions, indices);
+    for (auto& probe : scene.cubemap_probes) {
+        float nearest = 1024.0f;
+        for (const auto& other : scene.cubemap_origins) {
+            const float d = glm::distance(other, probe.origin);
+            if (d > 16.0f && d < nearest) nearest = d;
+        }
+        const float half = std::clamp(nearest * 0.75f, 160.0f, 1024.0f);
+        for (int axis = 0; axis < 3; ++axis) {
+            const float fallback = axis == 2 ? half * 0.55f : half;
+            probe.box_min[axis] = probe.origin[axis] - measure_face(bvh, probe.origin, axis, -1.0f, fallback);
+            probe.box_max[axis] = probe.origin[axis] + measure_face(bvh, probe.origin, axis, 1.0f, fallback);
+        }
+    }
 }
 
 void extract_solid_world_triangles(const WorldScene& scene, std::vector<glm::vec3>& out_positions,

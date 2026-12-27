@@ -277,7 +277,7 @@ struct PropLightingEntry
 | 0 | `SAMPLER[3]` | ALL | `g_samplers` | Existing |
 | 1 | `SAMPLED_IMAGE[]` | ALL | `g_textures` | Existing (`kMaxBindlessTextures = 2048`) |
 | 2 | `STORAGE_BUFFER` | VS \| FS | `g_propLights` | Existing, shrunk to `96 B` (`ambientCube[6]`) |
-| 3 | `SAMPLED_IMAGE[]` | VS \| FS | `g_cubemaps` | Existing (`kMaxBindlessCubemaps = 128`) |
+| 3 | `SAMPLED_IMAGE[]` | VS \| FS | `g_cubemaps` | Device descriptor budget, up to 65,535 slots |
 | 4 | `UNIFORM_BUFFER` | ALL | `g_frame` | Existing (`FrameGlobalsData`, extended with `clusterParams` + `clusterZParams` + `dirLightCount` + `debugFlags`) |
 | 5 | `STORAGE_BUFFER` | FS \| CS | `g_exposure` / `g_exposureRW` | Existing |
 | 6 | `STORAGE_BUFFER` | VS \| FS | `g_waterMats` | Existing (`80 B` per water mat) |

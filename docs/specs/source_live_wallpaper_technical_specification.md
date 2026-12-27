@@ -139,7 +139,9 @@ Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) h
 * **Pass Order:** Light Upload + `cluster_build_cs` (on resize/FOV/`zNear`/`zFar` change) + `cluster_cull_cs` (`16×9×24` log-Z, single queue) → Half-Res Planar Reflection (when water present, `SLW_PLANAR_CLIP`) → Pass A (World/Props Opaque + Alpha-Test + 3D/2D Skybox) → Pass B (Water with `Texture2DMS<float>` depth read & `STORE_OP_NONE` + optional depth stamp + Translucent back-to-front + Sprites) → Auto-Exposure Compute → ACES Tonemap.
 * **Static Brush Entities (v0.1):** Render visible `func_brush` / `func_door` / `func_illusionary` sub-models statically at their entity `origin`/`angles`, skipping `StartDisabled=1`, triggers, and tool faces.
 * **Target:** HDR render target, 4x MSAA, 30 or 60 FPS cap. Fixed exposure in v0.1; `env_tonemap_controller` in v0.2.
-* **Cubemaps (v0.2):** Use the surface's assigned `env_cubemap` (no parallax correction, no clustering).
+- **Cubemaps** use a direct lookup by bindless slot in `StructuredBuffer<CubemapProbeData>` (Set 0, binding 22). The table ends at the highest populated slot. Binding 3 uses the available Vulkan descriptor budget up to 65,535 slots because packed materials reserve `0xffff` for a missing texture.
+  - Scene construction reads capture coordinates from map-local `cX_Y_Z[.hdr].vtf` paths, including direct material references on maps without `env_cubemap` entities. Each axis-aligned proxy face uses the median of at least three hits from five rays against solid static world geometry within 4,096 Source units. Open faces use probe spacing. SLWC v15 invalidates older estimates.
+  - World, prop, eye and fallback water reflections use the same box projection. Outside the box, the projection starts at the closest boundary point and fades to the raw direction over 12.5% of the box width per axis, clamped to 16–192 units. Planar water reflections retain priority. Generic cubemaps without capture coordinates remain unprojected.
 
 ---
 

@@ -464,6 +464,9 @@ struct WorldScene {
                                                             const FrustumPlanes* sky3d_frustum = nullptr) const;
 };
 
+// Resolve baked map cubemaps and fit their proxy boxes against static world geometry.
+void build_cubemap_probes(WorldScene& scene);
+
 // Extracts solid static world brush + displacement triangles (excluding 3D skybox, water, and
 // translucent surfaces) for M10 NavCollisionBvh grounding raycasts.
 void extract_solid_world_triangles(const WorldScene& scene, std::vector<glm::vec3>& out_positions,

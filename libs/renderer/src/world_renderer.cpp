@@ -6012,24 +6012,22 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     // Upload O(1) parallax-corrected env_cubemap probe lookup table indexed by cubemap bindless slot (Set 0 binding 22).
     m_impl->cubemap_probe_count = 0u;
     if (!scene.cubemap_probes.empty()) {
-        std::vector<CubemapProbeGpu> gpu_probes(rhi::vk::k_max_bindless_cubemaps);
+        std::vector<CubemapProbeGpu> gpu_probes;
+        CubemapProbeGpu missing{};
         const uint32_t invalid_tex = 0xFFFFFFFFu;
-        for (auto& gp : gpu_probes) {
-            std::memcpy(&gp.origin_and_tex_idx.w, &invalid_tex, sizeof(uint32_t));
-        }
-        bool any_valid = false;
+        std::memcpy(&missing.origin_and_tex_idx.w, &invalid_tex, sizeof(uint32_t));
         for (const auto& p : scene.cubemap_probes) {
             if (p.texture_idx == scene::k_invalid_index || p.texture_idx >= tex_bindless.size()) continue;
             const uint32_t bidx = tex_bindless[p.texture_idx];
-            if (bidx == rhi::k_invalid_bindless_index || bidx >= rhi::vk::k_max_bindless_cubemaps) continue;
+            if (bidx == rhi::k_invalid_bindless_index) continue;
+            if (bidx >= gpu_probes.size()) gpu_probes.resize(bidx + 1u, missing);
             CubemapProbeGpu& gp = gpu_probes[bidx];
             gp.origin_and_tex_idx = glm::vec4(p.origin, 0.0f);
             std::memcpy(&gp.origin_and_tex_idx.w, &bidx, sizeof(uint32_t));
             gp.box_min = glm::vec4(p.box_min, 0.0f);
             gp.box_max = glm::vec4(p.box_max, 0.0f);
-            any_valid = true;
         }
-        if (any_valid) {
+        if (!gpu_probes.empty()) {
             rhi::BufferDesc pb_desc{};
             pb_desc.size_bytes = static_cast<uint64_t>(gpu_probes.size()) * sizeof(CubemapProbeGpu);
             pb_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;

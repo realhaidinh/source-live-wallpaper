@@ -746,6 +746,56 @@ TEST_CASE("SampleAmbientCube decodes CompressedLightCube without /255 scale") {
     CHECK(cube[0].b == doctest::Approx(0.0f));
 }
 
+TEST_CASE("Baked cubemap proxies measure asymmetric walls and ignore water and isolated obstructions") {
+    slw::scene::WorldScene scene{};
+    scene.map_name = "maps/Room.bsp";
+    auto add_cube = [&](std::string path) {
+        auto& tex = scene.textures.emplace_back();
+        tex.is_cubemap = true;
+        tex.vtf_path = std::move(path);
+    };
+    add_cube("materials/maps/room/c-10_0_0.hdr.vtf");
+    add_cube("materials/maps/room/c290_0_0.vtf");
+    add_cube("materials/maps/room/c1_2_3_4.vtf");
+    add_cube("materials/maps/other/c1_2_3.vtf");
+    add_cube("materials/cubemaps/default.vtf");
+    auto wall = [&](float x, float radius, bool water) {
+        auto& batch = scene.batches.emplace_back();
+        batch.first_index = static_cast<uint32_t>(scene.indices.size());
+        batch.index_count = 3;
+        batch.is_water = water;
+        for (const auto& yz : { glm::vec2(-radius, -radius), glm::vec2(radius, -radius), glm::vec2(0, radius) }) {
+            scene.indices.push_back(static_cast<uint32_t>(scene.vertices.size()));
+            scene.vertices.emplace_back().position = glm::vec3(x, yz);
+        }
+    };
+    wall(-50, 100, false);
+    wall(120, 100, false);
+    wall(20, 1, false);
+    wall(10, 100, true);
+    slw::scene::build_cubemap_probes(scene);
+    REQUIRE(scene.cubemap_probes.size() == 2);
+    const auto& probe = scene.cubemap_probes.front();
+    CHECK(probe.origin.x == -10.0f);
+    CHECK(probe.box_min.x == doctest::Approx(-50.0f));
+    CHECK(probe.box_max.x == doctest::Approx(120.0f));
+    CHECK(probe.box_max.y == doctest::Approx(225.0f));
+    CHECK(probe.box_min.z == doctest::Approx(-123.75f));
+}
+
+TEST_CASE("Cubemap probe collection preserves sparse texture indices beyond 128") {
+    slw::scene::WorldScene scene{};
+    scene.map_name = "room";
+    scene.textures.resize(200);
+    for (size_t i = 1; i < scene.textures.size(); ++i) {
+        scene.textures[i].is_cubemap = true;
+        scene.textures[i].vtf_path = "materials/maps/room/c" + std::to_string(i) + "_0_0.vtf";
+    }
+    slw::scene::build_cubemap_probes(scene);
+    REQUIRE(scene.cubemap_probes.size() == 199);
+    CHECK(scene.cubemap_probes.back().texture_idx == 199);
+}
+
 TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
@@ -760,6 +810,7 @@ TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
         CHECK(s_res->has_water);
         CHECK(s_res->water_batch_count > 0);
         CHECK(s_res->cubemap_count > 0);
+        CHECK_FALSE(s_res->cubemap_probes.empty());
         CHECK(s_res->fog_controller.has_value());
         CHECK(s_res->fog_controller->enabled);
         for (const auto& tex : s_res->textures) {
@@ -776,6 +827,8 @@ TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
                 saw_water_with_cube = true;
                 CHECK(b.env_map_cubemap_idx < s_res->textures.size());
                 CHECK(s_res->textures[b.env_map_cubemap_idx].is_cubemap);
+                CHECK(std::any_of(s_res->cubemap_probes.begin(), s_res->cubemap_probes.end(),
+                                  [&](const auto& p) { return p.texture_idx == b.env_map_cubemap_idx; }));
             }
             if (b.is_water && b.is_horizontal_water && b.water_approx_area > 1.0f) {
                 saw_horiz_water = true;
