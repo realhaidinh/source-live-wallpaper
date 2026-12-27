@@ -304,7 +304,7 @@ bool SimWorld::assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& go
         const float distance = glm::distance(wt->pos, goal_pos);
         if (!(distance <= 512.0f)) return false;
         const glm::vec3 lift(0.0f, 0.0f, 32.0f);
-        if (m_collision_bvh.trace_segment(wt->pos + lift, goal_pos + lift)) return false;
+        if (m_collision_bvh.intersects_segment(wt->pos + lift, goal_pos + lift)) return false;
         const int steps = std::max(1, static_cast<int>(std::ceil(distance / 12.0f)));
         float z = wt->pos.z;
         for (int i = 1; i <= steps; ++i) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
 #include <cstdint>
@@ -50,17 +51,19 @@ public:
     // Casts a general 3D segment from start to end, returning the closest hit.
     [[nodiscard]] std::optional<RayHit> trace_segment(const glm::vec3& start, const glm::vec3& end) const noexcept;
 
+    // Visibility queries can stop at the first intersection in traversal order.
+    [[nodiscard]] bool intersects_segment(const glm::vec3& start, const glm::vec3& end) const noexcept;
+
 private:
     struct Tri {
         glm::vec3 v0{ 0.0f };
         glm::vec3 e1{ 0.0f }; // v1 - v0
         glm::vec3 e2{ 0.0f }; // v2 - v0
         glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
-        glm::vec3 centroid{ 0.0f };
-        glm::vec3 b_min{ 0.0f };
-        glm::vec3 b_max{ 0.0f };
-        uint16_t surface_index = 0;
+        glm::vec2 b_min{ 0.0f };
+        glm::vec2 b_max{ 0.0f };
     };
+    static_assert(sizeof(Tri) == 64);
 
     struct BvhNode {
         glm::vec3 b_min{ 0.0f };
@@ -69,10 +72,15 @@ private:
         uint32_t tri_count = 0;  // 0 = internal node, >0 = leaf
     };
 
-    void subdivide(uint32_t node_idx, std::vector<uint32_t>& tri_indices, uint32_t first, uint32_t count,
-                   uint32_t depth);
+    struct BuildTri;
+    void subdivide(uint32_t node_idx, std::span<const BuildTri> triangles, std::vector<uint32_t>& tri_indices,
+                   uint32_t first, uint32_t count, uint32_t depth);
+
+    template <bool AnyHit>
+    bool traverse_segment(const glm::vec3& start, const glm::vec3& end, RayHit* closest) const noexcept;
 
     std::vector<Tri> m_tris;
+    std::vector<uint16_t> m_surfaces; // Optional, indexed in leaf order.
     std::vector<BvhNode> m_nodes;
 };
 

@@ -38,7 +38,16 @@ inline constexpr uint32_t k_max_bvh_stack = 64u;
 
 } // namespace
 
+struct TriangleBvh::BuildTri {
+    glm::vec3 centroid;
+    glm::vec3 b_min;
+    glm::vec3 b_max;
+    glm::vec3 normal;
+    size_t first_index;
+};
+
 void TriangleBvh::clear() {
+    m_surfaces.clear();
     m_tris.clear();
     m_nodes.clear();
 }
@@ -53,9 +62,9 @@ void TriangleBvh::build(std::span<const glm::vec3> positions, std::span<const ui
     const size_t tri_count = indices.size() / 3u;
     if (tri_count == 0u || positions.empty()) return;
 
-    m_tris.reserve(tri_count);
+    std::vector<BuildTri> triangles;
+    triangles.reserve(tri_count);
     for (size_t i = 0; i + 2u < indices.size(); i += 3u) {
-        const size_t tri_idx = i / 3u;
         const uint32_t i0 = indices[i];
         const uint32_t i1 = indices[i + 1u];
         const uint32_t i2 = indices[i + 2u];
@@ -70,35 +79,33 @@ void TriangleBvh::build(std::span<const glm::vec3> positions, std::span<const ui
         const float len_sq = glm::dot(cross_n, cross_n);
         if (!std::isfinite(len_sq) || len_sq < 1e-8f) continue;
 
-        Tri t{};
-        t.v0 = v0;
-        t.e1 = e1;
-        t.e2 = e2;
-        t.normal = cross_n / std::sqrt(len_sq);
-        t.centroid = (v0 + v1 + v2) * (1.0f / 3.0f);
-        t.b_min = glm::min(v0, glm::min(v1, v2));
-        t.b_max = glm::max(v0, glm::max(v1, v2));
-        t.surface_index = (tri_idx < tri_surfaces.size()) ? tri_surfaces[tri_idx] : 0u;
-        m_tris.push_back(t);
+        triangles.push_back({ (v0 + v1 + v2) * (1.0f / 3.0f), glm::min(v0, glm::min(v1, v2)),
+                              glm::max(v0, glm::max(v1, v2)), cross_n / std::sqrt(len_sq), i });
     }
 
-    if (m_tris.empty()) return;
-
-    std::vector<uint32_t> tri_indices(m_tris.size());
-    for (uint32_t i = 0; i < static_cast<uint32_t>(m_tris.size()); ++i) {
+    if (triangles.empty()) return;
+    std::vector<uint32_t> tri_indices(triangles.size());
+    for (uint32_t i = 0; i < tri_indices.size(); ++i)
         tri_indices[i] = i;
-    }
 
-    m_nodes.reserve(m_tris.size() * 2u);
+    // Four-triangle leaves typically need about 0.7 nodes per triangle.
+    // Subdivision uses indices, so skewed trees can safely grow beyond this estimate.
+    m_nodes.reserve(triangles.size() * 3 / 4 + 1);
     m_nodes.emplace_back();
-    subdivide(0u, tri_indices, 0u, static_cast<uint32_t>(m_tris.size()), 0u);
+    subdivide(0u, triangles, tri_indices, 0u, static_cast<uint32_t>(triangles.size()), 0u);
 
-    // Reorder m_tris to match leaf layout for cache-friendly traversal.
-    std::vector<Tri> reordered(m_tris.size());
-    for (size_t i = 0; i < tri_indices.size(); ++i) {
-        reordered[i] = m_tris[tri_indices[i]];
+    // Keep the original XY bounds: reconstructing them from edges can round
+    // differently at shared vertices. Only tagged meshes need surface storage.
+    m_tris.reserve(triangles.size());
+    if (!tri_surfaces.empty()) m_surfaces.reserve(triangles.size());
+    for (const auto idx : tri_indices) {
+        const auto& t = triangles[idx];
+        const size_t i = t.first_index;
+        const auto& v0 = positions[indices[i]];
+        m_tris.push_back({ v0, positions[indices[i + 1]] - v0, positions[indices[i + 2]] - v0, t.normal,
+                           glm::vec2(t.b_min), glm::vec2(t.b_max) });
+        if (!tri_surfaces.empty()) m_surfaces.push_back(i / 3 < tri_surfaces.size() ? tri_surfaces[i / 3] : 0u);
     }
-    m_tris = std::move(reordered);
 }
 
 void TriangleBvh::build_from_triangles(std::span<const glm::vec3> tri_verts) {
@@ -110,15 +117,15 @@ void TriangleBvh::build_from_triangles(std::span<const glm::vec3> tri_verts) {
     build(tri_verts.first(n), indices);
 }
 
-void TriangleBvh::subdivide(uint32_t node_idx, std::vector<uint32_t>& tri_indices, uint32_t first, uint32_t count,
-                            uint32_t depth) {
+void TriangleBvh::subdivide(uint32_t node_idx, std::span<const BuildTri> triangles, std::vector<uint32_t>& tri_indices,
+                            uint32_t first, uint32_t count, uint32_t depth) {
     glm::vec3 b_min(std::numeric_limits<float>::max());
     glm::vec3 b_max(std::numeric_limits<float>::lowest());
     glm::vec3 c_min(std::numeric_limits<float>::max());
     glm::vec3 c_max(std::numeric_limits<float>::lowest());
 
     for (uint32_t i = 0; i < count; ++i) {
-        const Tri& t = m_tris[tri_indices[first + i]];
+        const BuildTri& t = triangles[tri_indices[first + i]];
         b_min = glm::min(b_min, t.b_min);
         b_max = glm::max(b_max, t.b_max);
         c_min = glm::min(c_min, t.centroid);
@@ -149,13 +156,14 @@ void TriangleBvh::subdivide(uint32_t node_idx, std::vector<uint32_t>& tri_indice
     auto begin_it = tri_indices.begin() + static_cast<ptrdiff_t>(first);
     auto end_it = begin_it + static_cast<ptrdiff_t>(count);
     auto mid_it =
-        std::partition(begin_it, end_it, [&](uint32_t idx) { return m_tris[idx].centroid[axis] < split_pos; });
+        std::partition(begin_it, end_it, [&](uint32_t idx) { return triangles[idx].centroid[axis] < split_pos; });
 
     uint32_t left_count = static_cast<uint32_t>(mid_it - begin_it);
     if (left_count == 0u || left_count == count) {
         left_count = count / 2u;
-        std::nth_element(begin_it, begin_it + static_cast<ptrdiff_t>(left_count), end_it,
-                         [&](uint32_t a, uint32_t b) { return m_tris[a].centroid[axis] < m_tris[b].centroid[axis]; });
+        std::nth_element(begin_it, begin_it + static_cast<ptrdiff_t>(left_count), end_it, [&](uint32_t a, uint32_t b) {
+            return triangles[a].centroid[axis] < triangles[b].centroid[axis];
+        });
     }
 
     const uint32_t left_child_idx = static_cast<uint32_t>(m_nodes.size());
@@ -164,8 +172,8 @@ void TriangleBvh::subdivide(uint32_t node_idx, std::vector<uint32_t>& tri_indice
     m_nodes[node_idx].left_first = left_child_idx;
     m_nodes[node_idx].tri_count = 0u;
 
-    subdivide(left_child_idx, tri_indices, first, left_count, depth + 1u);
-    subdivide(left_child_idx + 1u, tri_indices, first + left_count, count - left_count, depth + 1u);
+    subdivide(left_child_idx, triangles, tri_indices, first, left_count, depth + 1u);
+    subdivide(left_child_idx + 1u, triangles, tri_indices, first + left_count, count - left_count, depth + 1u);
 }
 
 std::optional<GroundHit> TriangleBvh::trace_ground(const glm::vec3& pos, float step_up, float max_drop,
@@ -217,7 +225,7 @@ std::optional<GroundHit> TriangleBvh::trace_ground(const glm::vec3& pos, float s
                 if (hit_z <= z_top && hit_z >= z_bottom && (!found || hit_z > best_z)) {
                     best_z = hit_z;
                     best_normal = t.normal;
-                    best_surface = t.surface_index;
+                    best_surface = m_surfaces.empty() ? 0u : m_surfaces[node.left_first + i];
                     found = true;
                 }
             }
@@ -242,14 +250,25 @@ std::optional<GroundHit> TriangleBvh::trace_ground(const glm::vec3& pos, float s
 }
 
 std::optional<RayHit> TriangleBvh::trace_segment(const glm::vec3& start, const glm::vec3& end) const noexcept {
+    RayHit hit{};
+    if (!traverse_segment<false>(start, end, &hit)) return std::nullopt;
+    return hit;
+}
+
+bool TriangleBvh::intersects_segment(const glm::vec3& start, const glm::vec3& end) const noexcept {
+    return traverse_segment<true>(start, end, nullptr);
+}
+
+template <bool AnyHit>
+bool TriangleBvh::traverse_segment(const glm::vec3& start, const glm::vec3& end, RayHit* closest) const noexcept {
     if (m_nodes.empty() || !std::isfinite(start.x) || !std::isfinite(start.y) || !std::isfinite(start.z) ||
         !std::isfinite(end.x) || !std::isfinite(end.y) || !std::isfinite(end.z)) {
-        return std::nullopt;
+        return false;
     }
 
     const glm::vec3 dir = end - start;
     const float dir_len_sq = glm::dot(dir, dir);
-    if (!std::isfinite(dir_len_sq) || dir_len_sq < 1e-10f) return std::nullopt;
+    if (!std::isfinite(dir_len_sq) || dir_len_sq < 1e-10f) return false;
 
     const glm::vec3 inv_dir{
         (std::abs(dir.x) > 1e-8f) ? (1.0f / dir.x) : std::copysign(1e30f, dir.x),
@@ -261,16 +280,23 @@ std::optional<RayHit> TriangleBvh::trace_segment(const glm::vec3& start, const g
     glm::vec3 best_normal{ 0.0f, 0.0f, 1.0f };
     bool found = false;
 
-    std::array<uint32_t, k_max_bvh_stack> stack{};
+    struct StackEntry {
+        uint32_t index;
+        float near_t;
+    };
+    static_assert(k_max_bvh_stack > k_max_bvh_depth);
+    std::array<StackEntry, k_max_bvh_stack> stack;
     uint32_t sp = 0u;
-    stack[sp++] = 0u;
+    float root_t;
+    if (!intersect_ray_aabb(start, inv_dir, best_t, m_nodes[0].b_min, m_nodes[0].b_max, root_t)) return false;
+    stack[sp++] = { 0u, root_t };
 
     while (sp > 0u) {
-        const BvhNode& node = m_nodes[stack[--sp]];
-        float box_t = 0.0f;
-        if (!intersect_ray_aabb(start, inv_dir, best_t, node.b_min, node.b_max, box_t)) {
-            continue;
-        }
+        const auto entry = stack[--sp];
+        // Only the closest distance can change after pushing a child. Keep
+        // equal-distance candidates to preserve the existing tie order.
+        if (entry.near_t > best_t) continue;
+        const BvhNode& node = m_nodes[entry.index];
 
         if (node.tri_count > 0u) {
             for (uint32_t i = 0; i < node.tri_count; ++i) {
@@ -288,6 +314,7 @@ std::optional<RayHit> TriangleBvh::trace_segment(const glm::vec3& start, const g
                 if (v < -1e-5f || (u + v) > 1.00001f) continue;
                 const float t = glm::dot(tri.e2, qvec) * inv_det;
                 if (t >= 0.0f && t <= best_t) {
+                    if constexpr (AnyHit) return true;
                     best_t = t;
                     best_normal = (det < 0.0f) ? -tri.normal : tri.normal;
                     found = true;
@@ -304,22 +331,23 @@ std::optional<RayHit> TriangleBvh::trace_segment(const glm::vec3& start, const g
                 intersect_ray_aabb(start, inv_dir, best_t, m_nodes[right_idx].b_min, m_nodes[right_idx].b_max, t_r);
             if (hit_l && hit_r) {
                 if (t_l < t_r) {
-                    stack[sp++] = right_idx;
-                    stack[sp++] = left_idx;
+                    stack[sp++] = { right_idx, t_r };
+                    stack[sp++] = { left_idx, t_l };
                 } else {
-                    stack[sp++] = left_idx;
-                    stack[sp++] = right_idx;
+                    stack[sp++] = { left_idx, t_l };
+                    stack[sp++] = { right_idx, t_r };
                 }
             } else if (hit_l) {
-                stack[sp++] = left_idx;
+                stack[sp++] = { left_idx, t_l };
             } else if (hit_r) {
-                stack[sp++] = right_idx;
+                stack[sp++] = { right_idx, t_r };
             }
         }
     }
 
-    if (!found) return std::nullopt;
-    return RayHit{ best_t, start + dir * best_t, best_normal };
+    if (!found) return false;
+    if constexpr (!AnyHit) *closest = { best_t, start + dir * best_t, best_normal };
+    return true;
 }
 
 } // namespace slw::geometry

@@ -3024,7 +3024,7 @@ void SimWorld::run_audio_system() {
         }
         bool has_los = true;
         if (!m_collision_bvh.empty() && dist > 1e-2f) {
-            has_los = !m_collision_bvh.trace_segment(listener_pos, wt.pos).has_value();
+            has_los = !m_collision_bvh.intersects_segment(listener_pos, wt.pos);
         }
         if (has_los && dist < best_los_dist) {
             best_los_dist = dist;

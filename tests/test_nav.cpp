@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -200,6 +201,90 @@ TEST_CASE("M10: NavCollisionBvh grounding raycast and 3D segment trace") {
     auto seg_hit = bvh.trace_segment({ 10.0f, 0.0f, 50.0f }, { 90.0f, 0.0f, 50.0f });
     REQUIRE(seg_hit.has_value());
     CHECK(seg_hit->point.x == doctest::Approx(50.0f).epsilon(0.1f));
+}
+
+TEST_CASE("Triangle BVH preserves shared edges, endpoint hits and surface IDs across rebuilds") {
+    slw::geometry::TriangleBvh bvh;
+    const glm::vec3 top{ 0, 0, 60 };
+    const glm::vec3 bottom{ 0, 0, -10 };
+    CHECK_FALSE(bvh.intersects_segment(top, bottom));
+    std::vector<glm::vec3> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<uint16_t> surfaces;
+    for (int layer : { 3, 0, 5, 2, 4, 1 }) {
+        const float z = static_cast<float>(layer * 10);
+        const auto base = static_cast<uint32_t>(vertices.size());
+        vertices.insert(vertices.end(), { { -8, -8, z }, { 8, -8, z }, { 8, 8, z }, { -8, 8, z } });
+        for (uint32_t i : { 0u, 1u, 2u, 0u, 2u, 3u })
+            indices.push_back(base + i);
+        surfaces.insert(surfaces.end(), 2, static_cast<uint16_t>(100 + layer));
+    }
+    bvh.build(vertices, indices, surfaces);
+    REQUIRE(bvh.node_count() > 1);
+    auto check = [&](glm::vec3 start, glm::vec3 end, bool expected) {
+        CHECK(bvh.intersects_segment(start, end) == expected);
+        CHECK(bvh.trace_segment(start, end).has_value() == expected);
+    };
+    check(top, bottom, true);
+    check(top, { 0, 0, 50 }, true);
+    check({ 8, 8, 50 }, { 8, 8, 60 }, true);
+    check({ 8.0001f, 8, 60 }, { 8.0001f, 8, 0 }, false);
+    check({ -30, 0, 50 }, { 30, 0, 50 }, false);
+    check(top, top, false);
+    check({ std::numeric_limits<float>::quiet_NaN(), 0, 0 }, top, false);
+    const auto first = bvh.trace_segment(top, bottom);
+    const auto reverse = bvh.trace_segment(bottom, top);
+    REQUIRE(first.has_value());
+    REQUIRE(reverse.has_value());
+    CHECK(first->point.z == doctest::Approx(50));
+    CHECK(first->normal.z == 1.0f);
+    CHECK(std::abs(reverse->point.z) < 1e-5f);
+    CHECK(reverse->normal.z == -1.0f);
+    for (int layer = 0; layer < 6; ++layer) {
+        const auto ground = bvh.trace_ground({ 0, 0, static_cast<float>(layer * 10) }, 0, 0);
+        REQUIRE(ground.has_value());
+        CHECK(ground->surface_index == 100 + layer);
+    }
+    bvh.build(vertices, indices);
+    const auto ground = bvh.trace_ground(top);
+    REQUIRE(ground.has_value());
+    CHECK(ground->surface_index == 0);
+    bvh.clear();
+    CHECK_FALSE(bvh.intersects_segment(top, bottom));
+}
+
+TEST_CASE("Triangle BVH visits equal-distance siblings at a shared ridge") {
+    // The sloped left face and flat right face share an edge at x=z=0.
+    // Both child boxes have the same entry distance. Segment ties visit
+    // the right child first and retain the last hit, while grounding keeps
+    // the first hit in descending height order.
+    const std::vector<glm::vec3> vertices{ { 0, -1, 0 },  { 0, 1, 0 },  { -2, 0, -2 }, { 2, 0, 0 },
+                                           { -8, -1, 0 }, { -8, 1, 0 }, { 8, -1, 0 },  { 8, 1, 0 } };
+    const std::vector<uint32_t> indices{ 0, 1, 2, 0, 3, 1, 4, 2, 5, 3, 6, 7, 4, 2, 2, 1, 5, 2, 1, 3, 7 };
+    // Include a degenerate triangle before the last two surface IDs.
+    const std::vector<uint16_t> surfaces{ 11, 22, 33, 44, 55, 66, 77 };
+    slw::geometry::TriangleBvh bvh;
+    bvh.build(vertices, indices, surfaces);
+    REQUIRE(bvh.triangle_count() == 6);
+    REQUIRE(bvh.node_count() == 3);
+    const glm::vec3 top{ 1, 0, 2 };
+    const glm::vec3 bottom{ -1, 0, -2 };
+    const auto hit = bvh.trace_segment(top, bottom);
+    REQUIRE(hit.has_value());
+    CHECK(hit->t == 0.5f);
+    CHECK(hit->normal.x == doctest::Approx(-std::sqrt(0.5f)));
+    CHECK(bvh.intersects_segment(top, bottom));
+    // A vertical segment exactly on the split plane historically picks
+    // the flat face. Grounding has a separate inclusive XY bounds test.
+    const auto vertical = bvh.trace_segment({ 0, 0, 1 }, { 0, 0, -1 });
+    REQUIRE(vertical.has_value());
+    CHECK(vertical->normal.z == 1.0f);
+    const auto ground = bvh.trace_ground({ 0, 0, 1 });
+    REQUIRE(ground.has_value());
+    CHECK(ground->surface_index == 11);
+    const auto right = bvh.trace_ground({ 4, 0.75f, 1 });
+    REQUIRE(right.has_value());
+    CHECK(right->surface_index == 77);
 }
 
 TEST_CASE("M10: NavGraph A* shortest path and hull capability filtering") {
