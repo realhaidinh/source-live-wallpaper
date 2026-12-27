@@ -696,7 +696,7 @@ TEST_CASE("Antlion worker: point_template lifecycle, JumpAtTarget arc, schedule=
         }
         CHECK(max_z > 50.0f);
         const glm::vec3 landed = world.registry().get<slw::ecs::LocalTransform>(jw).origin;
-        CHECK(landed.x > 450.0f);
+        CHECK(landed.x == doctest::Approx(550.0f).epsilon(0.0001f));
         CHECK(landed.z == doctest::Approx(0.0f).epsilon(2.0f));
     }
 
@@ -736,4 +736,82 @@ TEST_CASE("Antlion worker: point_template lifecycle, JumpAtTarget arc, schedule=
         const glm::vec3 pos = world.registry().get<slw::ecs::LocalTransform>(w).origin;
         CHECK(pos.x <= 102.0f);
     }
+}
+
+TEST_CASE("EP2 ep2_background02 antlion reactions and worker animation") {
+    auto hl2 = slw::vfs::find_hl2_game_dir();
+    if (!hl2) return;
+    const auto ep2 = hl2->parent_path() / "ep2";
+    if (!std::filesystem::exists(ep2 / "maps/ep2_background02.bsp")) return;
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(ep2).has_value());
+    slw::scene::SceneBuildOptions opts{};
+    opts.decode_textures = false;
+    auto scene_res = slw::scene::load_world_scene_from_vfs(vfs, "ep2_background02", opts);
+    REQUIRE(scene_res.has_value());
+    slw::sim::NavCollisionBvh nav_bvh;
+    std::vector<glm::vec3> col_pos;
+    std::vector<uint32_t> col_idx;
+    slw::scene::extract_solid_world_triangles(*scene_res, col_pos, col_idx);
+    nav_bvh.build(col_pos, col_idx);
+    REQUIRE_FALSE(nav_bvh.empty());
+
+    slw::sim::SimWorld sim;
+    std::vector<slw::sim::EntityBounds> ent_bounds;
+    std::vector<slw::sim::EntitySkeletonBinding> skel_bindings;
+    for (const auto& de : scene_res->dynamic_entities) {
+        ent_bounds.push_back({ de.entity_id, de.local_mins, de.local_maxs });
+        if (de.skeleton_index != slw::scene::k_invalid_index) {
+            skel_bindings.push_back({ de.entity_id, de.skeleton_index, de.initial_sequence, de.hold_animation,
+                                      de.random_animation, de.playback_rate });
+        }
+    }
+    sim.load(scene_res->entities, ent_bounds);
+    sim.set_skeleton_data(scene_res->skeletons, skel_bindings);
+    sim.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
+
+    auto handle = [&](const char* name) {
+        const auto h = sim.find_first_handle_by_target(name);
+        REQUIRE((h != entt::null));
+        return h;
+    };
+    const auto first = handle("bug_1");
+    const auto second = handle("bug_2");
+    const auto lower = handle("jumping_worker");
+    const auto upper = handle("jumping_worker_2");
+    const auto distant = handle("ant02");
+    auto clip = [&](entt::entity h) -> std::string_view {
+        const auto& a = sim.registry().get<slw::sim::AnimComponent>(h);
+        return scene_res->skeletons.at(a.skeleton_index).sequences.at(static_cast<size_t>(a.seq)).name;
+    };
+    sim.step(slw::sim::k_sim_dt);
+    CHECK(clip(first) == "awake");
+    for (int i = 1; i < 70; ++i)
+        sim.step(slw::sim::k_sim_dt);
+    CHECK(clip(first).starts_with("idle"));
+    CHECK(sim.registry().get<slw::sim::AnimComponent>(second).cycle < 1.0f);
+
+    // Force the upper and distant templates before their random timers fire.
+    sim.dispatch_input("jumping_worker_2_template", "ForceSpawn");
+    sim.dispatch_input("template_ant02", "ForceSpawn");
+    bool passed = false;
+    bool glided = false;
+    int landing_ticks = 0;
+    for (int i = 70; i < 330; ++i) {
+        sim.step(slw::sim::k_sim_dt);
+        if (clip(second) == "awake") passed = true;
+        if (clip(lower) == "jump_glide") glided = true;
+        if (clip(distant) == "jump_stop") ++landing_ticks;
+        // Check the last grounded frame before each scheduled jump.
+        if (i == 87 || i == 267) {
+            const auto worker = i == 87 ? upper : lower;
+            const auto corner = handle(i == 87 ? "jumping_worker_2_path_1" : "jumping_worker_path_2");
+            const auto delta = sim.registry().get<slw::ecs::LocalTransform>(worker).origin -
+                               sim.registry().get<slw::ecs::LocalTransform>(corner).origin;
+            CHECK(std::hypot(delta.x, delta.y) < 24.0f);
+        }
+    }
+    CHECK(passed);
+    CHECK(glided);
+    CHECK(landing_ticks >= 12);
 }

@@ -8,6 +8,7 @@
 #include <glm/vec3.hpp>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -255,6 +256,13 @@ enum class BirdState : uint8_t {
     Takeoff = 1,
     Flying = 2,
     Landing = 3,
+};
+
+struct AntlionGrubComponent {
+    double agitated_until = 0.0;
+    std::array<int32_t, 3> idles{ -1, -1, -1 };
+    int32_t awake = -1;
+    std::size_t next_idle = 0;
 };
 
 struct BirdComponent {

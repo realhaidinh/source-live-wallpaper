@@ -512,6 +512,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             }
             // EP2 npc_antlion_grub emits a warm bioluminescent dynamic point light from its glowing abdomen (C_AntlionGrub dlight)
             if (!npc.is_template && util::equals_ignore_case(class_name, "npc_antlion_grub")) {
+                m_registry.emplace<AntlionGrubComponent>(h);
                 const entt::entity light_ent = m_registry.create();
                 const uint32_t light_id = m_next_stress_entity_id++;
                 const math::BasisVectors basis = math::qangle_to_basis(angles);
@@ -1627,6 +1628,15 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
     case SimEntityKind::PropPhysics:
     case SimEntityKind::Npc:
         if (kind == SimEntityKind::Npc) {
+            if (util::equals_ignore_case(ev.input, "Agitate")) {
+                if (auto* grub = m_registry.try_get<AntlionGrubComponent>(handle)) {
+                    const float duration = util::parse_float(ev.parameter).value_or(0.0f);
+                    if (std::isfinite(duration) && duration > 0.0f) {
+                        grub->agitated_until = std::max(grub->agitated_until, m_sim_time + duration);
+                    }
+                }
+                break;
+            }
             if (util::equals_ignore_case(ev.input, "FlyAway")) {
                 trigger_bird_fly_away(handle, ev.parameter, nullptr);
                 break;

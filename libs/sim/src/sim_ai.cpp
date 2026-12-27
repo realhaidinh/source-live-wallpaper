@@ -22,6 +22,8 @@ void SimWorld::set_navigation_data(const formats::AinGraph& ain, NavCollisionBvh
         auto view = m_registry.view<NpcComponent, ecs::LocalTransform, ecs::WorldTransform, const ecs::Visibility>();
         for (auto [h, npc, lt, wt, vis] : view.each()) {
             if (!vis.alive || npc.is_template) continue;
+            // Grubs are placed against the cave surface with map-authored glow offsets.
+            if (m_registry.any_of<AntlionGrubComponent>(h)) continue;
             if (npc.hull == NpcHullKind::Ground) {
                 if (auto hit = m_collision_bvh.trace_ground(lt.origin, 32.0f, 128.0f)) {
                     lt.origin.z = hit->z;
@@ -201,6 +203,11 @@ void SimWorld::resolve_npc_sequences(entt::entity handle, NpcComponent& npc, con
     npc.jump_start_seq = pick_first({ "jump_start", "fly_in" });
     npc.jump_glide_seq = pick_first({ "jump_glide", "glide" });
     npc.jump_stop_seq = pick_first({ "jump_stop", "land" });
+    if (auto* grub = m_registry.try_get<AntlionGrubComponent>(handle)) {
+        grub->idles = { npc.idle_seq, pick_first({ "idle2" }), pick_first({ "idle3" }) };
+        grub->awake = pick_first({ "awake" });
+        grub->next_idle = m_registry.get<ecs::EntityId>(handle).value % grub->idles.size();
+    }
 }
 
 void SimWorld::release_npc_hint(entt::entity npc_handle) {
@@ -288,7 +295,30 @@ bool SimWorld::assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& go
     const uint8_t move_mask = (npc->hull == NpcHullKind::Air) ? formats::k_ain_move_fly : formats::k_ain_move_ground;
 
     npc->waypoints.clear();
-    if (!m_nav_graph.find_path(wt->pos, goal_pos, hull, move_mask, npc->waypoints, true)) {
+    // Sparse AIN nodes can send a timed run past its path_corner and back.
+    // Prefer a short direct approach only with clear sight and continuous footing.
+    auto can_run_direct = [&]() {
+        if (!run || npc->goal_kind != NpcGoalKind::PathCorner || npc->hull != NpcHullKind::Ground ||
+            m_collision_bvh.empty())
+            return false;
+        const float distance = glm::distance(wt->pos, goal_pos);
+        if (!(distance <= 512.0f)) return false;
+        const glm::vec3 lift(0.0f, 0.0f, 32.0f);
+        if (m_collision_bvh.trace_segment(wt->pos + lift, goal_pos + lift)) return false;
+        const int steps = std::max(1, static_cast<int>(std::ceil(distance / 12.0f)));
+        float z = wt->pos.z;
+        for (int i = 1; i <= steps; ++i) {
+            auto sample = glm::mix(wt->pos, goal_pos, static_cast<float>(i) / static_cast<float>(steps));
+            sample.z = z;
+            const auto hit = m_collision_bvh.trace_ground(sample, 24.0f, 32.0f);
+            if (!hit) return false;
+            z = hit->z;
+        }
+        return std::abs(z - goal_pos.z) <= 32.0f;
+    };
+    if (can_run_direct()) {
+        npc->waypoints.push_back(goal_pos);
+    } else if (!m_nav_graph.find_path(wt->pos, goal_pos, hull, move_mask, npc->waypoints, true)) {
         return false;
     }
     npc->waypoint_idx = 0u;
@@ -1193,12 +1223,31 @@ void SimWorld::run_npc_navigation_system(float fdt) {
 
         auto* ac = m_registry.try_get<AnimComponent>(h);
 
+        if (auto* grub = m_registry.try_get<AntlionGrubComponent>(h)) {
+            if (!ac) continue;
+            // The grub's idle and awake clips are all non-looping. Keep control
+            // of completion here so the generic animation fallback cannot reset them.
+            ac->hold_animation = true;
+            if (grub->awake >= 0 && m_sim_time < grub->agitated_until) {
+                if (ac->seq != grub->awake || ac->finished)
+                    start_sequence_on_entity(h, *ac, grub->awake, true, id.value);
+            } else if (ac->finished || ac->seq == grub->awake) {
+                const int32_t idle = grub->idles[grub->next_idle];
+                grub->next_idle = (grub->next_idle + 1) % grub->idles.size();
+                start_sequence_on_entity(h, *ac, idle >= 0 ? idle : npc.idle_seq, true, id.value);
+            }
+            continue;
+        }
+
         // Ballistic jump / free-fall (e.g. npc_antlion JumpAtTarget across or off cliffs)
         if (npc.jumping || npc.falling) {
-            npc.jump_elapsed += fdt;
-            npc.jump_velocity.z -= npc.jump_gravity * fdt;
-            npc.jump_velocity.z = std::max(npc.jump_velocity.z, -1600.0f);
-            lt.origin += npc.jump_velocity * fdt;
+            // Integrate to the exact target time before testing for ground.
+            const float dt = npc.jumping ? std::min(fdt, npc.jump_duration - npc.jump_elapsed) : fdt;
+            npc.jump_elapsed += dt;
+            const float vz = std::max(npc.jump_velocity.z - npc.jump_gravity * dt, -1600.0f);
+            lt.origin += npc.jump_velocity * dt;
+            lt.origin.z += 0.5f * (vz - npc.jump_velocity.z) * dt;
+            npc.jump_velocity.z = vz;
 
             const float horiz_speed = std::hypot(npc.jump_velocity.x, npc.jump_velocity.y);
             if (horiz_speed > 4.0f) {
@@ -1207,8 +1256,7 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                 lt.local_quat = qangle_to_quat(lt.angles);
             }
 
-            if (ac && npc.jump_glide_seq >= 0 && !npc.jump_glide_started &&
-                (npc.jump_elapsed >= 0.45f || ac->finished)) {
+            if (ac && npc.jump_glide_seq >= 0 && !npc.jump_glide_started && (npc.jump_start_seq < 0 || ac->finished)) {
                 npc.jump_glide_started = true;
                 start_sequence_on_entity(h, *ac, npc.jump_glide_seq, true, id.value);
                 ac->hold_animation = true;
@@ -1524,7 +1572,8 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                 }
             }
             if (ac && !npc.busy_active && npc.goal_kind != NpcGoalKind::ScriptedSequence) {
-                if (npc.idle_seq >= 0 && ac->seq != npc.idle_seq) {
+                const bool landing = ac->seq == npc.jump_stop_seq && !ac->finished;
+                if (!landing && npc.idle_seq >= 0 && ac->seq != npc.idle_seq) {
                     start_sequence_on_entity(h, *ac, npc.idle_seq, false, id.value);
                 }
                 ac->playback_rate = 1.0f;
