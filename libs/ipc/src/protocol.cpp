@@ -138,14 +138,21 @@ std::vector<std::byte> serialize_load_map(const LoadMapPayload& p) {
     util::BinaryWriter w;
     w.write_string(p.map_name);
     w.write_bool(p.persist);
+    w.write_string(p.game);
+    w.write_string(p.game_dir);
     return w.take_bytes();
 }
 
 Result<LoadMapPayload> deserialize_load_map(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     LoadMapPayload p{};
-    if (!r.read_string(p.map_name, k_max_str_bytes) || !r.read_bool(p.persist) || !r.at_end()) {
+    if (!r.read_string(p.map_name, k_max_str_bytes) || !r.read_bool(p.persist)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid LoadMap payload");
+    }
+    if (r.remaining() > 0) {
+        if (!r.read_string(p.game, k_max_str_bytes) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.at_end()) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid LoadMap game fields");
+        }
     }
     return p;
 }
@@ -364,6 +371,8 @@ std::vector<std::byte> serialize_telemetry(const TelemetryPayload& p) {
     w.write_bool(p.probe_bake_in_progress);
     w.write_pod(p.probe_count);
     w.write_pod(p.audio_active_voices);
+    w.write_string(p.current_game);
+    w.write_string(p.current_game_dir);
     return w.take_bytes();
 }
 
@@ -381,8 +390,14 @@ Result<TelemetryPayload> deserialize_telemetry(std::span<const std::byte> bytes)
     if (!r.at_end()) {
         if (!r.read_bool(p.steam_audio_active) || !r.read_bool(p.embree_active) ||
             !r.read_bool(p.probe_bake_in_progress) || !r.read_pod(p.probe_count) ||
-            !r.read_pod(p.audio_active_voices) || !r.at_end()) {
+            !r.read_pod(p.audio_active_voices)) {
             return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry audio stats tail");
+        }
+        if (r.remaining() > 0) {
+            if (!r.read_string(p.current_game, k_max_str_bytes) ||
+                !r.read_string(p.current_game_dir, k_max_str_bytes) || !r.at_end()) {
+                return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry game fields tail");
+            }
         }
     }
     return p;
@@ -486,6 +501,62 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
         }
     }
     return cfg;
+}
+
+std::vector<std::byte> serialize_game_list(const std::vector<GameEntry>& games) {
+    util::BinaryWriter w;
+    const uint32_t count = static_cast<uint32_t>(games.size());
+    w.write_pod(count);
+    for (const auto& g : games) {
+        w.write_string(g.id);
+        w.write_string(g.display_name);
+        w.write_string(g.game_dir);
+        w.write_bool(g.is_custom);
+    }
+    return w.take_bytes();
+}
+
+Result<std::vector<GameEntry>> deserialize_game_list(std::span<const std::byte> bytes) {
+    util::BinaryReader r(bytes);
+    uint32_t count = 0;
+    constexpr uint32_t k_max_game_entries = 256u;
+    constexpr size_t k_min_game_entry_bytes = sizeof(uint32_t) * 3u + 1u;
+    if (!r.read_pod(count) || count > k_max_game_entries || count > r.remaining() / k_min_game_entry_bytes) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid GameList count");
+    }
+    std::vector<GameEntry> out;
+    out.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        GameEntry g{};
+        if (!r.read_string(g.id, k_max_str_bytes) || !r.read_string(g.display_name, k_max_str_bytes) ||
+            !r.read_string(g.game_dir, k_max_str_bytes) || !r.read_bool(g.is_custom)) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid GameList entry");
+        }
+        out.push_back(std::move(g));
+    }
+    if (!r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Trailing bytes in GameList");
+    }
+    return out;
+}
+
+std::vector<std::byte> serialize_list_maps(const ListMapsPayload& p) {
+    util::BinaryWriter w;
+    w.write_string(p.game);
+    w.write_string(p.game_dir);
+    return w.take_bytes();
+}
+
+Result<ListMapsPayload> deserialize_list_maps(std::span<const std::byte> bytes) {
+    ListMapsPayload p{};
+    if (bytes.empty()) {
+        return p;
+    }
+    util::BinaryReader r(bytes);
+    if (!r.read_string(p.game, k_max_str_bytes) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid ListMaps payload");
+    }
+    return p;
 }
 
 std::vector<std::byte> serialize_map_list(const std::vector<std::string>& maps) {

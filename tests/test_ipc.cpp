@@ -75,14 +75,17 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(tel_out->probe_count == 128u);
     CHECK(tel_out->audio_active_voices == 7u);
 
-    // Backward-compatible legacy TelemetryPayload without trailing 11-byte audio stats
-    REQUIRE(tel_bytes.size() > 11u);
+    // Backward-compatible legacy TelemetryPayload without trailing 11-byte audio stats + 8-byte empty game strings
+    constexpr size_t k_empty_game_tail = sizeof(uint32_t) * 2u;
+    REQUIRE(tel_bytes.size() > 11u + k_empty_game_tail);
     auto legacy_tel = slw::ipc::deserialize_telemetry(
-        std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - 11u));
+        std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - (11u + k_empty_game_tail)));
     REQUIRE(legacy_tel.has_value());
     CHECK(legacy_tel->current_map == "background02");
     CHECK(legacy_tel->steam_audio_active == false);
     CHECK(legacy_tel->probe_count == 0u);
+    CHECK(legacy_tel->current_game.empty());
+    CHECK(legacy_tel->current_game_dir.empty());
 
     // ConfigData with custom GraphicsConfig
     slw::Config cfg{};
@@ -501,4 +504,131 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(ss_legacy6->enable_head_tracking == true);
     CHECK(ss_legacy6->enable_desktop_click == true);
     CHECK(ss_legacy6->pause_when_occluded == true);
+}
+
+TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds checks") {
+    // MsgType::ListGames / MsgType::GameList frame encoding & GameList round-trip
+    const std::vector<slw::ipc::GameEntry> games = {
+        { "hl2", "Half-Life 2", "E:/Steam/Half-Life 2/hl2", false },
+        { "bms", "Black Mesa", "E:/Steam/Black Mesa/bms", false },
+        { "custom", "Custom Game", "D:/Mods/my_mod", true },
+    };
+    const auto gl_bytes = slw::ipc::serialize_game_list(games);
+    auto lg_frame = slw::ipc::encode_frame(slw::ipc::MsgType::ListGames);
+    REQUIRE(lg_frame.has_value());
+    auto lg_dec = slw::ipc::decode_frame(*lg_frame);
+    REQUIRE(lg_dec.has_value());
+    CHECK(lg_dec->msg_type == slw::ipc::MsgType::ListGames);
+
+    auto gl_frame = slw::ipc::encode_frame(slw::ipc::MsgType::GameList, gl_bytes, slw::ipc::k_flag_response);
+    REQUIRE(gl_frame.has_value());
+    auto gl_dec_frame = slw::ipc::decode_frame(*gl_frame);
+    REQUIRE(gl_dec_frame.has_value());
+    CHECK(gl_dec_frame->msg_type == slw::ipc::MsgType::GameList);
+
+    auto gl_out = slw::ipc::deserialize_game_list(gl_dec_frame->payload);
+    REQUIRE(gl_out.has_value());
+    REQUIRE(gl_out->size() == 3u);
+    CHECK((*gl_out)[0].id == "hl2");
+    CHECK((*gl_out)[0].display_name == "Half-Life 2");
+    CHECK((*gl_out)[0].game_dir == "E:/Steam/Half-Life 2/hl2");
+    CHECK((*gl_out)[0].is_custom == false);
+    CHECK((*gl_out)[1].id == "bms");
+    CHECK((*gl_out)[1].display_name == "Black Mesa");
+    CHECK((*gl_out)[1].game_dir == "E:/Steam/Black Mesa/bms");
+    CHECK((*gl_out)[1].is_custom == false);
+    CHECK((*gl_out)[2].id == "custom");
+    CHECK((*gl_out)[2].display_name == "Custom Game");
+    CHECK((*gl_out)[2].game_dir == "D:/Mods/my_mod");
+    CHECK((*gl_out)[2].is_custom == true);
+
+    // Empty GameList round-trip
+    auto gl_empty = slw::ipc::deserialize_game_list(slw::ipc::serialize_game_list({}));
+    REQUIRE(gl_empty.has_value());
+    CHECK(gl_empty->empty());
+
+    // ListMapsPayload round-trip & empty span legacy caller support
+    slw::ipc::ListMapsPayload lmp{};
+    lmp.game = "bms";
+    lmp.game_dir = "";
+    const auto lmp_bytes = slw::ipc::serialize_list_maps(lmp);
+    auto lmp_out = slw::ipc::deserialize_list_maps(lmp_bytes);
+    REQUIRE(lmp_out.has_value());
+    CHECK(lmp_out->game == "bms");
+    CHECK(lmp_out->game_dir.empty());
+
+    auto lmp_legacy = slw::ipc::deserialize_list_maps({});
+    REQUIRE(lmp_legacy.has_value());
+    CHECK(lmp_legacy->game.empty());
+    CHECK(lmp_legacy->game_dir.empty());
+
+    // LoadMapPayload round-trip with game / game_dir and legacy backward compatibility
+    slw::ipc::LoadMapPayload lm{};
+    lm.map_name = "background16";
+    lm.persist = true;
+    lm.game = "bms";
+    lm.game_dir = "";
+    const auto lm_bytes = slw::ipc::serialize_load_map(lm);
+    auto lm_out = slw::ipc::deserialize_load_map(lm_bytes);
+    REQUIRE(lm_out.has_value());
+    CHECK(lm_out->map_name == "background16");
+    CHECK(lm_out->persist == true);
+    CHECK(lm_out->game == "bms");
+    CHECK(lm_out->game_dir.empty());
+
+    // Legacy LoadMapPayload without trailing game/game_dir (4 + 12 + 1 = 17 bytes)
+    constexpr size_t k_legacy_lm_size = sizeof(uint32_t) + 12u + 1u;
+    REQUIRE(lm_bytes.size() > k_legacy_lm_size);
+    auto lm_legacy = slw::ipc::deserialize_load_map(std::span<const std::byte>(lm_bytes.data(), k_legacy_lm_size));
+    REQUIRE(lm_legacy.has_value());
+    CHECK(lm_legacy->map_name == "background16");
+    CHECK(lm_legacy->persist == true);
+    CHECK(lm_legacy->game.empty());
+    CHECK(lm_legacy->game_dir.empty());
+
+    // TelemetryPayload round-trip with current_game / current_game_dir
+    slw::ipc::TelemetryPayload tel{};
+    tel.fps = 60.0;
+    tel.current_map = "background16";
+    tel.current_game = "bms";
+    tel.current_game_dir = "E:/Steam/Black Mesa/bms";
+    const auto tel_bytes = slw::ipc::serialize_telemetry(tel);
+    auto tel_out = slw::ipc::deserialize_telemetry(tel_bytes);
+    REQUIRE(tel_out.has_value());
+    CHECK(tel_out->current_map == "background16");
+    CHECK(tel_out->current_game == "bms");
+    CHECK(tel_out->current_game_dir == "E:/Steam/Black Mesa/bms");
+
+    // Legacy TelemetryPayload with audio stats but without trailing current_game / current_game_dir
+    const size_t game_tail_bytes = sizeof(uint32_t) + tel.current_game.size() + sizeof(uint32_t) + tel.current_game_dir.size();
+    REQUIRE(tel_bytes.size() > game_tail_bytes);
+    auto tel_pre_game = slw::ipc::deserialize_telemetry(
+        std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - game_tail_bytes));
+    REQUIRE(tel_pre_game.has_value());
+    CHECK(tel_pre_game->current_map == "background16");
+    CHECK(tel_pre_game->current_game.empty());
+    CHECK(tel_pre_game->current_game_dir.empty());
+
+    // Truncated-buffer & huge-count rejection tests
+    CHECK(!slw::ipc::deserialize_game_list(std::span<const std::byte>(gl_bytes.data(), gl_bytes.size() - 1u))
+               .has_value());
+    CHECK(!slw::ipc::deserialize_game_list(std::span<const std::byte>(gl_bytes.data(), 2u)).has_value());
+    {
+        const uint32_t huge_games = 300u;
+        std::array<std::byte, 4> buf{};
+        std::memcpy(buf.data(), &huge_games, sizeof(huge_games));
+        CHECK(!slw::ipc::deserialize_game_list(buf).has_value());
+    }
+
+    CHECK(!slw::ipc::deserialize_list_maps(std::span<const std::byte>(lmp_bytes.data(), lmp_bytes.size() - 1u))
+               .has_value());
+    CHECK(!slw::ipc::deserialize_list_maps(std::span<const std::byte>(lmp_bytes.data(), 2u)).has_value());
+
+    CHECK(!slw::ipc::deserialize_load_map(std::span<const std::byte>(lm_bytes.data(), lm_bytes.size() - 1u))
+               .has_value());
+    CHECK(!slw::ipc::deserialize_load_map(std::span<const std::byte>(lm_bytes.data(), 2u)).has_value());
+
+    CHECK(!slw::ipc::deserialize_telemetry(std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - 1u))
+               .has_value());
+    CHECK(!slw::ipc::deserialize_telemetry(std::span<const std::byte>(tel_bytes.data(), 8u)).has_value());
 }

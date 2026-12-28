@@ -42,6 +42,8 @@ enum class MsgType : uint16_t {
     ReloadConfig = 28,
     SetGraphics = 29,
     SetAudio = 30,
+    ListGames = 31,
+    GameList = 32,
     Ack = 100,
     Error = 101,
 };
@@ -85,6 +87,20 @@ struct HelloAckPayload {
 struct LoadMapPayload {
     std::string map_name;
     bool persist = true;
+    std::string game;
+    std::string game_dir;
+};
+
+struct ListMapsPayload {
+    std::string game;
+    std::string game_dir;
+};
+
+struct GameEntry {
+    std::string id;
+    std::string display_name;
+    std::string game_dir;
+    bool is_custom = false;
 };
 
 struct SetFpsCapPayload {
@@ -152,6 +168,8 @@ struct TelemetryPayload {
     bool probe_bake_in_progress = false;
     uint32_t probe_count = 0;
     uint32_t audio_active_voices = 0;
+    std::string current_game;
+    std::string current_game_dir;
 };
 
 struct MonitorEntry {
@@ -204,6 +222,12 @@ struct ErrorPayload {
 
 [[nodiscard]] std::vector<std::byte> serialize_config_data(const Config& cfg);
 [[nodiscard]] Result<Config> deserialize_config_data(std::span<const std::byte> bytes);
+
+[[nodiscard]] std::vector<std::byte> serialize_game_list(const std::vector<GameEntry>& games);
+[[nodiscard]] Result<std::vector<GameEntry>> deserialize_game_list(std::span<const std::byte> bytes);
+
+[[nodiscard]] std::vector<std::byte> serialize_list_maps(const ListMapsPayload& p);
+[[nodiscard]] Result<ListMapsPayload> deserialize_list_maps(std::span<const std::byte> bytes);
 
 [[nodiscard]] std::vector<std::byte> serialize_map_list(const std::vector<std::string>& maps);
 [[nodiscard]] Result<std::vector<std::string>> deserialize_map_list(std::span<const std::byte> bytes);
