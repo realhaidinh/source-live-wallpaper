@@ -130,6 +130,9 @@ VkBufferUsageFlags to_vk_buffer_usage(uint32_t usage) noexcept {
     if (usage & k_buffer_usage_transfer_src) flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (usage & k_buffer_usage_transfer_dst) flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (usage & k_buffer_usage_indirect) flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    if (usage & k_buffer_usage_device_address) flags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    if (usage & k_buffer_usage_accel_input) flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+    if (usage & k_buffer_usage_accel_storage) flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
     return flags;
 }
 
@@ -177,6 +180,16 @@ struct PipelineSlot {
     uint32_t generation = 0;
     bool alive = false;
     VkPipeline pipeline = VK_NULL_HANDLE;
+};
+
+struct AccelerationStructureSlot {
+    uint32_t generation = 0;
+    bool alive = false;
+    VkAccelerationStructureKHR accel = VK_NULL_HANDLE;
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VmaAllocation allocation = VK_NULL_HANDLE;
+    VkDeviceAddress device_address = 0;
+    uint64_t size_bytes = 0;
 };
 
 struct FrameSync {
@@ -279,6 +292,8 @@ struct VkDeviceContext::Impl {
     bool supports_demote_to_helper_invocation = false;
     bool supports_multi_draw_indirect = false;
     bool supports_storage_image_write_without_format = false;
+    bool supports_ray_query = false;
+    uint32_t min_as_scratch_alignment = 256u;
     bool prefer_mailbox_present = false;
     uint32_t graphics_queue_family = UINT32_MAX;
     VkQueue graphics_queue = VK_NULL_HANDLE;
@@ -360,6 +375,7 @@ struct VkDeviceContext::Impl {
     std::vector<BufferSlot> buffers;
     std::vector<TextureSlot> textures;
     std::vector<PipelineSlot> pipelines;
+    std::vector<AccelerationStructureSlot> accel_structs;
 
     VoidResult create_swapchain(uint32_t req_w, uint32_t req_h) {
         VkSurfaceCapabilitiesKHR caps{};
@@ -813,11 +829,38 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
               (m_impl->sampled_depth_sample_counts & VK_SAMPLE_COUNT_1_BIT) != 0u ? "yes" : "no",
               m_impl->max_sampler_anisotropy);
 
+    // Enumerate available device extensions once for optional features (RT, low-priority queue)
+    std::vector<VkExtensionProperties> dev_ext_props;
+    {
+        uint32_t dev_ext_count = 0;
+        if (vkEnumerateDeviceExtensionProperties(m_impl->physical_device, nullptr, &dev_ext_count, nullptr) ==
+                VK_SUCCESS &&
+            dev_ext_count > 0) {
+            dev_ext_props.resize(dev_ext_count);
+            if (vkEnumerateDeviceExtensionProperties(m_impl->physical_device, nullptr, &dev_ext_count,
+                                                     dev_ext_props.data()) != VK_SUCCESS) {
+                dev_ext_props.clear();
+            }
+        }
+    }
+    const bool has_rt_exts =
+        has_extension(dev_ext_props, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        has_extension(dev_ext_props, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+        has_extension(dev_ext_props, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+
     // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout,
-    // and shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard).
+    // shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard), and optional RT ray query.
+    VkPhysicalDeviceRayQueryFeaturesKHR supported_rq{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR supported_as{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
+    };
+    supported_as.pNext = &supported_rq;
     VkPhysicalDeviceVulkan11Features supported11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+    VkPhysicalDeviceVulkan12Features supported12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceVulkan13Features supported13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-    supported13.pNext = &supported11;
+    supported11.pNext = has_rt_exts ? static_cast<void*>(&supported_as) : nullptr;
+    supported12.pNext = &supported11;
+    supported13.pNext = &supported12;
     VkPhysicalDeviceFeatures2 supported2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     supported2.pNext = &supported13;
     vkGetPhysicalDeviceFeatures2(m_impl->physical_device, &supported2);
@@ -835,7 +878,30 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         (supported2.features.shaderStorageImageWriteWithoutFormat != VK_FALSE) &&
         (supported2.features.shaderStorageImageReadWithoutFormat != VK_FALSE);
 
+    const bool has_ray_query = has_rt_exts && (supported12.bufferDeviceAddress != VK_FALSE) &&
+                               (supported_as.accelerationStructure != VK_FALSE) &&
+                               (supported_rq.rayQuery != VK_FALSE);
+    m_impl->supports_ray_query = has_ray_query;
+    if (has_ray_query) {
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR as_props{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR
+        };
+        VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+        props2.pNext = &as_props;
+        vkGetPhysicalDeviceProperties2(m_impl->physical_device, &props2);
+        m_impl->min_as_scratch_alignment = std::max(as_props.minAccelerationStructureScratchOffsetAlignment, 16u);
+    }
+
+    VkPhysicalDeviceRayQueryFeaturesKHR feat_rq{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
+    feat_rq.rayQuery = VK_TRUE;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR feat_as{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
+    };
+    feat_as.pNext = &feat_rq;
+    feat_as.accelerationStructure = VK_TRUE;
+
     VkPhysicalDeviceVulkan11Features feat11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
+    feat11.pNext = has_ray_query ? static_cast<void*>(&feat_as) : nullptr;
     feat11.shaderDrawParameters = supported11.shaderDrawParameters;
 
     VkPhysicalDeviceVulkan13Features feat13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
@@ -854,6 +920,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     feat12.runtimeDescriptorArray = VK_TRUE;
     feat12.scalarBlockLayout = VK_TRUE;
     feat12.timelineSemaphore = VK_TRUE;
+    feat12.bufferDeviceAddress = has_ray_query ? VK_TRUE : VK_FALSE;
 
     VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     feat2.pNext = &feat12;
@@ -876,27 +943,17 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     queue_info.pQueuePriorities = &queue_priority;
 
     std::vector<const char*> dev_exts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
+    if (has_ray_query) {
+        dev_exts.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        dev_exts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        dev_exts.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    }
     const char* global_prio_ext = nullptr;
     if (info.low_priority_queue) {
-        uint32_t dev_ext_count = 0;
-        if (vkEnumerateDeviceExtensionProperties(m_impl->physical_device, nullptr, &dev_ext_count, nullptr) ==
-                VK_SUCCESS &&
-            dev_ext_count > 0) {
-            std::vector<VkExtensionProperties> ext_props(dev_ext_count);
-            if (vkEnumerateDeviceExtensionProperties(m_impl->physical_device, nullptr, &dev_ext_count,
-                                                     ext_props.data()) == VK_SUCCESS) {
-                bool has_khr = false;
-                bool has_ext = false;
-                for (const auto& ep : ext_props) {
-                    if (std::strcmp(ep.extensionName, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME) == 0) has_khr = true;
-                    if (std::strcmp(ep.extensionName, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME) == 0) has_ext = true;
-                }
-                if (has_khr)
-                    global_prio_ext = VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME;
-                else if (has_ext)
-                    global_prio_ext = VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME;
-            }
-        }
+        if (has_extension(dev_ext_props, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME))
+            global_prio_ext = VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME;
+        else if (has_extension(dev_ext_props, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME))
+            global_prio_ext = VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME;
     }
 
     VkDeviceQueueGlobalPriorityCreateInfoKHR global_prio_info{
@@ -947,6 +1004,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     vma_info.instance = m_impl->instance;
     vma_info.pVulkanFunctions = &vma_funcs;
     vma_info.preferredLargeHeapBlockSize = 32ull * 1024ull * 1024ull; // Avoid 256 MiB default slab bloat
+    if (m_impl->supports_ray_query) {
+        vma_info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        log::info("Vulkan ray query: ENABLED (scratch align {} B)", m_impl->min_as_scratch_alignment);
+    }
 
     res = vmaCreateAllocator(&vma_info, &m_impl->allocator);
     if (res != VK_SUCCESS) {
@@ -1067,8 +1128,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 22: 1 global storage buffer (CubemapProbeData[], FS)
     //   binding 23: 4 storage 2D images (RWTexture2D<float> for Hi-Z/depth/contact shadow, CS, UPDATE_AFTER_BIND)
     {
-        constexpr uint32_t k_binding_count = 24u;
-        VkDescriptorSetLayoutBinding bindings[k_binding_count]{};
+        constexpr uint32_t k_base_binding_count = 24u;
+        constexpr uint32_t k_max_binding_count = 27u;
+        const uint32_t binding_count = m_impl->supports_ray_query ? k_max_binding_count : k_base_binding_count;
+        VkDescriptorSetLayoutBinding bindings[k_max_binding_count]{};
         constexpr VkShaderStageFlags k_all_stages =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
@@ -1134,7 +1197,8 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[12].binding = 12;
         bindings[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[12].descriptorCount = 1;
-        bindings[12].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[12].stageFlags =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
         bindings[13].binding = 13;
         bindings[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1191,6 +1255,23 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[23].descriptorCount = 4;
         bindings[23].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
+        if (m_impl->supports_ray_query) {
+            bindings[24].binding = 24;
+            bindings[24].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+            bindings[24].descriptorCount = k_rt_ring_slots;
+            bindings[24].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+
+            bindings[25].binding = 25;
+            bindings[25].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[25].descriptorCount = 1;
+            bindings[25].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+            bindings[26].binding = 26;
+            bindings[26].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[26].descriptorCount = k_rt_ring_slots;
+            bindings[26].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+
         // Reserve all non-cube bindings first. Counting the entire set against
         // each stage is conservative and keeps the pool and layout in sync.
         VkPhysicalDeviceDescriptorIndexingProperties indexing{
@@ -1199,13 +1280,17 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
         properties.pNext = &indexing;
         vkGetPhysicalDeviceProperties2(m_impl->physical_device, &properties);
-        VkDescriptorPoolSize pool_sizes[] = { { VK_DESCRIPTOR_TYPE_SAMPLER, 0 },
-                                              { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0 },
-                                              { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0 },
-                                              { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0 },
-                                              { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 0 } };
+        std::vector<VkDescriptorPoolSize> pool_sizes = { { VK_DESCRIPTOR_TYPE_SAMPLER, 0 },
+                                                         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0 },
+                                                         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0 },
+                                                         { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0 },
+                                                         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 0 } };
+        if (m_impl->supports_ray_query) {
+            pool_sizes.push_back({ VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 0 });
+        }
         uint32_t reserved = 0;
-        for (const auto& binding : bindings) {
+        for (uint32_t b = 0; b < binding_count; ++b) {
+            const auto& binding = bindings[b];
             reserved += binding.descriptorCount;
             for (auto& size : pool_sizes) {
                 if (size.type == binding.descriptorType) size.descriptorCount += binding.descriptorCount;
@@ -1224,8 +1309,8 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         images += m_impl->cubemap_capacity;
         log::info("Bindless cubemap capacity: {} slots", m_impl->cubemap_capacity);
 
-        VkDescriptorBindingFlags bind_flags[k_binding_count]{};
-        for (uint32_t i = 1; i < k_binding_count; ++i) {
+        VkDescriptorBindingFlags bind_flags[k_max_binding_count]{};
+        for (uint32_t i = 1; i < binding_count; ++i) {
             bind_flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
         }
         bind_flags[1] |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
@@ -1234,13 +1319,13 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         VkDescriptorSetLayoutBindingFlagsCreateInfo flags_info{
             VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
         };
-        flags_info.bindingCount = k_binding_count;
+        flags_info.bindingCount = binding_count;
         flags_info.pBindingFlags = bind_flags;
 
         VkDescriptorSetLayoutCreateInfo dsl_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
         dsl_info.pNext = &flags_info;
         dsl_info.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        dsl_info.bindingCount = k_binding_count;
+        dsl_info.bindingCount = binding_count;
         dsl_info.pBindings = bindings;
 
         if (vkCreateDescriptorSetLayout(m_impl->device, &dsl_info, nullptr, &m_impl->bindless_set_layout) !=
@@ -1251,8 +1336,8 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         VkDescriptorPoolCreateInfo dp_info{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
         dp_info.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
         dp_info.maxSets = 1;
-        dp_info.poolSizeCount = static_cast<uint32_t>(std::size(pool_sizes));
-        dp_info.pPoolSizes = pool_sizes;
+        dp_info.poolSizeCount = static_cast<uint32_t>(pool_sizes.size());
+        dp_info.pPoolSizes = pool_sizes.data();
         if (vkCreateDescriptorPool(m_impl->device, &dp_info, nullptr, &m_impl->bindless_pool) != VK_SUCCESS) {
             return make_error(ErrorCode::RhiError, "Failed to create bindless descriptor pool");
         }
@@ -1425,6 +1510,18 @@ void VkDeviceContext::shutdown() {
         }
     }
     m_impl->textures.clear();
+
+    for (auto& a : m_impl->accel_structs) {
+        if (a.alive) {
+            if (a.accel != VK_NULL_HANDLE && vkDestroyAccelerationStructureKHR) {
+                vkDestroyAccelerationStructureKHR(m_impl->device, a.accel, nullptr);
+            }
+            if (a.buffer != VK_NULL_HANDLE) {
+                vmaDestroyBuffer(m_impl->allocator, a.buffer, a.allocation);
+            }
+        }
+    }
+    m_impl->accel_structs.clear();
 
     for (auto& b : m_impl->buffers) {
         if (b.alive && b.buffer != VK_NULL_HANDLE) {
@@ -2614,6 +2711,185 @@ void VkDeviceContext::bind_global_rw_texture_2d_float(uint32_t slot, TextureHand
     vkUpdateDescriptorSets(m_impl->device, 1u, &write, 0, nullptr);
 }
 
+Result<AccelerationStructureHandle>
+VkDeviceContext::create_acceleration_structure(VkAccelerationStructureTypeKHR type, uint64_t size_bytes,
+                                               std::string_view /*debug_name*/) {
+    if (!m_impl || !m_impl->supports_ray_query || !vkCreateAccelerationStructureKHR ||
+        !vkGetAccelerationStructureDeviceAddressKHR) {
+        return make_error(ErrorCode::RhiError, "Ray query / acceleration structures not supported on this device");
+    }
+    if (size_bytes == 0u) {
+        return make_error(ErrorCode::InvalidFormat, "Acceleration structure size_bytes cannot be 0");
+    }
+
+    VkBufferCreateInfo buf_info{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+    buf_info.size = size_bytes;
+    buf_info.usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+
+    VmaAllocationCreateInfo alloc_info{};
+    alloc_info.usage = VMA_MEMORY_USAGE_AUTO;
+
+    VkBuffer vk_buf = VK_NULL_HANDLE;
+    VmaAllocation vma_alloc = VK_NULL_HANDLE;
+    VkResult res = vmaCreateBuffer(m_impl->allocator, &buf_info, &alloc_info, &vk_buf, &vma_alloc, nullptr);
+    if (res != VK_SUCCESS) {
+        return make_error(ErrorCode::RhiError, "vmaCreateBuffer for AS failed (VkResult {})", static_cast<int>(res));
+    }
+
+    VkAccelerationStructureCreateInfoKHR as_info{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
+    as_info.buffer = vk_buf;
+    as_info.offset = 0;
+    as_info.size = size_bytes;
+    as_info.type = type;
+
+    VkAccelerationStructureKHR vk_as = VK_NULL_HANDLE;
+    res = vkCreateAccelerationStructureKHR(m_impl->device, &as_info, nullptr, &vk_as);
+    if (res != VK_SUCCESS) {
+        vmaDestroyBuffer(m_impl->allocator, vk_buf, vma_alloc);
+        return make_error(ErrorCode::RhiError, "vkCreateAccelerationStructureKHR failed (VkResult {})",
+                          static_cast<int>(res));
+    }
+
+    VkAccelerationStructureDeviceAddressInfoKHR addr_info{
+        VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR
+    };
+    addr_info.accelerationStructure = vk_as;
+    const VkDeviceAddress addr = vkGetAccelerationStructureDeviceAddressKHR(m_impl->device, &addr_info);
+
+    uint32_t idx = 0;
+    for (; idx < m_impl->accel_structs.size(); ++idx) {
+        if (!m_impl->accel_structs[idx].alive) break;
+    }
+    if (idx == m_impl->accel_structs.size()) {
+        m_impl->accel_structs.push_back(AccelerationStructureSlot{});
+    }
+    AccelerationStructureSlot& slot = m_impl->accel_structs[idx];
+    slot.generation += 1u;
+    slot.alive = true;
+    slot.accel = vk_as;
+    slot.buffer = vk_buf;
+    slot.allocation = vma_alloc;
+    slot.device_address = addr;
+    slot.size_bytes = size_bytes;
+    return AccelerationStructureHandle{ idx, slot.generation };
+}
+
+void VkDeviceContext::destroy_acceleration_structure(AccelerationStructureHandle handle) {
+    if (!m_impl || !handle.is_valid() || handle.index >= m_impl->accel_structs.size()) return;
+    AccelerationStructureSlot& slot = m_impl->accel_structs[handle.index];
+    if (!slot.alive || slot.generation != handle.generation) return;
+    if (slot.accel != VK_NULL_HANDLE && vkDestroyAccelerationStructureKHR) {
+        vkDestroyAccelerationStructureKHR(m_impl->device, slot.accel, nullptr);
+    }
+    if (slot.buffer != VK_NULL_HANDLE) {
+        vmaDestroyBuffer(m_impl->allocator, slot.buffer, slot.allocation);
+    }
+    slot.accel = VK_NULL_HANDLE;
+    slot.buffer = VK_NULL_HANDLE;
+    slot.allocation = VK_NULL_HANDLE;
+    slot.device_address = 0;
+    slot.size_bytes = 0;
+    slot.alive = false;
+}
+
+VkDeviceAddress VkDeviceContext::get_buffer_device_address(BufferHandle handle) const noexcept {
+    if (!m_impl || !m_impl->supports_ray_query || m_impl->device == VK_NULL_HANDLE) return 0;
+    const VkBuffer buf = get_vk_buffer(handle);
+    if (buf == VK_NULL_HANDLE) return 0;
+    VkBufferDeviceAddressInfo info{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+    info.buffer = buf;
+    return vkGetBufferDeviceAddress(m_impl->device, &info);
+}
+
+VkAccelerationStructureKHR
+VkDeviceContext::get_vk_acceleration_structure(AccelerationStructureHandle handle) const noexcept {
+    if (!m_impl || !handle.is_valid() || handle.index >= m_impl->accel_structs.size()) return VK_NULL_HANDLE;
+    const AccelerationStructureSlot& slot = m_impl->accel_structs[handle.index];
+    if (!slot.alive || slot.generation != handle.generation) return VK_NULL_HANDLE;
+    return slot.accel;
+}
+
+VkDeviceAddress VkDeviceContext::get_as_device_address(AccelerationStructureHandle handle) const noexcept {
+    if (!m_impl || !handle.is_valid() || handle.index >= m_impl->accel_structs.size()) return 0;
+    const AccelerationStructureSlot& slot = m_impl->accel_structs[handle.index];
+    if (!slot.alive || slot.generation != handle.generation) return 0;
+    return slot.device_address;
+}
+
+void VkDeviceContext::bind_global_tlas(uint32_t slot, AccelerationStructureHandle handle) {
+    if (!m_impl || !m_impl->supports_ray_query || m_impl->device == VK_NULL_HANDLE ||
+        m_impl->bindless_set == VK_NULL_HANDLE) {
+        return;
+    }
+    if (slot >= k_rt_ring_slots) return;
+    const VkAccelerationStructureKHR vk_as = get_vk_acceleration_structure(handle);
+    if (vk_as == VK_NULL_HANDLE) return;
+
+    VkWriteDescriptorSetAccelerationStructureKHR as_write{
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR
+    };
+    as_write.accelerationStructureCount = 1;
+    as_write.pAccelerationStructures = &vk_as;
+
+    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    write.pNext = &as_write;
+    write.dstSet = m_impl->bindless_set;
+    write.dstBinding = 24u;
+    write.dstArrayElement = slot;
+    write.descriptorCount = 1u;
+    write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+    vkUpdateDescriptorSets(m_impl->device, 1u, &write, 0, nullptr);
+}
+
+void VkDeviceContext::bind_global_rt_skin_buffers(BufferHandle src_skinned_vb,
+                                                  std::span<const BufferHandle, k_rt_ring_slots> dst_pos_buffers) {
+    if (!m_impl || !m_impl->supports_ray_query || m_impl->device == VK_NULL_HANDLE ||
+        m_impl->bindless_set == VK_NULL_HANDLE) {
+        return;
+    }
+    VkDescriptorBufferInfo src_info{};
+    std::array<VkDescriptorBufferInfo, k_rt_ring_slots> dst_infos{};
+    VkWriteDescriptorSet writes[2]{};
+    uint32_t write_count = 0;
+
+    if (const VkBuffer src_buf = get_vk_buffer(src_skinned_vb); src_buf != VK_NULL_HANDLE) {
+        src_info.buffer = src_buf;
+        src_info.offset = 0;
+        src_info.range = VK_WHOLE_SIZE;
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 25u;
+        writes[write_count].descriptorCount = 1u;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[write_count].pBufferInfo = &src_info;
+        ++write_count;
+    }
+
+    bool all_dst_valid = true;
+    for (uint32_t i = 0; i < k_rt_ring_slots; ++i) {
+        const VkBuffer b = get_vk_buffer(dst_pos_buffers[i]);
+        if (b == VK_NULL_HANDLE) {
+            all_dst_valid = false;
+            break;
+        }
+        dst_infos[i] = { b, 0, VK_WHOLE_SIZE };
+    }
+    if (all_dst_valid) {
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 26u;
+        writes[write_count].dstArrayElement = 0u;
+        writes[write_count].descriptorCount = k_rt_ring_slots;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[write_count].pBufferInfo = dst_infos.data();
+        ++write_count;
+    }
+
+    if (write_count > 0) {
+        vkUpdateDescriptorSets(m_impl->device, write_count, writes, 0, nullptr);
+    }
+}
+
 SampleCount VkDeviceContext::clamp_supported_msaa(SampleCount requested, TextureFormat color_fmt) const noexcept {
     if (!m_impl || m_impl->physical_device == VK_NULL_HANDLE || requested == SampleCount::Count1) {
         return SampleCount::Count1;
@@ -2662,6 +2938,14 @@ bool VkDeviceContext::supports_demote_to_helper_invocation() const noexcept {
 
 bool VkDeviceContext::supports_multi_draw_indirect() const noexcept {
     return m_impl && m_impl->supports_multi_draw_indirect;
+}
+
+bool VkDeviceContext::supports_ray_query() const noexcept {
+    return m_impl && m_impl->supports_ray_query;
+}
+
+uint32_t VkDeviceContext::min_as_scratch_alignment() const noexcept {
+    return m_impl ? m_impl->min_as_scratch_alignment : 256u;
 }
 
 VkFormat VkDeviceContext::swapchain_vk_format() const noexcept {

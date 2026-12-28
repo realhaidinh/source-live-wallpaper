@@ -19,6 +19,7 @@ using HWND = HWND__*;
 namespace slw::rhi::vk {
 
 inline constexpr uint32_t k_frames_in_flight = 2;
+inline constexpr uint32_t k_rt_ring_slots = 3;
 inline constexpr uint32_t k_max_bindless_textures = 2048;
 inline constexpr uint32_t k_max_push_constant_bytes = 128;
 
@@ -99,9 +100,18 @@ public:
     [[nodiscard]] Result<PipelineHandle> create_compute_pipeline(const ComputePipelineDesc& desc);
     void destroy_pipeline(PipelineHandle handle);
 
+    [[nodiscard]] Result<AccelerationStructureHandle>
+    create_acceleration_structure(VkAccelerationStructureTypeKHR type, uint64_t size_bytes,
+                                  std::string_view debug_name = {});
+    void destroy_acceleration_structure(AccelerationStructureHandle handle);
+
     // Accessors for M3.3 renderer command recording
     [[nodiscard]] VkBuffer get_vk_buffer(BufferHandle handle) const noexcept;
     [[nodiscard]] void* get_buffer_mapped_ptr(BufferHandle handle) const noexcept;
+    [[nodiscard]] VkDeviceAddress get_buffer_device_address(BufferHandle handle) const noexcept;
+    [[nodiscard]] VkAccelerationStructureKHR
+    get_vk_acceleration_structure(AccelerationStructureHandle handle) const noexcept;
+    [[nodiscard]] VkDeviceAddress get_as_device_address(AccelerationStructureHandle handle) const noexcept;
     [[nodiscard]] VkTextureInfo get_vk_texture(TextureHandle handle) const noexcept;
     [[nodiscard]] VkImageView get_vk_texture_view(TextureHandle handle) const noexcept;
     [[nodiscard]] uint32_t get_bindless_index(TextureHandle handle) const noexcept;
@@ -140,6 +150,11 @@ public:
     void bind_global_rw_texture_2d(uint32_t slot, TextureHandle handle);
     // Updates Set 0 binding 23 slot [0..3] (RWTexture2D<float>, UPDATE_AFTER_BIND).
     void bind_global_rw_texture_2d_float(uint32_t slot, TextureHandle handle);
+    // Updates Set 0 binding 24 slot [0..2] (TLAS array); caller must ensure GPU is idle.
+    void bind_global_tlas(uint32_t slot, AccelerationStructureHandle handle);
+    // Updates Set 0 bindings 25..26 (RT compute skinning src & 3-slot dst buffers); caller must ensure GPU is idle.
+    void bind_global_rt_skin_buffers(BufferHandle src_skinned_vb,
+                                     std::span<const BufferHandle, k_rt_ring_slots> dst_pos_buffers);
     [[nodiscard]] VkFormat swapchain_vk_format() const noexcept;
     [[nodiscard]] TextureFormat swapchain_format() const noexcept;
     [[nodiscard]] uint32_t swapchain_width() const noexcept;
@@ -151,6 +166,8 @@ public:
     [[nodiscard]] bool supports_sampled_msaa_depth() const noexcept;
     [[nodiscard]] bool supports_demote_to_helper_invocation() const noexcept;
     [[nodiscard]] bool supports_multi_draw_indirect() const noexcept;
+    [[nodiscard]] bool supports_ray_query() const noexcept;
+    [[nodiscard]] uint32_t min_as_scratch_alignment() const noexcept;
     [[nodiscard]] VkDevice raw_device() const noexcept;
     [[nodiscard]] float timestamp_period_ns() const noexcept;
     [[nodiscard]] uint32_t timestamp_valid_bits() const noexcept;

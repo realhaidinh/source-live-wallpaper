@@ -51,3 +51,22 @@ endif()
 
 add_test(NAME slw_tests COMMAND slw_tests)
 slw_stage_steam_audio_dll(slw_tests)
+
+if(WIN32)
+    add_executable(slw_rhi_tests
+        test_rhi.cpp
+    )
+    target_compile_options(slw_rhi_tests
+        PRIVATE
+            $<$<CXX_COMPILER_ID:MSVC>:/EHsc>
+    )
+    target_link_libraries(slw_rhi_tests
+        PRIVATE
+            slw_compiler_options
+            slw_core
+            slw_rhi_interface
+            slw_rhi_vulkan
+            doctest::doctest
+    )
+    add_test(NAME slw_rhi_tests COMMAND slw_rhi_tests)
+endif()
