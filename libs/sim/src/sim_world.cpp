@@ -71,6 +71,10 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "logic_choreographed_scene")) {
         return SimEntityKind::ChoreographedScene;
     }
+    if (util::equals_ignore_case(cls, "point_tesla")) return SimEntityKind::PointTesla;
+    if (util::equals_ignore_case(cls, "env_fire")) return SimEntityKind::EnvFire;
+    if (util::equals_ignore_case(cls, "env_steam")) return SimEntityKind::EnvSteam;
+    if (util::equals_ignore_case(cls, "env_spark")) return SimEntityKind::EnvSpark;
     if (cls.size() > 4u && util::starts_with_ignore_case(cls, "npc_") &&
         !util::equals_ignore_case(cls, "npc_heli_avoidsphere")) {
         return SimEntityKind::Npc;
@@ -155,6 +159,10 @@ void SimWorld::clear() {
     m_sound_events_this_tick = 0u;
     m_alt_foot_toggle = false;
     m_next_overwatch_pa_time = 0.0;
+    m_effect_defaults = {};
+    m_effect_ambients.clear();
+    m_tesla_materials.clear();
+    m_effect_particles.clear();
     m_scratch_lower.clear();
     m_light_style_patterns.clear();
     m_scratch_style_multipliers.clear();
@@ -613,6 +621,73 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             m_registry.emplace<AiGoalActBusyComponent>(h, std::move(ab));
             break;
         }
+        case SimEntityKind::PointTesla: {
+            PointTeslaComponent pt{};
+            pt.radius = std::max(1.0f, src.find_float("m_flRadius").value_or(200.0f));
+            if (const auto col = src.find_string("m_Color"); col && !col->empty()) {
+                if (const auto rgb = math::parse_vec3_ascii(*col)) {
+                    pt.linear_color = math::srgb_to_linear(glm::clamp(*rgb / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)));
+                }
+            }
+            pt.beam_count_min = std::clamp(src.find_int("beamcount_min").value_or(6), 1, 32);
+            pt.beam_count_max = std::clamp(src.find_int("beamcount_max").value_or(8), pt.beam_count_min, 32);
+            pt.thick_min = std::max(0.5f, src.find_float("thick_min").value_or(4.0f));
+            pt.thick_max = std::max(pt.thick_min, src.find_float("thick_max").value_or(5.0f));
+            pt.lifetime_min = std::max(0.05f, src.find_float("lifetime_min").value_or(0.3f));
+            pt.lifetime_max = std::max(pt.lifetime_min, src.find_float("lifetime_max").value_or(0.3f));
+            pt.interval_min = std::max(0.05f, src.find_float("interval_min").value_or(0.5f));
+            pt.interval_max = std::max(pt.interval_min, src.find_float("interval_max").value_or(2.0f));
+            pt.sound_name = std::string(src.find_string("m_SoundName").value_or(""));
+            pt.spawn_flags = spawn_flags;
+            pt.active = false;
+            m_registry.emplace<PointTeslaComponent>(h, std::move(pt));
+            break;
+        }
+        case SimEntityKind::EnvFire: {
+            EnvFireComponent ef{};
+            ef.fire_size = std::max(4.0f, src.find_float("firesize").value_or(64.0f));
+            ef.fire_attack = std::max(0.0f, src.find_float("fireattack").value_or(4.0f));
+            ef.health = std::max(0.1f, src.find_float("health").value_or(30.0f));
+            ef.remaining_health = ef.health;
+            ef.spawn_flags = spawn_flags;
+            ef.active = ((spawn_flags & 4) != 0) && !start_disabled;
+            ef.growth_t = (ef.active && ((spawn_flags & 8) != 0 || ef.fire_attack <= 1e-3f)) ? 1.0f : 0.0f;
+            ef.flicker_phase = static_cast<float>(util::fnv1a_32_update(2166136261u, ext_id) & 0xFFFFu) *
+                               (6.2831853f / 65535.0f);
+            m_registry.emplace<EnvFireComponent>(h, std::move(ef));
+            break;
+        }
+        case SimEntityKind::EnvSteam: {
+            EnvSteamComponent es{};
+            es.spread_speed = std::max(0.0f, src.find_float("SpreadSpeed").value_or(15.0f));
+            es.speed = std::max(1.0f, src.find_float("Speed").value_or(120.0f));
+            es.start_size = std::max(0.5f, src.find_float("StartSize").value_or(10.0f));
+            es.end_size = std::max(0.5f, src.find_float("EndSize").value_or(25.0f));
+            es.rate = std::max(0.0f, src.find_float("Rate").value_or(26.0f));
+            es.jet_length = std::max(0.0f, src.find_float("JetLength").value_or(80.0f));
+            es.roll_speed = src.find_float("RollSpeed").value_or(8.0f);
+            if (const auto col = src.find_string("rendercolor"); col && !col->empty()) {
+                if (const auto rgb = math::parse_vec3_ascii(*col)) {
+                    es.linear_color = math::srgb_to_linear(glm::clamp(*rgb / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)));
+                }
+            }
+            es.render_alpha = std::clamp(static_cast<float>(render_amt) / 255.0f, 0.0f, 1.0f);
+            es.active = (src.find_int("InitialState").value_or(0) != 0) && !start_disabled;
+            m_registry.emplace<EnvSteamComponent>(h, std::move(es));
+            break;
+        }
+        case SimEntityKind::EnvSpark: {
+            EnvSparkComponent sp{};
+            sp.magnitude = std::clamp(src.find_int("Magnitude").value_or(1), 1, 8);
+            sp.trail_length = std::clamp(src.find_float("TrailLength").value_or(1.0f), 1.0f, 3.0f);
+            const float raw_delay = src.find_float("MaxDelay").value_or(0.0f);
+            sp.max_delay = (raw_delay > 1e-3f) ? raw_delay : 1.0f;
+            sp.spawn_flags = spawn_flags;
+            sp.active = ((spawn_flags & 64) != 0) && !start_disabled;
+            sp.next_spark_time = sp.active ? 0.0 : 0.0;
+            m_registry.emplace<EnvSparkComponent>(h, std::move(sp));
+            break;
+        }
         default:
             break;
         }
@@ -1057,6 +1132,7 @@ void SimWorld::step(double dt) {
     // 4. Resolve parent->child hierarchy, lightstyles, and snapshots directly from SimRegistry
     resolve_hierarchy();
     run_rope_system(fdt);
+    run_effects_system(fdt);
     // Runtime SetParent transfers transform authority to the hierarchy until ClearParent.
     auto parented = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::ParentLink>();
     for (auto [h, id, wt, link] : parented.each()) {
@@ -1139,6 +1215,11 @@ void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
         out_snapshot.sprites.push_back(dst);
     }
 
+    const uint32_t particle_cap = effective_particle_cap();
+    const size_t particle_count = std::min<size_t>(m_effect_particles.size(), particle_cap);
+    out_snapshot.particles.assign(m_effect_particles.begin(),
+                                  m_effect_particles.begin() + static_cast<std::ptrdiff_t>(particle_count));
+
     out_snapshot.lights.clear();
     auto light_view =
         m_registry
@@ -1169,6 +1250,33 @@ void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
         dst.stop_dot2 = lc.stop_dot2;
         dst.spot_exponent = lc.spot_exponent;
         out_snapshot.lights.push_back(dst);
+    }
+
+    // Dynamic flickering point lights emitted by active env_fire entities.
+    {
+        auto fire_view =
+            m_registry
+                .view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const EnvFireComponent>();
+        const glm::vec3 fire_linear_color = math::srgb_to_linear(glm::vec3(1.0f, 0.55f, 0.16f));
+        for (auto [handle, id, wt, vis, fire] : fire_view.each()) {
+            if (!vis.alive) continue;
+            if (fire.curr_light_intensity <= 0.0f && fire.prev_light_intensity <= 0.0f) continue;
+            const glm::vec3 offset(0.0f, 0.0f, fire.fire_size * 0.45f);
+            LightSnapshot dst{};
+            dst.entity_id = id.value;
+            dst.kind = static_cast<uint8_t>(ecs::LightKind::Point);
+            dst.flags = (fire.curr_light_intensity > 0.0f ? ecs::k_light_flag_enabled : 0u) | ecs::k_light_flag_dynamic;
+            dst.prev_pos = wt.prev_pos + offset;
+            dst.curr_pos = wt.pos + offset;
+            dst.linear_color = fire_linear_color;
+            dst.prev_intensity = fire.prev_light_intensity;
+            dst.curr_intensity = fire.curr_light_intensity;
+            dst.radius = fire.fire_size * 3.5f;
+            dst.constant_attn = 200.0f;
+            dst.linear_attn = 0.0f;
+            dst.quadratic_attn = 1.0f;
+            out_snapshot.lights.push_back(dst);
+        }
     }
 
     out_snapshot.anims.clear();

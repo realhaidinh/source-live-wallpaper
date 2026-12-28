@@ -1064,6 +1064,25 @@ int main(int argc, char** argv) {
         if (!scene_res->skeletons.empty() && !skel_bindings.empty()) {
             sim_world.set_skeleton_data(scene_res->skeletons, skel_bindings);
         }
+        {
+            const slw::sim::EffectDefaults effect_defaults{
+                scene_res->effect_defaults.tesla_mat,
+                scene_res->effect_defaults.fire_mat,
+                scene_res->effect_defaults.steam_mat,
+                scene_res->effect_defaults.spark_mat,
+            };
+            std::vector<slw::sim::EffectAmbientBinding> effect_ambients;
+            effect_ambients.reserve(scene_res->effect_ambients.size());
+            for (const auto& ea : scene_res->effect_ambients) {
+                effect_ambients.push_back(slw::sim::EffectAmbientBinding{ ea.entity_id, ea.ambient_rgb });
+            }
+            std::vector<slw::sim::EffectMaterialBinding> tesla_mats;
+            tesla_mats.reserve(scene_res->tesla_entity_materials.size());
+            for (const auto& tm : scene_res->tesla_entity_materials) {
+                tesla_mats.push_back(slw::sim::EffectMaterialBinding{ tm.entity_id, tm.material_index });
+            }
+            sim_world.set_effect_data(effect_defaults, effect_ambients, tesla_mats);
+        }
         sim_world.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
         {
             std::vector<slw::sim::WaterSurfaceBox> water_boxes;

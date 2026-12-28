@@ -52,6 +52,10 @@ enum class SimEntityKind : uint8_t {
     AmbientGeneric,
     EnvSoundscape,
     ChoreographedScene,
+    PointTesla,
+    EnvFire,
+    EnvSteam,
+    EnvSpark,
 };
 
 struct EntityKindTag {
@@ -476,6 +480,101 @@ struct ChoreographedSceneComponent {
     float elapsed = 0.0f;
     uint32_t next_event_idx = 0;
     uint32_t play_seq = 0;
+};
+
+struct EffectParticle {
+    glm::vec3 prev_pos{ 0.0f };
+    glm::vec3 pos{ 0.0f };
+    glm::vec3 prev_vel{ 0.0f };
+    glm::vec3 vel{ 0.0f };
+    glm::vec3 color{ 1.0f };
+    float prev_alpha = 0.0f;
+    float alpha = 0.0f;
+    float base_alpha = 1.0f;
+    float prev_size = 1.0f;
+    float size = 1.0f;
+    float start_size = 1.0f;
+    float end_size = 1.0f;
+    float prev_rot = 0.0f;
+    float rot = 0.0f;
+    float rot_speed = 0.0f;
+    float gravity = 0.0f;
+    float drag = 0.0f;
+    float trail_scale = 0.0f; // > 0 => ribbon stretched along -vel * trail_scale
+    float age = 0.0f;
+    float lifetime = 1.0f;
+    uint32_t material_index = UINT32_MAX;
+    uint16_t flags = 0u;
+};
+
+struct TeslaBolt {
+    std::array<glm::vec3, 9> points{};
+    uint8_t point_count = 0u;
+    float thickness = 4.0f;
+    float age = 0.0f;
+    float lifetime = 0.3f;
+};
+
+struct PointTeslaComponent {
+    float radius = 200.0f;
+    glm::vec3 linear_color{ 1.0f };
+    int32_t beam_count_min = 6;
+    int32_t beam_count_max = 8;
+    float thick_min = 4.0f;
+    float thick_max = 5.0f;
+    float lifetime_min = 0.3f;
+    float lifetime_max = 0.3f;
+    float interval_min = 0.5f;
+    float interval_max = 2.0f;
+    std::string sound_name;
+    int32_t spawn_flags = 0;
+    bool active = false;
+    double next_spark_time = 0.0;
+    uint32_t pending_sparks = 0u;
+    std::vector<TeslaBolt> bolts;
+};
+
+struct EnvFireComponent {
+    float fire_size = 64.0f;
+    float fire_attack = 4.0f;
+    float health = 30.0f;
+    int32_t spawn_flags = 0; // bit 1=Infinite, 2=Smokeless, 4=StartOn, 8=StartFull, 32=Glow
+    bool active = false;
+    float growth_t = 0.0f;
+    float remaining_health = 30.0f;
+    float flame_accum = 0.0f;
+    float ember_accum = 0.0f;
+    float smoke_accum = 0.0f;
+    float prev_light_intensity = 0.0f;
+    float curr_light_intensity = 0.0f;
+    float flicker_phase = 0.0f;
+    std::vector<EffectParticle> particles;
+};
+
+struct EnvSteamComponent {
+    float spread_speed = 15.0f;
+    float speed = 120.0f;
+    float start_size = 10.0f;
+    float end_size = 25.0f;
+    float rate = 26.0f;
+    float jet_length = 80.0f;
+    float roll_speed = 8.0f;
+    glm::vec3 linear_color{ 1.0f };
+    float render_alpha = 1.0f;
+    bool active = false;
+    float emit_accum = 0.0f;
+    std::vector<EffectParticle> particles;
+};
+
+struct EnvSparkComponent {
+    int32_t magnitude = 1; // 1=Small, 2=Medium, 5=Large, 8=Huge
+    float trail_length = 1.0f;
+    float max_delay = 1.0f;
+    int32_t spawn_flags = 0; // bit 64=StartOn, 128=Glow, 256=Silent
+    bool active = false;
+    double next_spark_time = 0.0;
+    uint32_t pending_bursts = 0u;
+    std::vector<EffectParticle> particles;
 };
 
 } // namespace slw::sim

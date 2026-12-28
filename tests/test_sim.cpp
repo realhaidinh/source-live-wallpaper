@@ -1858,3 +1858,227 @@ TEST_CASE("Scripted sequence MoveToPosition without pre-action idle moves and re
     CHECK(world.registry().get<slw::ecs::WorldTransform>(actor).pos.x == doctest::Approx(40.0f));
     CHECK(world.registry().get<slw::sim::NpcComponent>(actor).goal_kind == slw::sim::NpcGoalKind::None);
 }
+
+TEST_CASE("point_tesla parented to func_rotating emits jagged ribbon bolts at live world origin and sound event") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "func_rotating" "targetname" "rotor" "origin" "0 0 0" "maxspeed" "90" "spawnflags" "1"}
+{"classname" "point_tesla" "targetname" "ams_tesla" "parentname" "rotor" "origin" "100 0 0"
+ "m_flRadius" "180" "m_Color" "128 200 255" "beamcount_min" "6" "beamcount_max" "6"
+ "thick_min" "4" "thick_max" "4" "lifetime_min" "0.3" "lifetime_max" "0.3"
+ "m_SoundName" "DoSpark"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+
+    slw::sim::EffectDefaults defaults{ 10u, 11u, 12u, 13u };
+    const std::array tesla_mats{ slw::sim::EffectMaterialBinding{ 1u, 42u } };
+    world.set_effect_data(defaults, {}, tesla_mats);
+
+    // Rotate 1 second (90 deg around Z): (100, 0, 0) -> ~(0, 100, 0)
+    for (int i = 0; i < 20; ++i)
+        world.step();
+
+    const auto tesla = world.find_first_handle_by_target("ams_tesla");
+    REQUIRE((tesla != entt::null));
+    const glm::vec3 rotated_origin = world.registry().get<slw::ecs::WorldTransform>(tesla).pos;
+    CHECK(std::abs(rotated_origin.x) < 15.0f);
+    CHECK(rotated_origin.y > 85.0f);
+
+    world.dispatch_input("ams_tesla", "DoSpark");
+    world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+
+    // 6 bolts * (6..8 segments) => >= 36 additive ribbon particles
+    CHECK(snap.particles.size() >= 36u);
+    bool found_attached_segment = false;
+    for (const auto& p : snap.particles) {
+        CHECK((p.flags & slw::sim::k_particle_flag_additive) != 0u);
+        CHECK((p.flags & slw::sim::k_particle_flag_ribbon) != 0u);
+        CHECK(p.material_index == 42u);
+        if (glm::distance(p.curr_pos, world.registry().get<slw::ecs::WorldTransform>(tesla).pos) < 1.0f) {
+            found_attached_segment = true;
+        }
+    }
+    CHECK(found_attached_segment);
+
+    bool found_sound = false;
+    for (const auto& ev : snap.sound_events) {
+        if (std::string_view(ev.sound_name.data()) == "DoSpark") {
+            found_sound = true;
+            break;
+        }
+    }
+    CHECK(found_sound);
+}
+
+TEST_CASE("env_fire emits flames and flickering dynamic light and responds to Extinguish/StartFire") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "env_fire" "targetname" "burn" "origin" "10 20 30"
+ "firesize" "64" "fireattack" "0" "health" "30" "spawnflags" "13"}
+)");
+    // spawnflags 13 = Infinite(1) | StartOn(4) | StartFull(8)
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    world.set_effect_data(slw::sim::EffectDefaults{ 1u, 2u, 3u, 4u });
+
+    for (int i = 0; i < 6; ++i)
+        world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    CHECK(!snap.particles.empty());
+
+    bool found_fire_light = false;
+    for (const auto& l : snap.lights) {
+        if (l.entity_id == 0u && l.curr_intensity > 0.0f) {
+            found_fire_light = true;
+            CHECK(l.radius == doctest::Approx(64.0f * 3.5f));
+        }
+    }
+    CHECK(found_fire_light);
+
+    // Extinguish and let existing particles expire
+    world.dispatch_input("burn", "Extinguish");
+    for (int i = 0; i < 60; ++i)
+        world.step();
+
+    world.write_snapshot(snap);
+    CHECK(snap.particles.empty());
+    bool any_active_fire_light = false;
+    for (const auto& l : snap.lights) {
+        if (l.entity_id == 0u && l.curr_intensity > 0.0f) {
+            any_active_fire_light = true;
+        }
+    }
+    CHECK(!any_active_fire_light);
+
+    // StartFire resumes emission and light
+    world.dispatch_input("burn", "StartFire");
+    for (int i = 0; i < 6; ++i)
+        world.step();
+
+    world.write_snapshot(snap);
+    CHECK(!snap.particles.empty());
+    bool resumed_light = false;
+    for (const auto& l : snap.lights) {
+        if (l.entity_id == 0u && l.curr_intensity > 0.0f) {
+            resumed_light = true;
+        }
+    }
+    CHECK(resumed_light);
+}
+
+TEST_CASE("env_steam emits directional growing puffs and responds to TurnOff/TurnOn") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "env_steam" "targetname" "jet" "origin" "0 0 0" "angles" "0 0 0"
+ "InitialState" "1" "SpreadSpeed" "5" "Speed" "120" "StartSize" "10" "EndSize" "30"
+ "Rate" "30" "JetLength" "120" "RollSpeed" "12" "rendercolor" "255 255 255" "renderamt" "200"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const std::array ambients{ slw::sim::EffectAmbientBinding{ 0u, glm::vec3(0.5f, 0.5f, 0.5f) } };
+    world.set_effect_data(slw::sim::EffectDefaults{ 1u, 2u, 33u, 4u }, ambients);
+
+    for (int i = 0; i < 12; ++i)
+        world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    REQUIRE(!snap.particles.empty());
+
+    bool found_moved_and_grown = false;
+    for (const auto& p : snap.particles) {
+        CHECK((p.flags & slw::sim::k_particle_flag_additive) == 0u);
+        CHECK(p.material_index == 33u);
+        CHECK(p.color.x <= 0.55f);
+        if (p.curr_pos.x > 10.0f && p.curr_size > 10.5f) {
+            found_moved_and_grown = true;
+        }
+    }
+    CHECK(found_moved_and_grown);
+
+    world.dispatch_input("jet", "TurnOff");
+    for (int i = 0; i < 40; ++i)
+        world.step();
+    world.write_snapshot(snap);
+    CHECK(snap.particles.empty());
+
+    world.dispatch_input("jet", "TurnOn");
+    for (int i = 0; i < 6; ++i)
+        world.step();
+    world.write_snapshot(snap);
+    CHECK(!snap.particles.empty());
+}
+
+TEST_CASE("env_spark emits gravity-affected ribbons, honors Silent flag, and handles StopSpark/SparkOnce") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "env_spark" "targetname" "sp" "origin" "0 0 100"
+ "Magnitude" "5" "TrailLength" "2" "MaxDelay" "0.1" "spawnflags" "320"}
+)");
+    // spawnflags 320 = StartOn(64) | Silent(256)
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    world.set_effect_data(slw::sim::EffectDefaults{ 1u, 2u, 3u, 44u });
+
+    for (int i = 0; i < 4; ++i)
+        world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    REQUIRE(!snap.particles.empty());
+    CHECK(snap.sound_events.empty()); // Silent suppresses sound events
+
+    bool found_ribbon = false;
+    for (const auto& p : snap.particles) {
+        if ((p.flags & slw::sim::k_particle_flag_ribbon) != 0u) {
+            found_ribbon = true;
+            CHECK((p.flags & slw::sim::k_particle_flag_additive) != 0u);
+            CHECK(p.material_index == 44u);
+        }
+    }
+    CHECK(found_ribbon);
+
+    world.dispatch_input("sp", "StopSpark");
+    for (int i = 0; i < 40; ++i)
+        world.step();
+    world.write_snapshot(snap);
+    CHECK(snap.particles.empty());
+
+    world.dispatch_input("sp", "SparkOnce");
+    world.step();
+    world.write_snapshot(snap);
+    CHECK(!snap.particles.empty());
+    CHECK(snap.sound_events.empty());
+}
+
+TEST_CASE("Effect particle snapshot clamps cleanly at k_max_snapshot_particles and detail cap") {
+    std::string lump;
+    for (int i = 0; i < 200; ++i) {
+        lump += "{\"classname\" \"point_tesla\" \"targetname\" \"t\" \"origin\" \"0 0 0\" "
+                "\"beamcount_min\" \"12\" \"beamcount_max\" \"12\" \"lifetime_min\" \"1.0\" \"lifetime_max\" \"1.0\" "
+                "\"m_SoundName\" \"hev_vox/_comma.wav\"}\n";
+    }
+    const auto entities = slw::formats::parse_entity_lump(lump);
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+
+    world.dispatch_input("t", "DoSpark");
+    world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    CHECK(snap.particles.size() == slw::sim::k_max_snapshot_particles);
+    CHECK(snap.sound_events.empty()); // hev_vox/_comma.wav suppressed
+
+    world.set_particle_detail(0u); // Low = 2048 cap
+    world.step();
+    world.write_snapshot(snap);
+    CHECK(snap.particles.size() <= 2048u);
+}

@@ -53,6 +53,12 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                     ? (tm->lower + (tm->upper - tm->lower) * (static_cast<float>(next_random()) / 4294967296.0f))
                     : tm->refire;
             tm->next_fire_at = m_sim_time + std::max(0.05f, interval);
+        } else if (auto* ef = m_registry.try_get<EnvFireComponent>(handle)) {
+            ef->active = true;
+            if (ef->remaining_health <= 0.0f) ef->remaining_health = ef->health;
+            if ((ef->spawn_flags & 8) != 0 || ef->fire_attack <= 1e-3f) ef->growth_t = 1.0f;
+        } else if (auto* es = m_registry.try_get<EnvSteamComponent>(handle)) {
+            es->active = true;
         }
         return;
     }
@@ -62,6 +68,15 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
             cc->active = false;
             if (m_active_cam == handle) m_active_cam = entt::null;
+        } else if (auto* ef = m_registry.try_get<EnvFireComponent>(handle)) {
+            ef->active = false;
+            ef->growth_t = 0.0f;
+        } else if (auto* es = m_registry.try_get<EnvSteamComponent>(handle)) {
+            es->active = false;
+        } else if (auto* pt = m_registry.try_get<PointTeslaComponent>(handle)) {
+            pt->active = false;
+        } else if (auto* sp = m_registry.try_get<EnvSparkComponent>(handle)) {
+            sp->active = false;
         }
         return;
     }
@@ -955,6 +970,68 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
     case SimEntityKind::AiScriptedSchedule:
         if (util::equals_ignore_case(ev.input, "StartSchedule")) {
             start_scripted_schedule(handle, ev.activator_id);
+        }
+        break;
+
+    case SimEntityKind::PointTesla:
+        if (auto* pt = m_registry.try_get<PointTeslaComponent>(handle)) {
+            if (util::equals_ignore_case(ev.input, "TurnOn")) {
+                pt->active = true;
+                pt->next_spark_time = m_sim_time;
+            } else if (util::equals_ignore_case(ev.input, "TurnOff")) {
+                pt->active = false;
+            } else if (util::equals_ignore_case(ev.input, "DoSpark")) {
+                pt->pending_sparks += 1u;
+            }
+        }
+        break;
+
+    case SimEntityKind::EnvFire:
+        if (auto* ef = m_registry.try_get<EnvFireComponent>(handle)) {
+            if (util::equals_ignore_case(ev.input, "StartFire")) {
+                vis.enabled = true;
+                ef->active = true;
+                if (ef->remaining_health <= 0.0f) ef->remaining_health = ef->health;
+                if ((ef->spawn_flags & 8) != 0 || ef->fire_attack <= 1e-3f) ef->growth_t = 1.0f;
+            } else if (util::equals_ignore_case(ev.input, "Extinguish")) {
+                ef->active = false;
+                ef->growth_t = 0.0f;
+            }
+        }
+        break;
+
+    case SimEntityKind::EnvSteam:
+        if (auto* es = m_registry.try_get<EnvSteamComponent>(handle)) {
+            if (util::equals_ignore_case(ev.input, "TurnOn")) {
+                vis.enabled = true;
+                es->active = true;
+            } else if (util::equals_ignore_case(ev.input, "TurnOff")) {
+                es->active = false;
+            } else if (util::equals_ignore_case(ev.input, "JetLength")) {
+                if (auto jl = util::parse_float(ev.parameter); jl && *jl >= 0.0f) {
+                    es->jet_length = *jl;
+                }
+            }
+        }
+        break;
+
+    case SimEntityKind::EnvSpark:
+        if (auto* sp = m_registry.try_get<EnvSparkComponent>(handle)) {
+            if (util::equals_ignore_case(ev.input, "StartSpark")) {
+                vis.enabled = true;
+                sp->active = true;
+                sp->next_spark_time = m_sim_time;
+            } else if (util::equals_ignore_case(ev.input, "StopSpark")) {
+                sp->active = false;
+            } else if (util::equals_ignore_case(ev.input, "ToggleSpark")) {
+                sp->active = !sp->active;
+                if (sp->active) {
+                    vis.enabled = true;
+                    sp->next_spark_time = m_sim_time;
+                }
+            } else if (util::equals_ignore_case(ev.input, "SparkOnce")) {
+                sp->pending_bursts += 1u;
+            }
         }
         break;
 

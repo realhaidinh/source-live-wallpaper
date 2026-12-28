@@ -44,6 +44,23 @@ struct EntitySkeletonBinding {
     float playback_rate = 1.0f;
 };
 
+struct EffectDefaults {
+    uint32_t tesla_mat = UINT32_MAX;
+    uint32_t fire_mat = UINT32_MAX;
+    uint32_t steam_mat = UINT32_MAX;
+    uint32_t spark_mat = UINT32_MAX;
+};
+
+struct EffectAmbientBinding {
+    uint32_t entity_id = UINT32_MAX;
+    glm::vec3 ambient_rgb{ 1.0f };
+};
+
+struct EffectMaterialBinding {
+    uint32_t entity_id = UINT32_MAX;
+    uint32_t material_index = UINT32_MAX;
+};
+
 // Fixed 20 Hz deterministic Source Entity I/O & rigid-motion simulation world (pure EnTT SimRegistry).
 class SimWorld {
 public:
@@ -70,6 +87,13 @@ public:
 
     // Registers a pre-parsed .vcd/.bvcd scene timeline for logic_choreographed_scene playback.
     void register_choreographed_scene(std::string_view scene_path, formats::ParsedVcdScene scene);
+
+    // Attaches resolved material indices and emitter ambient lighting for native Source effects.
+    void set_effect_data(const EffectDefaults& defaults, std::span<const EffectAmbientBinding> ambients = {},
+                         std::span<const EffectMaterialBinding> tesla_materials = {});
+
+    // Sets particle detail budget (0=Low: 2048 / 0.35x, 1=Medium: 4096 / 0.7x, 2=High: 8192 / 1.0x).
+    void set_particle_detail(uint8_t level) noexcept;
 
     // Advances simulation by exactly one fixed tick (dt defaults to k_sim_dt = 0.05 s).
     void step(double dt = k_sim_dt);
@@ -142,7 +166,15 @@ private:
     void run_head_tracking_system(float fdt);
     void run_npc_ambient_audio_system();
     void run_choreographed_scene_system(float fdt);
+    void run_effects_system(float fdt);
     void run_audio_system();
+    [[nodiscard]] uint32_t effective_particle_cap() const noexcept;
+    [[nodiscard]] float effective_particle_rate_scale() const noexcept;
+    [[nodiscard]] glm::vec3 lookup_effect_ambient(uint32_t entity_id) const noexcept;
+    [[nodiscard]] uint32_t lookup_tesla_material(uint32_t entity_id) const noexcept;
+    [[nodiscard]] float next_random_unit() noexcept;
+    void spawn_tesla_burst(uint32_t entity_id, const glm::vec3& origin, PointTeslaComponent& tesla);
+    void spawn_spark_burst(uint32_t entity_id, const glm::vec3& origin, EnvSparkComponent& spark);
     bool emit_sound_event(SimSoundEvent ev);
     void emit_bird_vocal(entt::entity bird_handle, uint32_t* stimulus_burst_counter = nullptr);
     [[nodiscard]] bool compute_screen_ray(float norm_x, float norm_y, float aspect, glm::vec3& out_origin,
@@ -264,6 +296,12 @@ private:
     uint32_t m_sound_events_this_tick = 0u;
     bool m_alt_foot_toggle = false;
     double m_next_overwatch_pa_time = 0.0;
+
+    EffectDefaults m_effect_defaults{};
+    std::unordered_map<uint32_t, glm::vec3> m_effect_ambients;
+    std::unordered_map<uint32_t, uint32_t> m_tesla_materials;
+    uint8_t m_particle_detail = 2u;
+    std::vector<ParticleInstanceSnapshot> m_effect_particles;
 
     uint64_t m_rng_state = k_default_rng_seed; // Deterministic xorshift64* seed
 };
