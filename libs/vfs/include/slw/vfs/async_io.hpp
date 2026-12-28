@@ -10,6 +10,10 @@
 #include <span>
 #include <string_view>
 
+namespace slw {
+class ThreadPool;
+}
+
 namespace slw::vfs {
 
 // Thread-safe positional read-only file handle interface.
@@ -49,11 +53,16 @@ public:
     open_positional(const std::filesystem::path& path) const = 0;
 
     // Executes a batch of positional disk reads concurrently using already-opened IPositionalFile handles.
-    // on_complete(op_index, result) is invoked on the calling thread as each operation completes.
+    // prepare_dst(op_index) is called immediately before issuing each read (on a worker thread when pool != nullptr)
+    // and returns the destination slice to fill; returning an empty span skips the read and completes immediately.
+    // on_complete(op_index, result) is invoked as each read finishes (concurrently on ThreadPool workers when
+    // pool != nullptr, or on the calling thread when pool == nullptr).
     // All reads are guaranteed complete (or failed) before this method returns.
     virtual void execute_batch_reads(std::span<const std::shared_ptr<IPositionalFile>> files,
                                      std::span<const BatchDiskReadOp> ops, uint32_t max_in_flight,
-                                     const std::function<void(size_t op_index, VoidResult)>& on_complete) const = 0;
+                                     const std::function<std::span<std::byte>(size_t op_index)>& prepare_dst,
+                                     const std::function<void(size_t op_index, VoidResult)>& on_complete,
+                                     ThreadPool* pool = nullptr) const = 0;
 
 protected:
     IAsyncIoBackend() = default;

@@ -1,4 +1,5 @@
 #include "slw/vfs/async_io.hpp"
+#include "slw/core/thread_pool.hpp"
 
 #include <cerrno>
 #include <fcntl.h>
@@ -63,16 +64,27 @@ public:
 
     void execute_batch_reads(std::span<const std::shared_ptr<IPositionalFile>> files,
                              std::span<const BatchDiskReadOp> ops, uint32_t /*max_in_flight*/,
-                             const std::function<void(size_t op_index, VoidResult)>& on_complete) const override {
-        for (size_t i = 0; i < ops.size(); ++i) {
+                             const std::function<std::span<std::byte>(size_t op_index)>& prepare_dst,
+                             const std::function<void(size_t op_index, VoidResult)>& on_complete,
+                             ThreadPool* pool) const override {
+        auto run_one = [&](size_t i) {
             const auto& op = ops[i];
-            if (op.dst.empty()) {
+            const auto dst = prepare_dst ? prepare_dst(i) : op.dst;
+            if (dst.empty()) {
                 on_complete(i, {});
             } else if (op.file_index >= files.size() || !files[op.file_index]) {
                 on_complete(i, make_error(ErrorCode::IoError, "Invalid file handle in batch read"));
             } else {
-                on_complete(i, files[op.file_index]->read_at(op.offset, op.dst));
+                on_complete(i, files[op.file_index]->read_at(op.offset, dst));
             }
+        };
+        if (pool != nullptr) {
+            pool->parallel_for(static_cast<uint32_t>(ops.size()), 1u, JobPriority::Background,
+                               [&](uint32_t begin, uint32_t end) {
+                                   for (uint32_t i = begin; i < end; ++i) run_one(i);
+                               });
+        } else {
+            for (size_t i = 0; i < ops.size(); ++i) run_one(i);
         }
     }
 };

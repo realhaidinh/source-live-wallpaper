@@ -1,6 +1,8 @@
 #include "slw/vfs/async_io.hpp"
+#include "slw/core/thread_pool.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -17,6 +19,7 @@ namespace slw::vfs {
 namespace {
 
 constexpr uint32_t k_max_read_chunk_bytes = 0x40000000u; // 1 GiB per ReadFile call
+constexpr ULONG_PTR k_iocp_shutdown_key = ~static_cast<ULONG_PTR>(0);
 
 struct ThreadLocalEvent {
     HANDLE handle = nullptr;
@@ -129,7 +132,8 @@ private:
 
 class Win32IocpBackend final : public IAsyncIoBackend {
 public:
-    Win32IocpBackend() noexcept { m_iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1); }
+    // NumberOfConcurrentThreads = 0 allows all ThreadPool workers to submit and dequeue concurrently.
+    Win32IocpBackend() noexcept { m_iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 0); }
 
     ~Win32IocpBackend() noexcept override {
         if (m_iocp != nullptr) {
@@ -161,81 +165,112 @@ public:
 
     void execute_batch_reads(std::span<const std::shared_ptr<IPositionalFile>> files,
                              std::span<const BatchDiskReadOp> ops, uint32_t max_in_flight,
-                             const std::function<void(size_t op_index, VoidResult)>& on_complete) const override {
+                             const std::function<std::span<std::byte>(size_t op_index)>& prepare_dst,
+                             const std::function<void(size_t op_index, VoidResult)>& on_complete,
+                             ThreadPool* pool) const override {
         if (ops.empty()) return;
 
+        // Fallback if IOCP creation failed.
         if (m_iocp == nullptr) {
-            for (size_t i = 0; i < ops.size(); ++i) {
+            auto run_one = [&](size_t i) {
                 const auto& op = ops[i];
-                if (op.dst.empty()) {
+                const auto dst = prepare_dst ? prepare_dst(i) : op.dst;
+                if (dst.empty()) {
                     on_complete(i, {});
                 } else if (op.file_index >= files.size() || !files[op.file_index]) {
                     on_complete(i, make_error(ErrorCode::IoError, "Invalid file handle in batch read"));
                 } else {
-                    on_complete(i, files[op.file_index]->read_at(op.offset, op.dst));
+                    on_complete(i, files[op.file_index]->read_at(op.offset, dst));
                 }
+            };
+            if (pool != nullptr) {
+                pool->parallel_for(static_cast<uint32_t>(ops.size()), 1u, JobPriority::Background,
+                                   [&](uint32_t begin, uint32_t end) {
+                                       for (uint32_t i = begin; i < end; ++i) run_one(i);
+                                   });
+            } else {
+                for (size_t i = 0; i < ops.size(); ++i) run_one(i);
             }
             return;
         }
 
-        // Serialize batch completion loops on the shared IOCP so concurrent batch callers never
-        // dequeue each other's completion packets. Individual read_at() calls remain lock-free.
+        // Isolate concurrent batch callers on the shared IOCP while all ThreadPool workers
+        // inside a batch execute lock-free in parallel.
         std::scoped_lock iocp_lock(m_iocp_mutex);
 
         // OVERLAPPED must remain the first member so lpOverlapped casts cleanly back to Slot*.
+        // Dedicated 1:1 Slot per op eliminates slot-pool locking and guarantees OVERLAPPED stability.
         struct Slot {
             OVERLAPPED ov{};
             size_t op_index = 0;
             uint32_t file_index = 0;
             uint64_t cur_offset = 0;
             size_t bytes_done = 0;
+            std::span<std::byte> dst;
         };
 
-        const size_t slot_count =
-            std::max<size_t>(1u, std::min<size_t>(std::max<uint32_t>(1u, max_in_flight), ops.size()));
-        std::vector<Slot> slots(slot_count);
-        std::vector<uint32_t> free_slots;
-        free_slots.reserve(slot_count);
-        for (size_t i = 0; i < slot_count; ++i) {
-            free_slots.push_back(static_cast<uint32_t>(i));
-        }
+        std::vector<Slot> slots(ops.size());
+        const size_t qd_limit = std::max<size_t>(1u, static_cast<size_t>(max_in_flight));
+        const uint32_t worker_count =
+            (pool != nullptr)
+                ? std::max<uint32_t>(1u, std::min<uint32_t>(pool->worker_count(), static_cast<uint32_t>(ops.size())))
+                : 1u;
 
-        size_t next_op = 0;
-        size_t in_flight = 0;
+        std::atomic<size_t> next_op{ 0 };
+        std::atomic<size_t> pending_iocp{ 0 };
+        std::atomic<size_t> remaining_ops{ ops.size() };
 
-        auto issue_read = [&](uint32_t slot_idx) {
-            Slot& slot = slots[slot_idx];
-            const BatchDiskReadOp& op = ops[slot.op_index];
+        auto signal_all_done = [&]() {
+            if (worker_count > 1u) {
+                for (uint32_t w = 0; w < worker_count; ++w) {
+                    PostQueuedCompletionStatus(m_iocp, 0, k_iocp_shutdown_key, nullptr);
+                }
+            }
+        };
+
+        auto finish_op = [&](size_t op_i, VoidResult res) {
+            on_complete(op_i, std::move(res));
+            if (remaining_ops.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                signal_all_done();
+            }
+        };
+
+        auto issue_read = [&](size_t op_i) {
+            Slot& slot = slots[op_i];
             const auto* wf = static_cast<const Win32PositionalFile*>(files[slot.file_index].get());
+            const HANDLE handle = wf->raw_handle();
+            const bool skip_on_success = wf->skips_port_on_success();
 
             while (true) {
                 const DWORD chunk = static_cast<DWORD>(
-                    std::min<size_t>(op.dst.size() - slot.bytes_done, static_cast<size_t>(k_max_read_chunk_bytes)));
+                    std::min<size_t>(slot.dst.size() - slot.bytes_done, static_cast<size_t>(k_max_read_chunk_bytes)));
                 slot.ov = OVERLAPPED{};
                 slot.ov.Offset = static_cast<DWORD>(slot.cur_offset & 0xFFFFFFFFull);
                 slot.ov.OffsetHigh = static_cast<DWORD>(slot.cur_offset >> 32u);
 
+                // Increment pending_iocp BEFORE ReadFile so another worker dequeuing an immediate
+                // async completion can never underflow pending_iocp.
+                pending_iocp.fetch_add(1u, std::memory_order_acq_rel);
+
                 DWORD sync_bytes = 0;
-                const BOOL ok = ReadFile(wf->raw_handle(), op.dst.data() + slot.bytes_done, chunk, &sync_bytes, &slot.ov);
+                const BOOL ok = ReadFile(handle, slot.dst.data() + slot.bytes_done, chunk, &sync_bytes, &slot.ov);
                 if (ok) {
-                    if (!wf->skips_port_on_success()) {
-                        ++in_flight;
+                    if (!skip_on_success) {
+                        // Completion packet will be delivered to m_iocp; do not touch slot again here.
                         return;
                     }
+                    // Completed synchronously from OS page cache without queueing to IOCP.
+                    pending_iocp.fetch_sub(1u, std::memory_order_acq_rel);
                     if (sync_bytes == 0u) {
-                        const size_t op_i = slot.op_index;
-                        free_slots.push_back(slot_idx);
-                        on_complete(op_i,
-                                    make_error(ErrorCode::OutOfBounds, "Truncated sync IOCP read for '{}' at offset {}",
-                                               wf->path().string(), slot.cur_offset));
+                        finish_op(op_i,
+                                  make_error(ErrorCode::OutOfBounds, "Truncated sync IOCP read for '{}' at offset {}",
+                                             wf->path().string(), slot.cur_offset));
                         return;
                     }
                     slot.bytes_done += sync_bytes;
                     slot.cur_offset += sync_bytes;
-                    if (slot.bytes_done >= op.dst.size()) {
-                        const size_t op_i = slot.op_index;
-                        free_slots.push_back(slot_idx);
-                        on_complete(op_i, {});
+                    if (slot.bytes_done >= slot.dst.size()) {
+                        finish_op(op_i, {});
                         return;
                     }
                     continue;
@@ -243,127 +278,131 @@ public:
 
                 const DWORD err = GetLastError();
                 if (err == ERROR_IO_PENDING) {
-                    ++in_flight;
+                    // Async read in flight on m_iocp; do not touch slot again here.
                     return;
                 }
-                const size_t op_i = slot.op_index;
-                const uint64_t err_off = slot.cur_offset;
-                free_slots.push_back(slot_idx);
+
+                // Immediate error (no IOCP packet will arrive).
+                pending_iocp.fetch_sub(1u, std::memory_order_acq_rel);
                 if (err == ERROR_HANDLE_EOF) {
-                    on_complete(op_i, make_error(ErrorCode::OutOfBounds, "Unexpected EOF reading '{}' at offset {}",
-                                                 wf->path().string(), err_off));
+                    finish_op(op_i, make_error(ErrorCode::OutOfBounds, "Unexpected EOF reading '{}' at offset {}",
+                                               wf->path().string(), slot.cur_offset));
                 } else {
-                    on_complete(op_i, make_error(ErrorCode::IoError, "ReadFile (IOCP) failed for '{}' (Win32 error {})",
-                                                 wf->path().string(), err));
+                    finish_op(op_i, make_error(ErrorCode::IoError, "ReadFile (IOCP) failed for '{}' (Win32 error {})",
+                                               wf->path().string(), err));
                 }
                 return;
             }
         };
 
-        constexpr ULONG k_max_dequeue_batch = 32u;
-        OVERLAPPED_ENTRY entries[k_max_dequeue_batch];
+        auto worker_loop = [&]() {
+            constexpr ULONG k_dequeue_batch = 8u;
+            OVERLAPPED_ENTRY entries[k_dequeue_batch];
 
-        while (next_op < ops.size() || in_flight > 0u) {
-            while (next_op < ops.size() && !free_slots.empty()) {
-                const size_t op_i = next_op++;
-                const BatchDiskReadOp& op = ops[op_i];
-                if (op.dst.empty()) {
-                    on_complete(op_i, {});
-                    continue;
-                }
-                if (op.file_index >= files.size() || !files[op.file_index]) {
-                    on_complete(op_i, make_error(ErrorCode::IoError, "Missing file handle in IOCP batch read"));
-                    continue;
-                }
-                const auto* wf = static_cast<const Win32PositionalFile*>(files[op.file_index].get());
-                if (!wf->is_bound_to_iocp()) {
-                    on_complete(op_i, wf->read_at(op.offset, op.dst));
-                    continue;
-                }
+            while (remaining_ops.load(std::memory_order_acquire) > 0u) {
+                // Submit new reads while under the queue-depth cap. Warm cache hits complete inline
+                // on this worker thread without ever touching m_iocp.
+                if (pending_iocp.load(std::memory_order_relaxed) < qd_limit) {
+                    const size_t op_i = next_op.fetch_add(1u, std::memory_order_relaxed);
+                    if (op_i < ops.size()) {
+                        const BatchDiskReadOp& op = ops[op_i];
+                        const auto dst = prepare_dst ? prepare_dst(op_i) : op.dst;
+                        if (dst.empty()) {
+                            finish_op(op_i, {});
+                            continue;
+                        }
+                        if (op.file_index >= files.size() || !files[op.file_index]) {
+                            finish_op(op_i, make_error(ErrorCode::IoError, "Missing file handle in IOCP batch read"));
+                            continue;
+                        }
+                        const auto* wf = static_cast<const Win32PositionalFile*>(files[op.file_index].get());
+                        if (!wf->is_bound_to_iocp()) {
+                            finish_op(op_i, wf->read_at(op.offset, dst));
+                            continue;
+                        }
 
-                const uint32_t slot_idx = free_slots.back();
-                free_slots.pop_back();
-                Slot& slot = slots[slot_idx];
-                slot.op_index = op_i;
-                slot.file_index = op.file_index;
-                slot.cur_offset = op.offset;
-                slot.bytes_done = 0;
-                issue_read(slot_idx);
-            }
-
-            if (in_flight == 0u) continue;
-
-            ULONG removed = 0;
-            const BOOL got = GetQueuedCompletionStatusEx(m_iocp, entries, k_max_dequeue_batch, &removed, INFINITE, FALSE);
-            if (!got) {
-                const DWORD err = GetLastError();
-                for (const auto& f : files) {
-                    if (f) {
-                        const auto* wf = static_cast<const Win32PositionalFile*>(f.get());
-                        CancelIoEx(wf->raw_handle(), nullptr);
+                        Slot& slot = slots[op_i];
+                        slot.op_index = op_i;
+                        slot.file_index = op.file_index;
+                        slot.cur_offset = op.offset;
+                        slot.bytes_done = 0;
+                        slot.dst = dst;
+                        issue_read(op_i);
+                        continue;
                     }
                 }
-                while (in_flight > 0u) {
-                    ULONG drain = 0;
-                    if (!GetQueuedCompletionStatusEx(m_iocp, entries, k_max_dequeue_batch, &drain, 5000u, FALSE) ||
-                        drain == 0u) {
-                        break;
-                    }
-                    for (ULONG k = 0; k < drain; ++k) {
-                        if (entries[k].lpOverlapped == nullptr) continue;
-                        auto* slot = reinterpret_cast<Slot*>(entries[k].lpOverlapped);
-                        --in_flight;
-                        on_complete(slot->op_index,
-                                    make_error(ErrorCode::IoError, "IOCP wait aborted (Win32 error {})", err));
-                    }
+
+                if (remaining_ops.load(std::memory_order_acquire) == 0u) {
+                    break;
                 }
-                break;
-            }
 
-            for (ULONG k = 0; k < removed; ++k) {
-                if (entries[k].lpOverlapped == nullptr) continue;
-                auto* slot = reinterpret_cast<Slot*>(entries[k].lpOverlapped);
-                const uint32_t slot_idx = static_cast<uint32_t>(slot - slots.data());
-                --in_flight;
+                // Wait for async disk completions (or shutdown sentinel when all ops finish).
+                ULONG removed = 0;
+                const BOOL got = GetQueuedCompletionStatusEx(m_iocp, entries, k_dequeue_batch, &removed, INFINITE, FALSE);
+                if (!got) {
+                    break;
+                }
 
-                const auto* wf = static_cast<const Win32PositionalFile*>(files[slot->file_index].get());
-                DWORD transferred = 0;
-                const BOOL res_ok = GetOverlappedResult(wf->raw_handle(), &slot->ov, &transferred, FALSE);
-                if (!res_ok) {
-                    const DWORD ov_err = GetLastError();
-                    const size_t op_i = slot->op_index;
-                    const uint64_t err_off = slot->cur_offset;
-                    free_slots.push_back(slot_idx);
-                    if (ov_err == ERROR_HANDLE_EOF) {
-                        on_complete(op_i, make_error(ErrorCode::OutOfBounds, "Unexpected EOF reading '{}' at offset {}",
-                                                     wf->path().string(), err_off));
+                bool saw_shutdown = false;
+                for (ULONG k = 0; k < removed; ++k) {
+                    if (entries[k].lpCompletionKey == k_iocp_shutdown_key || entries[k].lpOverlapped == nullptr) {
+                        saw_shutdown = true;
+                        continue;
+                    }
+                    auto* slot = reinterpret_cast<Slot*>(entries[k].lpOverlapped);
+                    pending_iocp.fetch_sub(1u, std::memory_order_acq_rel);
+
+                    const auto* wf = static_cast<const Win32PositionalFile*>(files[slot->file_index].get());
+                    DWORD transferred = 0;
+                    const BOOL res_ok = GetOverlappedResult(wf->raw_handle(), &slot->ov, &transferred, FALSE);
+                    if (!res_ok) {
+                        const DWORD ov_err = GetLastError();
+                        if (ov_err == ERROR_HANDLE_EOF) {
+                            finish_op(slot->op_index,
+                                      make_error(ErrorCode::OutOfBounds, "Unexpected EOF reading '{}' at offset {}",
+                                                 wf->path().string(), slot->cur_offset));
+                        } else {
+                            finish_op(slot->op_index,
+                                      make_error(ErrorCode::IoError, "IOCP ReadFile failed for '{}' (Win32 error {})",
+                                                 wf->path().string(), ov_err));
+                        }
+                        continue;
+                    }
+
+                    if (transferred == 0u) {
+                        finish_op(slot->op_index,
+                                  make_error(ErrorCode::OutOfBounds, "Truncated IOCP read for '{}' at offset {}",
+                                             wf->path().string(), slot->cur_offset));
+                        continue;
+                    }
+
+                    slot->bytes_done += transferred;
+                    slot->cur_offset += transferred;
+                    if (slot->bytes_done < slot->dst.size()) {
+                        issue_read(slot->op_index);
                     } else {
-                        on_complete(op_i,
-                                    make_error(ErrorCode::IoError, "IOCP ReadFile failed for '{}' (Win32 error {})",
-                                               wf->path().string(), ov_err));
+                        finish_op(slot->op_index, {});
                     }
-                    continue;
                 }
+                if (saw_shutdown && remaining_ops.load(std::memory_order_acquire) == 0u) {
+                    break;
+                }
+            }
+        };
 
-                if (transferred == 0u) {
-                    const size_t op_i = slot->op_index;
-                    const uint64_t err_off = slot->cur_offset;
-                    free_slots.push_back(slot_idx);
-                    on_complete(op_i, make_error(ErrorCode::OutOfBounds, "Truncated IOCP read for '{}' at offset {}",
-                                                 wf->path().string(), err_off));
-                    continue;
-                }
+        if (pool != nullptr && worker_count > 1u) {
+            pool->parallel_for(worker_count, 1u, JobPriority::Background,
+                               [&](uint32_t, uint32_t) { worker_loop(); });
+        } else {
+            worker_loop();
+        }
 
-                slot->bytes_done += transferred;
-                slot->cur_offset += transferred;
-                const BatchDiskReadOp& op = ops[slot->op_index];
-                if (slot->bytes_done < op.dst.size()) {
-                    issue_read(slot_idx);
-                } else {
-                    const size_t op_i = slot->op_index;
-                    free_slots.push_back(slot_idx);
-                    on_complete(op_i, {});
-                }
+        // Drain any unread shutdown sentinel packets before releasing m_iocp_mutex.
+        OVERLAPPED_ENTRY drain_buf[32];
+        for (;;) {
+            ULONG drained = 0;
+            if (!GetQueuedCompletionStatusEx(m_iocp, drain_buf, 32u, &drained, 0u, FALSE) || drained == 0u) {
+                break;
             }
         }
     }

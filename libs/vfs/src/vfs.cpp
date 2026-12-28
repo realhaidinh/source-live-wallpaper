@@ -629,73 +629,61 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
         (*item.callback)(item.index, ReadFileResult{ std::move(item.data), item.source_id, item.layer_kind });
     };
 
-    // When a ThreadPool is supplied, execute lock-free positional reads (FILE_FLAG_OVERLAPPED on
-    // Windows, pread on POSIX), CRC-32, and callbacks directly on workers so warm OS page-cache
-    // copies scale across all cores while cold disk reads keep multiple overlapped ops in flight.
-    if (pool != nullptr) {
-        pool->parallel_for(static_cast<uint32_t>(items.size()), 1u, JobPriority::Background,
-                           [&](uint32_t begin, uint32_t end) {
-                               for (uint32_t i = begin; i < end; ++i) {
-                                   BatchItem& item = items[i];
-                                   if (!item.immediate_error.has_value() && !item.is_pak && item.total_size > 0u) {
-                                       item.data.resize(item.total_size);
-                                       if (!item.preload_slice.empty()) {
-                                           std::memcpy(item.data.data(), item.preload_slice.data(),
-                                                       item.preload_slice.size());
-                                       }
-                                       if (!item.in_memory_body.empty()) {
-                                           std::memcpy(item.data.data() + item.preload_slice.size(),
-                                                       item.in_memory_body.data(), item.in_memory_body.size());
-                                       } else if (item.disk_op_index != SIZE_MAX) {
-                                           const BatchDiskReadOp& op = disk_ops[item.disk_op_index];
-                                           auto dst = std::span<std::byte>(item.data)
-                                                          .subspan(item.preload_slice.size(), item.disk_length);
-                                           if (auto io_res = unique_files[op.file_index]->read_at(op.offset, dst);
-                                               !io_res) {
-                                               item.immediate_error = std::move(io_res.error());
-                                               item.data.clear();
-                                           }
-                                       }
-                                   }
-                                   finish_item(item);
-                               }
-                           });
-        return;
-    }
-
-    // Single-threaded caller (pool == nullptr): use the platform async batch backend (Win32 IOCP)
-    // to keep multiple disk reads in flight concurrently from one thread.
-    for (BatchItem& item : items) {
-        if (item.immediate_error.has_value() || item.is_pak || item.total_size == 0u) continue;
-        item.data.resize(item.total_size);
-        if (!item.preload_slice.empty()) {
-            std::memcpy(item.data.data(), item.preload_slice.data(), item.preload_slice.size());
+    // Dispatch items that do not need disk reads (pakfile, preloaded/in-memory VPK, 0-byte files, or errors).
+    std::vector<size_t> non_disk_indices;
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (items[i].disk_op_index == SIZE_MAX) {
+            non_disk_indices.push_back(i);
         }
-        if (!item.in_memory_body.empty()) {
-            std::memcpy(item.data.data() + item.preload_slice.size(), item.in_memory_body.data(),
-                        item.in_memory_body.size());
-        } else if (item.disk_op_index != SIZE_MAX) {
-            disk_ops[item.disk_op_index].dst =
-                std::span<std::byte>(item.data).subspan(item.preload_slice.size(), item.disk_length);
+    }
+    auto finish_non_disk = [&](size_t idx) {
+        BatchItem& item = items[idx];
+        if (!item.immediate_error.has_value() && !item.is_pak && item.total_size > 0u) {
+            item.data.resize(item.total_size);
+            if (!item.preload_slice.empty()) {
+                std::memcpy(item.data.data(), item.preload_slice.data(), item.preload_slice.size());
+            }
+            if (!item.in_memory_body.empty()) {
+                std::memcpy(item.data.data() + item.preload_slice.size(), item.in_memory_body.data(),
+                            item.in_memory_body.size());
+            }
+        }
+        finish_item(item);
+    };
+    if (!non_disk_indices.empty()) {
+        if (pool != nullptr && non_disk_indices.size() > 1u) {
+            pool->parallel_for(static_cast<uint32_t>(non_disk_indices.size()), 1u, JobPriority::Background,
+                               [&](uint32_t begin, uint32_t end) {
+                                   for (uint32_t i = begin; i < end; ++i) finish_non_disk(non_disk_indices[i]);
+                               });
+        } else {
+            for (size_t idx : non_disk_indices) finish_non_disk(idx);
         }
     }
 
-    for (BatchItem& item : items) {
-        if (item.disk_op_index == SIZE_MAX) {
-            finish_item(item);
-        }
-    }
-
+    // Execute all disk reads via the platform hybrid backend (multi-threaded Win32 IOCP + ThreadPool
+    // on Windows, parallel pread on POSIX): each worker allocates its buffer hot in cache right before
+    // ReadFile, completes warm OS-cache hits inline on all cores, and overlaps cold disk I/O via IOCP.
     if (!disk_ops.empty()) {
         default_async_io_backend().execute_batch_reads(
-            unique_files, disk_ops, 64u, [&](size_t op_idx, VoidResult io_res) {
+            unique_files, disk_ops, 64u,
+            [&](size_t op_idx) -> std::span<std::byte> {
+                BatchItem& item = items[disk_op_item_indices[op_idx]];
+                item.data.resize(item.total_size);
+                if (!item.preload_slice.empty()) {
+                    std::memcpy(item.data.data(), item.preload_slice.data(), item.preload_slice.size());
+                }
+                return std::span<std::byte>(item.data).subspan(item.preload_slice.size(), item.disk_length);
+            },
+            [&](size_t op_idx, VoidResult io_res) {
                 BatchItem& item = items[disk_op_item_indices[op_idx]];
                 if (!io_res) {
                     item.immediate_error = std::move(io_res.error());
                     item.data.clear();
                 }
                 finish_item(item);
-            });
+            },
+            pool);
     }
 }
 
