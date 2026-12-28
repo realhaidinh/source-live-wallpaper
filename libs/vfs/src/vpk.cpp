@@ -1,12 +1,8 @@
 #include "slw/vfs/vpk.hpp"
 #include "slw/core/binary_reader.hpp"
+#include "slw/core/crc32.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/vfs/vfs.hpp"
-
-#ifndef MINIZ_NO_ZLIB_COMPATIBLE_NAMES
-#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
-#endif
-#include <miniz.h>
 
 #include <cstring>
 #include <format>
@@ -260,6 +256,40 @@ std::filesystem::path VpkArchive::resolve_chunk_path(uint16_t archive_index) con
     return std::filesystem::path(std::format("{}_{:03d}.vpk", m_chunk_base_path.string(), archive_index));
 }
 
+VoidResult VpkArchive::read_archive_bytes(uint16_t archive_index, uint64_t offset,
+                                          std::span<std::byte> destination) const {
+    constexpr size_t k_max_cached_streams = 16u;
+    std::shared_ptr<ArchiveStream> stream;
+    {
+        std::scoped_lock lock(m_streams_mutex);
+        auto it = m_streams.find(archive_index);
+        if (it == m_streams.end()) {
+            const auto path =
+                archive_index == k_embedded_archive_index ? m_dir_vpk_path : resolve_chunk_path(archive_index);
+            auto opened = std::make_shared<ArchiveStream>(path);
+            if (!opened->file.is_open()) {
+                return make_error(ErrorCode::IoError, "Failed to open VPK archive: {}", path.string());
+            }
+            stream = std::move(opened);
+            // Bound open handles even for archives with many external chunks.
+            if (m_streams.size() < k_max_cached_streams) m_streams.emplace(archive_index, stream);
+        } else {
+            stream = it->second;
+        }
+    }
+    std::scoped_lock lock(stream->mutex);
+    auto& file = stream->file;
+    // A truncated entry must not poison subsequent reads on the shared stream.
+    file.clear();
+    file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    file.read(reinterpret_cast<char*>(destination.data()), static_cast<std::streamsize>(destination.size()));
+    if (!file || static_cast<size_t>(file.gcount()) != destination.size()) {
+        return make_error(ErrorCode::OutOfBounds, "VPK archive read truncated (archive={}, offset={}, bytes={})",
+                          archive_index, offset, destination.size());
+    }
+    return {};
+}
+
 Result<std::vector<std::byte>> VpkArchive::read_file(std::string_view normalized_path) const {
     auto it = m_entries.find(normalized_path);
     if (it == m_entries.end()) {
@@ -289,17 +319,10 @@ Result<std::vector<std::byte>> VpkArchive::read_file(std::string_view normalized
                 std::memcpy(out.data() + entry.preload_bytes, m_in_memory_full.data() + static_cast<size_t>(offset),
                             entry.entry_length);
             } else {
-                std::ifstream ifs(m_dir_vpk_path, std::ios::in | std::ios::binary);
-                if (!ifs.is_open()) {
-                    return make_error(ErrorCode::IoError, "Failed to open VPK for embedded read: {}",
-                                      m_dir_vpk_path.string());
-                }
-                ifs.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-                ifs.read(reinterpret_cast<char*>(out.data() + entry.preload_bytes),
-                         static_cast<std::streamsize>(entry.entry_length));
-                if (!ifs || static_cast<uint32_t>(ifs.gcount()) != entry.entry_length) {
-                    return make_error(ErrorCode::OutOfBounds, "VPK embedded read truncated for '{}'", normalized_path);
-                }
+                if (auto r = read_archive_bytes(entry.archive_index, offset,
+                                                std::span<std::byte>(out).subspan(entry.preload_bytes));
+                    !r)
+                    return std::unexpected(r.error());
             }
         } else {
             if (m_chunk_base_path.empty()) {
@@ -307,26 +330,18 @@ Result<std::vector<std::byte>> VpkArchive::read_file(std::string_view normalized
                                   "VPK entry '{}' references external archive {} but no disk path is set",
                                   normalized_path, entry.archive_index);
             }
-            const auto chunk_path = resolve_chunk_path(entry.archive_index);
-            std::ifstream ifs(chunk_path, std::ios::in | std::ios::binary);
-            if (!ifs.is_open()) {
-                return make_error(ErrorCode::IoError, "Failed to open VPK chunk: {}", chunk_path.string());
-            }
-            ifs.seekg(static_cast<std::streamoff>(entry.entry_offset), std::ios::beg);
-            ifs.read(reinterpret_cast<char*>(out.data() + entry.preload_bytes),
-                     static_cast<std::streamsize>(entry.entry_length));
-            if (!ifs || static_cast<uint32_t>(ifs.gcount()) != entry.entry_length) {
-                return make_error(ErrorCode::OutOfBounds, "VPK chunk read truncated for '{}'", normalized_path);
-            }
+            if (auto r = read_archive_bytes(entry.archive_index, entry.entry_offset,
+                                            std::span<std::byte>(out).subspan(entry.preload_bytes));
+                !r)
+                return std::unexpected(r.error());
         }
     }
 
     if (entry.crc32 != 0 && !out.empty()) {
-        const mz_ulong computed =
-            mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(out.data()), out.size());
-        if (static_cast<uint32_t>(computed) != entry.crc32) {
+        const uint32_t computed = util::crc32_ieee(out);
+        if (computed != entry.crc32) {
             return make_error(ErrorCode::InvalidFormat, "VPK CRC32 mismatch for '{}': got 0x{:08X}, expected 0x{:08X}",
-                              normalized_path, static_cast<uint32_t>(computed), entry.crc32);
+                              normalized_path, computed, entry.crc32);
         }
     }
 

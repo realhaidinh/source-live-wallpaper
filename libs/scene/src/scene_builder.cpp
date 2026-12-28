@@ -1768,31 +1768,117 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 };
                 const uint32_t dyn_n = static_cast<uint32_t>(unique_dyn_paths.size());
                 std::vector<DynPreloadResult> preloaded(dyn_n);
+
+                // Pass 1: Load static model geometry and root skeletons (without $includemodel) in parallel.
                 ctx.pool->parallel_for(dyn_n, 1u, JobPriority::Background, [&](uint32_t begin, uint32_t end) {
-                    formats::SkeletonIncludeCache local_include_cache;
                     for (uint32_t i = begin; i < end; ++i) {
                         const std::string& path = unique_dyn_paths[i];
                         auto loaded = formats::load_static_model_from_vfs(vfs, path);
                         if (loaded) {
                             preloaded[i].model = std::move(*loaded);
-                            auto skel_res =
-                                formats::load_model_skeleton_from_vfs(vfs, path, true, &local_include_cache);
+                            auto skel_res = formats::load_model_skeleton_from_vfs(vfs, path, false, nullptr);
                             if (skel_res && !skel_res->bones.empty()) {
-                                bool has_anim_data = skel_res->bones.size() > 1u || skel_res->sequences.size() > 1u;
-                                if (!has_anim_data) {
-                                    for (const auto& clip : skel_res->anims) {
-                                        if (clip.num_frames > 1u || clip.track_count > 0u) {
-                                            has_anim_data = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                                if (has_anim_data) {
-                                    preloaded[i].skeleton = std::move(*skel_res);
-                                }
+                                preloaded[i].skeleton = std::move(*skel_res);
                             }
                         } else {
                             preloaded[i].model_err = loaded.error().message;
+                        }
+                    }
+                });
+
+                // Pass 2: Breadth-first parallel preload of all unique $includemodel libraries so shared
+                // animation banks (e.g. male_shared/male_ss/male_gestures/male_postures) are read and
+                // decoded exactly once across all NPCs and dynamic props.
+                struct RawIncludeLevel {
+                    std::vector<std::string> paths;
+                    std::vector<std::optional<formats::ParsedSkeleton>> skeletons;
+                };
+                std::vector<RawIncludeLevel> include_levels;
+                std::unordered_set<std::string> scheduled_includes;
+                auto collect_frontier = [&](const std::vector<formats::IncludeModelRef>& refs,
+                                            std::vector<std::string>& out_paths) {
+                    for (const auto& inc : refs) {
+                        std::string inc_path = formats::resolve_include_model_path(vfs, inc.path);
+                        if (inc_path.empty()) continue;
+                        if (dyn_include_cache.parsed_includes.contains(inc_path)) continue;
+                        if (scheduled_includes.insert(inc_path).second) {
+                            out_paths.push_back(std::move(inc_path));
+                        }
+                    }
+                };
+
+                std::vector<std::string> frontier;
+                for (uint32_t i = 0; i < dyn_n; ++i) {
+                    if (preloaded[i].skeleton.has_value()) {
+                        collect_frontier(preloaded[i].skeleton->include_models, frontier);
+                    }
+                }
+
+                for (uint32_t depth = 0u; depth <= 8u && !frontier.empty(); ++depth) {
+                    RawIncludeLevel level;
+                    level.paths = std::move(frontier);
+                    frontier.clear();
+                    const uint32_t level_n = static_cast<uint32_t>(level.paths.size());
+                    level.skeletons.resize(level_n);
+                    std::vector<std::string> level_errors(level_n);
+
+                    ctx.pool->parallel_for(level_n, 1u, JobPriority::Background, [&](uint32_t begin, uint32_t end) {
+                        for (uint32_t i = begin; i < end; ++i) {
+                            auto inc_res = formats::load_model_skeleton_from_vfs(vfs, level.paths[i], false, nullptr);
+                            if (inc_res) {
+                                level.skeletons[i] = std::move(*inc_res);
+                            } else {
+                                level_errors[i] = inc_res.error().message;
+                            }
+                        }
+                    });
+
+                    for (uint32_t i = 0; i < level_n; ++i) {
+                        if (level.skeletons[i].has_value()) {
+                            collect_frontier(level.skeletons[i]->include_models, frontier);
+                        } else if (!level_errors[i].empty()) {
+                            log::warn("Failed to preload $includemodel '{}': {}", level.paths[i], level_errors[i]);
+                        }
+                    }
+                    include_levels.push_back(std::move(level));
+                }
+
+                // Finalize include cache bottom-up so each cached include is self-contained.
+                for (size_t li = include_levels.size(); li-- > 0u;) {
+                    auto& level = include_levels[li];
+                    for (size_t i = 0; i < level.paths.size(); ++i) {
+                        if (level.skeletons[i].has_value()) {
+                            formats::ParsedSkeleton& child = *level.skeletons[i];
+                            if (!child.include_models.empty()) {
+                                formats::merge_model_skeleton_includes(vfs, child, &dyn_include_cache);
+                            }
+                            dyn_include_cache.parsed_includes.emplace(
+                                level.paths[i], std::make_shared<formats::ParsedSkeleton>(std::move(child)));
+                        } else {
+                            dyn_include_cache.parsed_includes.emplace(level.paths[i], nullptr);
+                        }
+                    }
+                }
+
+                // Pass 3: Merge preloaded includes into each root skeleton in parallel (dyn_include_cache is read-only).
+                ctx.pool->parallel_for(dyn_n, 1u, JobPriority::Background, [&](uint32_t begin, uint32_t end) {
+                    for (uint32_t i = begin; i < end; ++i) {
+                        if (!preloaded[i].skeleton.has_value()) continue;
+                        formats::ParsedSkeleton& skel = *preloaded[i].skeleton;
+                        if (!skel.include_models.empty()) {
+                            formats::merge_model_skeleton_includes(vfs, skel, &dyn_include_cache);
+                        }
+                        bool has_anim_data = skel.bones.size() > 1u || skel.sequences.size() > 1u;
+                        if (!has_anim_data) {
+                            for (const auto& clip : skel.anims) {
+                                if (clip.num_frames > 1u || clip.track_count > 0u) {
+                                    has_anim_data = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!has_anim_data) {
+                            preloaded[i].skeleton.reset();
                         }
                     }
                 });

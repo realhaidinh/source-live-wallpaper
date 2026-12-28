@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "slw/core/crc32.hpp"
 #include "slw/core/thread_pool.hpp"
 #include "slw/vfs/gameinfo.hpp"
 #include "slw/vfs/lzma.hpp"
@@ -341,6 +342,27 @@ TEST_CASE("PakfileArchive Stored(0) and Deflate(8) via miniz") {
     CHECK(*b == deflate_content);
 }
 
+TEST_CASE("Archive CRC-32 matches IEEE vectors and miniz across alignments and tails") {
+    CHECK(slw::util::crc32_ieee({}) == 0u);
+    CHECK(slw::util::crc32_ieee(str_to_bytes("123456789")) == 0xCBF43926u);
+    std::vector<std::byte> data(65536u + 16u);
+    uint32_t rng = 0x12345678u;
+    for (auto& value : data) {
+        rng = rng * 1664525u + 1013904223u;
+        value = static_cast<std::byte>(rng >> 24u);
+    }
+    for (size_t offset = 0; offset < 16u; ++offset) {
+        for (size_t len = 0; len <= 256u; ++len) {
+            const auto bytes = std::span<const std::byte>(data).subspan(offset, len);
+            CHECK(slw::util::crc32_ieee(bytes) == calc_crc32(bytes));
+        }
+        for (size_t len : { 1023u, 4096u, 65535u, 65536u }) {
+            const auto bytes = std::span<const std::byte>(data).subspan(offset, len);
+            CHECK(slw::util::crc32_ieee(bytes) == calc_crc32(bytes));
+        }
+    }
+}
+
 TEST_CASE("VPK v2 archive parsing: preload + embedded + external chunk + bounds checks") {
     const auto preload_part = str_to_bytes("PRELOAD_");
     const auto embedded_tail = str_to_bytes("EMBEDDED_BODY");
@@ -417,6 +439,65 @@ TEST_CASE("VPK v2 archive parsing: preload + embedded + external chunk + bounds 
     // Truncated VPK rejected
     std::vector<std::byte> truncated(vpk_dir.begin(), vpk_dir.begin() + 20);
     CHECK(!slw::vfs::VpkArchive::parse_from_memory(truncated).has_value());
+}
+
+TEST_CASE("VPK disk reads preserve offsets and recover after failed concurrent reads") {
+    TempDirGuard tmp("vpk_streams");
+    const auto dir_path = tmp.path / "stream_dir.vpk";
+    const auto chunk_path = tmp.path / "stream_000.vpk";
+    const std::vector<std::byte> first(97u, std::byte{ 0x31 });
+    const std::vector<std::byte> second(16385u, std::byte{ 0xE7 });
+    std::vector<std::byte> payload = first;
+    append_bytes(payload, second);
+    std::vector<std::byte> tree;
+    append_c_string(tree, "txt");
+    append_c_string(tree, " ");
+    const auto entry = [&](const char* name, uint16_t archive, uint32_t offset, uint32_t length, uint32_t crc) {
+        append_c_string(tree, name);
+        append_u32_le(tree, crc);
+        append_u16_le(tree, 0u);
+        append_u16_le(tree, archive);
+        append_u32_le(tree, offset);
+        append_u32_le(tree, length);
+        append_u16_le(tree, 0xFFFFu);
+    };
+    entry("first", 0u, 0u, static_cast<uint32_t>(first.size()), calc_crc32(first));
+    entry("second", 0u, static_cast<uint32_t>(first.size()), static_cast<uint32_t>(second.size()), calc_crc32(second));
+    entry("bad_crc", 0u, 0u, static_cast<uint32_t>(first.size()), calc_crc32(first) ^ 1u);
+    entry("truncated", 0u, static_cast<uint32_t>(payload.size() - 1u), 8u, 0u);
+    entry("missing", 1u, 0u, static_cast<uint32_t>(first.size()), calc_crc32(first));
+    entry("embedded", slw::vfs::VpkArchive::k_embedded_archive_index, 0u, static_cast<uint32_t>(second.size()),
+          calc_crc32(second));
+    append_c_string(tree, "");
+    append_c_string(tree, "");
+    append_c_string(tree, "");
+    std::vector<std::byte> directory;
+    append_u32_le(directory, slw::vfs::VpkArchive::k_signature);
+    append_u32_le(directory, 1u);
+    append_u32_le(directory, static_cast<uint32_t>(tree.size()));
+    append_bytes(directory, tree);
+    append_bytes(directory, second);
+    write_binary_file(dir_path, directory);
+    write_binary_file(chunk_path, payload);
+    auto archive = slw::vfs::VpkArchive::open(dir_path);
+    REQUIRE(archive.has_value());
+    CHECK(!(*archive)->read_file("missing.txt"));
+    write_binary_file(tmp.path / "stream_001.vpk", first);
+    auto recovered = (*archive)->read_file("missing.txt");
+    REQUIRE(recovered.has_value());
+    CHECK(*recovered == first);
+    slw::ThreadPool pool(8u);
+    std::atomic<bool> ok{ true };
+    pool.parallel_for(256u, 1u, slw::JobPriority::Background, [&](uint32_t begin, uint32_t end) {
+        for (uint32_t i = begin; i < end; ++i) {
+            if ((*archive)->read_file("truncated.txt") || (*archive)->read_file("bad_crc.txt")) ok = false;
+            const auto a = (*archive)->read_file("first.txt");
+            const auto b = (*archive)->read_file("second.txt");
+            const auto c = (*archive)->read_file("embedded.txt");
+            if (!a || !b || !c || *a != first || *b != second || *c != second) ok = false;
+        }
+    });
+    CHECK(ok.load());
 }
 
 TEST_CASE("Multi-layer FileSystem priority, pakfile unmount isolation, and concurrent reads") {

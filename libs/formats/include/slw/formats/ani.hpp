@@ -272,4 +272,12 @@ struct SkeletonIncludeCache {
                                                                   bool load_include_models = true,
                                                                   SkeletonIncludeCache* include_cache = nullptr);
 
+// Normalizes and resolves a $includemodel path against the VFS using the same rules as load_model_skeleton_from_vfs.
+[[nodiscard]] std::string resolve_include_model_path(const vfs::FileSystem& vfs, std::string_view include_path);
+
+// Recursively merges root.include_models into root using include_cache (read-only when all referenced includes
+// are already populated in include_cache, including nullptr entries for failed includes).
+void merge_model_skeleton_includes(const vfs::FileSystem& vfs, ParsedSkeleton& root,
+                                   SkeletonIncludeCache* include_cache = nullptr);
+
 } // namespace slw::formats

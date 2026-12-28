@@ -37,6 +37,97 @@ bool VkDeviceContext::Impl::ensure_staging_capacity(uint64_t min_bytes) {
     return true;
 }
 
+VoidResult VkDeviceContext::Impl::flush_upload_batch() {
+    if (upload_batch_cmd == VK_NULL_HANDLE) {
+        upload_batch_offset = 0;
+        upload_batch_ops = 0;
+        return {};
+    }
+
+    VkCommandBuffer cmd = upload_batch_cmd;
+    const uint64_t flush_bytes = upload_batch_offset;
+    upload_batch_cmd = VK_NULL_HANDLE;
+    upload_batch_offset = 0;
+    upload_batch_ops = 0;
+
+    vkEndCommandBuffer(cmd);
+
+    if (flush_bytes > 0 && staging_alloc != VK_NULL_HANDLE) {
+        vmaFlushAllocation(allocator, staging_alloc, 0, flush_bytes);
+    }
+
+    vkResetFences(device, 1, &upload_fence);
+
+    VkCommandBufferSubmitInfo cmd_submit{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+    cmd_submit.commandBuffer = cmd;
+
+    VkSubmitInfo2 submit_info{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+    submit_info.commandBufferInfoCount = 1;
+    submit_info.pCommandBufferInfos = &cmd_submit;
+
+    const VkResult res = vkQueueSubmit2(graphics_queue, 1, &submit_info, upload_fence);
+    if (res != VK_SUCCESS) {
+        vkFreeCommandBuffers(device, upload_cmd_pool, 1, &cmd);
+        return make_error(res == VK_ERROR_DEVICE_LOST ? ErrorCode::DeviceLost : ErrorCode::RhiError,
+                          "vkQueueSubmit2 (upload batch) failed (VkResult {})", static_cast<int>(res));
+    }
+
+    const VkResult wait_res = vkWaitForFences(device, 1, &upload_fence, VK_TRUE, UINT64_MAX);
+    vkFreeCommandBuffers(device, upload_cmd_pool, 1, &cmd);
+    if (wait_res == VK_ERROR_DEVICE_LOST) {
+        return make_error(ErrorCode::DeviceLost, "vkWaitForFences (upload batch) returned VK_ERROR_DEVICE_LOST");
+    }
+    if (wait_res != VK_SUCCESS) {
+        return make_error(ErrorCode::RhiError, "vkWaitForFences (upload batch) failed (VkResult {})",
+                          static_cast<int>(wait_res));
+    }
+    return {};
+}
+
+Result<uint64_t> VkDeviceContext::Impl::reserve_upload_batch_space(uint64_t needed_bytes, uint64_t alignment) {
+    constexpr uint64_t k_batch_staging_budget = 64ull * 1024ull * 1024ull;
+    const uint64_t align_mask = alignment - 1ull;
+    uint64_t aligned_off = (upload_batch_offset + align_mask) & ~align_mask;
+
+    if (upload_batch_ops > 0u &&
+        (aligned_off + needed_bytes > staging_size_bytes || aligned_off + needed_bytes > k_batch_staging_budget)) {
+        if (auto flush_res = flush_upload_batch(); !flush_res) {
+            return std::unexpected(flush_res.error());
+        }
+        aligned_off = 0;
+    }
+
+    if (staging_size_bytes < aligned_off + needed_bytes) {
+        if (upload_batch_ops > 0u) {
+            if (auto flush_res = flush_upload_batch(); !flush_res) {
+                return std::unexpected(flush_res.error());
+            }
+            aligned_off = 0;
+        }
+        const uint64_t target_cap = std::max(needed_bytes, std::min(k_batch_staging_budget, 32ull * 1024ull * 1024ull));
+        if (!ensure_staging_capacity(target_cap)) {
+            return make_error(ErrorCode::RhiError, "Failed to allocate batched upload staging buffer ({} bytes)",
+                              target_cap);
+        }
+    }
+
+    if (upload_batch_cmd == VK_NULL_HANDLE) {
+        VkCommandBufferAllocateInfo alloc_info{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+        alloc_info.commandPool = upload_cmd_pool;
+        alloc_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        alloc_info.commandBufferCount = 1;
+        if (vkAllocateCommandBuffers(device, &alloc_info, &upload_batch_cmd) != VK_SUCCESS) {
+            upload_batch_cmd = VK_NULL_HANDLE;
+            return make_error(ErrorCode::RhiError, "Failed to allocate upload batch command buffer");
+        }
+        VkCommandBufferBeginInfo begin_info{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+        begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(upload_batch_cmd, &begin_info);
+    }
+
+    return aligned_off;
+}
+
 uint32_t VkDeviceContext::Impl::allocate_bindless_index() {
     if (!free_bindless_indices.empty()) {
         uint32_t idx = free_bindless_indices.back();
@@ -228,6 +319,23 @@ Result<BufferHandle> VkDeviceContext::create_buffer(const BufferDesc& desc, std:
         if (desc.host_visible && vma_out.pMappedData != nullptr) {
             std::memcpy(vma_out.pMappedData, initial_data.data(), copy_bytes);
             vmaFlushAllocation(m_impl->allocator, vma_alloc, 0, copy_bytes);
+        } else if (m_impl->upload_batch_active) {
+            auto off_res = m_impl->reserve_upload_batch_space(copy_bytes, 16ull);
+            if (!off_res) {
+                vmaDestroyBuffer(m_impl->allocator, vk_buf, vma_alloc);
+                return std::unexpected(off_res.error());
+            }
+            const uint64_t stg_off = *off_res;
+            std::memcpy(static_cast<std::byte*>(m_impl->staging_mapped) + stg_off, initial_data.data(), copy_bytes);
+
+            VkBufferCopy region{};
+            region.srcOffset = stg_off;
+            region.dstOffset = 0;
+            region.size = copy_bytes;
+            vkCmdCopyBuffer(m_impl->upload_batch_cmd, m_impl->staging_buf, vk_buf, 1, &region);
+
+            m_impl->upload_batch_offset = stg_off + copy_bytes;
+            m_impl->upload_batch_ops += 1u;
         } else {
             // Reuse scratch staging buffer across uploads (trimmed after scene load)
             if (!m_impl->ensure_staging_capacity(copy_bytes)) {
@@ -350,65 +458,6 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
         return make_error(ErrorCode::RhiError, "vkCreateImageView failed");
     }
 
-    if (!uploads.empty()) {
-        uint64_t total_bytes = 0;
-        for (const auto& u : uploads) {
-            total_bytes = (total_bytes + 15ull) & ~15ull; // 16-byte align each subresource for BC blocks
-            total_bytes += u.data.size();
-        }
-
-        if (total_bytes > 0) {
-            if (!m_impl->ensure_staging_capacity(total_bytes)) {
-                vkDestroyImageView(m_impl->device, vk_view, nullptr);
-                vmaDestroyImage(m_impl->allocator, vk_img, vma_alloc);
-                return make_error(ErrorCode::RhiError, "Failed to allocate texture staging buffer");
-            }
-
-            std::vector<VkBufferImageCopy> copies;
-            copies.reserve(uploads.size());
-            uint64_t offset = 0;
-            auto* dst_ptr = static_cast<std::byte*>(m_impl->staging_mapped);
-
-            for (const auto& u : uploads) {
-                offset = (offset + 15ull) & ~15ull;
-                std::memcpy(dst_ptr + offset, u.data.data(), u.data.size());
-
-                VkBufferImageCopy c{};
-                c.bufferOffset = offset;
-                c.imageSubresource.aspectMask = aspect;
-                c.imageSubresource.mipLevel = u.mip_level;
-                c.imageSubresource.baseArrayLayer = u.array_layer;
-                c.imageSubresource.layerCount = 1;
-                c.imageExtent = { std::max(1u, u.width), std::max(1u, u.height), 1u };
-                copies.push_back(c);
-
-                offset += u.data.size();
-            }
-            vmaFlushAllocation(m_impl->allocator, m_impl->staging_alloc, 0, total_bytes);
-
-            auto up_res = m_impl->submit_immediate([&](VkCommandBuffer cmd) {
-                cmd_transition_image(cmd, vk_img, aspect, VK_IMAGE_LAYOUT_UNDEFINED,
-                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
-                                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, 0,
-                                     img_info.mipLevels, 0, img_info.arrayLayers);
-
-                vkCmdCopyBufferToImage(cmd, m_impl->staging_buf, vk_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                       static_cast<uint32_t>(copies.size()), copies.data());
-
-                cmd_transition_image(cmd, vk_img, aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                                     VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0, img_info.mipLevels, 0,
-                                     img_info.arrayLayers);
-            });
-            if (!up_res) {
-                vkDestroyImageView(m_impl->device, vk_view, nullptr);
-                vmaDestroyImage(m_impl->allocator, vk_img, vma_alloc);
-                return std::unexpected(up_res.error());
-            }
-        }
-    }
-
     uint32_t bindless_idx = k_invalid_bindless_index;
     if (desc.register_bindless && (desc.usage & k_texture_usage_sampled) != 0u && desc.samples == SampleCount::Count1) {
         if (desc.is_cubemap) {
@@ -428,6 +477,129 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
                                   k_max_bindless_textures);
             }
         }
+    }
+
+    auto release_bindless_on_fail = [&]() {
+        if (bindless_idx != k_invalid_bindless_index) {
+            if (desc.is_cubemap) {
+                m_impl->free_cubemap_indices.push_back(bindless_idx);
+            } else {
+                m_impl->free_bindless_indices.push_back(bindless_idx);
+            }
+        }
+    };
+
+    if (!uploads.empty()) {
+        uint64_t total_bytes = 0;
+        for (const auto& u : uploads) {
+            total_bytes = (total_bytes + 15ull) & ~15ull; // 16-byte align each subresource for BC blocks
+            total_bytes += u.data.size();
+        }
+
+        if (total_bytes > 0) {
+            if (m_impl->upload_batch_active) {
+                auto off_res = m_impl->reserve_upload_batch_space(total_bytes, 16ull);
+                if (!off_res) {
+                    release_bindless_on_fail();
+                    vkDestroyImageView(m_impl->device, vk_view, nullptr);
+                    vmaDestroyImage(m_impl->allocator, vk_img, vma_alloc);
+                    return std::unexpected(off_res.error());
+                }
+                const uint64_t base_off = *off_res;
+                std::vector<VkBufferImageCopy> copies;
+                copies.reserve(uploads.size());
+                uint64_t sub_offset = 0;
+                auto* dst_ptr = static_cast<std::byte*>(m_impl->staging_mapped) + base_off;
+
+                for (const auto& u : uploads) {
+                    sub_offset = (sub_offset + 15ull) & ~15ull;
+                    std::memcpy(dst_ptr + sub_offset, u.data.data(), u.data.size());
+
+                    VkBufferImageCopy c{};
+                    c.bufferOffset = base_off + sub_offset;
+                    c.imageSubresource.aspectMask = aspect;
+                    c.imageSubresource.mipLevel = u.mip_level;
+                    c.imageSubresource.baseArrayLayer = u.array_layer;
+                    c.imageSubresource.layerCount = 1;
+                    c.imageExtent = { std::max(1u, u.width), std::max(1u, u.height), 1u };
+                    copies.push_back(c);
+
+                    sub_offset += u.data.size();
+                }
+
+                VkCommandBuffer cmd = m_impl->upload_batch_cmd;
+                cmd_transition_image(cmd, vk_img, aspect, VK_IMAGE_LAYOUT_UNDEFINED,
+                                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                                     VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, 0,
+                                     img_info.mipLevels, 0, img_info.arrayLayers);
+
+                vkCmdCopyBufferToImage(cmd, m_impl->staging_buf, vk_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                       static_cast<uint32_t>(copies.size()), copies.data());
+
+                cmd_transition_image(cmd, vk_img, aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                                     VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                     VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0, img_info.mipLevels, 0,
+                                     img_info.arrayLayers);
+
+                m_impl->upload_batch_offset = base_off + total_bytes;
+                m_impl->upload_batch_ops += 1u;
+            } else {
+                if (!m_impl->ensure_staging_capacity(total_bytes)) {
+                    release_bindless_on_fail();
+                    vkDestroyImageView(m_impl->device, vk_view, nullptr);
+                    vmaDestroyImage(m_impl->allocator, vk_img, vma_alloc);
+                    return make_error(ErrorCode::RhiError, "Failed to allocate texture staging buffer");
+                }
+
+                std::vector<VkBufferImageCopy> copies;
+                copies.reserve(uploads.size());
+                uint64_t offset = 0;
+                auto* dst_ptr = static_cast<std::byte*>(m_impl->staging_mapped);
+
+                for (const auto& u : uploads) {
+                    offset = (offset + 15ull) & ~15ull;
+                    std::memcpy(dst_ptr + offset, u.data.data(), u.data.size());
+
+                    VkBufferImageCopy c{};
+                    c.bufferOffset = offset;
+                    c.imageSubresource.aspectMask = aspect;
+                    c.imageSubresource.mipLevel = u.mip_level;
+                    c.imageSubresource.baseArrayLayer = u.array_layer;
+                    c.imageSubresource.layerCount = 1;
+                    c.imageExtent = { std::max(1u, u.width), std::max(1u, u.height), 1u };
+                    copies.push_back(c);
+
+                    offset += u.data.size();
+                }
+                vmaFlushAllocation(m_impl->allocator, m_impl->staging_alloc, 0, total_bytes);
+
+                auto up_res = m_impl->submit_immediate([&](VkCommandBuffer cmd) {
+                    cmd_transition_image(cmd, vk_img, aspect, VK_IMAGE_LAYOUT_UNDEFINED,
+                                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
+                                         VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, 0,
+                                         img_info.mipLevels, 0, img_info.arrayLayers);
+
+                    vkCmdCopyBufferToImage(cmd, m_impl->staging_buf, vk_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                           static_cast<uint32_t>(copies.size()), copies.data());
+
+                    cmd_transition_image(cmd, vk_img, aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
+                                         VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0, img_info.mipLevels, 0,
+                                         img_info.arrayLayers);
+                });
+                if (!up_res) {
+                    release_bindless_on_fail();
+                    vkDestroyImageView(m_impl->device, vk_view, nullptr);
+                    vmaDestroyImage(m_impl->allocator, vk_img, vma_alloc);
+                    return std::unexpected(up_res.error());
+                }
+            }
+        }
+    }
+
+    if (bindless_idx != k_invalid_bindless_index) {
         VkDescriptorImageInfo img_desc{};
         img_desc.imageView = vk_view;
         img_desc.imageLayout = is_depth_format(desc.format) ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
@@ -1089,8 +1261,23 @@ SampleCount VkDeviceContext::clamp_supported_msaa(SampleCount requested, Texture
     return SampleCount::Count1;
 }
 
+void VkDeviceContext::begin_upload_batch() {
+    if (!m_impl) return;
+    m_impl->upload_batch_active = true;
+}
+
+VoidResult VkDeviceContext::end_upload_batch() {
+    if (!m_impl) return {};
+    m_impl->upload_batch_active = false;
+    return m_impl->flush_upload_batch();
+}
+
 void VkDeviceContext::trim_upload_staging() {
     if (m_impl) {
+        if (m_impl->upload_batch_active || m_impl->upload_batch_cmd != VK_NULL_HANDLE) {
+            m_impl->upload_batch_active = false;
+            (void)m_impl->flush_upload_batch();
+        }
         m_impl->release_staging();
     }
 }

@@ -90,11 +90,14 @@ private:
         std::shared_ptr<PakfileArchive> archive;
     };
 
+    struct LooseDirIndex;
+
     struct GameMount {
         MountSourceId source_id = 0;
         MountLayerKind kind = MountLayerKind::GameLooseDir;
         std::filesystem::path dir_root;
         std::shared_ptr<VpkArchive> vpk;
+        std::shared_ptr<LooseDirIndex> dir_index;
     };
 
     MountSourceId next_source_id() noexcept { return m_next_source_id.fetch_add(1, std::memory_order_relaxed); }

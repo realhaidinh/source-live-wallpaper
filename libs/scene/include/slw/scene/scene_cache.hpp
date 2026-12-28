@@ -43,12 +43,13 @@ struct SceneCacheStats {
 
 // High-level cached map loader (Spec v3.1 Section 6.5):
 // Checks disk cache keyed by cache format version, VFS mount fingerprint (BSP/VPK sizes & mtimes,
-// override dirs), and build options. On miss, builds via load_world_scene_from_vfs and writes cache.
+// override dirs), and build options. On miss, builds via load_world_scene_from_vfs and optionally writes cache
+// (set write_on_miss = false to defer save_scene_cache() to a background thread after GPU upload).
 [[nodiscard]] Result<WorldScene> load_world_scene_cached(vfs::FileSystem& vfs, std::string_view map_name_or_path,
                                                          const std::filesystem::path& cache_dir,
                                                          const SceneBuildOptions& options = {},
                                                          SceneCacheStats* out_stats = nullptr,
-                                                         std::string_view cache_key = {});
+                                                         std::string_view cache_key = {}, bool write_on_miss = true);
 
 // Removes all .slwcache and pipeline_cache.bin files in cache_dir. Returns number of files removed.
 [[nodiscard]] Result<uint32_t> clear_disk_cache(const std::filesystem::path& cache_dir);

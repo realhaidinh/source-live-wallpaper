@@ -6,8 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -52,6 +54,14 @@ public:
     void for_each_file(const std::function<void(std::string_view)>& callback) const;
 
 private:
+    struct ArchiveStream {
+        explicit ArchiveStream(const std::filesystem::path& path) : file(path, std::ios::in | std::ios::binary) {}
+        std::ifstream file;
+        std::mutex mutex;
+    };
+
+    [[nodiscard]] VoidResult read_archive_bytes(uint16_t archive_index, uint64_t offset,
+                                                std::span<std::byte> destination) const;
     [[nodiscard]] std::filesystem::path resolve_chunk_path(uint16_t archive_index) const;
     [[nodiscard]] VoidResult parse_tree(std::span<const std::byte> tree_bytes);
 
@@ -62,6 +72,10 @@ private:
     std::vector<std::byte> m_tree_buffer;    // holds directory tree + inline preload bytes
     std::vector<std::byte> m_in_memory_full; // populated only by parse_from_memory()
     std::unordered_map<std::string, VpkEntry, TransparentStringHash, std::equal_to<>> m_entries;
+    // Keep archive handles open for this mount. Serialize seek/read per chunk, while
+    // checksums and parsing run concurrently outside the stream lock.
+    mutable std::mutex m_streams_mutex;
+    mutable std::unordered_map<uint16_t, std::shared_ptr<ArchiveStream>> m_streams;
 };
 
 } // namespace slw::vfs

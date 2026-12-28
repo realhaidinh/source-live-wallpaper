@@ -12,11 +12,14 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     m_stats = {};
 
     auto fail_cleanup = [&]() {
+        (void)m_impl->rhi->end_upload_batch();
         m_impl->rhi->trim_upload_staging();
         m_impl->destroy_scene_resources();
         m_initial_camera.reset();
         m_stats = {};
     };
+
+    m_impl->rhi->begin_upload_batch();
 
     m_impl->monitor_cameras = formats::resolve_monitor_cameras(scene.entities);
     if (!m_impl->monitor_cameras.empty() &&
@@ -1056,6 +1059,12 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             gpt.cookie_bindless = tex_bindless[pt.cookie_texture_idx] & 0xFFFFu;
         }
         m_impl->projected_textures.push_back(gpt);
+    }
+
+    // Flush all batched scene buffer and texture uploads before RT BLAS construction reads them.
+    if (auto batch_res = m_impl->rhi->end_upload_batch(); !batch_res) {
+        fail_cleanup();
+        return std::unexpected(batch_res.error());
     }
 
     // Build Vulkan RT static BLASes, 3D skybox TLAS, hit-shading metadata, and 3-slot main TLAS.

@@ -183,6 +183,8 @@ public:
     [[nodiscard]] VkDevice raw_device() const noexcept;
     [[nodiscard]] float timestamp_period_ns() const noexcept;
     [[nodiscard]] uint32_t timestamp_valid_bits() const noexcept;
+    void begin_upload_batch();
+    [[nodiscard]] VoidResult end_upload_batch();
     void trim_upload_staging();
 
     // Convenience command helpers

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <mutex>
 #include <span>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace slw::vfs {
@@ -125,6 +126,77 @@ Result<std::string> normalize_virtual_path(std::string_view raw_path) {
     return out;
 }
 
+struct FileSystem::LooseDirIndex {
+    struct DirEntry {
+        std::unordered_set<std::string, util::TransparentStringHash, std::equal_to<>> files;
+        std::unordered_set<std::string, util::TransparentStringHash, std::equal_to<>> subdirs;
+    };
+
+    std::filesystem::path root;
+    mutable std::shared_mutex mutex;
+    mutable std::unordered_map<std::string, DirEntry, util::TransparentStringHash, std::equal_to<>> dirs;
+
+    explicit LooseDirIndex(std::filesystem::path r) : root(std::move(r)) {}
+
+    DirEntry scan_directory(std::string_view dir_key) const {
+        DirEntry out;
+        std::error_code ec;
+        const std::filesystem::path full_dir = dir_key.empty() ? root : (root / std::filesystem::path(dir_key));
+        if (!std::filesystem::is_directory(full_dir, ec)) {
+            return out;
+        }
+        for (std::filesystem::directory_iterator it(full_dir, ec), end; it != end && !ec; it.increment(ec)) {
+            std::error_code entry_ec;
+            const bool is_dir = it->is_directory(entry_ec);
+            if (entry_ec) continue;
+            const bool is_file = !is_dir && it->is_regular_file(entry_ec);
+            if (entry_ec) continue;
+            std::string name = util::to_lower_ascii(it->path().filename().string());
+            if (is_dir) {
+                out.subdirs.insert(std::move(name));
+            } else if (is_file) {
+                out.files.insert(std::move(name));
+            }
+        }
+        return out;
+    }
+
+    bool contains(std::string_view norm_path) const {
+        if (norm_path.empty()) return false;
+
+        size_t pos = 0;
+        std::string_view dir_key;
+        while (true) {
+            const size_t slash = norm_path.find('/', pos);
+            const bool is_last = (slash == std::string_view::npos);
+            const std::string_view seg = is_last ? norm_path.substr(pos) : norm_path.substr(pos, slash - pos);
+
+            bool found_dir = false;
+            bool match = false;
+            {
+                std::shared_lock lock(mutex);
+                if (auto it = dirs.find(dir_key); it != dirs.end()) {
+                    found_dir = true;
+                    match = is_last ? it->second.files.contains(seg) : it->second.subdirs.contains(seg);
+                }
+            }
+
+            if (!found_dir) {
+                DirEntry scanned = scan_directory(dir_key);
+                std::unique_lock lock(mutex);
+                auto [it, inserted] = dirs.emplace(std::string(dir_key), std::move(scanned));
+                match = is_last ? it->second.files.contains(seg) : it->second.subdirs.contains(seg);
+            }
+
+            if (!match) return false;
+            if (is_last) return true;
+
+            dir_key = norm_path.substr(0, slash);
+            pos = slash + 1u;
+        }
+    }
+};
+
 MountSourceId FileSystem::add_user_override_dir(std::filesystem::path dir) {
     const MountSourceId id = next_source_id();
     std::unique_lock lock(m_mutex);
@@ -172,14 +244,15 @@ Result<MountSourceId> FileSystem::add_game_vpk(const std::filesystem::path& dir_
 MountSourceId FileSystem::add_game_vpk_archive(std::shared_ptr<VpkArchive> archive) {
     const MountSourceId id = next_source_id();
     std::unique_lock lock(m_mutex);
-    m_game_mounts.push_back(GameMount{ id, MountLayerKind::GameVpk, {}, std::move(archive) });
+    m_game_mounts.push_back(GameMount{ id, MountLayerKind::GameVpk, {}, std::move(archive), {} });
     return id;
 }
 
 MountSourceId FileSystem::add_game_loose_dir(std::filesystem::path dir) {
     const MountSourceId id = next_source_id();
+    auto idx = std::make_shared<LooseDirIndex>(dir);
     std::unique_lock lock(m_mutex);
-    m_game_mounts.push_back(GameMount{ id, MountLayerKind::GameLooseDir, std::move(dir), {} });
+    m_game_mounts.push_back(GameMount{ id, MountLayerKind::GameLooseDir, std::move(dir), {}, std::move(idx) });
     return id;
 }
 
@@ -207,7 +280,8 @@ VoidResult FileSystem::mount_game_directory(const std::filesystem::path& game_di
         if (!std::filesystem::is_directory(dir, ec)) return;
         const std::string key = "D:" + util::to_lower_ascii(dir.lexically_normal().string());
         if (!seen_keys.insert(key).second) return;
-        new_mounts.push_back(GameMount{ next_source_id(), MountLayerKind::GameLooseDir, dir, {} });
+        new_mounts.push_back(GameMount{
+            next_source_id(), MountLayerKind::GameLooseDir, dir, {}, std::make_shared<LooseDirIndex>(dir) });
     };
 
     auto try_add_vpk = [&](const std::filesystem::path& vpk_path) {
@@ -219,8 +293,8 @@ VoidResult FileSystem::mount_game_directory(const std::filesystem::path& game_di
             log::warn("Skipping unreadable VPK '{}': {}", vpk_path.string(), vpk_res.error().message);
             return;
         }
-        new_mounts.push_back(GameMount{
-            next_source_id(), MountLayerKind::GameVpk, {}, std::shared_ptr<VpkArchive>(std::move(*vpk_res)) });
+        new_mounts.push_back(GameMount{ next_source_id(), MountLayerKind::GameVpk, {},
+                                        std::shared_ptr<VpkArchive>(std::move(*vpk_res)), {} });
     };
 
     for (const auto& entry : *entries_res) {
@@ -279,7 +353,7 @@ bool FileSystem::exists(std::string_view virtual_path) const {
         if (gm.kind == MountLayerKind::GameVpk) {
             if (gm.vpk && gm.vpk->contains(norm)) return true;
         } else {
-            if (loose_file_exists(gm.dir_root, norm)) return true;
+            if (gm.dir_index ? gm.dir_index->contains(norm) : loose_file_exists(gm.dir_root, norm)) return true;
         }
     }
     return false;
@@ -332,7 +406,7 @@ Result<ReadFileResult> FileSystem::read_file(std::string_view virtual_path) cons
                         break;
                     }
                 } else {
-                    if (loose_file_exists(gm.dir_root, norm)) {
+                    if (gm.dir_index ? gm.dir_index->contains(norm) : loose_file_exists(gm.dir_root, norm)) {
                         target_kind = TargetKind::Loose;
                         source_id = gm.source_id;
                         layer_kind = MountLayerKind::GameLooseDir;

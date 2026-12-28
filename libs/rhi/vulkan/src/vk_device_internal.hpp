@@ -219,6 +219,10 @@ struct VkDeviceContext::Impl {
     VmaAllocation staging_alloc = VK_NULL_HANDLE;
     void* staging_mapped = nullptr;
     uint64_t staging_size_bytes = 0;
+    bool upload_batch_active = false;
+    VkCommandBuffer upload_batch_cmd = VK_NULL_HANDLE;
+    uint64_t upload_batch_offset = 0;
+    uint32_t upload_batch_ops = 0;
 
     // Bindless descriptor set (Set 0) + shared pipeline layout
     VkDescriptorSetLayout bindless_set_layout = VK_NULL_HANDLE;
@@ -288,6 +292,8 @@ struct VkDeviceContext::Impl {
 
     void release_staging() noexcept;
     bool ensure_staging_capacity(uint64_t min_bytes);
+    VoidResult flush_upload_batch();
+    Result<uint64_t> reserve_upload_batch_space(uint64_t needed_bytes, uint64_t alignment = 16ull);
     VoidResult create_swapchain(uint32_t req_w, uint32_t req_h);
     void destroy_swapchain_views_and_semaphores();
     uint32_t allocate_bindless_index();

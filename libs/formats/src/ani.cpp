@@ -30,37 +30,68 @@ glm::vec3 decode_vector48(std::span<const std::byte> data, size_t offset) noexce
     return glm::vec3(decode_float16(hx), decode_float16(hy), decode_float16(hz));
 }
 
-// Evaluates a Source Engine RLE mstudioanimvalue_t stream at a given frame index.
-int16_t eval_anim_value_rle(std::span<const std::byte> data, size_t start_offset, int32_t frame) noexcept {
+// Linear-time cursor over a Source Engine RLE mstudioanimvalue_t stream for sequential frames 0..N-1.
+struct RleAnimCursor {
+    std::span<const std::byte> data;
+    size_t pos = 0;
+    uint8_t valid = 0;
+    uint8_t total = 0;
+    uint32_t span_frame = 0;
+    uint32_t steps = 0;
+    bool active = false;
 
-    if (frame < 0 || !util::has_range(data, start_offset, 2u)) return 0;
-
-    size_t pos = start_offset;
-    int32_t k = frame;
-    constexpr uint32_t k_max_steps = 16384u;
-
-    for (uint32_t step = 0; step < k_max_steps; ++step) {
-        if (!util::has_range(data, pos, 2u)) return 0;
-        const uint8_t valid = std::to_integer<uint8_t>(data[pos + 0]);
-        const uint8_t total = std::to_integer<uint8_t>(data[pos + 1]);
-        if (total == 0u) return 0;
-
-        if (k < static_cast<int32_t>(total)) {
-            if (valid == 0u) return 0;
-            const uint32_t sample_idx =
-                (k < static_cast<int32_t>(valid)) ? static_cast<uint32_t>(k) : static_cast<uint32_t>(valid - 1u);
-            const size_t val_off = pos + static_cast<size_t>(sample_idx + 1u) * 2u;
-            if (!util::has_range(data, val_off, 2u)) return 0;
-            return util::read_le<int16_t>(data, val_off);
+    void init(std::span<const std::byte> anim_data, size_t start_offset) noexcept {
+        data = anim_data;
+        pos = start_offset;
+        valid = 0;
+        total = 0;
+        span_frame = 0;
+        steps = 0;
+        active = util::has_range(data, pos, 2u);
+        if (active) {
+            valid = std::to_integer<uint8_t>(data[pos + 0]);
+            total = std::to_integer<uint8_t>(data[pos + 1]);
+            if (total == 0u) active = false;
         }
-
-        k -= static_cast<int32_t>(total);
-        const size_t advance = static_cast<size_t>(valid + 1u) * 2u;
-        if (advance > data.size() - pos) return 0;
-        pos += advance;
     }
-    return 0;
-}
+
+    int16_t next() noexcept {
+        if (!active) return 0;
+        constexpr uint32_t k_max_steps = 16384u;
+        while (span_frame >= static_cast<uint32_t>(total)) {
+            span_frame -= static_cast<uint32_t>(total);
+            const size_t advance = static_cast<size_t>(valid + 1u) * 2u;
+            if (++steps >= k_max_steps || advance > data.size() - pos) {
+                active = false;
+                return 0;
+            }
+            pos += advance;
+            if (!util::has_range(data, pos, 2u)) {
+                active = false;
+                return 0;
+            }
+            valid = std::to_integer<uint8_t>(data[pos + 0]);
+            total = std::to_integer<uint8_t>(data[pos + 1]);
+            if (total == 0u) {
+                active = false;
+                return 0;
+            }
+        }
+        int16_t value = 0;
+        if (valid != 0u) {
+            const uint32_t sample_idx =
+                (span_frame < static_cast<uint32_t>(valid)) ? span_frame : static_cast<uint32_t>(valid - 1u);
+            const size_t val_off = pos + static_cast<size_t>(sample_idx + 1u) * 2u;
+            if (util::has_range(data, val_off, 2u)) {
+                value = util::read_le<int16_t>(data, val_off);
+            } else {
+                active = false;
+            }
+        }
+        ++span_frame;
+        return value;
+    }
+};
 
 // Legacy mstudioanim_t flags (studio.h)
 constexpr uint8_t k_anim_raw_pos = 0x01u;
@@ -147,23 +178,18 @@ void decode_legacy_anim_section(std::span<const std::byte> anim_data, size_t sec
                         const glm::quat fill = is_delta ? glm::quat(1.0f, 0.0f, 0.0f, 0.0f) : bone.quat;
                         track.rotations.resize(total_frames, fill);
                     }
+                    RleAnimCursor cur_x;
+                    RleAnimCursor cur_y;
+                    RleAnimCursor cur_z;
+                    if (off_x > 0) cur_x.init(anim_data, payload + static_cast<size_t>(off_x));
+                    if (off_y > 0) cur_y.init(anim_data, payload + static_cast<size_t>(off_y));
+                    if (off_z > 0) cur_z.init(anim_data, payload + static_cast<size_t>(off_z));
+                    const glm::vec3 base_euler = is_delta ? glm::vec3(0.0f) : bone.rot;
                     for (uint32_t f = 0; f < local_frames && (frame_offset + f) < total_frames; ++f) {
-                        glm::vec3 euler = is_delta ? glm::vec3(0.0f) : bone.rot;
-                        if (off_x > 0) {
-                            euler.x += static_cast<float>(eval_anim_value_rle(
-                                           anim_data, payload + static_cast<size_t>(off_x), static_cast<int32_t>(f))) *
-                                       bone.rot_scale.x;
-                        }
-                        if (off_y > 0) {
-                            euler.y += static_cast<float>(eval_anim_value_rle(
-                                           anim_data, payload + static_cast<size_t>(off_y), static_cast<int32_t>(f))) *
-                                       bone.rot_scale.y;
-                        }
-                        if (off_z > 0) {
-                            euler.z += static_cast<float>(eval_anim_value_rle(
-                                           anim_data, payload + static_cast<size_t>(off_z), static_cast<int32_t>(f))) *
-                                       bone.rot_scale.z;
-                        }
+                        glm::vec3 euler = base_euler;
+                        if (off_x > 0) euler.x += static_cast<float>(cur_x.next()) * bone.rot_scale.x;
+                        if (off_y > 0) euler.y += static_cast<float>(cur_y.next()) * bone.rot_scale.y;
+                        if (off_z > 0) euler.z += static_cast<float>(cur_z.next()) * bone.rot_scale.z;
                         track.rotations[frame_offset + f] = radian_euler_to_quat(euler);
                     }
                     payload += 6u;
@@ -196,23 +222,18 @@ void decode_legacy_anim_section(std::span<const std::byte> anim_data, size_t sec
                         const glm::vec3 fill = is_delta ? glm::vec3(0.0f) : bone.pos;
                         track.positions.resize(total_frames, fill);
                     }
+                    RleAnimCursor cur_x;
+                    RleAnimCursor cur_y;
+                    RleAnimCursor cur_z;
+                    if (off_x > 0) cur_x.init(anim_data, payload + static_cast<size_t>(off_x));
+                    if (off_y > 0) cur_y.init(anim_data, payload + static_cast<size_t>(off_y));
+                    if (off_z > 0) cur_z.init(anim_data, payload + static_cast<size_t>(off_z));
+                    const glm::vec3 base_pos = is_delta ? glm::vec3(0.0f) : bone.pos;
                     for (uint32_t f = 0; f < local_frames && (frame_offset + f) < total_frames; ++f) {
-                        glm::vec3 p = is_delta ? glm::vec3(0.0f) : bone.pos;
-                        if (off_x > 0) {
-                            p.x += static_cast<float>(eval_anim_value_rle(
-                                       anim_data, payload + static_cast<size_t>(off_x), static_cast<int32_t>(f))) *
-                                   bone.pos_scale.x;
-                        }
-                        if (off_y > 0) {
-                            p.y += static_cast<float>(eval_anim_value_rle(
-                                       anim_data, payload + static_cast<size_t>(off_y), static_cast<int32_t>(f))) *
-                                   bone.pos_scale.y;
-                        }
-                        if (off_z > 0) {
-                            p.z += static_cast<float>(eval_anim_value_rle(
-                                       anim_data, payload + static_cast<size_t>(off_z), static_cast<int32_t>(f))) *
-                                   bone.pos_scale.z;
-                        }
+                        glm::vec3 p = base_pos;
+                        if (off_x > 0) p.x += static_cast<float>(cur_x.next()) * bone.pos_scale.x;
+                        if (off_y > 0) p.y += static_cast<float>(cur_y.next()) * bone.pos_scale.y;
+                        if (off_z > 0) p.z += static_cast<float>(cur_z.next()) * bone.pos_scale.z;
                         track.positions[frame_offset + f] = p;
                     }
                     payload += 6u;
@@ -1268,20 +1289,20 @@ void load_includes_recursive(const vfs::FileSystem& vfs, ParsedSkeleton& root,
     if (depth > 8u) return;
 
     for (const auto& inc : includes) {
-        std::string inc_path = normalize_model_path(inc.path);
+        const std::string inc_path = resolve_include_model_path(vfs, inc.path);
         if (inc_path.empty()) continue;
-        if (inc_path.rfind("models/", 0) != 0) {
-            if (!vfs.exists(inc_path) && vfs.exists("models/" + inc_path)) {
-                inc_path = "models/" + inc_path;
-            }
-        }
         if (!visited.insert(inc_path).second) continue;
 
         std::shared_ptr<const ParsedSkeleton> cached_child;
+        bool cache_hit = false;
         if (include_cache) {
             if (auto it = include_cache->parsed_includes.find(inc_path); it != include_cache->parsed_includes.end()) {
                 cached_child = it->second;
+                cache_hit = true;
             }
+        }
+        if (cache_hit && !cached_child) {
+            continue;
         }
 
         if (!cached_child) {
@@ -1289,6 +1310,9 @@ void load_includes_recursive(const vfs::FileSystem& vfs, ParsedSkeleton& root,
             if (!child_res) {
                 log::warn("MDL '{}' failed to load $includemodel '{}': {}", root.model_path, inc_path,
                           child_res.error().message);
+                if (include_cache) {
+                    include_cache->parsed_includes.emplace(inc_path, nullptr);
+                }
                 continue;
             }
             // Recurse on child's own includes using a fresh visited set so the cached included skeleton is self-contained.
@@ -1316,6 +1340,26 @@ void load_includes_recursive(const vfs::FileSystem& vfs, ParsedSkeleton& root,
 
 } // namespace
 
+std::string resolve_include_model_path(const vfs::FileSystem& vfs, std::string_view include_path) {
+    std::string inc_path = normalize_model_path(include_path);
+    if (inc_path.empty()) return inc_path;
+    if (inc_path.rfind("models/", 0) != 0) {
+        if (!vfs.exists(inc_path) && vfs.exists("models/" + inc_path)) {
+            inc_path = "models/" + inc_path;
+        }
+    }
+    return inc_path;
+}
+
+void merge_model_skeleton_includes(const vfs::FileSystem& vfs, ParsedSkeleton& root,
+                                   SkeletonIncludeCache* include_cache) {
+    if (root.include_models.empty()) return;
+    std::unordered_set<std::string> visited;
+    visited.insert(normalize_model_path(root.model_path));
+    load_includes_recursive(vfs, root, root.include_models, visited, include_cache, 0u);
+    root.rebuild_autoplay_delta_cache();
+}
+
 Result<ParsedSkeleton> load_model_skeleton_from_vfs(const vfs::FileSystem& vfs, std::string_view model_path,
                                                     bool load_include_models, SkeletonIncludeCache* include_cache) {
 
@@ -1323,10 +1367,7 @@ Result<ParsedSkeleton> load_model_skeleton_from_vfs(const vfs::FileSystem& vfs, 
     if (!root_res) return std::unexpected(root_res.error());
 
     if (load_include_models && !root_res->include_models.empty()) {
-        std::unordered_set<std::string> visited;
-        visited.insert(normalize_model_path(root_res->model_path));
-        load_includes_recursive(vfs, *root_res, root_res->include_models, visited, include_cache, 0u);
-        root_res->rebuild_autoplay_delta_cache();
+        merge_model_skeleton_includes(vfs, *root_res, include_cache);
     }
 
     return root_res;

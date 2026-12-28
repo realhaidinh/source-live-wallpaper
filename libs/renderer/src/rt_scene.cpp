@@ -4,6 +4,7 @@
 #include "slw/core/log.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace slw::renderer {
@@ -168,6 +169,7 @@ void RtScene::unload_scene() {
 }
 
 VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
+    const auto load_start = std::chrono::steady_clock::now();
     unload_scene();
     if (!m_rhi || (!m_rhi->supports_ray_query() && !m_rhi->supports_ray_tracing())) {
         return {};
@@ -179,7 +181,9 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
     std::vector<rt_detail::RtInstanceMetaGpu> instance_metas;
     std::vector<rt_detail::RtGeometryMetaGpu> geometry_metas;
 
-    // Helper to build a single static BLAS synchronously using a temporary scratch buffer.
+    // Independent static BLASes share one bounded temporary allocation, with
+    // disjoint scratch ranges within each batch so the GPU can build them together.
+    constexpr uint64_t k_static_scratch_budget = 32u * 1024u * 1024u;
     struct PendingBlasBuild {
         rhi::AccelerationStructureHandle handle{};
         std::vector<VkAccelerationStructureGeometryKHR> geoms;
@@ -188,6 +192,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
     };
     std::vector<PendingBlasBuild> pending_builds;
     uint64_t max_static_scratch = 0u;
+    uint64_t static_scratch_bytes = 0u;
+    double static_blas_ms = 0.0;
 
     auto enqueue_static_blas = [&](VkDeviceAddress vb_addr, uint32_t vb_stride, uint32_t max_vertex,
                                    VkDeviceAddress ib_addr, VkIndexType index_type,
@@ -215,7 +221,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             g.geometry.triangles.indexData.deviceAddress = ib_addr;
             geoms.push_back(g);
 
-            const auto range = rt_detail::compute_as_range_info(b.first_index, b.index_count, b.vertex_offset, index_type);
+            const auto range =
+                rt_detail::compute_as_range_info(b.first_index, b.index_count, b.vertex_offset, index_type);
             ranges.push_back(range);
             max_prims.push_back(range.primitiveCount);
             geometry_metas.push_back(rt_detail::pack_rt_geometry_meta(
@@ -236,9 +243,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         binfo.geometryCount = static_cast<uint32_t>(geoms.size());
         binfo.pGeometries = geoms.data();
 
-        VkAccelerationStructureBuildSizesInfoKHR sizes{
-            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR
-        };
+        VkAccelerationStructureBuildSizesInfoKHR sizes{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
         vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &binfo,
                                                 max_prims.data(), &sizes);
 
@@ -249,6 +254,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         }
 
         max_static_scratch = std::max(max_static_scratch, sizes.buildScratchSize);
+        static_scratch_bytes += std::min(rt_detail::align_up(sizes.buildScratchSize, scratch_align),
+                                         k_static_scratch_budget - static_scratch_bytes);
         pending_builds.push_back(PendingBlasBuild{
             .handle = *as_res,
             .geoms = std::move(geoms),
@@ -264,9 +271,9 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         const VkDeviceAddress wvb = m_rhi->get_buffer_device_address(input.world_vb);
         const VkDeviceAddress wib = m_rhi->get_buffer_device_address(input.world_ib);
         uint32_t geom_base = 0u;
-        auto res = enqueue_static_blas(wvb, k_gpu_world_vertex_stride, input.world_vertex_count - 1u, wib,
-                                       input.world_index_type, input.static_world_batches, geom_base,
-                                       "rt_static_world_blas");
+        auto res =
+            enqueue_static_blas(wvb, k_gpu_world_vertex_stride, input.world_vertex_count - 1u, wib,
+                                input.world_index_type, input.static_world_batches, geom_base, "rt_static_world_blas");
         if (!res) {
             unload_scene();
             return std::unexpected(res.error());
@@ -394,9 +401,9 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         const VkDeviceAddress wvb = m_rhi->get_buffer_device_address(input.world_vb);
         const VkDeviceAddress wib = m_rhi->get_buffer_device_address(input.world_ib);
         uint32_t geom_base = 0u;
-        auto res = enqueue_static_blas(wvb, k_gpu_world_vertex_stride, input.world_vertex_count - 1u, wib,
-                                       input.world_index_type, input.sky3d_world_batches, geom_base,
-                                       "rt_sky3d_world_blas");
+        auto res =
+            enqueue_static_blas(wvb, k_gpu_world_vertex_stride, input.world_vertex_count - 1u, wib,
+                                input.world_index_type, input.sky3d_world_batches, geom_base, "rt_sky3d_world_blas");
         if (!res) {
             unload_scene();
             return std::unexpected(res.error());
@@ -428,8 +435,11 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
 
     // Execute all static BLAS builds in a single one-shot command buffer.
     if (!pending_builds.empty()) {
+        const auto blas_start = std::chrono::steady_clock::now();
         rhi::BufferDesc scratch_desc{};
-        scratch_desc.size_bytes = rt_detail::align_up(max_static_scratch, scratch_align) + scratch_align;
+        const uint64_t scratch_capacity =
+            std::max(static_scratch_bytes, rt_detail::align_up(max_static_scratch, scratch_align));
+        scratch_desc.size_bytes = scratch_capacity + scratch_align;
         scratch_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_device_address;
         scratch_desc.debug_name = "rt_static_blas_scratch";
         auto scratch_res = m_rhi->create_buffer(scratch_desc);
@@ -441,22 +451,38 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             rt_detail::align_up(m_rhi->get_buffer_device_address(*scratch_res), scratch_align);
 
         auto submit_res = m_rhi->submit_one_shot([&](VkCommandBuffer cmd) {
-            for (const auto& pb : pending_builds) {
-                VkAccelerationStructureBuildGeometryInfoKHR binfo{
-                    VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
-                };
-                binfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-                binfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-                binfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-                binfo.dstAccelerationStructure = m_rhi->get_vk_acceleration_structure(pb.handle);
-                binfo.geometryCount = static_cast<uint32_t>(pb.geoms.size());
-                binfo.pGeometries = pb.geoms.data();
-                binfo.scratchData.deviceAddress = scratch_base;
+            std::vector<VkAccelerationStructureBuildGeometryInfoKHR> infos;
+            std::vector<const VkAccelerationStructureBuildRangeInfoKHR*> ranges;
+            infos.reserve(pending_builds.size());
+            ranges.reserve(pending_builds.size());
+            size_t next_build = 0u;
+            while (next_build < pending_builds.size()) {
+                infos.clear();
+                ranges.clear();
+                uint64_t used_scratch = 0u;
+                while (next_build < pending_builds.size()) {
+                    const auto& pb = pending_builds[next_build];
+                    const uint64_t bytes = rt_detail::align_up(pb.scratch_size, scratch_align);
+                    if (bytes > scratch_capacity - used_scratch) break;
+                    VkAccelerationStructureBuildGeometryInfoKHR binfo{
+                        VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
+                    };
+                    binfo.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+                    binfo.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+                    binfo.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+                    binfo.dstAccelerationStructure = m_rhi->get_vk_acceleration_structure(pb.handle);
+                    binfo.geometryCount = static_cast<uint32_t>(pb.geoms.size());
+                    binfo.pGeometries = pb.geoms.data();
+                    binfo.scratchData.deviceAddress = scratch_base + used_scratch;
+                    infos.push_back(binfo);
+                    ranges.push_back(pb.ranges.data());
+                    used_scratch += bytes;
+                    ++next_build;
+                }
+                vkCmdBuildAccelerationStructuresKHR(cmd, static_cast<uint32_t>(infos.size()), infos.data(),
+                                                    ranges.data());
 
-                const VkAccelerationStructureBuildRangeInfoKHR* p_range = pb.ranges.data();
-                vkCmdBuildAccelerationStructuresKHR(cmd, 1u, &binfo, &p_range);
-
-                // Reuse the same temporary scratch buffer sequentially across static BLAS builds.
+                // Make the results visible and permit scratch reuse by the next batch.
                 VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
                 barrier.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
                 barrier.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
@@ -474,6 +500,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             unload_scene();
             return std::unexpected(submit_res.error());
         }
+        static_blas_ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - blas_start).count();
     }
 
     // 3c. Build static 3D skybox TLAS (bound to g_tlas[3]) if 3D skybox geometry exists
@@ -572,8 +600,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             entry.vertex_count = se.vertex_count;
             const uint32_t skinned_geom_base = static_cast<uint32_t>(geometry_metas.size());
             entry.instance_meta_index = static_cast<uint32_t>(instance_metas.size());
-            instance_metas.push_back(rt_detail::RtInstanceMetaGpu{ skinned_geom_base, rt_detail::k_rt_class_skinned_prop,
-                                                                   se.src_vertex_offset, 0u });
+            instance_metas.push_back(rt_detail::RtInstanceMetaGpu{
+                skinned_geom_base, rt_detail::k_rt_class_skinned_prop, se.src_vertex_offset, 0u });
             entry.batches = std::move(valid_batches);
             for (auto& b : entry.batches) {
                 b.first_index += idx_base;
@@ -595,7 +623,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             sib_desc.usage = rhi::k_buffer_usage_index | rhi::k_buffer_usage_storage |
                              rhi::k_buffer_usage_device_address | rhi::k_buffer_usage_accel_input;
             sib_desc.debug_name = "rt_skinned_ib";
-            auto sib_res = m_rhi->create_buffer(sib_desc, std::as_bytes(std::span<const uint32_t>(merged_skinned_indices)));
+            auto sib_res =
+                m_rhi->create_buffer(sib_desc, std::as_bytes(std::span<const uint32_t>(merged_skinned_indices)));
             if (!sib_res) {
                 unload_scene();
                 return std::unexpected(sib_res.error());
@@ -603,13 +632,12 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             m_skinned_rt_ib = *sib_res;
             m_skinned_ib_addr = m_rhi->get_buffer_device_address(m_skinned_rt_ib);
 
-            const uint64_t pos_buf_bytes =
-                static_cast<uint64_t>(m_total_rt_skinned_vertices) * k_rt_skinned_pos_stride;
+            const uint64_t pos_buf_bytes = static_cast<uint64_t>(m_total_rt_skinned_vertices) * k_rt_skinned_pos_stride;
             for (uint32_t s = 0; s < k_ring_slots; ++s) {
                 rhi::BufferDesc bdesc{};
                 bdesc.size_bytes = pos_buf_bytes;
-                bdesc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_device_address |
-                              rhi::k_buffer_usage_accel_input;
+                bdesc.usage =
+                    rhi::k_buffer_usage_storage | rhi::k_buffer_usage_device_address | rhi::k_buffer_usage_accel_input;
                 bdesc.debug_name = "rt_skinned_pos";
                 auto bres = m_rhi->create_buffer(bdesc);
                 if (!bres) {
@@ -664,9 +692,9 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
                 total_skinned_scratch_per_frame += std::max(se.build_scratch_size, se.update_scratch_size);
 
                 for (uint32_t s = 0; s < k_ring_slots; ++s) {
-                    auto as_res = m_rhi->create_acceleration_structure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-                                                                       sizes.accelerationStructureSize,
-                                                                       "rt_skinned_blas");
+                    auto as_res =
+                        m_rhi->create_acceleration_structure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+                                                             sizes.accelerationStructureSize, "rt_skinned_blas");
                     if (!as_res) {
                         unload_scene();
                         return std::unexpected(as_res.error());
@@ -702,9 +730,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
     tlas_binfo.geometryCount = 1u;
     tlas_binfo.pGeometries = &tlas_geom;
 
-    VkAccelerationStructureBuildSizesInfoKHR tlas_sizes{
-        VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR
-    };
+    VkAccelerationStructureBuildSizesInfoKHR tlas_sizes{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
     vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &tlas_binfo,
                                             &max_instances, &tlas_sizes);
 
@@ -757,8 +783,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         im_desc.size_bytes = static_cast<uint64_t>(instance_metas.size()) * sizeof(rt_detail::RtInstanceMetaGpu);
         im_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
         im_desc.debug_name = "rt_instance_meta";
-        auto im_res = m_rhi->create_buffer(
-            im_desc, std::as_bytes(std::span<const rt_detail::RtInstanceMetaGpu>(instance_metas)));
+        auto im_res =
+            m_rhi->create_buffer(im_desc, std::as_bytes(std::span<const rt_detail::RtInstanceMetaGpu>(instance_metas)));
         if (!im_res) {
             unload_scene();
             return std::unexpected(im_res.error());
@@ -769,8 +795,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         gm_desc.size_bytes = static_cast<uint64_t>(geometry_metas.size()) * sizeof(rt_detail::RtGeometryMetaGpu);
         gm_desc.usage = rhi::k_buffer_usage_storage | rhi::k_buffer_usage_transfer_dst;
         gm_desc.debug_name = "rt_geometry_meta";
-        auto gm_res = m_rhi->create_buffer(
-            gm_desc, std::as_bytes(std::span<const rt_detail::RtGeometryMetaGpu>(geometry_metas)));
+        auto gm_res =
+            m_rhi->create_buffer(gm_desc, std::as_bytes(std::span<const rt_detail::RtGeometryMetaGpu>(geometry_metas)));
         if (!gm_res) {
             unload_scene();
             return std::unexpected(gm_res.error());
@@ -790,9 +816,11 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
 
     m_has_valid_tlas = true;
     log::info("RtScene built: static_instances={}, dyn_brushes={}, rigid_prop_blases={}, skinned_entities={} "
-              "({} verts), sky3d={}, max_tlas_instances={}",
+              "({} verts), sky3d={}, max_tlas_instances={}, load={:.1f} ms (static BLAS={:.1f} ms)",
               m_static_instances.size(), m_dynamic_brush_blases.size(), m_rigid_prop_blases.size(),
-              m_skinned_entities.size(), m_total_rt_skinned_vertices, m_has_sky3d_tlas, m_max_tlas_instances);
+              m_skinned_entities.size(), m_total_rt_skinned_vertices, m_has_sky3d_tlas, m_max_tlas_instances,
+              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - load_start).count(),
+              static_blas_ms);
     return {};
 }
 
@@ -920,8 +948,8 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
                         ++active_geom_count;
                     }
                     m_scratch_ranges.push_back(range);
-                    topo_hash = util::fnv1a_64_update_u64(
-                        topo_hash, (static_cast<uint64_t>(b.first_index) << 32u) | range.primitiveCount);
+                    topo_hash = util::fnv1a_64_update_u64(topo_hash, (static_cast<uint64_t>(b.first_index) << 32u) |
+                                                                         range.primitiveCount);
                     topo_hash = util::fnv1a_64_update_u64(topo_hash, se.dst_vertex_offset);
                 }
                 if (active_geom_count == 0u) continue;
@@ -980,8 +1008,7 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
         return false;
     }
 
-    const uint32_t instance_count =
-        std::min(static_cast<uint32_t>(m_scratch_instances.size()), m_max_tlas_instances);
+    const uint32_t instance_count = std::min(static_cast<uint32_t>(m_scratch_instances.size()), m_max_tlas_instances);
     std::memcpy(m_tlas_instance_mapped[ring_slot], m_scratch_instances.data(),
                 static_cast<size_t>(instance_count) * sizeof(VkAccelerationStructureInstanceKHR));
 

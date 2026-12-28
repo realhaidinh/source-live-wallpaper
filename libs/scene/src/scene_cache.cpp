@@ -1215,7 +1215,7 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
 
 Result<WorldScene> load_world_scene_cached(vfs::FileSystem& vfs, std::string_view map_name_or_path,
                                            const std::filesystem::path& cache_dir, const SceneBuildOptions& options,
-                                           SceneCacheStats* out_stats, std::string_view cache_key) {
+                                           SceneCacheStats* out_stats, std::string_view cache_key, bool write_on_miss) {
     if (out_stats) *out_stats = SceneCacheStats{};
 
     const std::string virtual_path = util::normalize_map_virtual_path(map_name_or_path);
@@ -1246,7 +1246,7 @@ Result<WorldScene> load_world_scene_cached(vfs::FileSystem& vfs, std::string_vie
         return built;
     }
 
-    if (!cache_dir.empty()) {
+    if (write_on_miss && !cache_dir.empty()) {
         if (auto save_res = save_scene_cache(cache_path, *built, fingerprint, options); !save_res) {
             log::warn("Failed to save scene cache '{}': {}", cache_path.string(), save_res.error().message);
         } else {

@@ -1,5 +1,6 @@
 #include "slw/vfs/pakfile.hpp"
 #include "slw/core/binary_reader.hpp"
+#include "slw/core/crc32.hpp"
 #include "slw/vfs/lzma.hpp"
 #include "slw/vfs/vfs.hpp"
 
@@ -138,14 +139,11 @@ Result<std::vector<std::byte>> PakfileArchive::read_method14(std::string_view no
         return std::unexpected(decompressed.error());
     }
 
-    const mz_ulong computed_crc =
-        decompressed->empty() ? MZ_CRC32_INIT
-                              : mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(decompressed->data()),
-                                         decompressed->size());
-    if (static_cast<uint32_t>(computed_crc) != meta.crc32) {
+    const uint32_t computed_crc = util::crc32_ieee(*decompressed);
+    if (computed_crc != meta.crc32) {
         return make_error(ErrorCode::InvalidFormat,
                           "Pakfile LZMA CRC32 mismatch for '{}': got 0x{:08X}, expected 0x{:08X}", normalized_path,
-                          static_cast<uint32_t>(computed_crc), meta.crc32);
+                          computed_crc, meta.crc32);
     }
 
     return decompressed;

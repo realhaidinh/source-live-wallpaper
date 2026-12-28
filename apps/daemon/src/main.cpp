@@ -325,6 +325,8 @@ struct AsyncLoadResult {
     std::vector<std::pair<std::string, slw::formats::ParsedVcdScene>> vcd_scenes;
     slw::audio::PreparedMapAudioPtr prepared_audio;
     slw::scene::SceneCacheStats cache_stats{};
+    std::filesystem::path pending_cache_path;
+    slw::scene::SceneBuildOptions pending_cache_options{};
     std::optional<std::vector<std::string>> available_maps;
     std::filesystem::path mounted_game_dir;
     bool mounted_via_auto_detect = false;
@@ -471,11 +473,18 @@ private:
         // tessellated solids used for probes. Only share identical inputs.
         if (!m_audio) build_opts.solid_world_bvh = &result.nav_bvh;
 
+        const std::filesystem::path cache_dir = cfg.enable_disk_cache ? resolve_cache_dir(cfg) : std::filesystem::path{};
         result.scene_res =
             cfg.enable_disk_cache
-                ? slw::scene::load_world_scene_cached(m_vfs, resolved_map_name, resolve_cache_dir(cfg), build_opts,
-                                                      &result.cache_stats, cfg.map)
+                ? slw::scene::load_world_scene_cached(m_vfs, resolved_map_name, cache_dir, build_opts,
+                                                      &result.cache_stats, cfg.map, /*write_on_miss=*/false)
                 : slw::scene::load_world_scene_from_vfs(m_vfs, resolved_map_name, build_opts);
+        if (result.scene_res && cfg.enable_disk_cache && !result.cache_stats.cache_hit && !cache_dir.empty()) {
+            result.pending_cache_path = slw::scene::scene_cache_path_for_map(cache_dir, cfg.map);
+            result.pending_cache_options = build_opts;
+            result.pending_cache_options.thread_pool = nullptr;
+            result.pending_cache_options.solid_world_bvh = nullptr;
+        }
 
         if (result.scene_res) {
             // Load BSP once if needed for surface-aware footsteps and/or Steam Audio acoustic geometry
@@ -692,6 +701,7 @@ struct RenderRuntime {
     slw::sim::SimThread sim_thread;
     slw::sim::SnapshotInterpolationBuffer sim_interpolation;
     std::unique_ptr<AsyncMapLoader> map_loader;
+    std::jthread cache_writer_thread;
     std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
     std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
@@ -854,15 +864,18 @@ struct RenderRuntime {
         loaded_map = loaded.config.map;
         has_loaded_scene = true;
 
-        // Release heavy GPU-uploaded CPU buffers immediately before loading SimWorld.
-        std::vector<slw::scene::SceneTexture>().swap(scene.textures);
-        std::vector<uint16_t>().swap(scene.lightmap_atlas.rgba16f_data);
-        std::vector<slw::scene::WorldVertex>().swap(scene.vertices);
-        std::vector<uint32_t>().swap(scene.indices);
-        std::vector<slw::scene::PropVertex>().swap(scene.prop_vertices);
-        std::vector<uint32_t>().swap(scene.prop_indices);
-        std::vector<slw::scene::SkinnedVertex>().swap(scene.skinned_vertices);
-        std::vector<uint32_t>().swap(scene.skinned_indices);
+        const bool defer_cache_write = !loaded.pending_cache_path.empty();
+        if (!defer_cache_write) {
+            // Release heavy GPU-uploaded CPU buffers immediately before loading SimWorld.
+            std::vector<slw::scene::SceneTexture>().swap(scene.textures);
+            std::vector<uint16_t>().swap(scene.lightmap_atlas.rgba16f_data);
+            std::vector<slw::scene::WorldVertex>().swap(scene.vertices);
+            std::vector<uint32_t>().swap(scene.indices);
+            std::vector<slw::scene::PropVertex>().swap(scene.prop_vertices);
+            std::vector<uint32_t>().swap(scene.prop_indices);
+            std::vector<slw::scene::SkinnedVertex>().swap(scene.skinned_vertices);
+            std::vector<uint32_t>().swap(scene.skinned_indices);
+        }
 
         // Rebuild and restart 20 Hz simulation world for the newly loaded map.
         stop_sim();
@@ -878,7 +891,9 @@ struct RenderRuntime {
             }
         }
         sim_world.load(scene.entities, ent_bounds, scene.collision);
-        scene.collision = {};
+        if (!defer_cache_write) {
+            scene.collision = {};
+        }
         if (!scene.skeletons.empty() && !skel_bindings.empty()) {
             sim_world.set_skeleton_data(scene.skeletons, skel_bindings);
         }
@@ -916,6 +931,30 @@ struct RenderRuntime {
         last_frame_time = anim_start_time;
         start_sim();
 
+        const size_t dyn_entity_count = scene.dynamic_entities.size();
+        if (defer_cache_write) {
+            if (cache_writer_thread.joinable()) {
+                cache_writer_thread.join();
+            }
+            auto scene_for_cache = std::make_shared<slw::scene::WorldScene>(std::move(*loaded.scene_res));
+            auto cache_path = std::move(loaded.pending_cache_path);
+            const uint64_t fingerprint = loaded.cache_stats.source_fingerprint;
+            const auto cache_opts = loaded.pending_cache_options;
+            cache_writer_thread =
+                std::jthread([scene_ptr = std::move(scene_for_cache), path = std::move(cache_path), fingerprint,
+                              cache_opts]() {
+                    if (auto save_res = slw::scene::save_scene_cache(path, *scene_ptr, fingerprint, cache_opts);
+                        !save_res) {
+                        slw::log::warn("Failed to save scene cache '{}': {}", path.string(), save_res.error().message);
+                    } else {
+                        std::error_code ec;
+                        const auto sz = std::filesystem::file_size(path, ec);
+                        slw::log::info("Saved scene cache '{}' ({:.1f} MB) [async]", path.string(),
+                                       static_cast<double>(ec ? 0u : sz) / (1024.0 * 1024.0));
+                    }
+                });
+        }
+
         const float commit_ms =
             std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - commit_start).count();
         const float total_ms = loaded.load_ms + commit_ms;
@@ -928,7 +967,7 @@ struct RenderRuntime {
         slw::log::info("Daemon loaded map '{}' in {:.1f} ms (loader={:.1f} ms, commit={:.1f} ms, cache={}, "
                        "dynEntities={}, RAM={:.1f} MB)",
                        loaded_map, total_ms, loaded.load_ms, commit_ms,
-                       loaded.cache_stats.cache_hit ? "HIT" : "MISS", scene.dynamic_entities.size(),
+                       loaded.cache_stats.cache_hit ? "HIT" : "MISS", dyn_entity_count,
                        query_working_set_mb());
         return {};
     }
@@ -961,6 +1000,12 @@ struct RenderRuntime {
         release_gpu();
         if (!hwnd || !IsWindow(hwnd) || width == 0 || height == 0) {
             return slw::make_error(slw::ErrorCode::HostError, "Invalid wallpaper HWND/dimensions for GPU init");
+        }
+
+        // Overlap async CPU map loading (VFS mount, cache/BSP build, nav BVH, audio prep) with
+        // Vulkan device/swapchain/pipeline initialization so the scene is ready as soon as GPU init finishes.
+        if (!sync_load) {
+            queue_async_load(cfg);
         }
 
         slw::rhi::vk::DeviceCreateInfo dev_info{};
@@ -996,8 +1041,6 @@ struct RenderRuntime {
                 release_gpu();
                 return r;
             }
-        } else {
-            queue_async_load(cfg);
         }
         return {};
     }
@@ -1086,11 +1129,13 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
 
         {
             std::unique_lock lock(shared.mutex);
+            const auto can_render_now = [&]() {
+                return !shared.pause_state.is_paused() && shared.wallpaper_hwnd != nullptr && shared.width > 0 &&
+                       shared.height > 0;
+            };
             const auto wake_pred = [&]() {
                 return shared.shutdown_requested || shared.gpu_release_requested ||
-                       (rt.gpu_ready && shared.async_load_ready) ||
-                       (!shared.pause_state.is_paused() && shared.wallpaper_hwnd != nullptr && shared.width > 0 &&
-                        shared.height > 0 && (!rt.gpu_ready || rt.has_loaded_scene));
+                       (can_render_now() && (!rt.gpu_ready || rt.has_loaded_scene || shared.async_load_ready));
             };
             const bool paused_before_wait = shared.pause_state.is_paused();
             if (paused_before_wait) {
@@ -1119,12 +1164,13 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             if (shared.gpu_release_requested) {
                 do_release = true;
             } else if (!do_idle_release) {
-                do_check_load_ready = shared.async_load_ready;
-                shared.async_load_ready = false;
+                if (can_render_now() && rt.gpu_ready && shared.async_load_ready) {
+                    do_check_load_ready = true;
+                    shared.async_load_ready = false;
+                }
                 // Only consume resize/reload once unpaused with a loaded scene and valid surface so
                 // events arriving while paused or during initial async load are never dropped.
-                if (rt.has_loaded_scene && !shared.pause_state.is_paused() && shared.wallpaper_hwnd != nullptr &&
-                    shared.width > 0 && shared.height > 0) {
+                if (rt.has_loaded_scene && can_render_now()) {
                     do_resize = shared.display_resize_pending;
                     shared.display_resize_pending = false;
                     do_reload = shared.config_reload_pending;

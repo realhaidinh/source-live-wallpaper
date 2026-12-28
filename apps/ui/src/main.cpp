@@ -217,6 +217,9 @@ struct UiAppState {
     bool dirty = true;
     std::vector<std::byte> last_telemetry_payload;
     std::chrono::steady_clock::time_point last_poll_time{};
+    bool waiting_for_launch_connect = false;
+    std::chrono::steady_clock::time_point launch_connect_deadline{};
+    std::chrono::steady_clock::time_point next_launch_retry{};
 
     void set_status(std::string msg, bool is_err = false) {
         status_text = std::move(msg);
@@ -345,16 +348,44 @@ struct UiAppState {
         last_poll_time = std::chrono::steady_clock::now();
     }
 
-    bool try_connect() {
-        if (auto r = client.connect(pipe_name, 1000u); !r) {
+    bool try_connect(uint32_t timeout_ms = 1000u) {
+        if (auto r = client.connect(pipe_name, timeout_ms); !r) {
             connected = false;
             set_status("slw-daemon is not running (" + r.error().message + ")", true);
             return false;
         }
         connected = true;
+        waiting_for_launch_connect = false;
         set_status("Connected to slw-daemon v" + client.daemon_version(), false);
         refresh_all();
         return true;
+    }
+
+    void begin_launch_connect_wait() {
+        const auto now = std::chrono::steady_clock::now();
+        waiting_for_launch_connect = true;
+        launch_connect_deadline = now + std::chrono::seconds(5);
+        next_launch_retry = now + std::chrono::milliseconds(40);
+        set_status("Launched slw-daemon.exe; waiting to connect...", false);
+    }
+
+    void poll_launch_connect() {
+        if (!waiting_for_launch_connect || connected) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_launch_retry) return;
+        if (auto r = client.connect(pipe_name, 25u); r) {
+            connected = true;
+            waiting_for_launch_connect = false;
+            set_status("Connected to slw-daemon v" + client.daemon_version(), false);
+            refresh_all();
+            return;
+        }
+        if (now >= launch_connect_deadline) {
+            waiting_for_launch_connect = false;
+            set_status("Timed out waiting for slw-daemon.exe to start", true);
+            return;
+        }
+        next_launch_retry = now + std::chrono::milliseconds(40);
     }
 
     void handle_ack_response(const slw::Result<slw::ipc::Frame>& r) {
@@ -578,9 +609,7 @@ void draw_ui(UiAppState& app) {
         ImGui::SameLine();
         if (ImGui::Button("Launch slw-daemon", ImVec2(160, 32))) {
             if (launch_daemon_process()) {
-                app.set_status("Launched slw-daemon.exe; waiting to connect...", false);
-                Sleep(400);
-                app.try_connect();
+                app.begin_launch_connect_wait();
             } else {
                 app.set_status("Failed to launch slw-daemon.exe", true);
             }
@@ -1318,6 +1347,11 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
                         std::chrono::duration_cast<std::chrono::milliseconds>(now - app.last_poll_time);
                     const auto remaining = std::chrono::milliseconds(500) - elapsed;
                     timeout_ms = (remaining.count() > 0) ? static_cast<DWORD>(remaining.count()) : 0u;
+                } else if (app.waiting_for_launch_connect) {
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto remaining =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(app.next_launch_retry - now);
+                    timeout_ms = (remaining.count() > 0) ? static_cast<DWORD>(remaining.count()) : 0u;
                 }
                 if (io.WantTextInput) {
                     timeout_ms = std::min<DWORD>(timeout_ms, 250u);
@@ -1341,10 +1375,14 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
                 }
             }
 
-            if (!is_minimized && app.connected) {
-                const auto now = std::chrono::steady_clock::now();
-                if (now - app.last_poll_time >= std::chrono::milliseconds(500)) {
-                    app.poll_telemetry();
+            if (!is_minimized) {
+                if (app.connected) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now - app.last_poll_time >= std::chrono::milliseconds(500)) {
+                        app.poll_telemetry();
+                    }
+                } else if (app.waiting_for_launch_connect) {
+                    app.poll_launch_connect();
                 }
             }
 
@@ -1383,6 +1421,8 @@ int WINAPI wWinMain(HINSTANCE h_instance, HINSTANCE, PWSTR, int) {
             if (now - app.last_poll_time >= std::chrono::milliseconds(500)) {
                 app.poll_telemetry();
             }
+        } else if (app.waiting_for_launch_connect) {
+            app.poll_launch_connect();
         }
 
         app.dirty = false;
