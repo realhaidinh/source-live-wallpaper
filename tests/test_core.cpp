@@ -650,7 +650,8 @@ TEST_CASE("GraphicsConfig shadows, volumetrics, and bloom defaults, round-trip, 
     CHECK(reparsed->graphics.volumetric_quality == slw::VolumetricQuality::Froxel);
     CHECK(reparsed->graphics.enable_bloom == true);
 
-    auto contact = slw::parse_config("[graphics]\nshadows = \"contact\"\nvolumetrics = \"screen_space\"\nbloom = false\n");
+    auto contact =
+        slw::parse_config("[graphics]\nshadows = \"contact\"\nvolumetrics = \"screen_space\"\nbloom = false\n");
     REQUIRE(contact.has_value());
     CHECK(contact->graphics.shadow_quality == slw::ShadowQuality::Contact);
     CHECK(contact->graphics.volumetric_quality == slw::VolumetricQuality::ScreenSpace);
@@ -713,10 +714,8 @@ TEST_CASE("GraphicsConfig color grading, RCAS, and vignette round-trip and valid
     CHECK(reparsed->graphics.rcas_strength == doctest::Approx(0.4f));
 
     const std::string_view bad_configs[] = {
-        "[graphics]\ncolor_grade = \"neon\"\n",
-        "[graphics]\nlut_strength = \"high\"\n",
-        "[graphics]\nlut_strength = 1.5\n",
-        "[graphics]\nvignette_strength = -0.1\n",
+        "[graphics]\ncolor_grade = \"neon\"\n", "[graphics]\nlut_strength = \"high\"\n",
+        "[graphics]\nlut_strength = 1.5\n",     "[graphics]\nvignette_strength = -0.1\n",
         "[graphics]\nrcas_strength = nan\n",
     };
     for (const auto bad_toml : bad_configs) {
@@ -761,15 +760,9 @@ TEST_CASE("Audio upgrade Config defaults, round-trip, and validation") {
     CHECK(off_cfg->audio_acoustics_quality == slw::AcousticsQuality::Off);
 
     const std::string_view bad_configs[] = {
-        "audio_ambience_volume = -0.1\n",
-        "audio_ambience_volume = 1.2\n",
-        "audio_music_volume = nan\n",
-        "audio_sfx_volume = inf\n",
-        "audio_dialogue_volume = -0.5\n",
-        "audio_output_mode = \"surround\"\n",
-        "audio_output_mode = 1\n",
-        "audio_acoustics_quality = \"ultra\"\n",
-        "audio_acoustics_quality = false\n",
+        "audio_ambience_volume = -0.1\n", "audio_ambience_volume = 1.2\n",         "audio_music_volume = nan\n",
+        "audio_sfx_volume = inf\n",       "audio_dialogue_volume = -0.5\n",        "audio_output_mode = \"surround\"\n",
+        "audio_output_mode = 1\n",        "audio_acoustics_quality = \"ultra\"\n", "audio_acoustics_quality = false\n",
     };
     for (const auto bad_toml : bad_configs) {
         auto r = slw::parse_config(bad_toml);
@@ -777,5 +770,40 @@ TEST_CASE("Audio upgrade Config defaults, round-trip, and validation") {
         if (!r.has_value()) {
             CHECK(r.error().code == slw::ErrorCode::ConfigError);
         }
+    }
+}
+
+TEST_CASE("Config::game parsing, normalization, defaults, and round-trip") {
+    // Omitting game defaults to ""
+    auto omitted = slw::parse_config(R"(map = "background01")");
+    REQUIRE(omitted.has_value());
+    CHECK(omitted->game.empty());
+
+    // Exact lowercase game id
+    auto bms = slw::parse_config(R"(game = "bms")");
+    REQUIRE(bms.has_value());
+    CHECK(bms->game == "bms");
+
+    // Trimmed and lowercased on parse
+    auto padded_upper = slw::parse_config(R"(game = " BMS ")");
+    REQUIRE(padded_upper.has_value());
+    CHECK(padded_upper->game == "bms");
+
+    // Round-trip serialization
+    slw::Config orig{};
+    orig.game = "bms";
+    const std::string serialized = slw::serialize_config(orig);
+    const bool has_game_line =
+        serialized.find("game = 'bms'") != std::string::npos || serialized.find("game = \"bms\"") != std::string::npos;
+    CHECK(has_game_line);
+    auto reparsed = slw::parse_config(serialized);
+    REQUIRE(reparsed.has_value());
+    CHECK(reparsed->game == "bms");
+
+    // Non-string game rejected with ConfigError
+    auto bad_game = slw::parse_config("game = 2\n");
+    CHECK(!bad_game.has_value());
+    if (!bad_game.has_value()) {
+        CHECK(bad_game.error().code == slw::ErrorCode::ConfigError);
     }
 }

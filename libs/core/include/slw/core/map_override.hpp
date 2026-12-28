@@ -55,6 +55,17 @@ struct MapVisualOverride {
 [[nodiscard]] std::filesystem::path map_override_path(const std::filesystem::path& overrides_dir,
                                                       std::string_view map_name);
 
+// Returns `<overrides_dir>/<game_id>/<stem>.toml` after sanitizing game_id and map_name.
+// Returns an empty path if game_id or map_name is empty or contains invalid / traversal segments.
+[[nodiscard]] std::filesystem::path map_override_path_for_game(const std::filesystem::path& overrides_dir,
+                                                               std::string_view game_id, std::string_view map_name);
+
+// Checks `<overrides_dir>/<game_id>/<stem>.toml` first, falling back to legacy flat
+// `<overrides_dir>/<stem>.toml` ONLY when game_id is empty or "hl2" (case-insensitive).
+// Returns an empty path if no override file exists or if game_id / map_name is invalid.
+[[nodiscard]] std::filesystem::path resolve_map_override_path(const std::filesystem::path& overrides_dir,
+                                                              std::string_view game_id, std::string_view map_name);
+
 [[nodiscard]] Result<MapVisualOverride> parse_map_override(std::string_view toml_text);
 [[nodiscard]] Result<std::optional<MapVisualOverride>> load_map_override_file(const std::filesystem::path& path);
 [[nodiscard]] uint64_t hash_map_override(const MapVisualOverride& ov) noexcept;

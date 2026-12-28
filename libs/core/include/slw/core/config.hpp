@@ -123,6 +123,7 @@ struct CameraOverride {
 };
 
 struct Config {
+    std::string game; // "" = auto-detect / default ("hl2"), or portable game ID (e.g. "hl2", "bms")
     std::filesystem::path game_dir;
     std::string map = "background05";
     uint32_t fps_cap = 30;

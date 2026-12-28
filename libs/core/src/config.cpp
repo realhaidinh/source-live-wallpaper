@@ -348,6 +348,14 @@ Result<Config> parse_config(std::string_view toml_text) {
     const toml::table& tbl = parsed.table();
     Config cfg{};
 
+    if (const toml::node* game_node = tbl.get("game")) {
+        auto sv = game_node->value<std::string_view>();
+        if (!sv) {
+            return make_error(ErrorCode::ConfigError, "'game' must be a string");
+        }
+        cfg.game = util::to_lower_ascii(util::trim_ascii(*sv));
+    }
+
     if (auto game_dir = tbl["game_dir"].value<std::string_view>()) {
         cfg.game_dir = std::filesystem::path(*game_dir);
     }
@@ -439,8 +447,7 @@ Result<Config> parse_config(std::string_view toml_text) {
         return std::unexpected(r.error());
     if (auto r = parse_root_unit_float("audio_music_volume", cfg.audio_music_volume); !r)
         return std::unexpected(r.error());
-    if (auto r = parse_root_unit_float("audio_sfx_volume", cfg.audio_sfx_volume); !r)
-        return std::unexpected(r.error());
+    if (auto r = parse_root_unit_float("audio_sfx_volume", cfg.audio_sfx_volume); !r) return std::unexpected(r.error());
     if (auto r = parse_root_unit_float("audio_dialogue_volume", cfg.audio_dialogue_volume); !r)
         return std::unexpected(r.error());
 
@@ -578,8 +585,7 @@ Result<Config> parse_config(std::string_view toml_text) {
         if (const toml::node* rt_mat_node = gfx_tbl->get("rt_material_reflections")) {
             auto b = rt_mat_node->value_exact<bool>();
             if (!b) {
-                return make_error(ErrorCode::ConfigError,
-                                  "Field 'graphics.rt_material_reflections' must be a boolean");
+                return make_error(ErrorCode::ConfigError, "Field 'graphics.rt_material_reflections' must be a boolean");
             }
             cfg.graphics.rt_material_reflections = *b;
         }
@@ -600,8 +606,7 @@ Result<Config> parse_config(std::string_view toml_text) {
             if (!n) return {};
             auto v = n->value<double>();
             if (!v || !std::isfinite(*v) || *v < 0.0 || *v > 1.0) {
-                return make_error(ErrorCode::ConfigError, "Field 'graphics.{}' must be a finite number in [0, 1]",
-                                  key);
+                return make_error(ErrorCode::ConfigError, "Field 'graphics.{}' must be a finite number in [0, 1]", key);
             }
             out_val = static_cast<float>(*v);
             return {};
@@ -626,6 +631,7 @@ Result<Config> load_config_file(const std::filesystem::path& path) {
 
 std::string serialize_config(const Config& cfg) {
     toml::table root;
+    root.insert("game", cfg.game);
     root.insert("game_dir", cfg.game_dir.generic_string());
     root.insert("map", cfg.map);
     const int64_t out_fps_cap = (cfg.fps_cap == 0u || cfg.fps_cap == 60u) ? static_cast<int64_t>(cfg.fps_cap) : 30;

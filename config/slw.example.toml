@@ -1,6 +1,9 @@
 # Source Live Wallpaper Engine configuration
 
-# Optional: leave empty to auto-detect Half-Life 2 via Steam registry + libraryfolders.vdf
+# Optional: portable game identifier ("hl2", "bms", or leave empty to auto-detect)
+game = ""
+
+# Optional: leave empty to auto-detect the selected game via Steam registry + libraryfolders.vdf
 game_dir = ""
 
 # Map name inside <game_dir>/maps (without .bsp extension)

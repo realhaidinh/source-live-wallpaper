@@ -21,6 +21,61 @@ TEST_CASE("map_override_path sanitizes map names and rejects traversal") {
     CHECK(slw::map_override_path(dir, "").empty());
 }
 
+TEST_CASE("map_override_path_for_game and resolve_map_override_path per-game isolation and legacy fallback") {
+    const std::filesystem::path virtual_dir("C:/slw/overrides");
+    CHECK(slw::map_override_path_for_game(virtual_dir, "bms", "background01") ==
+          virtual_dir / "bms" / "background01.toml");
+    CHECK(slw::map_override_path_for_game(virtual_dir, "BMS", "maps/Background01.BSP") ==
+          virtual_dir / "bms" / "background01.toml");
+    CHECK(slw::map_override_path_for_game(virtual_dir, "hl2_ep2", "ep2_background01") ==
+          virtual_dir / "hl2_ep2" / "ep2_background01.toml");
+
+    // Invalid game_id or map_name rejected cleanly
+    CHECK(slw::map_override_path_for_game(virtual_dir, "", "background01").empty());
+    CHECK(slw::map_override_path_for_game(virtual_dir, ".", "background01").empty());
+    CHECK(slw::map_override_path_for_game(virtual_dir, "..", "background01").empty());
+    CHECK(slw::map_override_path_for_game(virtual_dir, "../evil", "background01").empty());
+    CHECK(slw::map_override_path_for_game(virtual_dir, "a/b", "background01").empty());
+    CHECK(slw::map_override_path_for_game(virtual_dir, "a\\b", "background01").empty());
+    CHECK(slw::map_override_path_for_game(virtual_dir, "C:", "background01").empty());
+    CHECK(slw::map_override_path_for_game(virtual_dir, "bms", "../evil").empty());
+
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "slw_test_per_game_overrides";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir / "bms", ec);
+
+    const auto flat_bg01 = tmp_dir / "background01.toml";
+    const auto bms_bg01 = tmp_dir / "bms" / "background01.toml";
+    {
+        std::ofstream(flat_bg01) << "[bloom]\nscale = 0.5\n";
+        std::ofstream(bms_bg01) << "[bloom]\nscale = 0.8\n";
+    }
+
+    // HL2 falls back to legacy flat overrides/background01.toml when overrides/hl2/background01.toml is absent
+    CHECK(slw::resolve_map_override_path(tmp_dir, "hl2", "background01") == flat_bg01);
+    CHECK(slw::resolve_map_override_path(tmp_dir, "HL2", "background01") == flat_bg01);
+    CHECK(slw::resolve_map_override_path(tmp_dir, "", "background01") == flat_bg01);
+
+    // HL2 prefers overrides/hl2/background01.toml when present
+    std::filesystem::create_directories(tmp_dir / "hl2", ec);
+    const auto hl2_bg01 = tmp_dir / "hl2" / "background01.toml";
+    { std::ofstream(hl2_bg01) << "[bloom]\nscale = 0.6\n"; }
+    CHECK(slw::resolve_map_override_path(tmp_dir, "hl2", "background01") == hl2_bg01);
+
+    // BMS resolves overrides/bms/background01.toml when present
+    CHECK(slw::resolve_map_override_path(tmp_dir, "bms", "background01") == bms_bg01);
+
+    // BMS returns empty path (NOT flat overrides/background01.toml!) when overrides/bms/background01.toml is absent
+    std::filesystem::remove(bms_bg01, ec);
+    CHECK(slw::resolve_map_override_path(tmp_dir, "bms", "background01").empty());
+
+    // Traversal in game_id rejected even when flat file exists
+    CHECK(slw::resolve_map_override_path(tmp_dir, "../evil", "background01").empty());
+
+    std::filesystem::remove_all(tmp_dir, ec);
+}
+
 TEST_CASE("load_map_override_file returns nullopt when missing") {
     const auto missing = std::filesystem::temp_directory_path() / "slw_nonexistent_override_12345.toml";
     std::error_code ec;

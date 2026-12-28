@@ -29,8 +29,7 @@ Result<glm::vec3> parse_finite_vec3(const toml::node* node, std::string_view fie
     for (size_t i = 0; i < 3u; ++i) {
         const auto v = (*arr)[i].value<double>();
         if (!v.has_value() || !std::isfinite(*v)) {
-            return make_error(ErrorCode::ConfigError, "Override field '{}[{}]' must be a finite number", field_name,
-                              i);
+            return make_error(ErrorCode::ConfigError, "Override field '{}[{}]' must be a finite number", field_name, i);
         }
         out[static_cast<glm::length_t>(i)] = static_cast<float>(*v);
     }
@@ -40,8 +39,8 @@ Result<glm::vec3> parse_finite_vec3(const toml::node* node, std::string_view fie
 Result<float> parse_bounded_float(const toml::node* node, std::string_view field_name, double min_val, double max_val) {
     const auto v = node ? node->value<double>() : std::nullopt;
     if (!v.has_value() || !std::isfinite(*v) || *v < min_val || *v > max_val) {
-        return make_error(ErrorCode::ConfigError, "Override field '{}' must be a finite number in [{}, {}]",
-                          field_name, min_val, max_val);
+        return make_error(ErrorCode::ConfigError, "Override field '{}' must be a finite number in [{}, {}]", field_name,
+                          min_val, max_val);
     }
     return static_cast<float>(*v);
 }
@@ -106,6 +105,49 @@ std::filesystem::path map_override_path(const std::filesystem::path& overrides_d
     std::string filename(stem);
     filename += ".toml";
     return overrides_dir / filename;
+}
+
+std::filesystem::path map_override_path_for_game(const std::filesystem::path& overrides_dir, std::string_view game_id,
+                                                 std::string_view map_name) {
+    if (overrides_dir.empty() || game_id.empty() || map_name.empty()) {
+        return {};
+    }
+
+    std::string normalized_game = util::to_lower_ascii(game_id);
+    for (char c : normalized_game) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) {
+            return {};
+        }
+    }
+
+    return map_override_path(overrides_dir / normalized_game, map_name);
+}
+
+std::filesystem::path resolve_map_override_path(const std::filesystem::path& overrides_dir, std::string_view game_id,
+                                                std::string_view map_name) {
+    if (overrides_dir.empty() || map_name.empty()) {
+        return {};
+    }
+
+    if (!game_id.empty()) {
+        const auto per_game = map_override_path_for_game(overrides_dir, game_id, map_name);
+        if (per_game.empty()) {
+            return {};
+        }
+        if (util::file_exists_nothrow(per_game)) {
+            return per_game;
+        }
+        if (!util::equals_ignore_case(game_id, "hl2")) {
+            return {};
+        }
+    }
+
+    const auto legacy = map_override_path(overrides_dir, map_name);
+    if (!legacy.empty() && util::file_exists_nothrow(legacy)) {
+        return legacy;
+    }
+    return {};
 }
 
 Result<MapVisualOverride> parse_map_override(std::string_view toml_text) {
