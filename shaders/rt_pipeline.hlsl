@@ -356,6 +356,12 @@ void RayGenOpaqueReflect()
 
     float3 origin = worldPos + N * max(0.5f, viewDist * 0.001f);
     float3 col = TraceReflectionRay(origin, R, viewDist);
+    // Soft-compress extreme HDR sky fireflies on high-frequency bumped surfaces (no TAA/denoiser).
+    float peak = max(col.r, max(col.g, col.b));
+    if (peak > 2.5f)
+    {
+        col *= (2.5f + (peak - 2.5f) / (1.0f + (peak - 2.5f) * 0.5f)) / peak;
+    }
     g_rwTex2D[g_pc.outRwSlot][px] = float4(col, 1.0f);
 }
 

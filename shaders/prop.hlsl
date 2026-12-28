@@ -424,6 +424,26 @@ float4 PSMain(VSOutput input) : SV_Target0
             float3 reflDir = reflect(-V, n);
             float3 envRgb = SampleCubemapBlended(
                 input.worldPos, reflDir, cubeIdx, pd.packedEnvCube2AndBlend);
+#if !defined(SLW_PLANAR_CLIP) && !defined(SLW_MONITOR_CAMERA)
+            if ((pd.flags & (SLW_MAT_SKY3D | SLW_MAT_TRANSLUCENT)) == 0u &&
+                (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_REFLECT) != 0u)
+            {
+                float maxTint = max(envTint.r, max(envTint.g, envTint.b));
+                float reflStrength = mask * maxTint;
+                if (reflStrength >= 0.15f)
+                {
+                    bool halfRes = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_HALF_RES) != 0u;
+                    float4 rtRefl = SampleRtReflection(
+                        input.position.xy, input.position.z, n,
+                        g_frame.rtTexMeta.y, g_frame.rtTexMeta.w, g_frame.rtExtraMeta.x, halfRes);
+                    if (rtRefl.a > 0.5f)
+                    {
+                        float rtWeight = smoothstep(0.15f, 0.25f, reflStrength);
+                        envRgb = lerp(envRgb, rtRefl.rgb, rtWeight);
+                    }
+                }
+            }
+#endif
             if ((pd.flags & SLW_MAT_ENV_FRESNEL) != 0u)
             {
                 float ndotv = saturate(dot(n, V));

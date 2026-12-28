@@ -151,4 +151,64 @@ float3 SampleScreenRefract(float2 fragPosXY, float3 viewDir, float3 worldNormal,
     return g_textures[refractIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], uv).rgb * tint;
 }
 
+// Samples traced RT reflection buffer (full-res direct Load, or half-res depth/normal-aware 4-tap upsample).
+float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNormal,
+                          uint rtTexIdx, uint depthTexIdx, uint normTexIdx, bool halfRes)
+{
+    if (rtTexIdx == 0xFFFFFFFFu)
+    {
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    int2 rtMax = max(int2(g_frame.rtExtraMeta.zw) - int2(1, 1), int2(0, 0));
+    if (!halfRes)
+    {
+        int2 px = clamp(int2(fragPosXY), int2(0, 0), rtMax);
+        return g_textures[rtTexIdx].Load(int3(px, 0));
+    }
+
+    // Half-res bilateral 4-tap upsample rejecting depth/normal discontinuities (prevents silhouette/shoreline halos).
+    float2 halfCoord = fragPosXY * 0.5f - 0.5f;
+    int2 basePx = int2(floor(halfCoord));
+    float2 f = saturate(halfCoord - float2(basePx));
+    int2 fullMax = max(int2(g_frame.viewportAndSkyScale.xy) - int2(1, 1), int2(0, 0));
+
+    float3 sumCol = float3(0.0f, 0.0f, 0.0f);
+    float sumW = 0.0f;
+    [unroll]
+    for (int dy = 0; dy <= 1; ++dy)
+    {
+        [unroll]
+        for (int dx = 0; dx <= 1; ++dx)
+        {
+            int2 p = clamp(basePx + int2(dx, dy), int2(0, 0), rtMax);
+            float4 s = g_textures[rtTexIdx].Load(int3(p, 0));
+            if (s.a < 0.5f) continue;
+
+            float bw = ((dx == 0) ? (1.0f - f.x) : f.x) * ((dy == 0) ? (1.0f - f.y) : f.y);
+            float w = max(bw, 1e-3f);
+            if (depthTexIdx != 0xFFFFFFFFu)
+            {
+                int2 dp = (normTexIdx != 0xFFFFFFFFu) ? clamp(p * 2, int2(0, 0), fullMax) : p;
+                float tapD = g_textures[depthTexIdx].Load(int3(dp, 0)).r;
+                float dDiff = abs(tapD - fragRawDepth);
+                w *= exp(-dDiff * 400.0f);
+            }
+            if (normTexIdx != 0xFFFFFFFFu)
+            {
+                int2 np = clamp(p * 2, int2(0, 0), fullMax);
+                float3 tapN = g_textures[normTexIdx].Load(int3(np, 0)).xyz;
+                float nd = saturate(dot(shadingNormal, tapN));
+                w *= nd * nd;
+            }
+            sumCol += s.rgb * w;
+            sumW += w;
+        }
+    }
+    if (sumW <= 1e-4f)
+    {
+        return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return float4(sumCol / sumW, 1.0f);
+}
+
 #endif

@@ -384,8 +384,21 @@ float4 PSMain(VSOutput input) : SV_Target0
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], R).rgb * reflectTint;
     }
 
+    // Ray-traced water reflection (WaterDetail::RayTraced, full- or half-res per WaterReflectionQuality)
+    if (aboveWater && !isSky3D && (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_WATER) != 0u &&
+        g_frame.rtTexMeta.z != 0xFFFFFFFFu)
+    {
+        bool halfRes = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_HALF_RES) != 0u;
+        float4 rtWater = SampleRtReflection(
+            input.position.xy, input.position.z, waveN,
+            g_frame.rtTexMeta.z, g_frame.rtExtraMeta.y, 0xFFFFFFFFu, halfRes);
+        if (rtWater.a > 0.5f)
+        {
+            reflectCol = rtWater.rgb * reflectTint;
+        }
+    }
     // Phase 2: Planar reflection (full- or half-res per water_reflection_quality) on the dominant horizontal above-water plane.
-    if (aboveWater && !isSky3D && g_frame.planarReflParams.y > 0.5f &&
+    else if (aboveWater && !isSky3D && g_frame.planarReflParams.y > 0.5f &&
         geomN.z > 0.9f && abs(input.worldPos.z - g_frame.planarReflParams.x) < 2.0f)
     {
         float4 reflClip = mul(g_frame.planarReflViewProj, float4(input.worldPos, 1.0f));
