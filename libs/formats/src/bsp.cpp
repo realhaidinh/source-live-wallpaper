@@ -706,6 +706,7 @@ Result<BspFile> parse_bsp(std::span<const std::byte> bsp_bytes, const BspParseOp
             d.disp_tri_start = util::read_le<int32_t>(lump->bytes, base + 16);
             d.power = util::read_le<int32_t>(lump->bytes, base + 20);
             d.min_tess = util::read_le<int32_t>(lump->bytes, base + 24);
+            d.has_multiblend = (static_cast<uint32_t>(d.min_tess) & 0x40000000u) != 0u;
             d.smoothing_angle = util::read_le<float>(lump->bytes, base + 28);
             d.contents = util::read_le<int32_t>(lump->bytes, base + 32);
             d.map_face = util::read_le<uint16_t>(lump->bytes, base + 36);
@@ -733,9 +734,50 @@ Result<BspFile> parse_bsp(std::span<const std::byte> bsp_bytes, const BspParseOp
         }
     }
 
-    // 16. WorldLights (Lump 54 HDR / Lump 15 LDR, stride = 88 bytes)
+    // 15b. DispMultiBlend (Lump 61, 80 bytes per vertex)
     {
-        constexpr size_t k_disk_world_light_size = 88;
+        constexpr size_t k_disk_disp_multiblend_size = 80;
+        if (hdr.lumps[static_cast<size_t>(BspLump::DispMultiBlend)].file_length > 0) {
+            auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::DispMultiBlend, options.max_lump_bytes);
+            if (!lump) {
+                log::warn("Failed to extract DispMultiBlend lump 61: {}", lump.error().message);
+            } else if ((lump->bytes.size() % k_disk_disp_multiblend_size) != 0) {
+                log::warn("DispMultiBlend lump 61 byte length {} is not a multiple of {}", lump->bytes.size(),
+                          k_disk_disp_multiblend_size);
+            } else {
+                const size_t count = lump->bytes.size() / k_disk_disp_multiblend_size;
+                if (util::has_array_range(lump->bytes, 0, count, k_disk_disp_multiblend_size)) {
+                    bsp.disp_multiblends.resize(count);
+                    size_t pos = 0;
+                    bool ok = true;
+                    for (size_t i = 0; i < count && ok; ++i) {
+                        BspDispMultiBlend& mb = bsp.disp_multiblends[i];
+                        ok = util::read_le_checked(lump->bytes, pos, mb.multiblend.x) &&
+                             util::read_le_checked(lump->bytes, pos, mb.multiblend.y) &&
+                             util::read_le_checked(lump->bytes, pos, mb.multiblend.z) &&
+                             util::read_le_checked(lump->bytes, pos, mb.multiblend.w) &&
+                             util::read_le_checked(lump->bytes, pos, mb.alphablend.x) &&
+                             util::read_le_checked(lump->bytes, pos, mb.alphablend.y) &&
+                             util::read_le_checked(lump->bytes, pos, mb.alphablend.z) &&
+                             util::read_le_checked(lump->bytes, pos, mb.alphablend.w);
+                        for (size_t c = 0; c < 4 && ok; ++c) {
+                            ok = util::read_le_checked(lump->bytes, pos, mb.multiblend_colors[c].x) &&
+                                 util::read_le_checked(lump->bytes, pos, mb.multiblend_colors[c].y) &&
+                                 util::read_le_checked(lump->bytes, pos, mb.multiblend_colors[c].z);
+                        }
+                    }
+                    if (!ok) {
+                        bsp.disp_multiblends.clear();
+                    }
+                }
+            }
+        }
+    }
+
+    // 16. WorldLights (Lump 54 HDR / Lump 15 LDR; v0 = 88 bytes, v1 = 100 bytes with shadow_cast_offset)
+    {
+        constexpr size_t k_disk_world_light_v0_size = 88;
+        constexpr size_t k_disk_world_light_v1_size = 100;
         const bool use_hdr_wl =
             bsp.using_hdr && hdr.lumps[static_cast<size_t>(BspLump::WorldLightsHdr)].file_length > 0;
         const BspLump wl_lump_id = use_hdr_wl ? BspLump::WorldLightsHdr : BspLump::WorldLights;
@@ -744,35 +786,56 @@ Result<BspFile> parse_bsp(std::span<const std::byte> bsp_bytes, const BspParseOp
             if (!lump) {
                 log::warn("Failed to extract WorldLights lump {}: {}", static_cast<uint32_t>(wl_lump_id),
                           lump.error().message);
-            } else if ((lump->bytes.size() % k_disk_world_light_size) != 0) {
-                log::warn("WorldLights lump {} byte length {} is not a multiple of {}",
-                          static_cast<uint32_t>(wl_lump_id), lump->bytes.size(), k_disk_world_light_size);
             } else {
-                const size_t count = lump->bytes.size() / k_disk_world_light_size;
-                bsp.world_lights.resize(count);
-                for (size_t i = 0; i < count; ++i) {
-                    const size_t base = i * k_disk_world_light_size;
-                    BspWorldLight& wl = bsp.world_lights[i];
-                    wl.origin = glm::vec3(util::read_le<float>(lump->bytes, base + 0),
-                                          util::read_le<float>(lump->bytes, base + 4),
-                                          util::read_le<float>(lump->bytes, base + 8));
-                    wl.intensity = glm::vec3(util::read_le<float>(lump->bytes, base + 12),
-                                             util::read_le<float>(lump->bytes, base + 16),
-                                             util::read_le<float>(lump->bytes, base + 20));
-                    wl.normal = glm::vec3(util::read_le<float>(lump->bytes, base + 24),
-                                          util::read_le<float>(lump->bytes, base + 28),
-                                          util::read_le<float>(lump->bytes, base + 32));
-                    wl.cluster = util::read_le<int32_t>(lump->bytes, base + 36);
-                    wl.type = static_cast<WorldLightType>(util::read_le<int32_t>(lump->bytes, base + 40));
-                    wl.style = util::read_le<int32_t>(lump->bytes, base + 44);
-                    wl.stop_dot = util::read_le<float>(lump->bytes, base + 48);
-                    wl.stop_dot2 = util::read_le<float>(lump->bytes, base + 52);
-                    wl.exponent = util::read_le<float>(lump->bytes, base + 56);
-                    wl.radius = util::read_le<float>(lump->bytes, base + 60);
-                    wl.constant_attn = util::read_le<float>(lump->bytes, base + 64);
-                    wl.linear_attn = util::read_le<float>(lump->bytes, base + 68);
-                    wl.quadratic_attn = util::read_le<float>(lump->bytes, base + 72);
-                    wl.flags = util::read_le<int32_t>(lump->bytes, base + 76);
+                const bool is_v1 = lump->version >= 1;
+                const size_t stride = is_v1 ? k_disk_world_light_v1_size : k_disk_world_light_v0_size;
+                if ((lump->bytes.size() % stride) != 0) {
+                    log::warn("WorldLights lump {} (v{}) byte length {} is not a multiple of {}",
+                              static_cast<uint32_t>(wl_lump_id), lump->version, lump->bytes.size(), stride);
+                } else {
+                    const size_t count = lump->bytes.size() / stride;
+                    if (util::has_array_range(lump->bytes, 0, count, stride)) {
+                        bsp.world_lights.resize(count);
+                        size_t pos = 0;
+                        bool ok = true;
+                        for (size_t i = 0; i < count && ok; ++i) {
+                            BspWorldLight& wl = bsp.world_lights[i];
+                            int32_t raw_type = 0;
+                            ok = util::read_le_checked(lump->bytes, pos, wl.origin.x) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.origin.y) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.origin.z) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.intensity.x) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.intensity.y) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.intensity.z) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.normal.x) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.normal.y) &&
+                                 util::read_le_checked(lump->bytes, pos, wl.normal.z);
+                            if (ok && is_v1) {
+                                ok = util::read_le_checked(lump->bytes, pos, wl.shadow_cast_offset.x) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.shadow_cast_offset.y) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.shadow_cast_offset.z);
+                            }
+                            if (ok) {
+                                ok = util::read_le_checked(lump->bytes, pos, wl.cluster) &&
+                                     util::read_le_checked(lump->bytes, pos, raw_type) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.style) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.stop_dot) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.stop_dot2) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.exponent) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.radius) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.constant_attn) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.linear_attn) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.quadratic_attn) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.flags) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.texinfo) &&
+                                     util::read_le_checked(lump->bytes, pos, wl.owner);
+                                wl.type = static_cast<WorldLightType>(raw_type);
+                            }
+                        }
+                        if (!ok) {
+                            bsp.world_lights.clear();
+                        }
+                    }
                 }
             }
         }

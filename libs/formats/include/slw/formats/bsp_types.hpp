@@ -43,6 +43,7 @@ enum class BspLump : uint32_t {
     LeafAmbientLightingHdr = 55,
     LeafAmbientLighting = 56,
     FacesHdr = 58,
+    DispMultiBlend = 61,
 };
 
 enum SurfaceFlags : uint32_t {
@@ -192,6 +193,7 @@ struct BspDispInfo {
     uint16_t map_face = 0;
     int32_t lightmap_alpha_start = 0;
     int32_t lightmap_sample_position_start = 0;
+    bool has_multiblend = false;
 
     [[nodiscard]] uint32_t grid_dimension() const noexcept {
         if (power < 2 || power > 4) return 0;
@@ -208,6 +210,12 @@ struct BspDispVert {
     glm::vec3 vec{ 0.0f };
     float dist = 0.0f;
     float alpha = 0.0f;
+};
+
+struct BspDispMultiBlend {
+    glm::vec4 multiblend{ 1.0f, 0.0f, 0.0f, 0.0f };
+    glm::vec4 alphablend{ 0.0f };
+    std::array<glm::vec3, 4> multiblend_colors{};
 };
 
 // Static prop flags inside GameLump 'sprp'.
@@ -251,6 +259,7 @@ struct BspWorldLight {
     glm::vec3 origin{ 0.0f };
     glm::vec3 intensity{ 0.0f };
     glm::vec3 normal{ 0.0f };
+    glm::vec3 shadow_cast_offset{ 0.0f };
     int32_t cluster = -1;
     WorldLightType type = WorldLightType::Point;
     int32_t style = 0;
@@ -262,6 +271,8 @@ struct BspWorldLight {
     float linear_attn = 0.0f;
     float quadratic_attn = 0.0f;
     int32_t flags = 0;
+    int32_t texinfo = -1;
+    int32_t owner = 0;
 };
 
 struct BspLeafAmbientIndex {

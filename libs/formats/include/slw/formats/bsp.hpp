@@ -61,6 +61,7 @@ struct BspFile {
     std::vector<uint16_t> leaf_faces;
     std::vector<BspDispInfo> disp_infos;
     std::vector<BspDispVert> disp_verts;
+    std::vector<BspDispMultiBlend> disp_multiblends;
     BspVisibility visibility;
 
     // M5: Static props & model lighting (GameLump 'sprp', WorldLights, LeafAmbientCubes)
