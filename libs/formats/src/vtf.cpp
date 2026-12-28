@@ -4,6 +4,7 @@
 #include "slw/core/simd.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace slw::formats {
@@ -13,6 +14,8 @@ namespace {
 constexpr uint32_t k_max_vtf_dimension = 16384u;
 constexpr uint32_t k_max_vtf_mip_levels = 16u;
 constexpr uint32_t k_max_vtf_resources = 64u;
+constexpr uint32_t k_max_sheet_sequences = 256u;
+constexpr uint32_t k_max_sheet_frames = 4096u;
 
 uint32_t mip_dim(uint32_t base, uint32_t mip) noexcept {
     const uint32_t d = base >> mip;
@@ -342,6 +345,110 @@ uint64_t compute_total_high_res_bytes(const VtfHeader& h, uint16_t face_count) n
     return total;
 }
 
+std::vector<VtfSheetSequence> parse_vtf_sheet_resource(std::span<const std::byte> vtf_bytes, const VtfHeader& h) {
+    if (h.version_minor < 3u || h.header_size < 80u || vtf_bytes.size() < 80u) {
+        return {};
+    }
+
+    const uint32_t num_resources = util::read_le<uint32_t>(vtf_bytes, 76u);
+    if (num_resources > k_max_vtf_resources || !util::has_array_range(h.header_size, 80u, num_resources, 8u) ||
+        !util::has_array_range(vtf_bytes, 80u, num_resources, 8u)) {
+        return {};
+    }
+
+    for (uint32_t i = 0; i < num_resources; ++i) {
+        const size_t entry_ofs = 80u + static_cast<size_t>(i) * 8u;
+        const uint8_t t0 = std::to_integer<uint8_t>(vtf_bytes[entry_ofs + 0u]);
+        const uint8_t t1 = std::to_integer<uint8_t>(vtf_bytes[entry_ofs + 1u]);
+        const uint8_t t2 = std::to_integer<uint8_t>(vtf_bytes[entry_ofs + 2u]);
+        const uint8_t res_flags = std::to_integer<uint8_t>(vtf_bytes[entry_ofs + 3u]);
+
+        // Tag 0x10 0x00 0x00 = VTF_RSRC_SHEET
+        if (t0 != 0x10u || t1 != 0x00u || t2 != 0x00u) {
+            continue;
+        }
+        // Flag bit 0x02 (RSRCF_HAS_NO_DATA_CHUNK) means no external payload chunk
+        if ((res_flags & 0x02u) != 0u) {
+            return {};
+        }
+
+        const uint32_t res_ofs = util::read_le<uint32_t>(vtf_bytes, entry_ofs + 4u);
+        if (!util::has_range(vtf_bytes, res_ofs, sizeof(uint32_t))) {
+            return {};
+        }
+        const uint32_t chunk_size = util::read_le<uint32_t>(vtf_bytes, res_ofs);
+        const size_t payload_ofs = static_cast<size_t>(res_ofs) + sizeof(uint32_t);
+        if (!util::has_range(vtf_bytes, payload_ofs, chunk_size)) {
+            return {};
+        }
+
+        util::BinaryReader reader(vtf_bytes.subspan(payload_ofs, chunk_size));
+        int32_t version = -1;
+        int32_t num_sequences = 0;
+        if (!reader.read_pod(version) || !reader.read_pod(num_sequences)) {
+            return {};
+        }
+        if ((version != 0 && version != 1) || num_sequences <= 0 ||
+            static_cast<uint32_t>(num_sequences) > k_max_sheet_sequences) {
+            return {};
+        }
+
+        const size_t seq_count = static_cast<size_t>(num_sequences);
+        if (!util::has_array_range(reader.remaining(), 0u, seq_count, 16u)) {
+            return {};
+        }
+
+        const size_t frame_bytes = (version == 0) ? (5u * sizeof(float)) : (17u * sizeof(float));
+        std::vector<VtfSheetSequence> sequences;
+        sequences.reserve(seq_count);
+
+        for (size_t s = 0; s < seq_count; ++s) {
+            uint32_t seq_id = 0;
+            uint32_t clamp_raw = 0;
+            uint32_t num_frames = 0;
+            float total_time = 0.0f;
+            if (!reader.read_pod(seq_id) || !reader.read_pod(clamp_raw) || !reader.read_pod(num_frames) ||
+                !reader.read_pod(total_time) || !std::isfinite(total_time)) {
+                return {};
+            }
+            if (num_frames > k_max_sheet_frames || !util::has_array_range(reader.remaining(), 0u, num_frames, frame_bytes)) {
+                return {};
+            }
+
+            VtfSheetSequence seq{};
+            seq.sequence_id = seq_id;
+            seq.clamp = (clamp_raw != 0u);
+            seq.frames.reserve(num_frames);
+
+            for (uint32_t f = 0; f < num_frames; ++f) {
+                float duration = 0.0f;
+                float uv[4] = {};
+                if (!reader.read_pod(duration) || !reader.read_pod(uv)) {
+                    return {};
+                }
+                if (version == 1) {
+                    float extra_uv[12] = {};
+                    if (!reader.read_pod(extra_uv)) {
+                        return {};
+                    }
+                }
+                if (!std::isfinite(duration) || !std::isfinite(uv[0]) || !std::isfinite(uv[1]) ||
+                    !std::isfinite(uv[2]) || !std::isfinite(uv[3])) {
+                    return {};
+                }
+                seq.frames.push_back(
+                    VtfSheetFrame{ glm::vec4(uv[0], uv[1], uv[2], uv[3]), std::max(0.0f, duration) });
+            }
+
+            sequences.push_back(std::move(seq));
+        }
+
+        return sequences;
+    }
+
+    return {};
+}
+
 } // namespace
 
 std::string_view vtf_image_format_name(VtfImageFormat fmt) noexcept {
@@ -668,6 +775,7 @@ Result<VtfTexture> parse_vtf(std::span<const std::byte> vtf_bytes, const VtfDeco
         dst_cursor += item.dst_bytes;
     }
 
+    tex.sheet_sequences = parse_vtf_sheet_resource(vtf_bytes, h);
     return tex;
 }
 

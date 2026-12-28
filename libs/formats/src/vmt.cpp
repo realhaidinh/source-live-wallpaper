@@ -291,6 +291,11 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
                                    std::max(0.0f, finite_or(fc->b, 1.0f)));
     }
 
+    // SpriteCard parameters
+    mat.overbright_factor =
+        std::clamp(finite_or(root.find_float("$overbrightfactor").value_or(1.0f), 1.0f), 0.0f, 16.0f);
+    mat.add_self = std::clamp(finite_or(root.find_float("$addself").value_or(0.0f), 0.0f), 0.0f, 1.0f);
+
     // Parse TextureScroll, AnimatedTexture, and LinearRamp+TextureTransform proxies
     if (const KvNode* proxies = root.find_child("Proxies"); proxies && proxies->is_section) {
         bool has_base_scroll = false;
@@ -478,6 +483,8 @@ std::string_view shader_kind_name(ShaderKind kind) noexcept {
         return "LightmappedReflective";
     case ShaderKind::SolidEnergy:
         return "SolidEnergy";
+    case ShaderKind::SpriteCard:
+        return "SpriteCard";
     case ShaderKind::Patch:
         return "Patch";
     case ShaderKind::Unknown:
@@ -509,6 +516,7 @@ ShaderKind classify_shader_name(std::string_view shader_name) noexcept {
     if (lower == "decalmodulate") return ShaderKind::DecalModulate;
     if (lower == "lightmappedreflective") return ShaderKind::LightmappedReflective;
     if (lower == "solidenergy") return ShaderKind::SolidEnergy;
+    if (lower == "spritecard") return ShaderKind::SpriteCard;
     if (lower == "patch") return ShaderKind::Patch;
     return ShaderKind::Unknown;
 }

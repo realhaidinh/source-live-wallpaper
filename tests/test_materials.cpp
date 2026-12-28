@@ -1479,3 +1479,269 @@ TEST_CASE("VMT AnimatedTexture basetexture and LinearRamp+TextureTransform proxi
     CHECK(prec->tex2_scroll.x == doctest::Approx(0.5f).epsilon(0.001));
     CHECK(prec->tex2_scroll.y == doctest::Approx(0.0f).epsilon(0.001));
 }
+
+TEST_CASE("VMT parses SpriteCard shader, $overbrightfactor, and $addself with clamping") {
+    constexpr std::string_view k_spritecard_vmt = R"(
+        "SpriteCard"
+        {
+            "$basetexture" "particle/fire"
+            "$overbrightfactor" "2.5"
+            "$addself" "0.6"
+            "$translucent" "1"
+        }
+    )";
+    auto mat = slw::formats::parse_vmt_raw(k_spritecard_vmt, "materials/particle/fire.vmt");
+    REQUIRE(mat.has_value());
+    CHECK(mat->shader == slw::formats::ShaderKind::SpriteCard);
+    CHECK(slw::formats::shader_kind_name(mat->shader) == "SpriteCard");
+    CHECK(!mat->used_fallback);
+    CHECK(mat->base_texture == "materials/particle/fire.vtf");
+    CHECK(mat->translucent == true);
+    CHECK(mat->overbright_factor == doctest::Approx(2.5f));
+    CHECK(mat->add_self == doctest::Approx(0.6f));
+
+    // Defaults when omitted
+    constexpr std::string_view k_defaults_vmt = R"(
+        "SpriteCard"
+        {
+            "$basetexture" "particle/smoke"
+        }
+    )";
+    auto def_mat = slw::formats::parse_vmt_raw(k_defaults_vmt, "materials/particle/smoke.vmt");
+    REQUIRE(def_mat.has_value());
+    CHECK(def_mat->shader == slw::formats::ShaderKind::SpriteCard);
+    CHECK(def_mat->overbright_factor == doctest::Approx(1.0f));
+    CHECK(def_mat->add_self == doctest::Approx(0.0f));
+
+    // Negative values clamped to 0
+    constexpr std::string_view k_neg_vmt = R"(
+        "SpriteCard"
+        {
+            "$overbrightfactor" "-3.0"
+            "$addself" "-0.5"
+        }
+    )";
+    auto neg_mat = slw::formats::parse_vmt_raw(k_neg_vmt);
+    REQUIRE(neg_mat.has_value());
+    CHECK(neg_mat->overbright_factor == doctest::Approx(0.0f));
+    CHECK(neg_mat->add_self == doctest::Approx(0.0f));
+
+    // Out-of-range high values clamped to [0, 16] and [0, 1]
+    constexpr std::string_view k_high_vmt = R"(
+        "SpriteCard"
+        {
+            "$overbrightfactor" "42.0"
+            "$addself" "2.5"
+        }
+    )";
+    auto high_mat = slw::formats::parse_vmt_raw(k_high_vmt);
+    REQUIRE(high_mat.has_value());
+    CHECK(high_mat->overbright_factor == doctest::Approx(16.0f));
+    CHECK(high_mat->add_self == doctest::Approx(1.0f));
+
+    // NaN / Inf values sanitized to defaults
+    constexpr std::string_view k_nan_vmt = R"(
+        "SpriteCard"
+        {
+            "$overbrightfactor" "nan"
+            "$addself" "inf"
+        }
+    )";
+    auto nan_mat = slw::formats::parse_vmt_raw(k_nan_vmt);
+    REQUIRE(nan_mat.has_value());
+    CHECK(nan_mat->overbright_factor == doctest::Approx(1.0f));
+    CHECK(nan_mat->add_self == doctest::Approx(0.0f));
+}
+
+TEST_CASE("VTF v7.3+ RSRC_SHEET sprite-sheet parsing (v0, v1, and malformed fallback)") {
+    auto append_pod = [](std::vector<std::byte>& buf, const auto& val) {
+        const size_t pos = buf.size();
+        buf.resize(pos + sizeof(val));
+        std::memcpy(buf.data() + pos, &val, sizeof(val));
+    };
+
+    auto build_vtf_with_sheet = [&](const std::vector<std::byte>& sheet_payload,
+                                    uint32_t override_sheet_ofs = 0u) -> std::vector<std::byte> {
+        const uint32_t header_size = 96u; // 80 + 2 resources * 8
+        const uint16_t width = 2u;
+        const uint16_t height = 2u;
+        const std::vector<std::byte> pixels(width * height * 4u, std::byte{ 0xAA });
+        const uint32_t sheet_ofs =
+            (override_sheet_ofs != 0u) ? override_sheet_ofs : static_cast<uint32_t>(header_size + pixels.size());
+
+        std::vector<std::byte> out(header_size, std::byte{ 0 });
+        std::memcpy(out.data() + 0, "VTF\0", 4);
+        const uint32_t major = 7u;
+        const uint32_t minor = 3u;
+        std::memcpy(out.data() + 4, &major, 4);
+        std::memcpy(out.data() + 8, &minor, 4);
+        std::memcpy(out.data() + 12, &header_size, 4);
+        std::memcpy(out.data() + 16, &width, 2);
+        std::memcpy(out.data() + 18, &height, 2);
+        const uint32_t flags = slw::formats::k_vtf_srgb;
+        std::memcpy(out.data() + 20, &flags, 4);
+        const uint16_t frames = 1u;
+        std::memcpy(out.data() + 24, &frames, 2);
+        const int32_t hi_fmt = static_cast<int32_t>(slw::formats::VtfImageFormat::Rgba8888);
+        std::memcpy(out.data() + 52, &hi_fmt, 4);
+        out[56] = std::byte{ 1 };
+        const int32_t lo_fmt = static_cast<int32_t>(slw::formats::VtfImageFormat::None);
+        std::memcpy(out.data() + 57, &lo_fmt, 4);
+        const uint16_t depth = 1u;
+        std::memcpy(out.data() + 63, &depth, 2);
+
+        const uint32_t num_res = 2u;
+        std::memcpy(out.data() + 76, &num_res, 4);
+        // Resource 0: high-res image (0x30, 0x00, 0x00)
+        out[80] = std::byte{ 0x30 };
+        std::memcpy(out.data() + 84, &header_size, 4);
+        // Resource 1: RSRC_SHEET (0x10, 0x00, 0x00)
+        out[88] = std::byte{ 0x10 };
+        std::memcpy(out.data() + 92, &sheet_ofs, 4);
+
+        out.insert(out.end(), pixels.begin(), pixels.end());
+        if (override_sheet_ofs == 0u) {
+            const uint32_t payload_size = static_cast<uint32_t>(sheet_payload.size());
+            append_pod(out, payload_size);
+            out.insert(out.end(), sheet_payload.begin(), sheet_payload.end());
+        }
+        return out;
+    };
+
+    // 1. Version 0 RSRC_SHEET (1 vec4 per frame)
+    {
+        std::vector<std::byte> sheet;
+        append_pod(sheet, int32_t{ 0 }); // version 0
+        append_pod(sheet, int32_t{ 2 }); // 2 sequences
+
+        // Sequence 0: id=0, clamp=false, 2 frames
+        append_pod(sheet, uint32_t{ 0 });
+        append_pod(sheet, uint32_t{ 0 });
+        append_pod(sheet, uint32_t{ 2 });
+        append_pod(sheet, 1.5f);
+        append_pod(sheet, 0.5f);
+        append_pod(sheet, 0.0f);
+        append_pod(sheet, 0.0f);
+        append_pod(sheet, 0.5f);
+        append_pod(sheet, 0.5f);
+        append_pod(sheet, 1.0f);
+        append_pod(sheet, 0.5f);
+        append_pod(sheet, 0.0f);
+        append_pod(sheet, 1.0f);
+        append_pod(sheet, 0.5f);
+
+        // Sequence 1: id=3, clamp=true, 1 frame
+        append_pod(sheet, uint32_t{ 3 });
+        append_pod(sheet, uint32_t{ 1 });
+        append_pod(sheet, uint32_t{ 1 });
+        append_pod(sheet, 0.25f);
+        append_pod(sheet, 0.25f);
+        append_pod(sheet, 0.0f);
+        append_pod(sheet, 0.5f);
+        append_pod(sheet, 0.5f);
+        append_pod(sheet, 1.0f);
+
+        auto vtf = build_vtf_with_sheet(sheet);
+        auto parsed = slw::formats::parse_vtf(vtf);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->sheet_sequences.size() == 2u);
+
+        CHECK(parsed->sheet_sequences[0].sequence_id == 0u);
+        CHECK(parsed->sheet_sequences[0].clamp == false);
+        REQUIRE(parsed->sheet_sequences[0].frames.size() == 2u);
+        CHECK(parsed->sheet_sequences[0].frames[0].duration == doctest::Approx(0.5f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.x == doctest::Approx(0.0f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.y == doctest::Approx(0.0f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.z == doctest::Approx(0.5f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.w == doctest::Approx(0.5f));
+        CHECK(parsed->sheet_sequences[0].frames[1].duration == doctest::Approx(1.0f));
+        CHECK(parsed->sheet_sequences[0].frames[1].uv_min_max.x == doctest::Approx(0.5f));
+        CHECK(parsed->sheet_sequences[0].frames[1].uv_min_max.z == doctest::Approx(1.0f));
+
+        CHECK(parsed->sheet_sequences[1].sequence_id == 3u);
+        CHECK(parsed->sheet_sequences[1].clamp == true);
+        REQUIRE(parsed->sheet_sequences[1].frames.size() == 1u);
+        CHECK(parsed->sheet_sequences[1].frames[0].duration == doctest::Approx(0.25f));
+        CHECK(parsed->sheet_sequences[1].frames[0].uv_min_max.y == doctest::Approx(0.5f));
+        CHECK(parsed->sheet_sequences[1].frames[0].uv_min_max.w == doctest::Approx(1.0f));
+    }
+
+    // 2. Version 1 RSRC_SHEET (4 vec4s per frame -> stores first vec4 in uv_min_max)
+    {
+        std::vector<std::byte> sheet;
+        append_pod(sheet, int32_t{ 1 }); // version 1
+        append_pod(sheet, int32_t{ 1 }); // 1 sequence
+        append_pod(sheet, uint32_t{ 7 });
+        append_pod(sheet, uint32_t{ 1 });
+        append_pod(sheet, uint32_t{ 2 });
+        append_pod(sheet, 2.0f);
+
+        // Frame 0
+        append_pod(sheet, 0.75f);
+        append_pod(sheet, 0.1f);
+        append_pod(sheet, 0.2f);
+        append_pod(sheet, 0.3f);
+        append_pod(sheet, 0.4f);
+        for (int extra = 0; extra < 12; ++extra) {
+            append_pod(sheet, 0.99f);
+        }
+
+        // Frame 1
+        append_pod(sheet, 1.25f);
+        append_pod(sheet, 0.5f);
+        append_pod(sheet, 0.6f);
+        append_pod(sheet, 0.7f);
+        append_pod(sheet, 0.8f);
+        for (int extra = 0; extra < 12; ++extra) {
+            append_pod(sheet, 0.11f);
+        }
+
+        auto vtf = build_vtf_with_sheet(sheet);
+        auto parsed = slw::formats::parse_vtf(vtf);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->sheet_sequences.size() == 1u);
+        CHECK(parsed->sheet_sequences[0].sequence_id == 7u);
+        CHECK(parsed->sheet_sequences[0].clamp == true);
+        REQUIRE(parsed->sheet_sequences[0].frames.size() == 2u);
+        CHECK(parsed->sheet_sequences[0].frames[0].duration == doctest::Approx(0.75f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.x == doctest::Approx(0.1f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.y == doctest::Approx(0.2f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.z == doctest::Approx(0.3f));
+        CHECK(parsed->sheet_sequences[0].frames[0].uv_min_max.w == doctest::Approx(0.4f));
+        CHECK(parsed->sheet_sequences[0].frames[1].duration == doctest::Approx(1.25f));
+        CHECK(parsed->sheet_sequences[0].frames[1].uv_min_max.x == doctest::Approx(0.5f));
+        CHECK(parsed->sheet_sequences[0].frames[1].uv_min_max.y == doctest::Approx(0.6f));
+        CHECK(parsed->sheet_sequences[0].frames[1].uv_min_max.z == doctest::Approx(0.7f));
+        CHECK(parsed->sheet_sequences[0].frames[1].uv_min_max.w == doctest::Approx(0.8f));
+    }
+
+    // 3. Truncated / malformed RSRC_SHEET chunks are ignored safely without failing VTF decode
+    {
+        std::vector<std::byte> truncated_sheet;
+        append_pod(truncated_sheet, int32_t{ 0 }); // version 0
+        append_pod(truncated_sheet, int32_t{ 1 }); // 1 sequence
+        append_pod(truncated_sheet, uint32_t{ 0 });
+        append_pod(truncated_sheet, uint32_t{ 0 });
+        append_pod(truncated_sheet, uint32_t{ 5 }); // claims 5 frames, provides 0
+        append_pod(truncated_sheet, 1.0f);
+
+        auto vtf_trunc = build_vtf_with_sheet(truncated_sheet);
+        auto parsed_trunc = slw::formats::parse_vtf(vtf_trunc);
+        REQUIRE(parsed_trunc.has_value());
+        CHECK(parsed_trunc->sheet_sequences.empty());
+        CHECK(parsed_trunc->slice_data(0).size() == 16u);
+
+        std::vector<std::byte> bad_ver_sheet;
+        append_pod(bad_ver_sheet, int32_t{ 99 }); // unsupported version
+        append_pod(bad_ver_sheet, int32_t{ 1 });
+        auto vtf_bad_ver = build_vtf_with_sheet(bad_ver_sheet);
+        auto parsed_bad_ver = slw::formats::parse_vtf(vtf_bad_ver);
+        REQUIRE(parsed_bad_ver.has_value());
+        CHECK(parsed_bad_ver->sheet_sequences.empty());
+
+        auto vtf_oob = build_vtf_with_sheet({}, 0xFFFFFFF0u);
+        auto parsed_oob = slw::formats::parse_vtf(vtf_oob);
+        REQUIRE(parsed_oob.has_value());
+        CHECK(parsed_oob->sheet_sequences.empty());
+    }
+}

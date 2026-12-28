@@ -3,6 +3,7 @@
 #include "slw/core/error.hpp"
 
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -117,6 +118,17 @@ struct VtfMipSlice {
     size_t data_size = 0;
 };
 
+struct VtfSheetFrame {
+    glm::vec4 uv_min_max{ 0.0f, 0.0f, 1.0f, 1.0f };
+    float duration = 0.0f;
+};
+
+struct VtfSheetSequence {
+    uint32_t sequence_id = 0;
+    bool clamp = false;
+    std::vector<VtfSheetFrame> frames;
+};
+
 struct VtfTexture {
     VtfHeader header{};
     GpuTextureFormat gpu_format = GpuTextureFormat::Rgba8;
@@ -125,6 +137,7 @@ struct VtfTexture {
     // Subresource slices ordered by mip_level (0 = largest -> mipmap_count - 1), then frame, then face.
     std::vector<VtfMipSlice> slices;
     std::vector<std::byte> pixel_data;
+    std::vector<VtfSheetSequence> sheet_sequences;
 
     [[nodiscard]] std::span<const std::byte> slice_data(uint32_t mip_level, uint32_t frame = 0,
                                                         uint32_t face = 0) const noexcept;

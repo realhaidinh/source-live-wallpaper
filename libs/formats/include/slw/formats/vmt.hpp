@@ -32,6 +32,7 @@ enum class ShaderKind : uint8_t {
     DecalModulate,
     LightmappedReflective,
     SolidEnergy,
+    SpriteCard,
     Patch,   // Only seen in raw unresolved parse_vmt_raw()
     Unknown, // Falls back to LightmappedGeneric rendering in M3 (Spec v3.1 Section 6.3)
 };
@@ -145,6 +146,10 @@ struct VmtMaterial {
     float min_reflectivity = 0.01f;
     float max_reflectivity = 0.1f;
     glm::vec3 flow_color{ 1.0f, 1.0f, 1.0f };
+
+    // SpriteCard parameters
+    float overbright_factor = 1.0f;
+    float add_self = 0.0f;
 
     // VFS mount sources consulted while loading/resolving this material (for cache invalidation on map swap).
     std::vector<vfs::MountSourceId> source_ids;
