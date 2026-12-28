@@ -28,6 +28,10 @@ inline constexpr uint32_t k_rt_class_sky3d_prop = 4u;
 inline constexpr uint32_t k_rt_geom_flag_index_u16 = 1u << 0u;
 inline constexpr uint32_t k_rt_geom_flag_alpha_test = 1u << 1u;
 
+inline constexpr uint32_t k_rt_mask_static = 0x01u;
+inline constexpr uint32_t k_rt_mask_dynamic = 0x02u;
+inline constexpr uint32_t k_rt_mask_all = 0xFFu;
+
 // 16 bytes exact (matches RtInstanceMeta in shaders/common/types.hlsli)
 struct RtInstanceMetaGpu {
     uint32_t geom_base = 0u;

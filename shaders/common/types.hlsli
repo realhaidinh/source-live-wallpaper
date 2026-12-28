@@ -323,6 +323,10 @@ static const uint SLW_RT_CLASS_SKY3D_PROP   = 4u;
 static const uint SLW_RT_GEOM_FLAG_INDEX_U16  = 1u << 0u;
 static const uint SLW_RT_GEOM_FLAG_ALPHA_TEST = 1u << 1u;
 
+static const uint SLW_RT_MASK_STATIC  = 0x01u;
+static const uint SLW_RT_MASK_DYNAMIC = 0x02u;
+static const uint SLW_RT_MASK_ALL     = 0xFFu;
+
 [[vk::binding(26, 0)]] ByteAddressBuffer g_rtSkinnedPosRead[3];
 [[vk::binding(27, 0)]] StructuredBuffer<RtInstanceMeta> g_rtInstances;
 [[vk::binding(28, 0)]] StructuredBuffer<RtGeometryMeta> g_rtGeometries;

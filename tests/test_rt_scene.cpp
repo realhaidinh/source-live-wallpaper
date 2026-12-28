@@ -112,6 +112,12 @@ TEST_CASE("RtScene alpha-test flags, geometry metadata packing, and Sync2 RT bar
     const VkMemoryBarrier2 b = slw::renderer::rt_detail::make_tlas_to_rt_shader_barrier();
     CHECK((b.srcStageMask & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR) != 0u);
     CHECK((b.dstStageMask & VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR) != 0u);
+
+    CHECK((slw::renderer::rt_detail::k_rt_mask_static & slw::renderer::rt_detail::k_rt_mask_dynamic) == 0u);
+    CHECK((slw::renderer::rt_detail::k_rt_mask_static & slw::renderer::rt_detail::k_rt_mask_all) ==
+          slw::renderer::rt_detail::k_rt_mask_static);
+    CHECK((slw::renderer::rt_detail::k_rt_mask_dynamic & slw::renderer::rt_detail::k_rt_mask_all) ==
+          slw::renderer::rt_detail::k_rt_mask_dynamic);
 }
 
 TEST_CASE("RtPipeline half-res extent rounds up for odd viewports (Review Focus #5)") {

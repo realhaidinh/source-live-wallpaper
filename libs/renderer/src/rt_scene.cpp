@@ -278,7 +278,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = identity_tlas_transform();
             inst.instanceCustomIndex = inst_meta_idx & 0xFFFFFFu;
-            inst.mask = 0xFFu;
+            inst.mask = rt_detail::k_rt_mask_static;
             inst.instanceShaderBindingTableRecordOffset = 0u; // World hit group
             inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
             inst.accelerationStructureReference = m_rhi->get_as_device_address(m_static_world_blas);
@@ -356,7 +356,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = rt_detail::build_tlas_transform(rp.model_pos, rp.model_quat);
             inst.instanceCustomIndex = inst_meta_idx & 0xFFFFFFu;
-            inst.mask = 0xFFu;
+            inst.mask = rt_detail::k_rt_mask_static;
             inst.instanceShaderBindingTableRecordOffset = 1u; // RigidProp hit group
             inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
             inst.accelerationStructureReference = blas_addr;
@@ -409,7 +409,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = identity_tlas_transform();
             inst.instanceCustomIndex = inst_meta_idx & 0xFFFFFFu;
-            inst.mask = 0xFFu;
+            inst.mask = rt_detail::k_rt_mask_static;
             inst.instanceShaderBindingTableRecordOffset = 0u; // World hit group
             inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
             inst.accelerationStructureReference = m_rhi->get_as_device_address(m_sky3d_world_blas);
@@ -813,7 +813,7 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
         VkAccelerationStructureInstanceKHR inst{};
         inst.transform = rt_detail::build_tlas_transform(db.model_matrix);
         inst.instanceCustomIndex = m_dynamic_brush_blases[it->second].instance_meta_index & 0xFFFFFFu;
-        inst.mask = 0xFFu;
+        inst.mask = rt_detail::k_rt_mask_dynamic;
         inst.instanceShaderBindingTableRecordOffset = 0u; // World hit group
         inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
         inst.accelerationStructureReference = m_dynamic_brush_blases[it->second].address;
@@ -834,7 +834,7 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = tm;
             inst.instanceCustomIndex = ref.instance_meta_index & 0xFFFFFFu;
-            inst.mask = 0xFFu;
+            inst.mask = rt_detail::k_rt_mask_dynamic;
             inst.instanceShaderBindingTableRecordOffset = 1u; // RigidProp hit group
             inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
             inst.accelerationStructureReference = ref.blas_address;
@@ -953,7 +953,7 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
                 VkAccelerationStructureInstanceKHR inst{};
                 inst.transform = rt_detail::build_tlas_transform(sf.model_pos, sf.model_quat);
                 inst.instanceCustomIndex = se.instance_meta_index & 0xFFFFFFu;
-                inst.mask = 0xFFu;
+                inst.mask = rt_detail::k_rt_mask_dynamic;
                 inst.instanceShaderBindingTableRecordOffset = 2u; // SkinnedProp hit group
                 inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
                 inst.accelerationStructureReference = se.blas_address[ring_slot];

@@ -285,7 +285,7 @@ void RayGenContactShadow()
     float3 sunDir = g_frame.sunDirAndIntensity.xyz;
     float facing = dot(N, sunDir);
     float viewDepth = LinearizeDepthRt(rawD, g_pc.zNear, g_pc.zFar);
-    if (facing <= 0.0f || viewDepth >= 2560.0f)
+    if (facing <= 0.0f || viewDepth >= 3072.0f)
     {
         g_rwTex2DFloat[g_pc.outRwSlot][px] = 1.0f;
         return;
@@ -293,33 +293,72 @@ void RayGenContactShadow()
 
     float2 uv = (float2(px) + 0.5f) / float2(g_pc.traceExtent);
     float3 worldPos = ReconstructWorldPos(uv, rawD);
-
-    ShadowPayload sp;
-    sp.hitT = -1.0f;
-
-    RayDesc ray;
-    ray.Origin = worldPos + N * max(0.35f, viewDepth * 0.0008f);
-    ray.Direction = sunDir;
-    ray.TMin = max(0.25f, viewDepth * 0.0005f);
-    ray.TMax = 56.0f;
-
-    TraceRay(
-        g_tlas[g_pc.tlasSlot],
-        RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
-        0xFFu,
-        3u, // RayContributionToHitGroupIndex = 3 (shadow hit groups 3..5)
-        0u,
-        1u, // MissShaderIndex = 1 (MissShadow)
-        ray,
-        sp);
+    float3 rayOrigin = worldPos + N * max(0.35f, viewDepth * 0.0008f);
+    float rayTMin = max(0.25f, viewDepth * 0.0005f);
 
     float vis = 1.0f;
-    if (sp.hitT >= 0.0f)
+
+    // 1. Dynamic / NPC shadows (not baked into BSP lightmaps): trace full shadow length at full strength.
     {
-        float tNorm = saturate(sp.hitT / 56.0f);
-        float fade = (1.0f - smoothstep(1024.0f, 2560.0f, viewDepth)) * smoothstep(0.0f, 0.25f, facing);
-        vis = 1.0f - 0.45f * fade * (1.0f - tNorm) * (1.0f - tNorm);
+        ShadowPayload dynSp;
+        dynSp.hitT = -1.0f;
+
+        RayDesc dynRay;
+        dynRay.Origin = rayOrigin;
+        dynRay.Direction = sunDir;
+        dynRay.TMin = rayTMin;
+        dynRay.TMax = 1024.0f;
+
+        TraceRay(
+            g_tlas[g_pc.tlasSlot],
+            RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+            SLW_RT_MASK_DYNAMIC,
+            3u, // RayContributionToHitGroupIndex = 3 (shadow hit groups 3..5)
+            0u,
+            1u, // MissShaderIndex = 1 (MissShadow)
+            dynRay,
+            dynSp);
+
+        if (dynSp.hitT >= 0.0f)
+        {
+            float distFade = 1.0f - smoothstep(1536.0f, 3072.0f, viewDepth);
+            float faceFade = smoothstep(0.0f, 0.15f, facing);
+            float rayFade = 1.0f - smoothstep(768.0f, 1024.0f, dynSp.hitT);
+            vis = 1.0f - distFade * faceFade * rayFade;
+        }
     }
+
+    // 2. Short-range static contact occlusion (subtle crease grounding without double-darkening baked lightmaps).
+    if (vis > 0.01f && viewDepth < 2560.0f)
+    {
+        ShadowPayload sp;
+        sp.hitT = -1.0f;
+
+        RayDesc ray;
+        ray.Origin = rayOrigin;
+        ray.Direction = sunDir;
+        ray.TMin = rayTMin;
+        ray.TMax = 56.0f;
+
+        TraceRay(
+            g_tlas[g_pc.tlasSlot],
+            RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+            SLW_RT_MASK_STATIC,
+            3u, // RayContributionToHitGroupIndex = 3 (shadow hit groups 3..5)
+            0u,
+            1u, // MissShaderIndex = 1 (MissShadow)
+            ray,
+            sp);
+
+        if (sp.hitT >= 0.0f)
+        {
+            float tNorm = saturate(sp.hitT / 56.0f);
+            float fade = (1.0f - smoothstep(1024.0f, 2560.0f, viewDepth)) * smoothstep(0.0f, 0.25f, facing);
+            float staticVis = 1.0f - 0.45f * fade * (1.0f - tNorm) * (1.0f - tNorm);
+            vis = min(vis, staticVis);
+        }
+    }
+
     g_rwTex2DFloat[g_pc.outRwSlot][px] = vis;
 }
 
