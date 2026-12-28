@@ -8,11 +8,10 @@ WorldPushConstants g_pc;
 struct VSInput
 {
     float3 position      : POSITION;
-    float2 octNormal     : NORMAL;
+    uint normalAndStride : NORMAL;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
-    float4 blendWeights  : TEXCOORD2;
-    float  bumpLmStrideU : TEXCOORD3;
+    uint packedBlend     : TEXCOORD2;
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
 
@@ -51,16 +50,23 @@ float3 PerturbNormalCotangent(float3 worldNormal, float3 dp1, float3 dp2, float2
     return (pLen > 1e-4f) ? (perturbed / pLen) : worldNormal;
 }
 
+float3 DecodeLayerNormal(float3 sampleValue, uint encoding)
+{
+    if (encoding == 0u) return sampleValue * 2.0f - 1.0f;
+    float2 xy = encoding == 1u ? sampleValue.xy : sampleValue.xy * 2.0f - 1.0f;
+    return float3(xy, sqrt(saturate(1.0f - dot(xy, xy))));
+}
+
 VSOutput VSMain(VSInput input)
 {
     VSOutput o;
     o.position = mul(g_pc.viewProj, float4(input.position, 1.0f));
     o.worldPos = input.position;
-    o.worldNormal = DecodeOctSnorm(input.octNormal);
+    o.worldNormal = DecodeWorldNormal(input.normalAndStride, input.packedBlend);
     o.baseUv = input.baseUv;
     o.lightmapUv = input.lightmapUv;
-    o.blendWeights = input.blendWeights;
-    o.bumpLmStrideU = input.bumpLmStrideU;
+    o.blendWeights = DecodeWorldWeights(input.normalAndStride, input.packedBlend);
+    o.bumpLmStrideU = f16tof32((input.normalAndStride >> 16u) & 0x7FFFu);
     o.viewDepth = o.position.w;
     o.drawIndex = input.drawIndex;
     return o;
@@ -126,7 +132,8 @@ float4 PSMain(VSOutput input) : SV_Target0
     float t = g_frame.camPosAndTime.w;
     float2 baseScroll = UnpackHalf2(wd.packedBaseScroll);
     float2 tex2Scroll = UnpackHalf2(wd.packedTex2Scroll);
-    float2 uv1 = input.baseUv + baseScroll * t;
+    bool is4Way = (wd.flags & SLW_MAT_4WAY_BLEND) != 0u;
+    float2 uv1 = (is4Way ? input.baseUv * tex2Scroll : input.baseUv) + baseScroll * t;
 
     float3 geomNormal = normalize(input.worldNormal);
 #if defined(SLW_WORLD_BAKED) || defined(SLW_WORLD_LOCAL)
@@ -166,7 +173,6 @@ float4 PSMain(VSOutput input) : SV_Target0
         albedo = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv1);
     }
 
-    bool is4Way = (wd.flags & SLW_MAT_4WAY_BLEND) != 0u;
     float4 w4 = float4(1.0f, 0.0f, 0.0f, 0.0f);
     float2 uv2_4w = input.baseUv;
     float2 uv3_4w = input.baseUv;
@@ -247,7 +253,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     {
         ApplyDetailTexture(
             baseRgb, wd.detailTexIndex, uv1,
-            wd.detailScale, wd.detailBlendFactor, wd.detailBlendMode);
+            wd.detailScale, wd.detailBlendFactor, wd.detailBlendMode & 0x00FFFFFFu);
     }
 
 #if !defined(SLW_WORLD_BAKED) && !defined(SLW_WORLD_LOCAL)
@@ -334,9 +340,13 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
             else
             {
-                float3 nSample = ((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
-                    ? float3(rawBumpSample.xy, sqrt(saturate(1.0f - dot(rawBumpSample.xy, rawBumpSample.xy))))
-                    : (rawBumpSample.xyz * 2.0f - 1.0f);
+                uint formats = wd.detailBlendMode >> 24u;
+                float3 flatNormal = float3(0.0f, 0.0f, 1.0f);
+                float3 n1 = (wd.flags & SLW_MAT_HAS_BUMP) != 0u ? DecodeLayerNormal(b1.xyz, formats & 3u) : flatNormal;
+                float3 n2 = wd.bumpTex2Index != 0xFFFFFFFFu ? DecodeLayerNormal(b2.xyz, (formats >> 2u) & 3u) : flatNormal;
+                float3 n3 = wd.bumpTex3Index != 0xFFFFFFFFu ? DecodeLayerNormal(b3.xyz, (formats >> 4u) & 3u) : flatNormal;
+                float3 n4 = wd.bumpTex4Index != 0xFFFFFFFFu ? DecodeLayerNormal(b4.xyz, formats >> 6u) : flatNormal;
+                float3 nSample = n1 * w4.x + n2 * w4.y + n3 * w4.z + n4 * w4.w;
                 float nLen = length(nSample);
                 bumpTangentNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
                 hasBumpTangentNormal = true;

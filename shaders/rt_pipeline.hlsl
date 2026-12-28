@@ -40,20 +40,6 @@ uint3 FetchTriangleIndices(uint bufSlot, RtGeometryMeta geom, uint primIdx)
     return uint3(i0, i1, i2);
 }
 
-float2 DecodeSnorm8x2(uint packed)
-{
-    int x = int(packed << 24u) >> 24;
-    int y = int(packed << 16u) >> 24;
-    return clamp(float2(float(x), float(y)) / 127.0f, -1.0f, 1.0f);
-}
-
-float2 DecodeSnorm16x2(uint packed)
-{
-    int x = int(packed << 16u) >> 16;
-    int y = int(packed) >> 16;
-    return clamp(float2(float(x), float(y)) / 32767.0f, -1.0f, 1.0f);
-}
-
 float2 DecodeUnorm16x2(uint packed)
 {
     return float2(float(packed & 0xFFFFu), float(packed >> 16u)) / 65535.0f;
@@ -120,7 +106,7 @@ float3 EvalDynamicLightsRt(float3 worldPos, float3 N)
         {
             float2 dots = UnpackHalf2(L.packedSpotDots);
             float cosAng = dot(-dir, L.spotDir);
-            atten *= smoothstep(dots.y, max(dots.x, dots.y + 1e-4f), cosAng);
+            atten *= SpotConeFactor(L.flags, dots.y, dots.x, cosAng);
         }
         accum += L.color * (ndl * atten);
     }
@@ -576,9 +562,15 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
     float w1 = attr.barycentrics.x;
     float w2 = attr.barycentrics.y;
 
-    float3 n0 = DecodeOctSnorm(DecodeSnorm8x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 12u)));
-    float3 n1 = DecodeOctSnorm(DecodeSnorm8x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 12u)));
-    float3 n2 = DecodeOctSnorm(DecodeSnorm8x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 12u)));
+    uint ns0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 12u);
+    uint blend0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 28u);
+    float3 n0 = DecodeWorldNormal(ns0, blend0);
+    uint ns1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 12u);
+    uint blend1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 28u);
+    float3 n1 = DecodeWorldNormal(ns1, blend1);
+    uint ns2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 12u);
+    uint blend2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 28u);
+    float3 n2 = DecodeWorldNormal(ns2, blend2);
     float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
     float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
 
@@ -597,9 +589,9 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
 
     if ((geom.matFlags & (SLW_MAT_DISPLACEMENT | SLW_MAT_4WAY_BLEND)) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
     {
-        float b0 = float((g_rtGeoBuffers[0].Load(idx.x * 32u + 28u) >> 8u) & 0xFFu) / 255.0f;
-        float b1 = float((g_rtGeoBuffers[0].Load(idx.y * 32u + 28u) >> 8u) & 0xFFu) / 255.0f;
-        float b2 = float((g_rtGeoBuffers[0].Load(idx.z * 32u + 28u) >> 8u) & 0xFFu) / 255.0f;
+        float b0 = DecodeWorldWeights(ns0, blend0).y;
+        float b1 = DecodeWorldWeights(ns1, blend1).y;
+        float b2 = DecodeWorldWeights(ns2, blend2).y;
         float blend = saturate(b0 * w0 + b1 * w1 + b2 * w2);
         float4 albedo2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
             g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);

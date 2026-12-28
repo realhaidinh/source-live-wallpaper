@@ -214,6 +214,14 @@ TEST_CASE("GpuWorldVertex unorm8x4 blend weight packing and GPU struct sizes") {
     CHECK(gv_w.y == doctest::Approx(0.3f).epsilon(k_eps));
     CHECK(gv_w.z == doctest::Approx(0.2f).epsilon(k_eps));
     CHECK(gv_w.w == doctest::Approx(0.1f).epsilon(k_eps));
-    CHECK(gv.bump_lm_stride_u != 0u);
+    CHECK(gv.bump_lm_stride_u == slw::scene::float_to_half(v.bump_lm_stride_u));
+    v.normal = glm::normalize(glm::vec3(1, 1, 0));
+    v.blend_weights = glm::vec4(0.75f, 0.25f, 0, 0);
+    const auto hl2 = slw::renderer::pack_world_vertex(v);
+    CHECK((hl2.bump_lm_stride_u & 0x8000u) != 0u);
+    CHECK((hl2.bump_lm_stride_u & 0x7FFFu) == gv.bump_lm_stride_u);
+    CHECK(hl2.oct_normal == 16384u);
+    CHECK((hl2.packed_blend_weights >> 16u) == 16384u);
+    CHECK((hl2.packed_blend_weights & 0xFFFFu) == 16384u);
 }
 #endif

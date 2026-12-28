@@ -637,7 +637,8 @@ struct BuilderContext {
             sm.pass_kind = RenderPassKind::Opaque;
         }
 
-        const bool want_srgb_albedo = !vmt.no_srgb;
+        // Modulate2x consumes a multiplier with a neutral midpoint of 0.5.
+        const bool want_srgb_albedo = !vmt.no_srgb && vmt.shader != formats::ShaderKind::DecalModulate;
         const std::string& primary_tex = (!vmt.base_texture.empty()) ? vmt.base_texture : vmt.hdr_compressed_texture;
         sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo);
         sm.base_texture2_idx = get_or_load_texture(vmt.base_texture2, want_srgb_albedo);
@@ -1477,11 +1478,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             dl.custom_pattern = ml.custom_pattern;
             dl.starts_on = ml.starts_on;
             dl.flags = (ml.starts_on ? ecs::k_light_flag_enabled : 0u) | ecs::k_light_flag_dynamic;
+            if (util::equals_ignore_case(ml.class_name, "newLight_Spot")) {
+                dl.flags |= ecs::spot_falloff_flags(ml.spot_exponent);
+            }
             scene.dynamic_lights.push_back(std::move(dl));
         }
 
-        // Black Mesa directional sun fallback: env_cascade_light (preferred) or newLight_Dir when no BSP Skylight.
-        if (!scene.sun_light.has_value()) {
+        // A cascade light overrides the baked sun. A standalone newLight_Dir fills a missing sun.
+        {
             auto parse_rgb_opt_scale = [](std::string_view text, glm::vec3& out_lin, float& out_scale) -> bool {
                 float vals[4] = { 255.0f, 255.0f, 255.0f, 255.0f };
                 size_t p = 0;
@@ -1556,10 +1560,20 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     dir_sun = sun;
                 }
             }
-            if (cascade_sun) {
-                scene.sun_light = cascade_sun;
-            } else if (dir_sun) {
-                scene.sun_light = dir_sun;
+            if (cascade_sun || (!scene.sun_light && dir_sun)) {
+                scene.sun_light = cascade_sun ? cascade_sun : dir_sun;
+                const auto& sun = *scene.sun_light;
+                // Keep clustered shading and shadow cascades aligned without counting the baked sun twice.
+                std::erase_if(scene.static_lights,
+                              [](const SceneLight& light) { return light.kind == ecs::LightKind::Directional; });
+                SceneLight light{};
+                light.kind = ecs::LightKind::Directional;
+                light.dir = sun.dir_to_sun;
+                light.linear_color = sun.linear_color;
+                light.intensity = sun.intensity;
+                light.radius = 0.0f;
+                light.flags = ecs::k_light_flag_enabled | ecs::k_light_flag_baked_in_lightmap;
+                scene.static_lights.push_back(std::move(light));
             }
         }
     }

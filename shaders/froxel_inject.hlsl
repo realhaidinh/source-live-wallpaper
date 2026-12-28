@@ -140,7 +140,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                             float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
                             float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
                             float coneCos = dot(-L, light.spotDir);
-                            cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+                            cone = SpotConeFactor(light.flags, stopDot2, stopDot, coneCos);
                             if (cone <= 0.0f) continue;
                         }
                         float r2 = distSq / radSq;

@@ -407,9 +407,13 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         const bool has_base_tex = m.base_texture_idx != scene::k_invalid_index &&
                                   m.base_texture_idx < m_impl->scene_textures.size() &&
                                   m_impl->scene_textures[m.base_texture_idx].is_valid();
+        // A translucent LightmappedReflective sheet without albedo adds only the
+        // masked reflection over a separately drawn floor.
+        const bool reflection_overlay = m.shader == formats::ShaderKind::LightmappedReflective &&
+                                        m.pass_kind == scene::RenderPassKind::Translucent && !has_base_tex;
         gm.has_base_tex = has_base_tex;
         gm.base_tex_bindless = has_base_tex ? tex_bindless[m.base_texture_idx] : m_impl->white_fallback_bindless;
-        if (!has_base_tex && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
+        if (!has_base_tex && !reflection_overlay && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
             log::info("Material without baseTexture: '{}' (shader={})", m.vmt_path,
                       formats::shader_kind_name(m.shader));
         }
@@ -582,7 +586,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             if (m_impl->monitor_color_bindless != rhi::k_invalid_bindless_index) {
                 gm.base_tex_bindless = m_impl->monitor_color_bindless;
             }
-        } else if (m.additive) {
+        } else if (m.additive || reflection_overlay) {
             gm.base_flags |= k_mat_flag_additive;
         }
         if (m.alpha_test && m.pass_kind == scene::RenderPassKind::AlphaTest) {
@@ -603,6 +607,17 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             if (m.water_fog_enable) gm.base_flags |= k_mat_flag_water_fog;
         } else if (m.shader == formats::ShaderKind::Lightmapped4WayBlend) {
             gm.base_flags |= k_mat_flag_4way_blend;
+            // Two bits per layer in the high byte of the world detail mode.
+            const uint32_t indices[] = { m.bump_texture_idx, m.bump_texture2_idx, m.bump_texture3_idx,
+                                         m.bump_texture4_idx };
+            for (uint32_t layer = 0; layer < 4; ++layer) {
+                if (indices[layer] >= scene.textures.size()) continue;
+                const auto fmt = scene.textures[indices[layer]].texture.gpu_format;
+                const uint32_t encoding = fmt == formats::GpuTextureFormat::Rg8Snorm ? 1u
+                                          : fmt == formats::GpuTextureFormat::Bc5    ? 2u
+                                                                                     : 0u;
+                gm.bump_encodings |= encoding << (2u * layer);
+            }
             if (m.ss_bump) gm.base_flags |= k_mat_flag_ss_bump;
         } else if (m.shader == formats::ShaderKind::DecalModulate) {
             gm.decal_modulate = true;
@@ -625,7 +640,9 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         gm.tint_and_alpha =
             (m.shader == formats::ShaderKind::SolidEnergy) ? glm::vec4(m.flow_color * m.color, m.alpha)
                                                            : glm::vec4(m.color, m.alpha);
-        if (!has_base_tex && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
+        if (reflection_overlay) {
+            gm.tint_and_alpha = glm::vec4(0.0f, 0.0f, 0.0f, m.alpha);
+        } else if (!has_base_tex && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
             // Dynamic render targets (e.g. _rt_Camera / dev_combinemonitor) have no VTF on disk.
             gm.tint_and_alpha = glm::vec4(0.06f, 0.09f, 0.11f, m.alpha);
         }
@@ -640,13 +657,15 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         gm.self_illum_tint_and_max = glm::vec4(m.self_illum_tint, m.self_illum_fresnel_minmax_exp.y);
         gm.self_illum_fresnel_exp = m.self_illum_fresnel_minmax_exp.z;
         gm.no_cull = m.no_cull;
-        gm.additive = m.additive && !monitor && !gm.decal_modulate;
+        gm.additive = (m.additive || reflection_overlay) && !monitor && !gm.decal_modulate;
         gm.pass_kind = m.pass_kind;
         gm.packed_env_tint_rg = pack_half2(effective_env_tint.r, effective_env_tint.g);
         gm.packed_env_tint_b_mod = static_cast<uint32_t>(scene::float_to_half(effective_env_tint.b)) |
                                    ((gm.blend_modulate_bindless & 0xFFFFu) << 16u);
         gm.packed_base_scroll = pack_half2(m.base_tex_scroll.x, m.base_tex_scroll.y);
-        gm.packed_tex2_scroll = pack_half2(m.tex2_scroll.x, m.tex2_scroll.y);
+        const auto scale_or_scroll =
+            m.shader == formats::ShaderKind::Lightmapped4WayBlend ? m.layer_uv_scale[0] : m.tex2_scroll;
+        gm.packed_tex2_scroll = pack_half2(scale_or_scroll.x, scale_or_scroll.y);
         gm.packed_uv_scale2 = pack_half2(m.layer_uv_scale[1].x, m.layer_uv_scale[1].y);
         gm.packed_uv_scale3 = pack_half2(m.layer_uv_scale[2].x, m.layer_uv_scale[2].y);
         gm.packed_uv_scale4 = pack_half2(m.layer_uv_scale[3].x, m.layer_uv_scale[3].y);

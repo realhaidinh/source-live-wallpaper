@@ -675,6 +675,9 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         lc.spot_exponent = ml.spot_exponent;
         lc.on = ml.starts_on;
         lc.flags = (ml.starts_on ? ecs::k_light_flag_enabled : 0u) | ecs::k_light_flag_dynamic;
+        if (util::equals_ignore_case(ml.class_name, "newLight_Spot")) {
+            lc.flags |= ecs::spot_falloff_flags(ml.spot_exponent);
+        }
         m_registry.emplace_or_replace<ecs::LightComponent>(handle, lc);
         // Source light_spot 'pitch' overrides angles.x (positive=up vs QAngle positive=down).
         if (ml.kind == 1) {

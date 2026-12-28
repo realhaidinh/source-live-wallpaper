@@ -284,7 +284,7 @@ float3 EvalClusterLightDiffuseSimple(GpuLightData light, float3 worldPos, float3
         float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
         float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
         float coneCos = dot(-toLight * invDist, light.spotDir);
-        cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+        cone = SpotConeFactor(light.flags, stopDot2, stopDot, coneCos);
         if (cone <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
     }
 
@@ -321,7 +321,7 @@ void EvalClusterLightDiffSpecSimple(
         float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
         float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
         float coneCos = dot(-L, light.spotDir);
-        cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+        cone = SpotConeFactor(light.flags, stopDot2, stopDot, coneCos);
         if (cone <= 0.0f) return;
     }
 
@@ -386,7 +386,7 @@ float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
         float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
         float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
         float coneCos = dot(-L, light.spotDir);
-        cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+        cone = SpotConeFactor(light.flags, stopDot2, stopDot, coneCos);
         if (cone <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
     }
 
@@ -795,7 +795,7 @@ float3 EvalClusterWaterLightSpecular(
         float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
         float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
         float coneCos = dot(-L, light.spotDir);
-        cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
+        cone = SpotConeFactor(light.flags, stopDot2, stopDot, coneCos);
         if (cone <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
     }
 

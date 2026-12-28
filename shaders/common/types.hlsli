@@ -92,6 +92,13 @@ struct GpuLightData
     uint   packedSpotDots; // f16x2: low16 = stopDot (inner), high16 = stopDot2 (outer)
 };
 
+float SpotConeFactor(uint flags, float outer, float inner, float cosine)
+{
+    float cone = smoothstep(outer, max(inner, outer + 1e-4f), cosine);
+    uint falloff = (flags >> 8u) & 255u;
+    return falloff == 0u ? cone : pow(cone, float(falloff) / 16.0f);
+}
+
 // 32 bytes exact
 struct ClusterAabb
 {
@@ -216,12 +223,12 @@ struct WorldDrawData
     uint   packedEnvTintRG;    // f16x2 (envTint.r, envTint.g)
     uint   packedEnvTintB_Mod; // low16 = f16(envTint.b), high16 = blendModulateTexIndex
     uint   packedBaseScroll;   // f16x2 (baseScroll.x, baseScroll.y)
-    uint   packedTex2Scroll;   // f16x2 (tex2Scroll.x, tex2Scroll.y)
+    uint   packedTex2Scroll;   // f16x2 secondary scroll, or first layer UV scale for 4-way
     float  seamlessScale;      // $seamless_scale (>0 enables triplanar UV projection)
     uint   detailTexIndex;
     float  detailScale;
     float  detailBlendFactor;
-    uint   detailBlendMode;
+    uint   detailBlendMode; // high byte stores four 2-bit bump encodings for 4-way
     uint   packedEnvCube2AndBlend; // low16 = cubemap2 bindless idx, high16 = f16(blendWeight)
     uint   packedEnvFresnelRG;     // f16x2 (fresnelMin, fresnelMax)
     float  envFresnelExp;
@@ -461,6 +468,40 @@ float3 DecodeOctSnorm(float2 e)
     v.xy += select(v.xy >= 0.0f, float2(-t, -t), float2(t, t));
     return normalize(v);
 }
+
+float2 DecodeSnorm8x2(uint packed)
+{
+    int x = int(packed << 24u) >> 24;
+    int y = int(packed << 16u) >> 24;
+    return clamp(float2(float(x), float(y)) / 127.0f, -1.0f, 1.0f);
+}
+
+float2 DecodeSnorm16x2(uint packed)
+{
+    int x = int(packed << 16u) >> 16;
+    int y = int(packed) >> 16;
+    return clamp(float2(float(x), float(y)) / 32767.0f, -1.0f, 1.0f);
+}
+
+// GpuWorldVertex uses the nonnegative lightmap stride's sign bit as a layout tag.
+float3 DecodeWorldNormal(uint normalAndStride, uint packedBlend)
+{
+    float2 oct = (normalAndStride & 0x80000000u) != 0u
+        ? DecodeSnorm16x2((normalAndStride & 0xFFFFu) | (packedBlend & 0xFFFF0000u))
+        : DecodeSnorm8x2(normalAndStride);
+    return DecodeOctSnorm(oct);
+}
+
+float4 DecodeWorldWeights(uint normalAndStride, uint packedBlend)
+{
+    if ((normalAndStride & 0x80000000u) != 0u)
+    {
+        float alpha = float(packedBlend & 0xFFFFu) / 65535.0f;
+        return float4(1.0f - alpha, alpha, 0.0f, 0.0f);
+    }
+    return float4((packedBlend.xxxx >> uint4(0, 8, 16, 24)) & 255u) / 255.0f;
+}
+
 
 float3 UnpackRgb9e5(uint packed)
 {

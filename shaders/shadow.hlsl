@@ -9,11 +9,10 @@ ShadowPushConstants g_pc;
 struct WorldVSInput
 {
     float3 position      : POSITION;
-    float2 octNormal     : NORMAL;
+    uint normalAndStride : NORMAL;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
-    float4 blendWeights  : TEXCOORD2;
-    float  bumpLmStrideU : TEXCOORD3;
+    uint packedBlend     : TEXCOORD2;
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
 

@@ -107,9 +107,12 @@ WorldDrawDataGpu WorldRenderer::Impl::build_world_draw_data(const RenderWorldBat
     wd.env_fresnel_exp = mat.env_fresnel_exp;
     wd.base_tex3_index = mat.base_tex3_bindless;
     wd.base_tex4_index = mat.base_tex4_bindless;
-    wd.bump_tex2_index = mat.bump_tex2_bindless;
-    wd.bump_tex3_index = mat.bump_tex3_bindless;
-    wd.bump_tex4_index = mat.bump_tex4_bindless;
+    if (graphics.lighting_detail != QualityLevel::Low) {
+        wd.bump_tex2_index = mat.bump_tex2_bindless;
+        wd.bump_tex3_index = mat.bump_tex3_bindless;
+        wd.bump_tex4_index = mat.bump_tex4_bindless;
+        wd.detail_blend_mode |= mat.bump_encodings << 24u;
+    }
     wd.packed_uv_scale2 = mat.packed_uv_scale2;
     wd.packed_uv_scale3 = mat.packed_uv_scale3;
     wd.packed_uv_scale4 = mat.packed_uv_scale4;

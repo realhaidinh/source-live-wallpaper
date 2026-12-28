@@ -21,6 +21,13 @@ inline constexpr uint32_t k_light_flag_baked_in_lightmap = 1u << 1u; // Skip in 
 inline constexpr uint32_t k_light_flag_dynamic = 1u << 2u; // Eligible for dynamic specular glints in water.hlsl
 inline constexpr uint32_t k_light_flag_casts_shadow = 1u << 3u;
 inline constexpr uint32_t k_light_flag_projected_tex = 1u << 4u;
+// Bits 8..15 carry Black Mesa angularFallOff in sixteenths. Zero keeps the standard cone.
+[[nodiscard]] constexpr uint32_t spot_falloff_flags(float exponent) noexcept {
+    if (!(exponent > 0.0f) || exponent == 1.0f) return 0u;
+    const uint32_t scaled = exponent >= 15.9375f ? 255u : static_cast<uint32_t>(exponent * 16.0f + 0.5f);
+    return (scaled == 0u ? 1u : scaled) << 8u;
+}
+
 inline constexpr uint32_t k_light_shadow_slot_shift = 16u;
 inline constexpr uint32_t k_light_shadow_slot_mask = 0xFFu << k_light_shadow_slot_shift;
 inline constexpr uint32_t k_invalid_shadow_slot = 0xFFu;

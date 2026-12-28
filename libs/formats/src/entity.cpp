@@ -501,6 +501,8 @@ std::vector<MapLightInfo> extract_map_lights(const EntityList& list) {
                 if (parsed_count >= 4 && std::isfinite(vals[3]) && vals[3] > 0.0f) {
                     color_scale = (vals[3] > 1.0f) ? (vals[3] / 255.0f) : vals[3];
                 }
+            } else if (auto legacy = ent.find_string("_light")) {
+                parse_light_color_brightness(*legacy, info.linear_color, color_scale);
             }
 
             info.constant_attn = std::max(0.0f, ent.find_float("falloffConstant").value_or(0.0f));
@@ -511,7 +513,7 @@ std::vector<MapLightInfo> extract_map_lights(const EntityList& list) {
             }
 
             const float weight = std::max(0.0f, ent.find_float("Weight").value_or(1.0f));
-            if (auto raw_i = ent.find_float("Intensity"); raw_i && std::isfinite(*raw_i) && *raw_i > 0.0f) {
+            if (auto raw_i = ent.find_float("Intensity"); raw_i && std::isfinite(*raw_i)) {
                 info.intensity = std::clamp((*raw_i) * weight * color_scale / 255.0f, 0.0f, 50000.0f);
             } else {
                 info.intensity = std::clamp(weight * color_scale, 0.0f, 50000.0f);

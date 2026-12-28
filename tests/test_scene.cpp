@@ -2069,6 +2069,7 @@ TEST_CASE("Black Mesa dynamic lights newLight_Point, newLight_Spot, newLight_Dir
     CHECK(sp.stop_dot == doctest::Approx(std::cos(glm::radians(15.0f))).epsilon(0.01));
     CHECK(sp.stop_dot2 == doctest::Approx(std::cos(glm::radians(30.0f))).epsilon(0.01));
     CHECK(sp.spot_exponent == doctest::Approx(2.0f));
+    CHECK(((sp.flags >> 8u) & 255u) == 32u);
     CHECK((sp.flags & slw::ecs::k_light_flag_dynamic) != 0u);
     CHECK((sp.flags & slw::ecs::k_light_flag_baked_in_lightmap) == 0u);
 
@@ -2101,6 +2102,35 @@ TEST_CASE("Black Mesa dynamic lights newLight_Point, newLight_Spot, newLight_Dir
     REQUIRE(dir_scene->sun_light.has_value());
     CHECK(dir_scene->sun_light->intensity > 0.5f);
     CHECK(dir_scene->sun_light->dir_to_sun.z > 0.4f);
+    REQUIRE(dir_scene->static_lights.size() == 1);
+    CHECK(dir_scene->static_lights.front().kind == slw::ecs::LightKind::Directional);
+    CHECK(dir_scene->static_lights.front().dir == dir_scene->sun_light->dir_to_sun);
+
+    auto& sky = bsp.world_lights.emplace_back();
+    sky.type = slw::formats::WorldLightType::Skylight;
+    sky.normal = glm::vec3(1, 0, 0);
+    sky.intensity = glm::vec3(1);
+    auto paired = slw::scene::build_world_scene(bsp, vfs, "paired", opt);
+    REQUIRE(paired.has_value());
+    REQUIRE(paired->sun_light.has_value());
+    CHECK(paired->sun_light->dir_to_sun == scene_res->sun_light->dir_to_sun);
+    REQUIRE(paired->static_lights.size() == 1);
+    CHECK(paired->static_lights.front().dir == paired->sun_light->dir_to_sun);
+}
+
+TEST_CASE("Black Mesa point lights accept _light and preserve zero intensity") {
+    auto ents = slw::formats::parse_entity_lump(R"(
+    { "classname" "newLight_Point" "_light" "255 0 0 128" }
+    { "classname" "newLight_Point" "Intensity" "0" }
+    { "classname" "newLight_Point" "_light" "255 255 255 1" }
+    )");
+    REQUIRE(ents.has_value());
+    const auto lights = slw::formats::extract_map_lights(*ents);
+    REQUIRE(lights.size() == 3);
+    CHECK(lights[2].intensity == doctest::Approx(1.0f / 255.0f));
+    CHECK(lights[0].linear_color == glm::vec3(1, 0, 0));
+    CHECK(lights[0].intensity == doctest::Approx(128.0f / 255.0f));
+    CHECK(lights[1].intensity == 0.0f);
 }
 
 TEST_CASE("4-way displacement re-normalizes blend_weights when deferred layer 4 texture decode fails") {

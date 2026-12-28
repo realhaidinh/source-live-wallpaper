@@ -466,11 +466,11 @@ inline uint32_t pack_rgb9e5(const glm::vec3& c) noexcept {
 // Compact GPU-uploaded vertex formats (WorldScene & SLWC disk cache stay unchanged)
 struct GpuWorldVertex {
     glm::vec3 position{ 0.0f };
-    int8_t oct_normal[2]{ 0, 0 };
-    uint16_t bump_lm_stride_u = 0;
+    uint16_t oct_normal = 0;
+    uint16_t bump_lm_stride_u = 0; // Sign bit selects two-layer packing (see DecodeWorldNormal).
     glm::vec2 base_uv{ 0.0f };
     uint16_t lightmap_uv[2]{ 0, 0 };
-    uint32_t packed_blend_weights = 0x000000FFu; // unorm8x4: byte0=w0, byte1=w1, byte2=w2, byte3=w3
+    uint32_t packed_blend_weights = 0x000000FFu; // UNORM8x4, or UNORM16 alpha + SNORM16 oct Y
 };
 static_assert(sizeof(GpuWorldVertex) == 32);
 
@@ -503,12 +503,24 @@ static_assert(sizeof(GpuSkinnedVertex) == 32);
 inline GpuWorldVertex pack_world_vertex(const scene::WorldVertex& v) noexcept {
     GpuWorldVertex g{};
     g.position = v.position;
-    encode_oct_snorm8(v.normal, g.oct_normal);
     g.bump_lm_stride_u = scene::float_to_half(v.bump_lm_stride_u);
     g.base_uv = v.base_uv;
     g.lightmap_uv[0] = pack_unorm16(v.lightmap_uv.x);
     g.lightmap_uv[1] = pack_unorm16(v.lightmap_uv.y);
-    g.packed_blend_weights = pack_unorm8x4(v.blend_weights);
+    // Lightmap strides are nonnegative. Reuse the sign bit to preserve the original HL2
+    // normal and alpha precision wherever layers 3 and 4 have zero weight.
+    if (v.blend_weights.z == 0.0f && v.blend_weights.w == 0.0f) {
+        int16_t oct[2]{};
+        encode_oct_snorm16(v.normal, oct);
+        g.oct_normal = static_cast<uint16_t>(oct[0]);
+        g.bump_lm_stride_u |= 0x8000u;
+        g.packed_blend_weights = pack_unorm16(v.blend_weights.y) | (static_cast<uint32_t>(oct[1]) << 16u);
+    } else {
+        int8_t oct[2]{};
+        encode_oct_snorm8(v.normal, oct);
+        g.oct_normal = static_cast<uint16_t>(static_cast<uint8_t>(oct[0]) | (static_cast<uint8_t>(oct[1]) << 8u));
+        g.packed_blend_weights = pack_unorm8x4(v.blend_weights);
+    }
     return g;
 }
 
@@ -866,6 +878,7 @@ struct GpuMaterial {
     uint32_t base_tex3_bindless = rhi::k_invalid_bindless_index;
     uint32_t base_tex4_bindless = rhi::k_invalid_bindless_index;
     uint32_t bump_tex_bindless = 0;
+    uint32_t bump_encodings = 0;
     uint32_t bump_tex2_bindless = rhi::k_invalid_bindless_index;
     uint32_t bump_tex3_bindless = rhi::k_invalid_bindless_index;
     uint32_t bump_tex4_bindless = rhi::k_invalid_bindless_index;

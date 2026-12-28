@@ -12,11 +12,10 @@ PropPushConstants g_pc;
 struct WorldVSInput
 {
     float3 position      : POSITION;
-    float2 octNormal     : NORMAL;
+    uint normalAndStride : NORMAL;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
-    float4 blendWeights  : TEXCOORD2;
-    float  bumpLmStrideU : TEXCOORD3;
+    uint packedBlend     : TEXCOORD2;
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
 
@@ -69,7 +68,7 @@ PrepassVSOutput VSMain(WorldVSInput input)
     PrepassVSOutput o;
     o.position = mul(g_pc.viewProj, float4(input.position, 1.0f));
     o.worldPos = input.position;
-    o.worldNormal = DecodeOctSnorm(input.octNormal);
+    o.worldNormal = DecodeWorldNormal(input.normalAndStride, input.packedBlend);
     o.uv = input.baseUv;
     o.drawIndex = input.drawIndex;
     return o;
@@ -78,7 +77,8 @@ PrepassVSOutput VSMain(WorldVSInput input)
 float4 PSMain(PrepassVSOutput input) : SV_Target0
 {
     WorldDrawData wd = g_worldDraws[input.drawIndex];
-    float2 uv1 = input.uv + UnpackHalf2(wd.packedBaseScroll) * g_frame.camPosAndTime.w;
+    float2 baseUv = (wd.flags & SLW_MAT_4WAY_BLEND) != 0u ? input.uv * UnpackHalf2(wd.packedTex2Scroll) : input.uv;
+    float2 uv1 = baseUv + UnpackHalf2(wd.packedBaseScroll) * g_frame.camPosAndTime.w;
 
     float baseAlpha = 1.0f;
     if ((wd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_BASE_ALPHA_MASK)) != 0u)
