@@ -431,6 +431,7 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     write_audio_upgrade_fields(w, cfg.audio_ambience_volume, cfg.audio_music_volume, cfg.audio_sfx_volume,
                                cfg.audio_dialogue_volume, cfg.audio_output_mode, cfg.audio_acoustics_quality);
     w.write_bool(cfg.graphics.rt_material_reflections);
+    if (!cfg.game.empty()) w.write_string(cfg.game);
     return w.take_bytes();
 }
 
@@ -489,9 +490,12 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
                                                   "Invalid extended audio config in ConfigData");
                             }
                             if (!r.at_end()) {
-                                if (!r.read_bool(cfg.graphics.rt_material_reflections) || !r.at_end()) {
+                                if (!r.read_bool(cfg.graphics.rt_material_reflections)) {
                                     return make_error(ErrorCode::InvalidFormat,
                                                       "Invalid rt_material_reflections in ConfigData");
+                                }
+                                if (!r.at_end() && (!r.read_string(cfg.game, k_max_str_bytes) || !r.at_end())) {
+                                    return make_error(ErrorCode::InvalidFormat, "Invalid game in ConfigData");
                                 }
                             }
                         }

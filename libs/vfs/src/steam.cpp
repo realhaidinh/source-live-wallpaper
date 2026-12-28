@@ -381,6 +381,29 @@ std::filesystem::path resolve_vpk_disk_path(const std::filesystem::path& declare
     return {};
 }
 
+template <typename Visitor>
+bool visit_mod_archives(const std::filesystem::path& dir, Visitor visit) {
+    if (auto search_paths = load_game_info_search_paths(dir); search_paths.has_value()) {
+        std::unordered_set<std::string> visited_vpks;
+        for (const auto& sp : *search_paths) {
+            if (sp.is_wildcard) continue;
+            if (!util::equals_ignore_case(sp.resolved.extension().string(), ".vpk")) continue;
+            if (!is_path_inside_dir(sp.resolved, dir)) continue;
+
+            const auto vpk_path = resolve_vpk_disk_path(sp.resolved);
+            if (vpk_path.empty()) continue;
+
+            const std::string vpk_key = util::to_lower_ascii(vpk_path.lexically_normal().string());
+            if (!visited_vpks.insert(vpk_key).second) continue;
+
+            if (auto vpk = VpkArchive::open(vpk_path); vpk.has_value()) {
+                if (visit(**vpk)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 std::vector<std::filesystem::path> discover_hl2_episode_dirs(const std::filesystem::path& game_dir) {
@@ -429,8 +452,11 @@ ResolvedMapMount resolve_map_game_dir(const std::filesystem::path& base_game_dir
         }
     }
 
+    if (episode_dirs.size() == 1) return { episode_dirs.front(), std::string(bare_map) };
+    const auto map_path = util::normalize_map_virtual_path(bare_map, true);
     for (const auto& dir : episode_dirs) {
-        if (mod_has_bsp_file(dir, bare_map)) {
+        if (mod_has_bsp_file(dir, bare_map) ||
+            visit_mod_archives(dir, [&](const VpkArchive& archive) { return archive.contains(map_path); })) {
             return ResolvedMapMount{ dir, std::string(bare_map) };
         }
     }
@@ -489,38 +515,24 @@ std::vector<std::string> list_available_maps(const std::filesystem::path& base_g
         }
         ec.clear();
 
-        if (auto search_paths = load_game_info_search_paths(dir); search_paths.has_value()) {
-            std::unordered_set<std::string> visited_vpks;
-            for (const auto& sp : *search_paths) {
-                if (sp.is_wildcard) continue;
-                if (!util::equals_ignore_case(sp.resolved.extension().string(), ".vpk")) continue;
-                if (!is_path_inside_dir(sp.resolved, dir)) continue;
-
-                const auto vpk_path = resolve_vpk_disk_path(sp.resolved);
-                if (vpk_path.empty()) continue;
-
-                const std::string vpk_key = util::to_lower_ascii(vpk_path.lexically_normal().string());
-                if (!visited_vpks.insert(vpk_key).second) continue;
-
-                if (auto vpk = VpkArchive::open(vpk_path); vpk.has_value()) {
-                    (*vpk)->for_each_file([&](std::string_view rel_path) {
-                        constexpr std::string_view k_maps_prefix = "maps/";
-                        constexpr std::string_view k_bsp_ext = ".bsp";
-                        if (!rel_path.starts_with(k_maps_prefix) || !rel_path.ends_with(k_bsp_ext)) {
-                            return;
-                        }
-                        const std::string_view rest = rel_path.substr(k_maps_prefix.size());
-                        if (rest.find('/') != std::string_view::npos) {
-                            return;
-                        }
-                        const std::string_view stem = rest.substr(0, rest.size() - k_bsp_ext.size());
-                        if (!stem.empty()) {
-                            dir_stems.emplace_back(stem);
-                        }
-                    });
+        visit_mod_archives(dir, [&](const VpkArchive& archive) {
+            archive.for_each_file([&](std::string_view rel_path) {
+                constexpr std::string_view k_maps_prefix = "maps/";
+                constexpr std::string_view k_bsp_ext = ".bsp";
+                if (!rel_path.starts_with(k_maps_prefix) || !rel_path.ends_with(k_bsp_ext)) {
+                    return;
                 }
-            }
-        }
+                const std::string_view rest = rel_path.substr(k_maps_prefix.size());
+                if (rest.find('/') != std::string_view::npos) {
+                    return;
+                }
+                const std::string_view stem = rest.substr(0, rest.size() - k_bsp_ext.size());
+                if (!stem.empty()) {
+                    dir_stems.emplace_back(stem);
+                }
+            });
+            return false;
+        });
 
         std::sort(dir_stems.begin(), dir_stems.end());
         dir_stems.erase(std::unique(dir_stems.begin(), dir_stems.end()), dir_stems.end());

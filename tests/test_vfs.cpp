@@ -933,4 +933,12 @@ TEST_CASE("list_available_maps enumerates VPK-packed maps alongside loose BSPs")
     const auto maps = slw::vfs::list_available_maps(bms_dir);
     const std::vector<std::string> expected = { "background01", "background16", "custom_test" };
     CHECK(maps == expected);
+
+    const auto ep2_dir = tmp.path / "ep2";
+    write_text_file(hl2_dir / "gameinfo.txt", R"("GameInfo" { FileSystem { SearchPaths { game hl2/hl2_misc.vpk } } })");
+    write_text_file(ep2_dir / "gameinfo.txt", R"("GameInfo" { FileSystem { SearchPaths { game ep2/bonus.vpk } } })");
+    write_binary_file(ep2_dir / "bonus_dir.vpk", build_minimal_vpk_v2({ { "maps", "bonus" } }));
+    write_text_file(ep2_dir / "maps" / "hl2_only_map.bsp", "BSP");
+    CHECK(slw::vfs::resolve_map_game_dir(hl2_dir, "bonus").game_dir == ep2_dir);
+    CHECK(slw::vfs::resolve_map_game_dir(hl2_dir, "hl2_only_map").game_dir == hl2_dir);
 }

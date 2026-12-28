@@ -2155,7 +2155,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     shared.config.game_dir.clear();
                 } else if (!p->game_dir.empty()) {
                     shared.config.game_dir = std::filesystem::path(p->game_dir);
-                    shared.config.game = "custom";
+                    shared.config.game.clear();
                 }
                 shared.config.map = p->map_name;
                 shared.config_reload_pending = true;
@@ -2290,6 +2290,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 shared.config.enable_head_tracking = p->enable_head_tracking;
                 shared.config.enable_desktop_click = p->enable_desktop_click;
                 shared.config.game_dir = std::filesystem::path(p->game_dir);
+                if (slw::util::equals_ignore_case(shared.config.game, "custom")) shared.config.game.clear();
                 shared.config_reload_pending = true;
                 if (monitor_changed) shared.monitor_switch_pending = true;
                 snap_cfg = shared.config;

@@ -111,6 +111,13 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
 
+    cfg.game = "bms";
+    const auto game_bytes = slw::ipc::serialize_config_data(cfg);
+    auto game_cfg = slw::ipc::deserialize_config_data(game_bytes);
+    REQUIRE(game_cfg.has_value());
+    CHECK(game_cfg->game == "bms");
+    CHECK_FALSE(slw::ipc::deserialize_config_data(std::span(game_bytes).first(game_bytes.size() - 1)).has_value());
+
     // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte + 3 enh bytes + 18 audio-upgrade bytes + 1 rt_mat_refl byte
     constexpr size_t k_audio_upgrade_tail = 18u + 1u;
     constexpr size_t k_post_gfx_tail = 7u + 1u + 3u + k_audio_upgrade_tail;

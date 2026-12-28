@@ -471,7 +471,14 @@ struct UiAppState {
     void send_load_map(const std::string& map_name) {
         const auto payload =
             slw::ipc::serialize_load_map(slw::ipc::LoadMapPayload{ map_name, true, selected_game, selected_game_dir });
-        handle_ack_response(client.send_request(slw::ipc::MsgType::LoadMap, payload));
+        const auto response = client.send_request(slw::ipc::MsgType::LoadMap, payload);
+        handle_ack_response(response);
+        if (response && response->msg_type == slw::ipc::MsgType::Ack) {
+            const std::string_view dir =
+                selected_game == "custom" ? std::string_view(selected_game_dir) : std::string_view{};
+            const size_t len = dir.copy(game_dir_buf, sizeof(game_dir_buf) - 1u);
+            game_dir_buf[len] = '\0';
+        }
         poll_telemetry();
     }
 
@@ -1291,7 +1298,7 @@ void draw_ui(UiAppState& app) {
             // --- Tab 4: Game & Telemetry ---
             if (ImGui::BeginTabItem("Game & Telemetry")) {
                 ImGui::Spacing();
-                ImGui::InputTextWithHint("Game Directory", "Leave blank to auto-detect HL2 via Steam", app.game_dir_buf,
+                ImGui::InputTextWithHint("Game Directory", "Leave blank to auto-detect via Steam", app.game_dir_buf,
                                          sizeof(app.game_dir_buf));
                 if (ImGui::Button("Save Game Directory")) {
                     app.send_apply_settings();
