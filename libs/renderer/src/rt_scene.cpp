@@ -314,12 +314,9 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         }
     }
 
-    // 3. Static & dynamic rigid prop BLASes (deduplicated by batch range + material)
-    struct CachedPropBlas {
-        VkDeviceAddress addr = 0;
-        uint32_t geom_base = 0u;
-    };
-    std::unordered_map<StaticPropBlasKey, CachedPropBlas, StaticPropBlasKeyHash> prop_blas_cache;
+    // 3. Static & dynamic rigid prop BLASes (deduplicated strictly by geometry + alpha_test;
+    // each instance gets its own RtGeometryMeta entry for per-instance material/lighting).
+    std::unordered_map<rt_detail::RigidPropBlasKey, VkDeviceAddress, rt_detail::RigidPropBlasKeyHash> prop_blas_cache;
 
     auto add_rigid_prop = [&](const RtRigidPropInstanceInput& rp, uint32_t geom_class,
                               std::vector<VkAccelerationStructureInstanceKHR>& dst_static_instances,
@@ -327,29 +324,33 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         if (rp.batch.index_count < 3u) return {};
         const VkDeviceAddress pvb = m_rhi->get_buffer_device_address(input.prop_vb);
         const VkDeviceAddress pib = m_rhi->get_buffer_device_address(input.prop_ib);
-        const StaticPropBlasKey key{ rp.batch.first_index, rp.batch.index_count, rp.batch.vertex_offset,
-                                     rp.batch.mat.base_tex_index, rp.batch.mat.lightmap_or_light_entry,
-                                     rp.batch.mat.alpha_test };
-        CachedPropBlas cached{};
+        const rt_detail::RigidPropBlasKey key{ rp.batch.first_index, rp.batch.index_count, rp.batch.vertex_offset,
+                                               rp.batch.mat.alpha_test };
+        VkDeviceAddress blas_addr = 0;
+        uint32_t gbase = 0u;
         if (auto it = prop_blas_cache.find(key); it != prop_blas_cache.end()) {
-            cached = it->second;
+            blas_addr = it->second;
+            gbase = static_cast<uint32_t>(geometry_metas.size());
+            geometry_metas.push_back(rt_detail::pack_rt_geometry_meta(
+                rp.batch.first_index, rp.batch.vertex_offset, rp.batch.mat.base_tex_index, input.prop_index_type,
+                rp.batch.mat.alpha_test, rp.batch.mat.base_tex2_index, rp.batch.mat.lightmap_or_light_entry,
+                rp.batch.mat.mat_flags, rp.batch.mat.alpha_test_ref, rp.batch.mat.tint_and_alpha,
+                rp.batch.mat.self_illum_tint));
         } else {
             const RtBatchRange single[1] = { rp.batch };
-            uint32_t gbase = 0u;
             auto res = enqueue_static_blas(pvb, k_gpu_prop_vertex_stride, input.prop_vertex_count - 1u, pib,
                                            input.prop_index_type, single, gbase, "rt_rigid_prop_blas");
             if (!res) return std::unexpected(res.error());
             if (res->is_valid()) {
                 m_rigid_prop_blases.push_back(*res);
-                cached.addr = m_rhi->get_as_device_address(*res);
-                cached.geom_base = gbase;
+                blas_addr = m_rhi->get_as_device_address(*res);
             }
-            prop_blas_cache.emplace(key, cached);
+            prop_blas_cache.emplace(key, blas_addr);
         }
-        if (cached.addr == 0) return {};
+        if (blas_addr == 0) return {};
 
         const uint32_t inst_meta_idx = static_cast<uint32_t>(instance_metas.size());
-        instance_metas.push_back(rt_detail::RtInstanceMetaGpu{ cached.geom_base, geom_class, 0u, 0u });
+        instance_metas.push_back(rt_detail::RtInstanceMetaGpu{ gbase, geom_class, 0u, 0u });
 
         if (!allow_dynamic || rp.entity_id == UINT32_MAX) {
             VkAccelerationStructureInstanceKHR inst{};
@@ -358,12 +359,12 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             inst.mask = 0xFFu;
             inst.instanceShaderBindingTableRecordOffset = 1u; // RigidProp hit group
             inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-            inst.accelerationStructureReference = cached.addr;
+            inst.accelerationStructureReference = blas_addr;
             dst_static_instances.push_back(inst);
         } else {
             const DynamicRigidPropRef ref{
                 .entity_id = rp.entity_id,
-                .blas_address = cached.addr,
+                .blas_address = blas_addr,
                 .instance_meta_index = inst_meta_idx,
                 .body_part_index = rp.body_part_index,
                 .sub_model_index = rp.sub_model_index,
@@ -561,6 +562,9 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             merged_skinned_indices.insert(merged_skinned_indices.end(), se.local_indices.begin(),
                                           se.local_indices.end());
 
+            auto valid_batches = rt_detail::filter_valid_skinned_batches(se.batches);
+            if (valid_batches.empty()) continue;
+
             SkinnedEntityRt entry{};
             entry.entity_id = se.entity_id;
             entry.src_vertex_offset = se.src_vertex_offset;
@@ -570,7 +574,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             entry.instance_meta_index = static_cast<uint32_t>(instance_metas.size());
             instance_metas.push_back(rt_detail::RtInstanceMetaGpu{ skinned_geom_base, rt_detail::k_rt_class_skinned_prop,
                                                                    se.src_vertex_offset, 0u });
-            entry.batches = se.batches;
+            entry.batches = std::move(valid_batches);
             for (auto& b : entry.batches) {
                 b.first_index += idx_base;
                 b.vertex_offset = dst_cursor;

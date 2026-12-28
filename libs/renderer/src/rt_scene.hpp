@@ -178,6 +178,25 @@ compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t verte
     return true;
 }
 
+    // Deduplicates rigid prop BLASes strictly by geometry + alpha-test flag (per-instance material/lighting lives in RtGeometryMeta).
+    struct RigidPropBlasKey {
+        uint32_t first_index = 0u;
+        uint32_t index_count = 0u;
+        uint32_t vertex_offset = 0u;
+        bool alpha_test = false;
+        bool operator==(const RigidPropBlasKey&) const noexcept = default;
+    };
+
+    struct RigidPropBlasKeyHash {
+        size_t operator()(const RigidPropBlasKey& k) const noexcept {
+            uint64_t h = static_cast<uint64_t>(k.first_index) * 0x9E3779B97F4A7C15ull;
+            h ^= static_cast<uint64_t>(k.index_count) * 0xBF58476D1CE4E5B9ull;
+            h ^= static_cast<uint64_t>(k.vertex_offset) * 0x94D049BB133111EBull;
+            h ^= k.alpha_test ? 0xA5A5A5A5A5A5A5A5ull : 0ull;
+            return static_cast<size_t>(h ^ (h >> 32u));
+        }
+    };
+
 } // namespace rt_detail
 
 struct RtMaterialDesc {
@@ -224,6 +243,18 @@ struct RtSkinnedSubBatch {
     uint32_t body_part_base = 1u;
     uint32_t body_part_model_count = 1u;
 };
+
+namespace rt_detail {
+[[nodiscard]] inline std::vector<RtSkinnedSubBatch>
+filter_valid_skinned_batches(std::span<const RtSkinnedSubBatch> src) {
+    std::vector<RtSkinnedSubBatch> out;
+    out.reserve(src.size());
+    for (const auto& b : src) {
+        if (b.index_count >= 3u) out.push_back(b);
+    }
+    return out;
+}
+} // namespace rt_detail
 
 struct RtSkinnedEntityInput {
     uint32_t entity_id = 0u;
@@ -310,28 +341,6 @@ public:
 
 private:
     static constexpr uint32_t k_ring_slots = rhi::vk::k_rt_ring_slots;
-
-    struct StaticPropBlasKey {
-        uint32_t first_index = 0u;
-        uint32_t index_count = 0u;
-        uint32_t vertex_offset = 0u;
-        uint32_t base_tex_index = 0u;
-        uint32_t light_entry = 0u;
-        bool alpha_test = false;
-        bool operator==(const StaticPropBlasKey&) const noexcept = default;
-    };
-
-    struct StaticPropBlasKeyHash {
-        size_t operator()(const StaticPropBlasKey& k) const noexcept {
-            uint64_t h = static_cast<uint64_t>(k.first_index) * 0x9E3779B97F4A7C15ull;
-            h ^= static_cast<uint64_t>(k.index_count) * 0xBF58476D1CE4E5B9ull;
-            h ^= static_cast<uint64_t>(k.vertex_offset) * 0x94D049BB133111EBull;
-            h ^= static_cast<uint64_t>(k.base_tex_index) * 0xD6E8FEB86659FD93ull;
-            h ^= static_cast<uint64_t>(k.light_entry) * 0x9E3779B97F4A7C15ull;
-            h ^= k.alpha_test ? 0xA5A5A5A5A5A5A5A5ull : 0ull;
-            return static_cast<size_t>(h ^ (h >> 32u));
-        }
-    };
 
     struct DynamicBrushBlas {
         uint32_t entity_id = 0u;

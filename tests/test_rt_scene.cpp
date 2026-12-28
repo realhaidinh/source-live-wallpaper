@@ -127,4 +127,23 @@ TEST_CASE("RtPipeline half-res extent rounds up for odd viewports (Review Focus 
     CHECK(e3.first == 1u);
     CHECK(e3.second == 1u);
 }
+
+TEST_CASE("RtScene rigid prop BLAS key deduplicates across light entries and filters degenerate skinned sub-batches") {
+    // Review Important #5: identical geometry with different light_entry shares BLAS
+    const slw::renderer::rt_detail::RigidPropBlasKey k1{ 0u, 36u, 100u, false };
+    const slw::renderer::rt_detail::RigidPropBlasKey k2{ 0u, 36u, 100u, false };
+    const slw::renderer::rt_detail::RigidPropBlasKey k3{ 0u, 36u, 100u, true };
+    CHECK(k1 == k2);
+    CHECK(!(k1 == k3));
+
+    // Review Important #7: degenerate skinned sub-batches (< 3 indices) filtered consistently
+    std::vector<slw::renderer::RtSkinnedSubBatch> raw_batches;
+    raw_batches.push_back(slw::renderer::RtSkinnedSubBatch{ .first_index = 0u, .index_count = 0u });
+    raw_batches.push_back(slw::renderer::RtSkinnedSubBatch{ .first_index = 0u, .index_count = 2u });
+    raw_batches.push_back(slw::renderer::RtSkinnedSubBatch{ .first_index = 3u, .index_count = 9u });
+    const auto filtered = slw::renderer::rt_detail::filter_valid_skinned_batches(raw_batches);
+    REQUIRE(filtered.size() == 1u);
+    CHECK(filtered[0].first_index == 3u);
+    CHECK(filtered[0].index_count == 9u);
+}
 #endif

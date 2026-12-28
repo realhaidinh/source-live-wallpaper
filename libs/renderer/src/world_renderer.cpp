@@ -5616,7 +5616,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         rhi::BufferDesc svb_desc{};
         svb_desc.size_bytes = static_cast<uint64_t>(gpu_skinned_verts.size()) * sizeof(GpuSkinnedVertex);
         svb_desc.usage = rhi::k_buffer_usage_vertex |
-                         (m_impl->rhi->supports_ray_query() ? rhi::k_buffer_usage_storage : 0u);
+                         (m_impl->rhi->supports_ray_tracing() ? rhi::k_buffer_usage_storage : 0u);
         svb_desc.host_visible = false;
         auto svb_res =
             m_impl->rhi->create_buffer(svb_desc, std::as_bytes(std::span<const GpuSkinnedVertex>(gpu_skinned_verts)));
@@ -7486,8 +7486,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     bool rt_contact_active =
         m_impl->has_scene && has_active_sun && effective_rt_contact && m_impl->rt_scene.has_valid_tlas();
     bool rt_materials_active = m_impl->has_scene && want_rt_materials && has_rt_hw && m_impl->rt_scene.has_valid_tlas();
-    bool rt_water_active = m_impl->has_scene && m_impl->scene_has_water && want_rt_water && has_rt_hw &&
-                           m_impl->rt_scene.has_valid_tlas();
+    bool rt_water_active = m_impl->has_scene && m_impl->scene_has_water && !world_water.empty() && want_rt_water &&
+                           has_rt_hw && m_impl->rt_scene.has_valid_tlas();
     const bool rt_half_res = (gfx.water_reflection_quality == WaterReflectionQuality::Medium);
     const auto [rt_refl_w, rt_refl_h] =
         rt_half_res ? rt_detail::compute_half_res_extent(rw, rh) : std::pair<uint32_t, uint32_t>{ rw, rh };
@@ -7819,14 +7819,27 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         rt_refl_w, rt_refl_h);
     {
         uint32_t sky_faces[6]{};
+        uint32_t sky_hdr_mode = 0u;
+        float side_vscale = 1.0f;
+        bool got_hdr = false;
+        bool got_side = false;
         for (size_t i = 0; i < 6; ++i) {
             sky_faces[i] = m_impl->sky_face_present[i] ? m_impl->sky_face_bindless[i] : m_impl->white_fallback_bindless;
+            if (m_impl->sky_face_present[i]) {
+                if (!got_hdr) {
+                    sky_hdr_mode = m_impl->sky_face_hdr_mode[i];
+                    got_hdr = true;
+                }
+                if (!got_side && i != 1u && i != 5u) {
+                    side_vscale = m_impl->sky_face_v_scale[i];
+                    got_side = true;
+                }
+            }
         }
         uint32_t vscale_bits = 0x3F800000u;
-        const float side_vscale = m_impl->sky_face_v_scale[0];
         std::memcpy(&vscale_bits, &side_vscale, sizeof(uint32_t));
         fg.sky_face_tex_03 = glm::uvec4(sky_faces[0], sky_faces[1], sky_faces[2], sky_faces[3]);
-        fg.sky_face_tex_45_and_hdr = glm::uvec4(sky_faces[4], sky_faces[5], m_impl->sky_face_hdr_mode[0], vscale_bits);
+        fg.sky_face_tex_45_and_hdr = glm::uvec4(sky_faces[4], sky_faces[5], sky_hdr_mode, vscale_bits);
     }
     {
         const glm::vec4 sun_clip = world_view_proj * glm::vec4(camera.origin + active_sun_dir * 4096.0f, 1.0f);
@@ -7859,12 +7872,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     m_impl->has_prev_frame_camera = true;
     m_impl->froxel_history_reset_pending = false;
 
+    const VkPipelineStageFlags2 rt_stage_bit =
+        has_rt_hw ? VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR : VK_PIPELINE_STAGE_2_NONE;
     const VkBuffer fg_buf = rhi->get_vk_buffer(m_impl->frame_globals_buffer);
     if (fg_buf != VK_NULL_HANDLE) {
         // Cross-frame WAR guard: ensure previous in-flight frame finished reading FrameGlobals before update.
         VkBufferMemoryBarrier2 pre_b{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
         pre_b.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+                             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit | VK_PIPELINE_STAGE_2_CLEAR_BIT;
         pre_b.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
         pre_b.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
         pre_b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -7881,7 +7896,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         b.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
         b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         b.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                         VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;
         b.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
         b.buffer = fg_buf;
         b.offset = 0;
@@ -8055,7 +8070,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             const VkDeviceSize byte_size = static_cast<VkDeviceSize>(total_gpu_lights) * sizeof(GpuLightDataGpu);
             VkBufferMemoryBarrier2 pre_l{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
             pre_l.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;
             pre_l.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
             pre_l.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
             pre_l.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -8073,7 +8088,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             post_l.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
             post_l.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             post_l.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;
             post_l.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
             post_l.buffer = l_buf;
             post_l.offset = 0;
@@ -8630,6 +8645,42 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             rt_contact_active = false;
             rt_materials_active = false;
             rt_water_active = false;
+            // Clear stale SLW_FRAME_META_RT_* bits in GPU FrameGlobals so shaders never sample untraced RT targets.
+            if (fg_buf != VK_NULL_HANDLE) {
+                fg.shadow_and_vol_meta.w &=
+                    ~(k_frame_meta_flag_rt_contact | k_frame_meta_flag_rt_reflect | k_frame_meta_flag_rt_water);
+                VkBufferMemoryBarrier2 pre_clr{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+                pre_clr.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                       VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit |
+                                       VK_PIPELINE_STAGE_2_CLEAR_BIT;
+                pre_clr.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                pre_clr.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+                pre_clr.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                pre_clr.buffer = fg_buf;
+                pre_clr.offset = 0;
+                pre_clr.size = sizeof(fg);
+                VkDependencyInfo dep_pre{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+                dep_pre.bufferMemoryBarrierCount = 1;
+                dep_pre.pBufferMemoryBarriers = &pre_clr;
+                vkCmdPipelineBarrier2(cmd, &dep_pre);
+
+                vkCmdUpdateBuffer(cmd, fg_buf, 0, sizeof(fg), &fg);
+
+                VkBufferMemoryBarrier2 post_clr{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
+                post_clr.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
+                post_clr.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                post_clr.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;
+                post_clr.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
+                post_clr.buffer = fg_buf;
+                post_clr.offset = 0;
+                post_clr.size = sizeof(fg);
+                VkDependencyInfo dep_post{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+                dep_post.bufferMemoryBarrierCount = 1;
+                dep_post.pBufferMemoryBarriers = &post_clr;
+                vkCmdPipelineBarrier2(cmd, &dep_post);
+            }
         }
     }
 

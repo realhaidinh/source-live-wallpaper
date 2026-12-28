@@ -258,4 +258,11 @@ struct SbtLayout {
     return out;
 }
 
+[[nodiscard]] inline constexpr uint32_t compute_sbt_base_padding(uint64_t raw_device_address,
+                                                                 uint32_t base_alignment) noexcept {
+    if (base_alignment <= 1u) return 0u;
+    const uint64_t rem = raw_device_address % static_cast<uint64_t>(base_alignment);
+    return rem == 0u ? 0u : static_cast<uint32_t>(static_cast<uint64_t>(base_alignment) - rem);
+}
+
 } // namespace slw::rhi

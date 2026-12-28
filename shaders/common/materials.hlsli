@@ -190,8 +190,13 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
             {
                 int2 dp = (normTexIdx != 0xFFFFFFFFu) ? clamp(p * 2, int2(0, 0), fullMax) : p;
                 float tapD = g_textures[depthTexIdx].Load(int3(dp, 0)).r;
-                float dDiff = abs(tapD - fragRawDepth);
-                w *= exp(-dDiff * 400.0f);
+                float zNear = g_frame.worldZRange.x;
+                float zFar = g_frame.worldZRange.y;
+                float denomF = max(zFar - fragRawDepth * (zFar - zNear), 1e-4f);
+                float denomT = max(zFar - tapD * (zFar - zNear), 1e-4f);
+                float linFrag = (zNear * zFar) / denomF;
+                float linTap = (zNear * zFar) / denomT;
+                w *= exp(-abs(linTap - linFrag) / max(linFrag * 0.05f, 4.0f));
             }
             if (normTexIdx != 0xFFFFFFFFu)
             {

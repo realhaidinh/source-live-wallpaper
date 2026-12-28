@@ -84,5 +84,11 @@ TEST_CASE("SBT layout aligns strides and region bases across hardware alignments
     CHECK((l2.hit_region_offset % 128u) == 0u);
     CHECK(l2.miss_region_size == 128u);
     CHECK(l2.hit_region_size == 256u);
+
+    // Unaligned raw VkDeviceAddress must be padded to shaderGroupBaseAlignment (Review Critical #4)
+    CHECK(slw::rhi::compute_sbt_base_padding(0x1000ull, 64u) == 0u);
+    CHECK(slw::rhi::compute_sbt_base_padding(0x1010ull, 64u) == 48u);
+    CHECK(((0x1010ull + slw::rhi::compute_sbt_base_padding(0x1010ull, 64u)) % 64u) == 0u);
+    CHECK(slw::rhi::compute_sbt_base_padding(0x1020ull, 128u) == 96u);
 }
 #endif

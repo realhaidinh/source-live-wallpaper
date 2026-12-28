@@ -119,19 +119,30 @@ VoidResult RtPipeline::initialize(rhi::vk::VkDeviceContext& rhi, const std::file
         copy_handle(k_raygen_count + k_miss_count + i, layout.hit_region_offset + i * layout.handle_stride);
     }
 
+    const uint32_t base_align = std::max(props.shader_group_base_alignment, 1u);
     rhi::BufferDesc sbt_desc{};
-    sbt_desc.size_bytes = layout.total_size;
+    sbt_desc.size_bytes = static_cast<uint64_t>(layout.total_size) + static_cast<uint64_t>(base_align);
     sbt_desc.usage = rhi::k_buffer_usage_shader_binding_table | rhi::k_buffer_usage_transfer_dst;
     sbt_desc.host_visible = true;
     sbt_desc.debug_name = "rt_pipeline_sbt";
-    auto sbt_res = rhi.create_buffer(sbt_desc, sbt_bytes);
+    auto sbt_res = rhi.create_buffer(sbt_desc);
     if (!sbt_res) {
         shutdown();
         return std::unexpected(sbt_res.error());
     }
     m_sbt_buffer = *sbt_res;
 
-    const VkDeviceAddress sbt_base = rhi.get_buffer_device_address(m_sbt_buffer);
+    const VkDeviceAddress raw_sbt_base = rhi.get_buffer_device_address(m_sbt_buffer);
+    const uint32_t base_pad = rhi::compute_sbt_base_padding(raw_sbt_base, base_align);
+    void* mapped = rhi.get_buffer_mapped_ptr(m_sbt_buffer);
+    if (!mapped) {
+        shutdown();
+        return make_error(ErrorCode::RhiError, "Failed to map SBT buffer");
+    }
+    std::memset(mapped, 0, sbt_desc.size_bytes);
+    std::memcpy(static_cast<std::byte*>(mapped) + base_pad, sbt_bytes.data(), sbt_bytes.size());
+
+    const VkDeviceAddress sbt_base = raw_sbt_base + base_pad;
     for (uint32_t i = 0; i < k_raygen_count; ++i) {
         m_raygen_regions[i].deviceAddress = sbt_base + layout.raygen_region_offset + i * layout.raygen_entry_stride;
         m_raygen_regions[i].stride = layout.raygen_entry_stride;

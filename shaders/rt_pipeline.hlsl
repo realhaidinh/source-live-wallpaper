@@ -687,13 +687,21 @@ void ClosestHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleInter
     float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
     float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
 
-    PropLightingEntry entry = g_propLights[geom.lightmapOrLightEntry];
-    float3 irr = EvalAmbientCubeRt(worldN, entry) + EvalDynamicLightsRt(hitPos, worldN);
-    float3 rgb = baseRgb * irr;
-    if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
-        (geom.matFlags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+    float3 rgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT) != 0u)
     {
-        rgb = lerp(rgb, baseRgb * geom.selfIllumTint.rgb, albedo.a);
+        rgb = baseRgb;
+    }
+    else
+    {
+        PropLightingEntry entry = g_propLights[geom.lightmapOrLightEntry];
+        float3 irr = EvalAmbientCubeRt(worldN, entry) + EvalDynamicLightsRt(hitPos, worldN);
+        rgb = baseRgb * irr;
+        if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
+            (geom.matFlags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+        {
+            rgb = lerp(rgb, baseRgb * geom.selfIllumTint.rgb, albedo.a);
+        }
     }
 
     payload.color = EvalFog(hitPos, RayTCurrent(), rgb, geom.matFlags);
