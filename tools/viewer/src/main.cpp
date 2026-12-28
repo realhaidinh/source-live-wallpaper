@@ -1044,6 +1044,7 @@ int main(int argc, char** argv) {
     slw::sim::SimSnapshot sim_snap{};
     std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
     std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
+    std::vector<slw::renderer::DynamicParticleState> dynamic_particles;
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
     std::vector<slw::renderer::DynamicAnimState> dynamic_anims;
     std::vector<slw::physics::RopePose> dynamic_ropes;
@@ -1120,6 +1121,14 @@ int main(int argc, char** argv) {
             const auto& sp = snap.sprites[i];
             dynamic_sprites[i] = slw::renderer::DynamicSpriteState{ sp.entity_id, sp.curr_pos, sp.color,      sp.alpha,
                                                                     sp.scale,     sp.visible,  sp.render_mode };
+        }
+        dynamic_particles.resize(snap.particles.size());
+        for (size_t i = 0; i < snap.particles.size(); ++i) {
+            const auto& pt = snap.particles[i];
+            dynamic_particles[i] = slw::renderer::DynamicParticleState{
+                pt.curr_pos,   pt.curr_end,       pt.color,       pt.curr_alpha, pt.curr_size,
+                pt.curr_rot,   pt.uv_rect,        pt.material_index, pt.frame_index, pt.flags
+            };
         }
         dynamic_lights.resize(snap.lights.size());
         for (size_t i = 0; i < snap.lights.size(); ++i) {
@@ -1338,6 +1347,7 @@ int main(int argc, char** argv) {
                 }
                 fill_from_snapshot(sim_snap);
                 atmo.sprites = dynamic_sprites;
+                atmo.particles = dynamic_particles;
                 atmo.has_lights_override = true;
                 atmo.lights = dynamic_lights;
                 atmo.anims = dynamic_anims;
@@ -1473,6 +1483,7 @@ int main(int argc, char** argv) {
                 sim_world.write_snapshot(sim_snap);
                 fill_from_snapshot(sim_snap);
                 atmo.sprites = dynamic_sprites;
+                atmo.particles = dynamic_particles;
                 atmo.has_lights_override = true;
                 atmo.lights = dynamic_lights;
                 atmo.anims = dynamic_anims;
@@ -1724,6 +1735,7 @@ int main(int argc, char** argv) {
             }
             fill_from_snapshot(sim_snap);
             atmo.sprites = dynamic_sprites;
+            atmo.particles = dynamic_particles;
             atmo.has_lights_override = true;
             atmo.lights = dynamic_lights;
             atmo.anims = dynamic_anims;

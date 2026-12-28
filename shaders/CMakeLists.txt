@@ -435,6 +435,31 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/particle.hlsl"
+    STAGE vs
+    ENTRY VSMain
+    OUT_NAME particle_vs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/particle.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME particle_alpha_ps
+    DEFINES SLW_PARTICLE_ALPHA=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/particle.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME particle_additive_ps
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/exposure.hlsl"
     STAGE cs
     ENTRY CSMain

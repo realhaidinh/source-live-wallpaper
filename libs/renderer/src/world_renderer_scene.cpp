@@ -582,7 +582,8 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         if (m.base_alpha_env_map_mask) gm.base_flags |= k_mat_flag_base_alpha_mask;
 
         if (m.shader == formats::ShaderKind::UnlitGeneric || m.shader == formats::ShaderKind::UnlitTwoTexture ||
-            m.shader == formats::ShaderKind::Sky || m.shader == formats::ShaderKind::Sprite) {
+            m.shader == formats::ShaderKind::Sky || m.shader == formats::ShaderKind::Sprite ||
+            m.shader == formats::ShaderKind::SpriteCard) {
             gm.base_flags |= k_mat_flag_unlit;
         }
         if (m.shader == formats::ShaderKind::UnlitTwoTexture) {
@@ -676,6 +677,8 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         gm.no_cull = m.no_cull;
         gm.additive = (m.additive || reflection_overlay) && !monitor && !gm.decal_modulate;
         gm.pass_kind = m.pass_kind;
+        gm.overbright_factor = m.overbright_factor;
+        gm.add_self = m.add_self;
         gm.packed_env_tint_rg = pack_half2(effective_env_tint.r, effective_env_tint.g);
         gm.packed_env_tint_b_mod = static_cast<uint32_t>(scene::float_to_half(effective_env_tint.b)) |
                                    ((gm.blend_modulate_bindless & 0xFFFFu) << 16u);
@@ -686,8 +689,10 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         gm.packed_uv_scale2 = pack_half2(m.layer_uv_scale[1].x, m.layer_uv_scale[1].y);
         gm.packed_uv_scale3 = pack_half2(m.layer_uv_scale[2].x, m.layer_uv_scale[2].y);
         gm.packed_uv_scale4 = pack_half2(m.layer_uv_scale[3].x, m.layer_uv_scale[3].y);
-        auto upload_anim_frames = [&](uint32_t tex_idx, float fps, const char* label) -> std::vector<uint32_t> {
-            if (fps <= 0.0f || tex_idx == scene::k_invalid_index || tex_idx >= scene.textures.size()) {
+        auto upload_anim_frames = [&](uint32_t tex_idx, float fps, const char* label,
+                                      bool force_all_frames = false) -> std::vector<uint32_t> {
+            if ((!force_all_frames && fps <= 0.0f) || tex_idx == scene::k_invalid_index ||
+                tex_idx >= scene.textures.size()) {
                 return {};
             }
             auto cache_it = anim_frame_cache.find(tex_idx);
@@ -755,8 +760,13 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             return cache_it->second;
         };
 
-        if (m.base_tex_fps > 0.0f && m.shader != formats::ShaderKind::Water) {
-            gm.base_frame_bindless = upload_anim_frames(m.base_texture_idx, m.base_tex_fps, "base texture");
+        const bool want_multi_frame_base =
+            m.shader != formats::ShaderKind::Water &&
+            (m.base_tex_fps > 0.0f || m.shader == formats::ShaderKind::SpriteCard ||
+             (m.base_texture_idx != scene::k_invalid_index && m.base_texture_idx < scene.textures.size() &&
+              scene.textures[m.base_texture_idx].texture.header.frames > 1u));
+        if (want_multi_frame_base) {
+            gm.base_frame_bindless = upload_anim_frames(m.base_texture_idx, m.base_tex_fps, "base texture", true);
             gm.base_tex_fps = m.base_tex_fps;
         }
 

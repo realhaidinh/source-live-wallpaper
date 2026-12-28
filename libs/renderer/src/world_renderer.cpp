@@ -61,6 +61,8 @@ void WorldRenderer::Impl::destroy_msaa_pipelines() {
     kill(water_depth_only_pipe, vk_water_depth_only_pipe);
     kill(sprite_alpha_pipe, vk_sprite_alpha_pipe);
     kill(sprite_additive_pipe, vk_sprite_additive_pipe);
+    kill(particle_alpha_pipe, vk_particle_alpha_pipe);
+    kill(particle_additive_pipe, vk_particle_additive_pipe);
 }
 
 VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples) {
@@ -469,6 +471,45 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
             return r;
     }
 
+    {
+        const std::vector<rhi::VertexBindingDesc> particle_bindings = {
+            { 0, static_cast<uint32_t>(sizeof(GpuParticleInstance)), true }
+        };
+        const std::vector<rhi::VertexAttributeDesc> particle_attrs = {
+            { 0, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, pos)), rhi::VertexFormat::Float4 },
+            { 1, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, axis)), rhi::VertexFormat::Float4 },
+            { 2, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, packed_color_rg)), rhi::VertexFormat::Uint4 },
+            { 3, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, tex_index)), rhi::VertexFormat::Uint1 },
+            { 4, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, flags)), rhi::VertexFormat::Uint1 },
+            { 5, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, overbright)), rhi::VertexFormat::Float2 },
+        };
+        auto make_particle_pipe = [&](std::span<const std::byte> frag_spv,
+                                      rhi::BlendMode blend) -> Result<rhi::PipelineHandle> {
+            rhi::GraphicsPipelineDesc d{};
+            d.vertex_spirv = particle_vs_spv;
+            d.fragment_spirv = frag_spv;
+            d.vertex_bindings = particle_bindings;
+            d.vertex_attributes = particle_attrs;
+            d.color_format = hdr_format;
+            d.depth_format = rhi::TextureFormat::D32Float;
+            d.samples = samples;
+            d.cull_mode = rhi::CullMode::None;
+            d.depth_test_enable = true;
+            d.depth_write_enable = false;
+            d.depth_compare = rhi::DepthCompare::LessEqual;
+            d.blend_mode = blend;
+            return rhi->create_graphics_pipeline(d);
+        };
+        if (auto r = assign_pipe(particle_alpha_pipe, vk_particle_alpha_pipe,
+                                 make_particle_pipe(particle_alpha_ps_spv, rhi::BlendMode::PremultAlpha));
+            !r)
+            return r;
+        if (auto r = assign_pipe(particle_additive_pipe, vk_particle_additive_pipe,
+                                 make_particle_pipe(particle_additive_ps_spv, rhi::BlendMode::Additive));
+            !r)
+            return r;
+    }
+
     active_samples = samples;
     return {};
 }
@@ -809,6 +850,22 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         m_impl->indirect_cmds_mapped =
             static_cast<VkDrawIndexedIndirectCommand*>(rhi.get_buffer_mapped_ptr(m_impl->indirect_cmds_buffer));
         m_impl->vk_indirect_cmds_buf = rhi.get_vk_buffer(m_impl->indirect_cmds_buffer);
+
+        rhi::BufferDesc pi_desc{};
+        pi_desc.size_bytes =
+            static_cast<uint64_t>(k_max_gpu_particles_per_frame) * k_draw_ring_slots * sizeof(GpuParticleInstance);
+        pi_desc.usage = rhi::k_buffer_usage_vertex;
+        pi_desc.host_visible = true;
+        auto pi_res = rhi.create_buffer(pi_desc);
+        if (!pi_res) {
+            shutdown();
+            return std::unexpected(pi_res.error());
+        }
+        m_impl->particle_instances_buffer = *pi_res;
+        m_impl->particle_instances_mapped =
+            static_cast<GpuParticleInstance*>(rhi.get_buffer_mapped_ptr(m_impl->particle_instances_buffer));
+        m_impl->vk_particle_instances_buf = rhi.get_vk_buffer(m_impl->particle_instances_buffer);
+
         m_impl->use_mdi = rhi.supports_multi_draw_indirect();
         rhi.bind_global_draw_data_buffers(m_impl->world_draws_buffer, m_impl->prop_draws_buffer);
         log::info("Draw ring buffers initialized (MDI={})", m_impl->use_mdi ? "enabled" : "fallback");
@@ -844,6 +901,9 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     auto water_1x_ps = rhi::vk::load_spirv_file(shader_dir / "water_1x_ps.spv");
     auto sprite_vs = rhi::vk::load_spirv_file(shader_dir / "sprite_vs.spv");
     auto sprite_ps = rhi::vk::load_spirv_file(shader_dir / "sprite_ps.spv");
+    auto particle_vs = rhi::vk::load_spirv_file(shader_dir / "particle_vs.spv");
+    auto particle_alpha_ps = rhi::vk::load_spirv_file(shader_dir / "particle_alpha_ps.spv");
+    auto particle_additive_ps = rhi::vk::load_spirv_file(shader_dir / "particle_additive_ps.spv");
     auto exp_cs = rhi::vk::load_spirv_file(shader_dir / "exposure_cs.spv");
     auto cluster_build_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_build_cs.spv");
     auto cluster_cull_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
@@ -881,6 +941,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         !prop_skinned_vs || !prop_ps || !prop_simple_ps || !prop_simple_alphatest_ps || !prop_coverage_ps ||
         !prop_simple_coverage_ps || !prop_baked_coverage_ps || !prop_alphatest_ps || !teeth_ps || !eyes_ps ||
         !eye_refract_ps || !sky_vs || !sky_ps || !water_vs || !water_ps || !water_1x_ps || !sprite_vs || !sprite_ps ||
+        !particle_vs || !particle_alpha_ps || !particle_additive_ps ||
         !exp_cs || !cluster_build_cs || !cluster_cull_cs || !tone_vs || !tone_ps || !tone_1x_ps || !post_aa_ps ||
         !bloom_prefilter_ps || !bloom_downsample_ps || !bloom_upsample_ps || !bloom_prefilter_cs ||
         !bloom_downsample_cs || !bloom_upsample_cs || !shadow_world_vs || !shadow_prop_vs || !shadow_prop_skinned_vs ||
@@ -920,6 +981,9 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     m_impl->water_1x_ps_spv = std::move(*water_1x_ps);
     m_impl->sprite_vs_spv = std::move(*sprite_vs);
     m_impl->sprite_ps_spv = std::move(*sprite_ps);
+    m_impl->particle_vs_spv = std::move(*particle_vs);
+    m_impl->particle_alpha_ps_spv = std::move(*particle_alpha_ps);
+    m_impl->particle_additive_ps_spv = std::move(*particle_additive_ps);
     m_impl->shadow_world_vs_spv = std::move(*shadow_world_vs);
     m_impl->shadow_prop_vs_spv = std::move(*shadow_prop_vs);
     m_impl->shadow_prop_skinned_vs_spv = std::move(*shadow_prop_skinned_vs);
@@ -1776,6 +1840,12 @@ void WorldRenderer::shutdown() {
         m_impl->rhi->destroy_buffer(m_impl->shadow_slots_buffer);
         m_impl->shadow_slots_buffer = {};
     }
+    if (m_impl->particle_instances_buffer.is_valid()) {
+        m_impl->rhi->destroy_buffer(m_impl->particle_instances_buffer);
+        m_impl->particle_instances_buffer = {};
+    }
+    m_impl->particle_instances_mapped = nullptr;
+    m_impl->vk_particle_instances_buf = VK_NULL_HANDLE;
     if (m_impl->indirect_cmds_buffer.is_valid()) {
         m_impl->rhi->destroy_buffer(m_impl->indirect_cmds_buffer);
         m_impl->indirect_cmds_buffer = {};

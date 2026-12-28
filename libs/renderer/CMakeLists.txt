@@ -4,6 +4,7 @@ add_library(slw_renderer STATIC
     src/world_renderer.cpp
     src/world_renderer_draws.cpp
     src/world_renderer_frame.cpp
+    src/world_renderer_particles.cpp
     src/world_renderer_passes.cpp
     src/world_renderer_post.cpp
     src/world_renderer_resources.cpp

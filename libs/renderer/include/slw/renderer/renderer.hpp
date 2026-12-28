@@ -11,6 +11,7 @@
 
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <cstdint>
 #include <filesystem>
@@ -65,6 +66,24 @@ struct DynamicSpriteState {
     float scale = 1.0f;
     bool visible = true;
     int32_t render_mode = 5;
+};
+
+inline constexpr uint16_t k_particle_render_flag_additive = 1u << 0u;
+inline constexpr uint16_t k_particle_render_flag_ribbon = 1u << 1u;
+inline constexpr uint16_t k_particle_render_flag_world_aligned = 1u << 2u;
+inline constexpr uint16_t k_particle_render_flag_sky3d = 1u << 3u;
+
+struct DynamicParticleState {
+    glm::vec3 pos{ 0.0f };
+    glm::vec3 end{ 0.0f }; // ribbon end point or unit quad normal when world-aligned
+    glm::vec3 color{ 1.0f }; // linear RGB
+    float alpha = 1.0f;
+    float size = 1.0f;
+    float rot = 0.0f; // radians
+    glm::vec4 uv_rect{ 0.0f, 0.0f, 1.0f, 1.0f }; // (u0, v0, u1, v1)
+    uint32_t material_index = scene::k_invalid_index;
+    uint16_t frame_index = 0u;
+    uint16_t flags = 0u;
 };
 
 struct DynamicLightState {
@@ -126,6 +145,7 @@ struct AtmosphereParams {
     FogRenderState fog{};
     TonemapRenderState tonemap{};
     std::span<const DynamicSpriteState> sprites{};
+    std::span<const DynamicParticleState> particles{};
     bool has_lights_override = false; // When true, replaces scene.dynamic_lights even if lights is empty
     std::span<const DynamicLightState> lights{};
     std::span<const DynamicAnimState> anims{};

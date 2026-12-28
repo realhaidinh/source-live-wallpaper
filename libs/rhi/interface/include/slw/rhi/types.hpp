@@ -81,6 +81,7 @@ enum class BlendMode : uint8_t {
     Additive,
     PremultVolumetric, // dst = src.rgb * 1 + dst.rgb * src.a (in-scatter + Beer-Lambert transmittance)
     Modulate2x,        // dst = src.rgb * dst.rgb + dst.rgb * src.rgb = 2 * src * dst (Source DecalModulate, 0.5 neutral)
+    PremultAlpha,      // dst = src.rgb * 1 + dst.rgb * (1 - src.a) (premultiplied alpha + dual-blend $addself)
 };
 
 enum class DepthCompare : uint8_t {
@@ -153,6 +154,7 @@ struct VertexAttributeDesc {
 struct VertexBindingDesc {
     uint32_t binding = 0;
     uint32_t stride = 0;
+    bool per_instance = false;
 };
 
 struct GraphicsPipelineDesc {

@@ -1407,6 +1407,11 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 draw_sprite_list(cmd, sky3d_sprites, sky3d_view_proj, sky_ref, cam_right, cam_up, frame_time,
                                  draw_calls, pipe_binds, push_bytes);
             }
+            if (has_sky3d_draws && atmosphere && !atmosphere->particles.empty()) {
+                set_depth_range_viewport(0.900f, 0.999f);
+                upload_and_draw_particles(cmd, atmosphere->particles, true, sky3d_view_proj, sky_ref, cam_right, cam_up,
+                                          draw_calls, pipe_binds, push_bytes);
+            }
             if (has_scene && (!vis.world_translucent.empty() || !world_prop_translucent.empty())) {
                 set_depth_range_viewport(0.0f, world_max_depth);
                 draw_translucent_interleaved(cmd, vis.world_translucent, world_prop_translucent, vb, ib, pvb, pib, svb,
@@ -1417,6 +1422,11 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 set_depth_range_viewport(0.0f, world_max_depth);
                 draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up, frame_time,
                                  draw_calls, pipe_binds, push_bytes);
+            }
+            if (has_scene && atmosphere && !atmosphere->particles.empty()) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                upload_and_draw_particles(cmd, atmosphere->particles, false, world_view_proj, camera.origin, cam_right,
+                                          cam_up, draw_calls, pipe_binds, push_bytes);
             }
         }
 
@@ -1439,10 +1449,11 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
     //       behind-water translucents and sprites remain properly occluded.
     //   B3 (only if translucent/sprites follow): Render translucent/sprites and resolve to hdrResolve.
     if (split_translucency) {
+        const bool has_particles = (atmosphere != nullptr && !atmosphere->particles.empty());
         const bool has_post_water_draws =
             (has_sky3d_draws &&
              (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty() || !sky3d_sprites.empty())) ||
-            !vis.world_translucent.empty() || !world_prop_translucent.empty() || !world_sprites.empty();
+            !vis.world_translucent.empty() || !world_prop_translucent.empty() || !world_sprites.empty() || has_particles;
         const bool can_sample_depth = !simple_water && rhi->supports_sampled_depth(active_samples);
         const bool no_sun_glint = (gfx.lighting_detail == QualityLevel::Low);
         const uint32_t active_refract_idx = need_refraction ? hdr_refract_bindless : white_fallback_bindless;
@@ -1589,6 +1600,22 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 for (entt::entity e : sky3d_prop_translucent)
                     expand_ent(e, sky3d_view_proj, 1.0f);
                 expand_sprites(sky3d_sprites, sky3d_view_proj, 1.0f);
+            }
+            if (has_particles) {
+                for (const DynamicParticleState& p : atmosphere->particles) {
+                    const bool p_sky3d = (p.flags & k_particle_render_flag_sky3d) != 0u;
+                    if (p_sky3d && !has_sky3d_draws) continue;
+                    const glm::mat4& vp = p_sky3d ? sky3d_view_proj : world_view_proj;
+                    const float zn = p_sky3d ? 1.0f : camera.z_near;
+                    const float rad = std::max(0.0f, p.size) * 1.42f;
+                    glm::vec3 pmin = p.pos - glm::vec3(rad);
+                    glm::vec3 pmax = p.pos + glm::vec3(rad);
+                    if ((p.flags & k_particle_render_flag_ribbon) != 0u) {
+                        pmin = glm::min(pmin, p.end - glm::vec3(rad));
+                        pmax = glm::max(pmax, p.end + glm::vec3(rad));
+                    }
+                    expand_aabb(pmin, pmax, vp, zn);
+                }
             }
 
             if (overflow_near || max_x <= min_x || max_y <= min_y) {
@@ -1757,6 +1784,11 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 draw_sprite_list(cmd, sky3d_sprites, sky3d_view_proj, sky_ref, cam_right, cam_up, frame_time,
                                  draw_calls, pipe_binds, push_bytes);
             }
+            if (has_sky3d_draws && has_particles) {
+                set_depth_range_viewport(0.900f, 0.999f);
+                upload_and_draw_particles(cmd, atmosphere->particles, true, sky3d_view_proj, sky_ref, cam_right, cam_up,
+                                          draw_calls, pipe_binds, push_bytes);
+            }
             if (!vis.world_translucent.empty() || !world_prop_translucent.empty()) {
                 set_depth_range_viewport(0.0f, world_max_depth);
                 draw_translucent_interleaved(cmd, vis.world_translucent, world_prop_translucent, vb, ib, pvb, pib, svb,
@@ -1767,6 +1799,11 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 set_depth_range_viewport(0.0f, world_max_depth);
                 draw_sprite_list(cmd, world_sprites, world_view_proj, camera.origin, cam_right, cam_up, frame_time,
                                  draw_calls, pipe_binds, push_bytes);
+            }
+            if (has_particles) {
+                set_depth_range_viewport(0.0f, world_max_depth);
+                upload_and_draw_particles(cmd, atmosphere->particles, false, world_view_proj, camera.origin, cam_right,
+                                          cam_up, draw_calls, pipe_binds, push_bytes);
             }
             vkCmdEndRendering(cmd);
         }

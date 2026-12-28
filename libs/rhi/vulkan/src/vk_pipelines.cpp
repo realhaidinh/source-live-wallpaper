@@ -43,7 +43,8 @@ Result<PipelineHandle> VkDeviceContext::create_graphics_pipeline(const GraphicsP
     std::vector<VkVertexInputBindingDescription> vk_bindings;
     vk_bindings.reserve(desc.vertex_bindings.size());
     for (const auto& b : desc.vertex_bindings) {
-        vk_bindings.push_back({ b.binding, b.stride, VK_VERTEX_INPUT_RATE_VERTEX });
+        vk_bindings.push_back(
+            { b.binding, b.stride, b.per_instance ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX });
     }
 
     std::vector<VkVertexInputAttributeDescription> vk_attrs;
@@ -117,6 +118,14 @@ Result<PipelineHandle> VkDeviceContext::create_graphics_pipeline(const GraphicsP
         cb_att.colorBlendOp = VK_BLEND_OP_ADD;
         cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
         cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cb_att.alphaBlendOp = VK_BLEND_OP_ADD;
+    } else if (desc.blend_mode == BlendMode::PremultAlpha) {
+        cb_att.blendEnable = VK_TRUE;
+        cb_att.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cb_att.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        cb_att.colorBlendOp = VK_BLEND_OP_ADD;
+        cb_att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cb_att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         cb_att.alphaBlendOp = VK_BLEND_OP_ADD;
     }
 

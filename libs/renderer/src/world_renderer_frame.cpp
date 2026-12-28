@@ -50,6 +50,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     m_impl->world_draw_cursor = 0u;
     m_impl->prop_draw_cursor = 0u;
     m_impl->indirect_cmd_cursor = 0u;
+    m_impl->particle_instance_cursor = 0u;
     const uint32_t rw = m_impl->target_width;
     const uint32_t rh = m_impl->target_height;
     const bool use_msaa = (m_impl->active_samples != rhi::SampleCount::Count1);

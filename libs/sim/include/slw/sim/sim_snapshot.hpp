@@ -6,6 +6,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <glm/vec4.hpp>
 
 #include <array>
 #include <cstdint>
@@ -19,6 +20,30 @@ inline constexpr double k_sim_dt = 1.0 / k_sim_tick_rate_hz; // 0.05 s (50 ms)
 
 inline constexpr uint32_t k_max_anim_pose_params = 16u;
 inline constexpr uint32_t k_max_sound_events_per_tick = 32u;
+
+inline constexpr uint16_t k_particle_flag_additive = 1u << 0u;
+inline constexpr uint16_t k_particle_flag_ribbon = 1u << 1u;
+inline constexpr uint16_t k_particle_flag_world_aligned = 1u << 2u;
+inline constexpr uint16_t k_particle_flag_sky3d = 1u << 3u;
+inline constexpr uint32_t k_max_snapshot_particles = 8192u;
+
+struct ParticleInstanceSnapshot {
+    glm::vec3 prev_pos{ 0.0f };
+    glm::vec3 curr_pos{ 0.0f };
+    glm::vec3 prev_end{ 0.0f }; // ribbon end point or unit quad normal when world-aligned
+    glm::vec3 curr_end{ 0.0f };
+    glm::vec3 color{ 1.0f }; // linear RGB
+    float prev_alpha = 1.0f;
+    float curr_alpha = 1.0f;
+    float prev_size = 1.0f;
+    float curr_size = 1.0f;
+    float prev_rot = 0.0f; // radians
+    float curr_rot = 0.0f;
+    glm::vec4 uv_rect{ 0.0f, 0.0f, 1.0f, 1.0f }; // (u0, v0, u1, v1)
+    uint32_t material_index = UINT32_MAX;
+    uint16_t frame_index = 0u;
+    uint16_t flags = 0u;
+};
 
 enum class AudioCategory : uint8_t {
     Ambience = 0,
@@ -217,6 +242,7 @@ struct SimSnapshot {
     std::vector<RopeSnapshot> ropes;
     std::vector<EntityRenderTransform> transforms;
     std::vector<SpriteSnapshot> sprites;
+    std::vector<ParticleInstanceSnapshot> particles;
     std::vector<LightSnapshot> lights;
     std::vector<AnimSnapshot> anims;
     std::vector<AmbientGenericSnapshot> ambient_generics;

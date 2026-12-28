@@ -793,6 +793,7 @@ struct RenderRuntime {
     std::jthread cache_writer_thread;
     std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
     std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
+    std::vector<slw::renderer::DynamicParticleState> dynamic_particles;
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
     std::vector<slw::renderer::DynamicAnimState> dynamic_anims;
     std::vector<slw::physics::RopePose> dynamic_ropes;
@@ -1517,6 +1518,23 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             };
         }
 
+        rt.dynamic_particles.resize(snap.particles.size());
+        for (size_t i = 0; i < snap.particles.size(); ++i) {
+            const auto& pt = snap.particles[i];
+            rt.dynamic_particles[i] = slw::renderer::DynamicParticleState{
+                glm::mix(pt.prev_pos, pt.curr_pos, sim_alpha),
+                glm::mix(pt.prev_end, pt.curr_end, sim_alpha),
+                pt.color,
+                glm::mix(pt.prev_alpha, pt.curr_alpha, sim_alpha),
+                glm::mix(pt.prev_size, pt.curr_size, sim_alpha),
+                glm::mix(pt.prev_rot, pt.curr_rot, sim_alpha),
+                pt.uv_rect,
+                pt.material_index,
+                pt.frame_index,
+                pt.flags
+            };
+        }
+
         rt.dynamic_lights.resize(snap.lights.size());
         for (size_t i = 0; i < snap.lights.size(); ++i) {
             const auto& lt = snap.lights[i];
@@ -1598,6 +1616,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             atmo.tonemap.bloom_scale = snap.tonemap.bloom_scale;
         }
         atmo.sprites = rt.dynamic_sprites;
+        atmo.particles = rt.dynamic_particles;
         atmo.has_lights_override = true;
         atmo.lights = rt.dynamic_lights;
         atmo.anims = rt.dynamic_anims;

@@ -102,6 +102,7 @@ constexpr uint32_t k_draw_ring_slots = 3u;
 constexpr uint32_t k_max_world_draws_per_frame = 8192u;
 constexpr uint32_t k_max_prop_draws_per_frame = 8192u;
 constexpr uint32_t k_max_indirect_cmds_per_frame = 16384u;
+constexpr uint32_t k_max_gpu_particles_per_frame = 8192u;
 
 constexpr uint32_t k_cluster_x = 16u;
 constexpr uint32_t k_cluster_y = 9u;
@@ -770,6 +771,37 @@ struct SpritePushConstants {
 };
 static_assert(sizeof(SpritePushConstants) == 128);
 
+// 64 bytes exact (per-instance vertex buffer element for shaders/particle.hlsl)
+struct GpuParticleInstance {
+    glm::vec3 pos{ 0.0f };
+    float size = 1.0f;
+    glm::vec3 axis{ 0.0f };
+    float rot_or_mode = 0.0f;
+    uint32_t packed_color_rg = 0u;
+    uint32_t packed_color_ba = 0u;
+    uint32_t packed_uv_min = 0u;
+    uint32_t packed_uv_max = 0xFFFFFFFFu;
+    uint32_t tex_index = 0xFFFFFFFFu;
+    uint32_t flags = 0u;
+    float overbright = 1.0f;
+    float add_self = 0.0f;
+};
+static_assert(sizeof(GpuParticleInstance) == 64);
+
+// 112 bytes exact (matches ParticlePushConstants in shaders/particle.hlsl)
+struct ParticlePushConstants {
+    glm::mat4 view_proj{ 1.0f };
+    glm::vec4 cam_right_and_pad{ 0.0f };
+    glm::vec4 cam_up_and_pad{ 0.0f };
+    glm::vec4 cam_pos_and_flags{ 0.0f };
+};
+static_assert(sizeof(ParticlePushConstants) == 112);
+
+struct ParticleSortItem {
+    float dist_sq = 0.0f;
+    uint32_t index = 0u;
+};
+
 struct ExposurePushConstants {
     uint32_t hdr_texture_index = 0;
     uint32_t reset = 0;
@@ -930,6 +962,8 @@ struct GpuMaterial {
     uint32_t water_mat_index = 0;
     std::vector<uint32_t> base_frame_bindless;
     float base_tex_fps = 0.0f;
+    float overbright_factor = 1.0f;
+    float add_self = 0.0f;
 };
 
 inline rhi::TextureFilter to_rhi_texture_filter(TextureFilterMode m) noexcept {
@@ -1101,6 +1135,9 @@ struct WorldRenderer::Impl {
     std::vector<std::byte> water_1x_ps_spv;
     std::vector<std::byte> sprite_vs_spv;
     std::vector<std::byte> sprite_ps_spv;
+    std::vector<std::byte> particle_vs_spv;
+    std::vector<std::byte> particle_alpha_ps_spv;
+    std::vector<std::byte> particle_additive_ps_spv;
 
     // Pipelines (handles + cached raw VkPipeline to avoid slot/generation lookup per draw)
     rhi::PipelineHandle skybox_pipe{};
@@ -1150,6 +1187,8 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle water_depth_only_pipe{};
     rhi::PipelineHandle sprite_alpha_pipe{};
     rhi::PipelineHandle sprite_additive_pipe{};
+    rhi::PipelineHandle particle_alpha_pipe{};
+    rhi::PipelineHandle particle_additive_pipe{};
     rhi::PipelineHandle exposure_pipe{};
     rhi::PipelineHandle cluster_build_pipe{};
     rhi::PipelineHandle cluster_cull_pipe{};
@@ -1289,6 +1328,8 @@ struct WorldRenderer::Impl {
     VkPipeline vk_water_depth_only_pipe = VK_NULL_HANDLE;
     VkPipeline vk_sprite_alpha_pipe = VK_NULL_HANDLE;
     VkPipeline vk_sprite_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_particle_alpha_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_particle_additive_pipe = VK_NULL_HANDLE;
     VkPipeline vk_exposure_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_build_pipe = VK_NULL_HANDLE;
     VkPipeline vk_cluster_cull_pipe = VK_NULL_HANDLE;
@@ -1361,14 +1402,21 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle world_draws_buffer{};
     rhi::BufferHandle prop_draws_buffer{};
     rhi::BufferHandle indirect_cmds_buffer{};
+    rhi::BufferHandle particle_instances_buffer{};
     WorldDrawDataGpu* world_draws_mapped = nullptr;
     PropDrawDataGpu* prop_draws_mapped = nullptr;
     VkDrawIndexedIndirectCommand* indirect_cmds_mapped = nullptr;
     VkBuffer vk_indirect_cmds_buf = VK_NULL_HANDLE;
+    GpuParticleInstance* particle_instances_mapped = nullptr;
+    VkBuffer vk_particle_instances_buf = VK_NULL_HANDLE;
     uint32_t draw_ring_slot = 0u;
     uint32_t world_draw_cursor = 0u;
     uint32_t prop_draw_cursor = 0u;
     uint32_t indirect_cmd_cursor = 0u;
+    uint32_t particle_instance_cursor = 0u;
+    std::vector<ParticleSortItem> scratch_particle_alpha_sort;
+    std::vector<GpuParticleInstance> scratch_particle_alpha_gpu;
+    std::vector<GpuParticleInstance> scratch_particle_additive_gpu;
     bool use_mdi = false;
     bool draw_ring_overflow_warned = false;
     bool exposure_needs_reset = true;
@@ -1655,6 +1703,10 @@ struct WorldRenderer::Impl {
     void draw_sprite_list(VkCommandBuffer cmd, std::vector<entt::entity>& sprite_entities, const glm::mat4& view_proj,
                           const glm::vec3& cam_pos, const glm::vec3& cam_right, const glm::vec3& cam_up, float sim_time,
                           uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes);
+    void upload_and_draw_particles(VkCommandBuffer cmd, std::span<const DynamicParticleState> particles, bool is_sky3d,
+                                   const glm::mat4& view_proj, const glm::vec3& cam_pos, const glm::vec3& cam_right,
+                                   const glm::vec3& cam_up, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
+                                   uint32_t& io_push_bytes);
 
     // Frame pass execution (world_renderer_passes.cpp & world_renderer_post.cpp)
     void record_scene_passes(FrameRecordContext& ctx);
