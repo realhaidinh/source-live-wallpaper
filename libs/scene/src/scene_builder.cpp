@@ -1022,6 +1022,54 @@ struct BuilderContext {
     }
 };
 
+void build_collision(const formats::BspFile& bsp, const vfs::FileSystem& vfs, WorldScene& scene) {
+    auto& out = scene.collision;
+    std::vector<formats::Solid> brushes(bsp.models.size());
+    formats::append_bsp_phy(bsp.phys_collide, out, brushes);
+    const bool world = !brushes.empty() && brushes[0].count;
+    if (world) out.bodies.push_back({ brushes[0] });
+    for (const auto& batch : scene.batches) {
+        if ((world && !batch.is_displacement) || batch.entity_id != k_invalid_index || batch.is_water ||
+            batch.is_3d_skybox || batch.pass_kind == RenderPassKind::Translucent)
+            continue;
+        for (size_t i = batch.first_index; i + 2 < size_t(batch.first_index) + batch.index_count; i += 3) {
+            const auto& a = scene.vertices[scene.indices[i]];
+            const auto& b = scene.vertices[scene.indices[i + 1]];
+            const auto& c = scene.vertices[scene.indices[i + 2]];
+            const bool flip = glm::dot(glm::cross(b.position - a.position, c.position - a.position), a.normal) < 0;
+            out.triangles.insert(out.triangles.end(),
+                                 { a.position, flip ? c.position : b.position, flip ? b.position : c.position });
+        }
+    }
+    std::unordered_map<std::string, formats::Solid> cache;
+    auto model = [&](std::string_view path) {
+        if (!util::ends_with_ignore_case(path, ".mdl")) return formats::Solid{};
+        auto [it, added] = cache.try_emplace(std::string(path.substr(0, path.size() - 4)) + ".phy");
+        if (added) {
+            if (auto file = vfs.read_file(it->first)) it->second = formats::append_model_phy(file->data, out);
+        }
+        return it->second;
+    };
+    for (uint32_t i = 0; i < bsp.entities.entities.size(); ++i) {
+        const auto& e = bsp.entities.entities[i];
+        if (!e.find_string("parentname").value_or("").empty()) continue;
+        formats::Solid solid;
+        if (util::equals_ignore_case(e.class_name(), "func_physbox") && e.model().starts_with("*")) {
+            const auto id = util::parse_uint32(e.model().substr(1)).value_or(0);
+            if (id && id < brushes.size()) solid = brushes[id];
+        } else if (util::starts_with_ignore_case(e.class_name(), "prop_physics"))
+            solid = model(e.model());
+        else
+            continue;
+        if (solid.count) out.bodies.push_back({ solid, i, e.origin(), e.angles() });
+    }
+    for (const auto& prop : bsp.static_props) {
+        if (!prop.solid || prop.prop_type >= bsp.static_prop_dict.size()) continue;
+        const auto solid = model(bsp.static_prop_dict[prop.prop_type]);
+        if (solid.count) out.bodies.push_back({ solid, k_invalid_index, prop.origin, prop.angles });
+    }
+}
+
 } // namespace
 
 Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::FileSystem& vfs, std::string_view map_name,
@@ -2366,6 +2414,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
 
     // 7d. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
     ctx.flush_pending_textures();
+    build_collision(bsp, vfs, scene);
     build_cubemap_probes(scene, options.solid_world_bvh);
 
     // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)

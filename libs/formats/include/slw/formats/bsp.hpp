@@ -45,6 +45,7 @@ struct BspFile {
     bool using_hdr = false; // True when LUMP_FACES_HDR (58) + LUMP_LIGHTING_HDR (53) were selected as a pair
 
     EntityList entities;
+    std::vector<std::byte> phys_collide;
     std::vector<BspPlane> planes;
     std::vector<BspTexData> tex_data;
     std::vector<std::string> tex_data_strings; // Resolved material paths indexed by tex_data.name_string_table_id

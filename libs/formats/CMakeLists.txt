@@ -5,6 +5,7 @@ add_library(slw_formats STATIC
     src/entity.cpp
     src/bsp.cpp
     src/mdl.cpp
+    src/phy.cpp
     src/keyvalues.cpp
     src/surface_properties.cpp
     src/vcd.cpp

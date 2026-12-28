@@ -15,6 +15,7 @@ target_link_libraries(slw_sim
         slw_core
         slw_ecs
         slw_formats
+        slw_physics
     PRIVATE
         slw_no_exceptions
 )

@@ -874,7 +874,8 @@ struct RenderRuntime {
                                                                          de.random_animation, de.playback_rate });
             }
         }
-        sim_world.load(scene.entities, ent_bounds);
+        sim_world.load(scene.entities, ent_bounds, scene.collision);
+        scene.collision = {};
         if (!scene.skeletons.empty() && !skel_bindings.empty()) {
             sim_world.set_skeleton_data(scene.skeletons, skel_bindings);
         }

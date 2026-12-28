@@ -166,7 +166,9 @@ Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) h
   * Logic: `logic_auto`, `logic_timer`, `logic_relay`, `logic_case`, `math_counter`, `point_template`.
   * Camera & Motion: `point_viewcontrol`, `info_target`, `env_zoom`, `path_track`, `func_tracktrain`, `func_rotating`, `func_door`.
   * Visuals: `sky_camera`, `func_brush`, `func_illusionary`, `prop_dynamic` (bind pose + parent + `Enable`/`Disable` + `SetBodyGroup`), `env_sprite`, `env_fog_controller`, `env_tonemap_controller`.
-  * *Known v0.2 limitation:* `prop_physics` / `phys_hinge` / `phys_motor` (e.g., `background02`) are rendered statically or skipped (no physics engine).
+  * **M13 rigid bodies.** The simulation thread runs Jolt at 60 Hz inside the 20 Hz `SimWorld` tick. Unparented `prop_physics` variants and `func_physbox` use single-solid model PHY files and BSP collision hulls respectively. Scene cache v16 stores hulls, mass, instances and displacement triangles. The renderer continues to interpolate snapshot transforms.
+  * **Map-authored behavior.** Motors respect start flags and entity I/O. In `background02` the barrel blocks the gear until released and moved clear. The suspended crate responds to its pulley, slider, lid hinge, upright limit, timed thruster and impacts. Floating bodies use submerged volume, water drag and rotor wash. Unsupported model solids retain the previous static or buoyancy behavior.
+  * **Limits.** Jolt computes inertia from the hulls and uses approximate friction, damping and water forces. Multi-solid ragdolls, automatic breakage by force or torque, and player pickup are outside this implementation.
 * **v0.3 Entities & NPCs:**
   * `scripted_sequence`, `aiscripted_schedule`, `ai_goal_actbusy` (`ForceThisNPCToActBusy` / `ForceThisNPCToLeave`), `npc_maker`, `npc_template_maker`, `info_npc_spawn_destination`, `path_corner`, `FlyAway` (`npc_crow`/`npc_seagull`).
 * **Entity I/O:** Min-heap ordered by `fireTime` (FIFO tie-breaking).

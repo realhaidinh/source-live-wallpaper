@@ -7,6 +7,7 @@ add_executable(slw_tests
     test_scene.cpp
     test_compact_indices.cpp
     test_sim.cpp
+    test_physics.cpp
     test_ecs.cpp
     test_ipc.cpp
     test_ani.cpp

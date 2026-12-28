@@ -5,6 +5,7 @@
 #include "slw/formats/ani.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/formats/entity.hpp"
+#include "slw/formats/phy.hpp"
 #include "slw/formats/vmt.hpp"
 #include "slw/formats/vtf.hpp"
 #include "slw/scene/lightmap_atlas.hpp"
@@ -430,6 +431,7 @@ struct WorldScene {
     // M6 simulation metadata (consumed by slw::sim::SimWorld)
     formats::EntityList entities;
     std::vector<DynamicEntityMeta> dynamic_entities;
+    formats::CollisionData collision;
 
     // M10 navigation nodegraph (loaded from maps/graphs/<map>.ain or entity fallback)
     formats::AinGraph nav_graph;

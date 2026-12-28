@@ -6,6 +6,7 @@
 #include "slw/formats/ani.hpp"
 #include "slw/formats/entity.hpp"
 #include "slw/formats/vcd.hpp"
+#include "slw/physics/world.hpp"
 #include "slw/sim/entity_io.hpp"
 #include "slw/sim/nav_collision.hpp"
 #include "slw/sim/nav_graph.hpp"
@@ -34,11 +35,7 @@ struct EntityBounds {
     glm::vec3 local_maxs{ 0.0f };
 };
 
-struct WaterSurfaceBox {
-    glm::vec3 mins{ 0.0f };
-    glm::vec3 maxs{ 0.0f };
-    float water_z = 0.0f;
-};
+using WaterSurfaceBox = physics::WaterSurface;
 
 struct EntitySkeletonBinding {
     uint32_t entity_id = 0;
@@ -56,7 +53,9 @@ public:
 
     // Loads BSP entities into SimRegistry, attaches optional brush bounds (keyed by entity index in list.entities),
     // builds parent hierarchy, and schedules logic_auto OnMapSpawn events at t = 0.
-    void load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds = {});
+    void load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds = {},
+              const formats::CollisionData& collision = {});
+    [[nodiscard]] bool has_physics_body(uint32_t id) const { return m_physics.owns(id); }
 
     // Attaches lightweight skeleton sequence/pose-parameter metadata for animated prop_dynamic / NPC entities.
     void set_skeleton_data(std::span<const formats::ParsedSkeleton> skeletons,
@@ -117,6 +116,7 @@ public:
     [[nodiscard]] uint32_t active_npc_count() const noexcept;
 
 private:
+    void emit_physics_outputs();
     void drain_ready_events(uint32_t& io_processed);
     void apply_input(entt::entity handle, const SimIoEvent& ev);
     void attach_parent(entt::entity child_handle, entt::entity parent_handle);
@@ -202,6 +202,7 @@ private:
 
     std::vector<SimSkeletonMeta> m_skeletons;
     std::vector<WaterSurfaceBox> m_water_surfaces;
+    physics::World m_physics;
     entt::registry m_registry;
     std::unordered_map<uint32_t, entt::entity> m_entity_handles;
     std::unordered_map<std::string, std::vector<entt::entity>, util::TransparentStringHash, std::equal_to<>>

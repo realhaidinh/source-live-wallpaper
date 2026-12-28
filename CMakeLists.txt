@@ -55,6 +55,7 @@ add_subdirectory(libs/vfs)
 add_subdirectory(libs/formats)
 add_subdirectory(libs/ecs)
 add_subdirectory(libs/scene)
+add_subdirectory(libs/physics)
 add_subdirectory(libs/sim)
 add_subdirectory(libs/audio)
 add_subdirectory(libs/ipc)
@@ -92,6 +93,7 @@ if(SLW_BUILD_RUNTIME)
             "-DSHADER_DIR=${SLW_SHADER_OUTPUT_DIR}"
             "-DSTEAM_AUDIO_DLL=${SLW_STEAM_AUDIO_DLL_PATH}"
             "-DEXAMPLE_TOML=${CMAKE_SOURCE_DIR}/config/slw.example.toml"
+            "-DJOLT_LICENSE=${SLW_JOLT_LICENSE}"
             "-DREADME_FILE=${CMAKE_SOURCE_DIR}/README.md"
             "-DOUT_DIR=${SLW_PORTABLE_DIR}"
             "-DZIP_FILE=${SLW_PORTABLE_ZIP}"

@@ -990,6 +990,10 @@ Result<BspFile> parse_bsp(std::span<const std::byte> bsp_bytes, const BspParseOp
         }
     }
 
+    if (hdr.lumps[static_cast<size_t>(BspLump::PhysCollide)].file_length > 0) {
+        if (auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::PhysCollide, options.max_lump_bytes))
+            bsp.phys_collide.assign(lump->bytes.begin(), lump->bytes.end());
+    }
     return bsp;
 }
 

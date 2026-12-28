@@ -1000,7 +1000,7 @@ int main(int argc, char** argv) {
                                                                          de.random_animation, de.playback_rate });
             }
         }
-        sim_world.load(scene_res->entities, ent_bounds);
+        sim_world.load(scene_res->entities, ent_bounds, scene_res->collision);
         if (!scene_res->skeletons.empty() && !skel_bindings.empty()) {
             sim_world.set_skeleton_data(scene_res->skeletons, skel_bindings);
         }

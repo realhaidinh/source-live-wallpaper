@@ -127,7 +127,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 
 **v0.2 Definition of Done**
 
-- All 7 HL2 background maps load with no major missing static geometry/props (`prop_physics` documented as known limitation).
+- All 7 HL2 background maps load with no major missing static geometry/props (see M13 for rigid-body support).
 - Repeated `LoadMap` A → B → A returns RAM/VRAM to baseline with zero leaked Pakfile/cubemap assets.
 - Cached map load `< 1.5 s`.
 - Users can switch maps and settings via `slw-ui` without editing TOML.
@@ -177,6 +177,16 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 - Sim tick `< 1 ms` with 15–20 active NPCs.
 
 ---
+
+## M13. Native rigid-body simulation
+
+- [x] Integrate Jolt Physics 5.3.0 behind `slw_physics`, with one simulation owner, three substeps per tick and existing render snapshots.
+- [x] Parse BSP `LUMP_PHYSCOLLIDE` and single-solid model `.phy` through the local VFS. Cache shared convex hulls, static prop instances and displacement geometry in SLWC v16. Use solid world triangles when native world collision is unavailable.
+- [x] Support motion-disabled and sleeping bodies, hinge, fixed, ball socket, slider, pulley, upright limits, motors, thrusters, angular velocity sensor, buoyancy, rotor wash and ray-based impacts.
+- [x] Exercise the locked and released gear in `background02`. The release test enables motion on the blocking barrel, then removes it to simulate clearing the obstruction. Normal wallpaper playback leaves the barrel in place. Test the start-on windmill separately in `background04`.
+- [x] Check all seven HL2 backgrounds with synchronization validation and compare `background02` before and after simulation. The initial 1280×720 frame matched exactly. Floating prop positions, orientation and reflections change during playback.
+
+The scope is single rigid bodies. The pinned ragdolls in `background03` require articulated model support. Constraint break inputs work, while automatic force and torque limits remain future work. No original VPhysics trajectory comparison has been made.
 
 ## Post-v0.3 & Risk Register
 

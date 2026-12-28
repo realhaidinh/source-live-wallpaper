@@ -1,4 +1,5 @@
 #include "slw/scene/scene_cache.hpp"
+#include "slw/core/binary_reader.hpp"
 #include "slw/core/hash.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/string_util.hpp"
@@ -898,6 +899,10 @@ VoidResult save_scene_cache(const std::filesystem::path& cache_path, const World
 
         write_entity_list(w, scene.entities);
         w.write_pod_vector(scene.dynamic_entities);
+        w.write_pod_vector(scene.collision.points);
+        w.write_pod_vector(scene.collision.hulls);
+        w.write_pod_vector(scene.collision.bodies);
+        w.write_pod_vector(scene.collision.triangles);
 
         w.write_pod(scene.nav_graph.version);
         w.write_pod(scene.nav_graph.map_version);
@@ -1161,7 +1166,9 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     if (!r.read_bool(scene.has_water) || !r.read_bool(scene.has_refract) ||
         !r.read_pod_vector(scene.color_correction_raw_lut, 32u * 32u * 32u * 3u) ||
         !read_entity_list(r, scene.entities) ||
-        !r.read_pod_vector(scene.dynamic_entities) || !r.read_pod(scene.nav_graph.version) ||
+        !r.read_pod_vector(scene.dynamic_entities) || !r.read_pod_vector(scene.collision.points, 4000000u) ||
+        !r.read_pod_vector(scene.collision.hulls, 1000000u) || !r.read_pod_vector(scene.collision.bodies, 65536u) ||
+        !r.read_pod_vector(scene.collision.triangles, 12000000u) || !r.read_pod(scene.nav_graph.version) ||
         !r.read_pod(scene.nav_graph.map_version) ||
         !r.read_pod_vector(scene.nav_graph.nodes, formats::k_max_ain_nodes) ||
         !r.read_pod_vector(scene.nav_graph.links, formats::k_max_ain_links) || !r.read_pod_vector(scene.bsp_planes) ||
@@ -1169,6 +1176,18 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
         !r.read_pod(scene.world_head_node) || !r.read_pod(scene.visibility.num_clusters) ||
         !r.read_pod(scene.visibility.row_bytes) || !r.read_pod_vector(scene.visibility.pvs_bits, 64u * 1024u * 1024u)) {
         return make_error(ErrorCode::InvalidFormat, "Corrupt entity/visibility section in cache");
+    }
+
+    if (scene.collision.triangles.size() % 3 != 0)
+        return make_error(ErrorCode::InvalidFormat, "Incomplete physics triangle in cache");
+    for (const auto& hull : scene.collision.hulls) {
+        if (hull.count < 4 || !util::has_range(scene.collision.points.size(), hull.first, hull.count))
+            return make_error(ErrorCode::InvalidFormat, "Invalid physics hull in cache");
+    }
+    for (const auto& body : scene.collision.bodies) {
+        if ((body.entity_id != k_invalid_index && body.entity_id >= scene.entities.entities.size()) ||
+            !util::has_range(scene.collision.hulls.size(), body.solid.first, body.solid.count))
+            return make_error(ErrorCode::InvalidFormat, "Invalid physics body in cache");
     }
 
     if (!r.read_pod(scene.world_face_count) || !r.read_pod(scene.displacement_count) ||

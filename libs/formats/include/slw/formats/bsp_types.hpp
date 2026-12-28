@@ -29,6 +29,7 @@ enum class BspLump : uint32_t {
     WorldLights = 15,
     LeafFaces = 16,
     DispInfo = 26,
+    PhysCollide = 29,
     DispVerts = 33,
     GameLump = 35,
     Pakfile = 40,

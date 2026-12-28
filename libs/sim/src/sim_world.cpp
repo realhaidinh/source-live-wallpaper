@@ -53,6 +53,7 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     }
     if (util::equals_ignore_case(cls, "path_track")) return SimEntityKind::PathTrack;
     if (util::equals_ignore_case(cls, "path_corner")) return SimEntityKind::PathCorner;
+    if (util::equals_ignore_case(cls, "func_physbox")) return SimEntityKind::PropPhysics;
     if (util::equals_ignore_case(cls, "func_brush")) return SimEntityKind::FuncBrush;
     if (util::equals_ignore_case(cls, "func_illusionary")) return SimEntityKind::FuncIllusionary;
     if (util::equals_ignore_case(cls, "func_door")) return SimEntityKind::FuncDoor;
@@ -127,6 +128,7 @@ glm::mat4 interpolate_transform_matrix(const EntityRenderTransform& t, float alp
 
 void SimWorld::clear() {
     m_skeletons.clear();
+    m_physics.clear();
     m_registry.clear();
     m_entity_handles.clear();
     m_target_index.clear();
@@ -217,7 +219,8 @@ uint32_t SimWorld::find_first_entity_by_target(std::string_view target_name) con
     return id ? id->value : k_invalid_entity_id;
 }
 
-void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds) {
+void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBounds>& bounds,
+                    const formats::CollisionData& collision) {
     clear();
 
     for (size_t i = 0; i < list.entities.size(); ++i) {
@@ -778,6 +781,8 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
     }
     resolve_hierarchy();
 
+    // Map spawn inputs can enable, impulse or remove bodies before the first tick.
+    m_physics.load(list, collision);
     // Schedule and immediately drain t=0 logic_auto OnMapSpawn events.
     auto auto_view =
         m_registry.view<const ecs::EntityId, const EntityKindTag, const ecs::Visibility, EntityIoComponent>();
@@ -890,6 +895,7 @@ void SimWorld::attach_parent(entt::entity child_handle, entt::entity parent_hand
     link.local_pos_offset = inv_parent_rot * (c_wt.pos - p_wt.pos);
     link.local_rot_offset = glm::normalize(inv_parent_rot * c_wt.rot);
     m_registry.emplace_or_replace<ecs::ParentLink>(child_handle, link);
+    m_physics.sync_parent({ m_registry.get<ecs::EntityId>(child_handle).value, c_wt.pos, c_wt.rot }, true);
 }
 
 void SimWorld::update_entity_world_transform(entt::entity handle, uint32_t visiting_stamp, uint32_t done_stamp) {
@@ -931,6 +937,7 @@ void SimWorld::kill_entity(entt::entity handle) {
     auto* vis = m_registry.try_get<ecs::Visibility>(handle);
     if (!vis || !vis->alive) return;
 
+    m_physics.input(m_registry.get<ecs::EntityId>(handle).value, "Kill");
     if (m_registry.any_of<ScriptedSequenceComponent>(handle)) {
         cancel_scripted_sequence(handle);
     }
@@ -1006,6 +1013,8 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         kill_entity_hierarchy(handle);
         return;
     }
+    m_physics.input(ent_id, ev.input, ev.parameter);
+    emit_physics_outputs();
     if (util::equals_ignore_case(ev.input, "Enable")) {
         vis.enabled = true;
         if (vis.render_tracked) vis.visible = true;
@@ -1061,6 +1070,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         const auto& wt = m_registry.get<ecs::WorldTransform>(handle);
         auto& lt = m_registry.get<ecs::LocalTransform>(handle);
         m_registry.remove<ecs::ParentLink>(handle);
+        m_physics.sync_parent({ ent_id, wt.pos, wt.rot }, false);
         lt.origin = wt.pos;
         lt.angles = wt.angles;
         if (lt.use_local_quat) lt.local_quat = wt.rot;
@@ -1746,13 +1756,18 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                     const entt::entity named = find_first_handle_by_target(pi->target_name);
                     if (named != entt::null && m_registry.valid(named)) {
                         const auto* t_vis = m_registry.try_get<ecs::Visibility>(named);
-                        if (t_vis && t_vis->alive && m_registry.any_of<BuoyancyComponent>(named)) {
+                        if (t_vis && t_vis->alive &&
+                            (m_registry.any_of<BuoyancyComponent>(named) ||
+                             m_physics.owns(m_registry.get<ecs::EntityId>(named).value))) {
                             tgt = named;
                         }
                     }
                     // Do not fall back to unrelated nearby props when target_name was explicitly specified.
                 } else {
                     const auto& imp_wt = m_registry.get<ecs::WorldTransform>(handle);
+                    if (m_physics.impact(imp_wt.pos, math::qangle_to_basis(imp_wt.angles).forward, pi->distance,
+                                         pi->magnitude, pi->spawn_flags))
+                        break;
                     float best_d2 = pi->distance * pi->distance;
                     auto b_view =
                         m_registry.view<const ecs::Visibility, const ecs::WorldTransform, const BuoyancyComponent>();
@@ -1768,7 +1783,13 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                     }
                 }
                 if (tgt != entt::null && m_registry.valid(tgt)) {
-                    if (auto* bc = m_registry.try_get<BuoyancyComponent>(tgt)) {
+                    const auto target_id = m_registry.get<ecs::EntityId>(tgt).value;
+                    if (m_physics.owns(target_id)) {
+                        auto delta = m_registry.get<ecs::WorldTransform>(tgt).pos -
+                                     m_registry.get<ecs::WorldTransform>(handle).pos;
+                        m_physics.impact(m_registry.get<ecs::WorldTransform>(handle).pos, delta, pi->distance,
+                                         pi->magnitude, pi->spawn_flags);
+                    } else if (auto* bc = m_registry.try_get<BuoyancyComponent>(tgt)) {
                         const float r1 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
                         const float r2 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
                         const float r3 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
@@ -1970,6 +1991,15 @@ void SimWorld::update_tonemap_snapshot() {
     }
 }
 
+void SimWorld::emit_physics_outputs() {
+    for (const auto& event : m_physics.take_outputs()) {
+        const auto h = find_entity(event.entity);
+        if (h == entt::null) continue;
+        if (auto* io = m_registry.try_get<EntityIoComponent>(h))
+            m_io_queue.fire_output_list(m_sim_time, event.entity, event.entity, io->outputs, event.name);
+    }
+}
+
 void SimWorld::drain_ready_events(uint32_t& io_processed) {
     while (m_io_queue.has_ready(m_sim_time) && io_processed < k_max_events_per_tick) {
         SimIoEvent ev = m_io_queue.pop_ready();
@@ -2161,7 +2191,7 @@ void SimWorld::set_water_surfaces(std::vector<WaterSurfaceBox> surfaces) {
         m_registry.view<const ecs::EntityId, const ecs::NameTag, const EntityKindTag, const EntityIoComponent,
                         const ecs::WorldTransform, const ecs::Visibility>();
     for (auto [h, id, tag, kind_tag, io, wt, vis] : view.each()) {
-        if (!vis.alive || kind_tag.kind != SimEntityKind::PropPhysics) {
+        if (!vis.alive || m_physics.owns(id.value) || kind_tag.kind != SimEntityKind::PropPhysics) {
             m_registry.remove<BuoyancyComponent>(h);
             continue;
         }
@@ -2283,6 +2313,7 @@ void SimWorld::run_buoyancy_system(float fdt) {
     const glm::vec3 wash_pos = wash.curr_water_pos;
     const float wash_strength = wash.curr_strength;
     const float wash_radius = wash.radius;
+    if (has_wash) m_physics.rotor_wash(wash_pos, wash_radius, wash_strength, clamped_dt);
 
     const float t = static_cast<float>(m_sim_time);
     auto view = m_registry.view<const ecs::Visibility, BuoyancyComponent, ecs::LocalTransform>();
@@ -2957,6 +2988,15 @@ void SimWorld::step(double dt) {
     run_rotating_system(fdt);
     run_track_train_system(fdt);
     run_buoyancy_system(fdt);
+    for (const auto& pose : m_physics.step(fdt, m_water_surfaces)) {
+        auto h = find_entity(pose.entity);
+        if (h == entt::null || m_registry.any_of<ecs::ParentLink>(h)) continue;
+        auto& lt = m_registry.get<ecs::LocalTransform>(h);
+        lt.origin = pose.position;
+        lt.local_quat = pose.rotation;
+        lt.use_local_quat = true;
+    }
+    emit_physics_outputs();
     run_fog_lerp_system();
     run_npc_maker_system();
     run_act_busy_system();
@@ -2974,6 +3014,11 @@ void SimWorld::step(double dt) {
 
     // 4. Resolve parent->child hierarchy, lightstyles, and snapshots directly from SimRegistry
     resolve_hierarchy();
+    // Runtime SetParent transfers transform authority to the hierarchy until ClearParent.
+    auto parented = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::ParentLink>();
+    for (auto [h, id, wt, link] : parented.each()) {
+        m_physics.sync_parent({ id.value, wt.pos, wt.rot }, true);
+    }
     run_light_style_system();
     update_camera_snapshot();
     update_fog_snapshot();

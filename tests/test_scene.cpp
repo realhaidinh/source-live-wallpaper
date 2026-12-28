@@ -1034,6 +1034,9 @@ TEST_CASE("Clustered forward log-Z slicing and sphere-AABB culling edge cases") 
 TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejection (M8)") {
     slw::scene::WorldScene orig{};
     orig.map_name = "test_cache_map";
+    orig.collision.points = { { 1, 2, 3 }, { 2, 3, 4 }, { 0, 0, 0 }, { 0, 1, 0 } };
+    orig.collision.hulls.push_back({ 0, 4 });
+    orig.collision.bodies.push_back({ { 0, 1, 7.0f } });
     orig.using_hdr = true;
     orig.has_water = true;
     orig.vertices.push_back(slw::scene::WorldVertex{ glm::vec3(1.0f, 2.0f, 3.0f), glm::vec3(0.0f, 0.0f, 1.0f),
@@ -1063,6 +1066,10 @@ TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejectio
     auto loaded = slw::scene::load_scene_cache(cache_path, k_fp, opts);
     REQUIRE(loaded.has_value());
     CHECK(loaded->map_name == orig.map_name);
+    CHECK(loaded->collision.points == orig.collision.points);
+    REQUIRE(loaded->collision.hulls.size() == 1);
+    REQUIRE(loaded->collision.bodies.size() == 1);
+    CHECK(loaded->collision.bodies.front().solid.mass == 7.0f);
     CHECK(loaded->using_hdr == orig.using_hdr);
     CHECK(loaded->has_water == orig.has_water);
     REQUIRE(loaded->vertices.size() == 1);
