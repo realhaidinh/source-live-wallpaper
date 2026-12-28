@@ -880,6 +880,47 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             wb.env_cubemap2_bindless = tex_bindless[t_idx2];
             wb.env_map_blend = b.env_map_blend;
         }
+        if (wb.env_cubemap_bindless == rhi::k_invalid_bindless_index &&
+            b.material_index < m_impl->gpu_materials.size() &&
+            (m_impl->gpu_materials[b.material_index].base_flags & k_mat_flag_lightmapped_reflective) != 0u &&
+            !scene.cubemap_probes.empty()) {
+            uint32_t best1 = rhi::k_invalid_bindless_index;
+            uint32_t best2 = rhi::k_invalid_bindless_index;
+            float dist1_sq = std::numeric_limits<float>::max();
+            float dist2_sq = std::numeric_limits<float>::max();
+            for (const scene::CubemapProbe& probe : scene.cubemap_probes) {
+                const uint32_t p_idx = probe.texture_idx;
+                if (p_idx == scene::k_invalid_index || p_idx >= m_impl->scene_textures.size() ||
+                    !m_impl->scene_textures[p_idx].is_valid() || !scene.textures[p_idx].is_cubemap) {
+                    continue;
+                }
+                const uint32_t bindless = tex_bindless[p_idx];
+                const glm::vec3 d = probe.origin - b.sort_center;
+                const float d_sq = glm::dot(d, d);
+                if (d_sq < dist1_sq) {
+                    if (bindless != best1) {
+                        best2 = best1;
+                        dist2_sq = dist1_sq;
+                    }
+                    best1 = bindless;
+                    dist1_sq = d_sq;
+                } else if (bindless != best1 && d_sq < dist2_sq) {
+                    best2 = bindless;
+                    dist2_sq = d_sq;
+                }
+            }
+            if (best1 != rhi::k_invalid_bindless_index) {
+                wb.env_cubemap_bindless = best1;
+                if (best2 != rhi::k_invalid_bindless_index) {
+                    const float d1 = std::sqrt(std::max(dist1_sq, 0.0f));
+                    const float d2 = std::sqrt(std::max(dist2_sq, 0.0f));
+                    if ((d1 + d2) > 1e-3f) {
+                        wb.env_cubemap2_bindless = best2;
+                        wb.env_map_blend = std::clamp((d1 / (d1 + d2) - 0.25f) * 2.0f, 0.0f, 0.5f);
+                    }
+                }
+            }
+        }
         m_impl->render_registry.emplace<RenderWorldBatchComponent>(e, wb);
         m_impl->render_registry.emplace<CullBoundsComponent>(
             e, CullBoundsComponent{ b.bounds_min, b.bounds_max, b.sort_center, b.cluster, b.is_3d_skybox });

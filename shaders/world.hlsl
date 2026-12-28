@@ -312,7 +312,9 @@ float4 PSMain(VSOutput input) : SV_Target0
         {
             float4 neutralBump = ((wd.flags & SLW_MAT_SSBUMP) != 0u)
                 ? float4(0.5773503f, 0.5773503f, 0.5773503f, 1.0f)
-                : float4(0.5f, 0.5f, 1.0f, 1.0f);
+                : (((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+                    ? float4(0.0f, 0.0f, 1.0f, 1.0f)
+                    : float4(0.5f, 0.5f, 1.0f, 1.0f));
             float4 b1 = ((wd.flags & SLW_MAT_HAS_BUMP) != 0u)
                 ? SampleBindless2D(wd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv1) : neutralBump;
             float4 b2 = (wd.bumpTex2Index != 0xFFFFFFFFu)
