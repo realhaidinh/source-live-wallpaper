@@ -86,6 +86,30 @@ VSOutput VSMain(VSInput input)
     return o;
 }
 
+float PropAlphaCoverage(float alpha, float alphaTestRef)
+{
+    float fw = max(fwidth(alpha), 1e-4f);
+    return saturate((alpha - alphaTestRef) / fw + 0.5f);
+}
+
+#ifdef SLW_PROP_BAKED_COVERAGE
+float4 PSMain(VSOutput input) : SV_Target0
+{
+    PropDrawData pd = g_propDraws[input.drawIndex];
+    float4 albedo = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+    float outAlpha = PropAlphaCoverage(albedo.a * pd.tintAndAlpha.a, pd.alphaTestRef);
+    if (outAlpha == 0.0f)
+    {
+        discard;
+    }
+
+    float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
+    float3 litRgb = baseRgb * input.vertexColor;
+    return float4(EvalFog(input.worldPos, input.viewDepth, litRgb, pd.flags), outAlpha);
+}
+
+#else
+
 float3 EvalAmbientCube(float3 n, PropLightingEntry entry)
 {
     float3 nSq = n * n;
@@ -173,8 +197,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             discard;
         }
 #endif
-        float fw = max(fwidth(outAlpha), 1e-4f);
-        outAlpha = saturate((outAlpha - pd.alphaTestRef) / fw + 0.5f);
+        outAlpha = PropAlphaCoverage(outAlpha, pd.alphaTestRef);
 #ifdef SLW_PROP_ZERO_COVERAGE
         // Zero alpha-to-coverage cannot write any color/depth samples. Keep the coverage ramp
         // unchanged and skip lighting only for exactly zero coverage. Vulkan 1.3 DXC emits
@@ -454,3 +477,4 @@ float4 PSMain(VSOutput input) : SV_Target0
 #endif
     return float4(finalRgb, outAlpha);
 }
+#endif

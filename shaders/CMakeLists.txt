@@ -302,6 +302,15 @@ slw_add_hlsl_shader(
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
     STAGE ps
     ENTRY PSMain
+    OUT_NAME prop_baked_coverage_ps
+    DEFINES SLW_PROP_BAKED_COVERAGE=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
     OUT_NAME prop_alphatest_ps
     DEFINES SLW_ALPHA_TEST_DISCARD=1
 )
