@@ -63,6 +63,7 @@ constexpr uint32_t k_mat_flag_no_fog = 1u << 22u;
 constexpr uint32_t k_mat_flag_water_simple = 1u << 23u;
 constexpr uint32_t k_mat_flag_solid_energy = 1u << 23u; // World-only alias of water_simple.
 constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
+constexpr uint32_t k_mat_flag_screen_refract = 1u << 24u; // World/prop only, never a Water draw.
 constexpr uint32_t k_mat_flag_ss_bump = 1u << 25u;
 constexpr uint32_t k_mat_flag_blend_modulate = 1u << 26u;
 constexpr uint32_t k_mat_flag_seamless = 1u << 27u;
@@ -1004,7 +1005,7 @@ struct FrameRecordContext {
     bool has_sky3d_draws = false;
     float world_max_depth = 1.0f;
     bool has_water_draws = false;
-    bool need_water_refract = false;
+    bool need_refraction = false;
     bool has_planar_refl = false;
     float dominant_plane_z = 0.0f;
     glm::mat4 refl_view_proj{ 1.0f };

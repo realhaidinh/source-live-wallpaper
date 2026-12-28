@@ -516,7 +516,22 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         m_impl->refl_depth_tex.is_valid() ? rhi->get_vk_texture(m_impl->refl_depth_tex) : rhi::vk::VkTextureInfo{};
     const bool has_water_draws = m_impl->has_scene && (!world_water.empty() || !sky3d_water.empty()) &&
                                  (simple_water || hdr_refract.image != VK_NULL_HANDLE);
-    const bool need_water_refract = has_water_draws && !simple_water && hdr_refract.image != VK_NULL_HANDLE;
+    // Refract surfaces sample the opaque scene even when no Water batch is visible.
+    auto has_refract = [&]<typename Batch>(const auto& entities) {
+        return std::any_of(entities.begin(), entities.end(), [&](entt::entity e) {
+            const auto idx = m_impl->render_registry.get<Batch>(e).material_index;
+            return idx < m_impl->gpu_materials.size() &&
+                   (m_impl->gpu_materials[idx].base_flags & k_mat_flag_refract) != 0u;
+        });
+    };
+    const bool need_refraction =
+        hdr_refract.image != VK_NULL_HANDLE &&
+        ((has_water_draws && !simple_water) ||
+         (m_impl->scene_has_refract &&
+          (has_refract.operator()<RenderWorldBatchComponent>(vis.world_translucent) ||
+           has_refract.operator()<RenderPropBatchComponent>(world_prop_translucent) ||
+           (has_sky3d_draws && (has_refract.operator()<RenderWorldBatchComponent>(vis.sky3d_translucent) ||
+                                has_refract.operator()<RenderPropBatchComponent>(sky3d_prop_translucent))))));
 
     // Phase 2: Pick single dominant horizontal above-water plane for planar reflection (skipped when WaterDetail::RayTraced is active on RT hardware).
     const bool skip_planar_for_rt = (gfx.water_detail == WaterDetail::RayTraced) && rhi->supports_ray_tracing() &&
@@ -1265,9 +1280,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             glm::vec4(sun_uv.x, sun_uv.y, in_front ? 1.0f : 0.0f, ov_godray_strength * active_sun_intensity);
     }
     // Only expose hdr_refract_bindless when Pass A will actually resolve & transition hdr_refract this frame.
-    const bool refract_populated_this_frame = has_water_draws && !simple_water && hdr_refract.image != VK_NULL_HANDLE;
-    fg.post_meta = glm::uvec4(refract_populated_this_frame ? m_impl->hdr_refract_bindless : 0xFFFFFFFFu,
-                              m_impl->lut_bindless, m_impl->cubemap_probe_count, 0u);
+    fg.post_meta = glm::uvec4(need_refraction ? m_impl->hdr_refract_bindless : 0xFFFFFFFFu, m_impl->lut_bindless,
+                              m_impl->cubemap_probe_count, 0u);
     fg.color_grade_params = glm::vec4(gfx.lut_strength, gfx.vignette_strength, gfx.rcas_strength, m_impl->lut_size);
     if (atmosphere && atmosphere->rotor_wash.active && atmosphere->rotor_wash.strength > 1e-4f) {
         const auto& rw_state = atmosphere->rotor_wash;
@@ -1687,7 +1701,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     ctx.has_sky3d_draws = has_sky3d_draws;
     ctx.world_max_depth = world_max_depth;
     ctx.has_water_draws = has_water_draws;
-    ctx.need_water_refract = need_water_refract;
+    ctx.need_refraction = need_refraction;
     ctx.has_planar_refl = has_planar_refl;
     ctx.dominant_plane_z = dominant_plane_z;
     ctx.refl_view_proj = refl_view_proj;

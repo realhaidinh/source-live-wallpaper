@@ -436,6 +436,22 @@ underlying floor texture. On Black Mesa background17, the powered socket skins
 now resolve the installed `xen_power_socket_emissive.vtf` when their unprefixed
 path is missing. The validated capture uploaded 180 textures without warnings.
 
+### Full viewer audit
+
+All 19 Black Mesa backgrounds rendered at 1280×720 with 4× MSAA. The viewer
+reported no missing textures, missing materials or decode failures. Immediate
+map-spawn camera selection restored the foreground on background15 and replaced
+the blank transition view on background18. Standalone Refract surfaces now
+sample opaque scene color on background04 and background16. The other 15 default
+views matched the earlier captures byte for byte.
+
+Two runs with implicit Vulkan layers enabled reported intermittent sRGB
+swapchain storage usage errors on background01 and background03. With
+`VK_LOADER_LAYERS_DISABLE=~implicit~` and `VK_LAYER_VALIDATE_SYNC=1` set for
+the viewer process, all 19 captures matched the corresponding post-fix images
+and passed validation. Three-frame checks without MSAA also passed on Black Mesa
+04, 10 and 16 and HL2 01 and 02.
+
 The UI and daemon use IPC v2 and must be updated together. Interactive switching
 in the running desktop host and visual parity with the original game remain
 unverified.

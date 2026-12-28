@@ -503,6 +503,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             finalRgb = litRgb;
         }
 
+        if ((wd.flags & SLW_MAT_SCREEN_REFRACT) != 0u) finalRgb = 0.0f;
+
         // env_cubemap specular reflection (parallax-corrected + 2-probe blend + optional $envmapfresnel)
         if ((wd.flags & SLW_MAT_HAS_ENVMAP) != 0u)
         {
@@ -570,9 +572,11 @@ float4 PSMain(VSOutput input) : SV_Target0
             float3 viewVec = input.worldPos - g_frame.camPosAndTime.xyz;
             float viewLen = length(viewVec);
             float3 viewDir = (viewLen > 1e-4f) ? (viewVec / viewLen) : float3(0.0f, 0.0f, -1.0f);
-            float3 refracted = SampleScreenRefract(input.position.xy, viewDir, shadingNormal, wd.tintAndAlpha.rgb, 0.35f);
-            finalRgb = lerp(refracted, finalRgb, saturate(outAlpha * 0.5f));
-            outAlpha = 1.0f;
+            bool screenOnly = (wd.flags & SLW_MAT_SCREEN_REFRACT) != 0u;
+            float amount = screenOnly ? wd.alphaTestRef : 0.35f;
+            float3 refracted = SampleScreenRefract(input.position.xy, viewDir, shadingNormal, wd.tintAndAlpha.rgb, amount);
+            finalRgb = screenOnly ? refracted + finalRgb : lerp(refracted, finalRgb, saturate(outAlpha * 0.5f));
+            if (!screenOnly) outAlpha = 1.0f;
         }
 #endif
     }

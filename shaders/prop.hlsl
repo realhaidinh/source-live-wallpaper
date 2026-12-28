@@ -400,6 +400,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
         }
 
+        if ((pd.flags & SLW_MAT_SCREEN_REFRACT) != 0u) finalRgb = 0.0f;
+
         // Source VertexLitGeneric $envmap cubemap reflection (e.g. wet stalactites, metallic props)
         if ((pd.flags & SLW_MAT_HAS_ENVMAP) != 0u)
         {
@@ -455,9 +457,11 @@ float4 PSMain(VSOutput input) : SV_Target0
 #ifndef SLW_PLANAR_CLIP
         if ((pd.flags & SLW_MAT_REFRACT) != 0u)
         {
-            float3 refracted = SampleScreenRefract(input.position.xy, -V, n, pd.tintAndAlpha.rgb, 0.35f);
-            finalRgb = lerp(refracted, finalRgb, saturate(outAlpha * 0.5f));
-            outAlpha = 1.0f;
+            bool screenOnly = (pd.flags & SLW_MAT_SCREEN_REFRACT) != 0u;
+            float amount = screenOnly ? pd.alphaTestRef : 0.35f;
+            float3 refracted = SampleScreenRefract(input.position.xy, -V, n, pd.tintAndAlpha.rgb, amount);
+            finalRgb = screenOnly ? refracted + finalRgb : lerp(refracted, finalRgb, saturate(outAlpha * 0.5f));
+            if (!screenOnly) outAlpha = 1.0f;
         }
 #endif
 

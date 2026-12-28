@@ -411,9 +411,11 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         // masked reflection over a separately drawn floor.
         const bool reflection_overlay = m.shader == formats::ShaderKind::LightmappedReflective &&
                                         m.pass_kind == scene::RenderPassKind::Translucent && !has_base_tex;
+        const bool screen_refract = m.shader == formats::ShaderKind::Refract && !has_base_tex;
         gm.has_base_tex = has_base_tex;
         gm.base_tex_bindless = has_base_tex ? tex_bindless[m.base_texture_idx] : m_impl->white_fallback_bindless;
-        if (!has_base_tex && !reflection_overlay && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
+        if (!has_base_tex && !reflection_overlay && !screen_refract && m.shader != formats::ShaderKind::Water &&
+            m.shader != formats::ShaderKind::EyeRefract) {
             log::info("Material without baseTexture: '{}' (shader={})", m.vmt_path,
                       formats::shader_kind_name(m.shader));
         }
@@ -640,13 +642,19 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         gm.tint_and_alpha =
             (m.shader == formats::ShaderKind::SolidEnergy) ? glm::vec4(m.flow_color * m.color, m.alpha)
                                                            : glm::vec4(m.color, m.alpha);
-        if (reflection_overlay) {
+        if (screen_refract) {
+            // The opaque scene supplies the color. No diffuse texture is required.
+            gm.base_flags |= k_mat_flag_screen_refract;
+            gm.tint_and_alpha = glm::vec4(m.water_refract_tint, m.alpha);
+        } else if (reflection_overlay) {
             gm.tint_and_alpha = glm::vec4(0.0f, 0.0f, 0.0f, m.alpha);
-        } else if (!has_base_tex && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
+        } else if (!has_base_tex && m.shader != formats::ShaderKind::Water &&
+                   m.shader != formats::ShaderKind::EyeRefract) {
             // Dynamic render targets (e.g. _rt_Camera / dev_combinemonitor) have no VTF on disk.
             gm.tint_and_alpha = glm::vec4(0.06f, 0.09f, 0.11f, m.alpha);
         }
-        gm.alpha_test_ref = m.alpha_test_reference;
+        // Refract is always translucent, so it can reuse the alpha-test slot.
+        gm.alpha_test_ref = screen_refract ? m.water_refract_amount : m.alpha_test_reference;
         gm.seamless_scale = m.seamless_scale;
         const glm::vec3 effective_env_tint = (m.shader == formats::ShaderKind::LightmappedReflective)
                                                  ? (m.reflect_tint * m.reflect_amount)

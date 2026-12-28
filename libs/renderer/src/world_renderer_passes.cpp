@@ -40,7 +40,8 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
     const bool has_sky3d_draws = ctx.has_sky3d_draws;
     const float world_max_depth = ctx.world_max_depth;
     const bool has_water_draws = ctx.has_water_draws;
-    const bool need_water_refract = ctx.need_water_refract;
+    const bool need_refraction = ctx.need_refraction;
+    const bool split_translucency = has_water_draws || need_refraction;
     const bool has_planar_refl = ctx.has_planar_refl;
     const float dominant_plane_z = ctx.dominant_plane_z;
     const auto& refl_view_proj = ctx.refl_view_proj;
@@ -881,7 +882,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
     hdr_resolve_initialized = true;
 
-    if (need_water_refract && use_msaa) {
+    if (need_refraction && use_msaa) {
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT,
             hdr_refract_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1272,12 +1273,12 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         color_att.imageView = use_msaa ? hdr_msaa.view : hdr_resolve.view;
         color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         if (use_msaa) {
-            if (!has_water_draws) {
+            if (!split_translucency) {
                 color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
                 color_att.resolveImageView = hdr_resolve.view;
                 color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 color_att.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-            } else if (need_water_refract) {
+            } else if (need_refraction) {
                 color_att.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
                 color_att.resolveImageView = hdr_refract.view;
                 color_att.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1294,7 +1295,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             (has_scene && sky_is_complete) ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_CLEAR;
         color_att.clearValue.color = { { 0.04f, 0.06f, 0.10f, 1.0f } };
 
-        const bool need_post_depth_store = has_water_draws || need_post_depth;
+        const bool need_post_depth_store = split_translucency || need_post_depth;
         VkRenderingAttachmentInfo depth_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         depth_att.imageView = depth_msaa.view;
         depth_att.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
@@ -1394,7 +1395,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                                  gpu_query->first_query + 5u);
         }
 
-        if (!has_water_draws) {
+        if (!split_translucency) {
             // Single-pass path: draw translucent + sprites directly before resolving into hdrResolveTex
             if (has_sky3d_draws && (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty())) {
                 set_depth_range_viewport(0.900f, 0.999f);
@@ -1430,26 +1431,26 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 7u);
     }
 
-    // Optional Pass B (only when scene has visible Water): sample hdrRefractTex, draw water + translucent + sprites, resolve to hdrResolveTex.
-    // Pass B (only when scene has visible Water):
+    // Optional Pass B (only when Water or Refract is visible): sample hdrRefractTex, draw water + translucent + sprites, resolve to hdrResolveTex.
+    // Pass B (only when Water or Refract is visible):
     //   B1: Render water (back-to-front) with depthMsaa in DEPTH_READ_ONLY_OPTIMAL + STORE_OP_NONE
     //       so water.hlsl reads Texture2DMS<float> directly (zero SAMPLE_ZERO resolve cost).
     //   B2 (only if translucent/sprites follow): Depth-only stamp of water into depthMsaa so
     //       behind-water translucents and sprites remain properly occluded.
     //   B3 (only if translucent/sprites follow): Render translucent/sprites and resolve to hdrResolve.
-    if (has_water_draws) {
+    if (split_translucency) {
         const bool has_post_water_draws =
             (has_sky3d_draws &&
              (!vis.sky3d_translucent.empty() || !sky3d_prop_translucent.empty() || !sky3d_sprites.empty())) ||
             !vis.world_translucent.empty() || !world_prop_translucent.empty() || !world_sprites.empty();
         const bool can_sample_depth = !simple_water && rhi->supports_sampled_depth(active_samples);
         const bool no_sun_glint = (gfx.lighting_detail == QualityLevel::Low);
-        const uint32_t active_refract_idx = need_water_refract ? hdr_refract_bindless : white_fallback_bindless;
+        const uint32_t active_refract_idx = need_refraction ? hdr_refract_bindless : white_fallback_bindless;
         const uint32_t active_depth_1x_idx = (!use_msaa && can_sample_depth) ? depth_1x_bindless : 0u;
         const VkImage active_color_img = use_msaa ? hdr_msaa.image : hdr_resolve.image;
         const VkImageView active_color_view = use_msaa ? hdr_msaa.view : hdr_resolve.view;
 
-        if (need_water_refract) {
+        if (need_refraction) {
             if (use_msaa) {
                 rhi::vk::VkDeviceContext::cmd_transition_image(
                     cmd, hdr_refract.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -1613,7 +1614,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         const VkRect2D full_sc{ { 0, 0 }, { rw, rh } };
 
         // Pass B1: Water surface shading
-        {
+        if (has_water_draws) {
             const bool b1_resolves = (use_msaa && !has_post_water_draws);
             VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
             color_att.imageView = active_color_view;
@@ -1673,7 +1674,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
 
             // Pass B2: Depth-only water stamp (ensures behind-water translucents/sprites are occluded)
-            if (vk_water_depth_only_pipe != VK_NULL_HANDLE) {
+            if (has_water_draws && vk_water_depth_only_pipe != VK_NULL_HANDLE) {
                 VkRenderingAttachmentInfo d_stamp{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
                 d_stamp.imageView = depth_msaa.view;
                 d_stamp.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
