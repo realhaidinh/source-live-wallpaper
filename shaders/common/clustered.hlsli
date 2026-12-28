@@ -153,41 +153,16 @@ float ContactVisibility(float3 worldPos, float3 N, float viewDepth)
     return 1.0f;
 }
 
-#if defined(SLW_RT_CONTACT) && !defined(SLW_MONITOR_CAMERA) && !defined(SLW_PLANAR_CLIP)
-float RtContactVisibility(float3 worldPos, float3 N, float viewDepth)
+float SampleSunVisibility(float3 worldPos, float3 N, float viewDepth, float2 fragCoordXY = float2(0.0f, 0.0f), bool baked = false)
 {
-    float3 sunDir = g_frame.sunDirAndIntensity.xyz;
-    float facing = dot(N, sunDir);
-    if (facing <= 0.0f || viewDepth >= 2560.0f) return 1.0f;
-
-    uint tlasSlot = (g_frame.shadowAndVolMeta.w >> SLW_FRAME_META_TLAS_SLOT_SHIFT) & 3u;
-    RayDesc ray;
-    ray.Origin = worldPos + N * max(0.35f, viewDepth * 0.0008f);
-    ray.Direction = sunDir;
-    ray.TMin = max(0.25f, viewDepth * 0.0005f);
-    ray.TMax = 56.0f;
-
-    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-    q.TraceRayInline(g_tlas[tlasSlot], 0u, 0xFFu, ray);
-    q.Proceed();
-
-    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-    {
-        float tNorm = saturate(q.CommittedRayT() / 56.0f);
-        float fade = (1.0f - smoothstep(1024.0f, 2560.0f, viewDepth)) * smoothstep(0.0f, 0.25f, facing);
-        return 1.0f - 0.45f * fade * (1.0f - tNorm) * (1.0f - tNorm);
-    }
-    return 1.0f;
-}
-#endif
-
-float SampleSunVisibility(float3 worldPos, float3 N, float viewDepth, bool baked = false)
-{
-#if defined(SLW_RT_CONTACT) && !defined(SLW_MONITOR_CAMERA) && !defined(SLW_PLANAR_CLIP)
-    if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_CONTACT) != 0u)
-        return RtContactVisibility(worldPos, N, viewDepth);
-#endif
 #if !defined(SLW_MONITOR_CAMERA) && !defined(SLW_PLANAR_CLIP)
+    if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_CONTACT) != 0u &&
+        g_frame.rtTexMeta.x != 0xFFFFFFFFu)
+    {
+        int2 maxPx = max(int2(g_frame.viewportAndSkyScale.xy) - int2(1, 1), int2(0, 0));
+        int2 px = clamp(int2(fragCoordXY), int2(0, 0), maxPx);
+        return g_textures[g_frame.rtTexMeta.x].Load(int3(px, 0)).r;
+    }
     if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_CONTACT) != 0u)
         return ContactVisibility(worldPos, N, viewDepth);
 #endif
@@ -231,7 +206,7 @@ float SampleSunVisibility(float3 worldPos, float3 N, float viewDepth, bool baked
     return s0;
 }
 
-float3 ShadowBakedDiffuse(float3 baked, float3 worldPos, float3 N, float viewDepth, uint flags)
+float3 ShadowBakedDiffuse(float3 baked, float3 worldPos, float3 N, float viewDepth, uint flags, float2 fragCoordXY = float2(0.0f, 0.0f))
 {
 #if !defined(SLW_PLANAR_CLIP) && !defined(SLW_MONITOR_CAMERA)
     if ((flags & SLW_MAT_SKY3D) != 0u || (g_frame.shadowAndVolMeta.x == 0u &&
@@ -241,7 +216,7 @@ float3 ShadowBakedDiffuse(float3 baked, float3 worldPos, float3 N, float viewDep
     // BSP/VHV do not separate sunlight from ambient. Limit the estimated direct term
     // by incident sunlight and reserve at least half of the baked indirect illumination.
     float3 direct = min(baked * 0.5f, g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * facing));
-    return baked - direct * (1.0f - SampleSunVisibility(worldPos, N, viewDepth, true));
+    return baked - direct * (1.0f - SampleSunVisibility(worldPos, N, viewDepth, fragCoordXY, true));
 #else
     return baked;
 #endif
@@ -562,7 +537,7 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
         if ((dLight.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
         float ndotl = saturate(dot(N, dLight.position));
         if (ndotl <= 1e-4f) continue;
-        float s = (d == 0u) ? SampleSunVisibility(worldPos, N, viewDepth) : 1.0f;
+        float s = (d == 0u) ? SampleSunVisibility(worldPos, N, viewDepth, fragCoordXY) : 1.0f;
         accum += dLight.color * (ndotl * s);
     }
 
@@ -673,7 +648,7 @@ void EvalClusteredPropDiffuseAndSpecular(
         if ((dLight.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
         float ndotl = saturate(dot(N, dLight.position));
         if (ndotl <= 1e-4f) continue;
-        float s = (d == 0u) ? SampleSunVisibility(worldPos, N, viewDepth) : 1.0f;
+        float s = (d == 0u) ? SampleSunVisibility(worldPos, N, viewDepth, fragCoordXY) : 1.0f;
         outDiffuse += dLight.color * (ndotl * s);
 
         float3 hSum = dLight.position + V;
@@ -759,7 +734,7 @@ float3 EvalClusteredPropSpecular(float2 fragCoordXY, float viewDepth, float3 wor
     uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
     for (uint d = 0u; d < dirCount; ++d)
     {
-        float visibility = d == 0u ? SampleSunVisibility(worldPos, N, viewDepth) : 1.0f;
+        float visibility = d == 0u ? SampleSunVisibility(worldPos, N, viewDepth, fragCoordXY) : 1.0f;
         accum += EvalClusterLightSpecular(g_lights[dirOffset + d], worldPos, N, V, phongExp) * visibility;
     }
 

@@ -299,13 +299,19 @@ struct RtInstanceMeta
     uint flags;
 };
 
-// 16 bytes exact (matches RtGeometryMetaGpu in rt_scene.hpp)
+// 64 bytes exact (matches RtGeometryMetaGpu in rt_scene.hpp)
 struct RtGeometryMeta
 {
-    uint firstIndex;
-    uint vertexOffset;
-    uint drawDataIndex;
-    uint flags; // bit 0 = 16-bit index, bit 1 = alpha-test
+    uint   firstIndex;
+    uint   vertexOffset;
+    uint   baseTexIndex;
+    uint   baseTex2Index;
+    uint   lightmapOrLightEntry;
+    uint   matFlags;
+    uint   flags; // bit 0 = 16-bit index, bit 1 = alpha-test
+    float  alphaTestRef;
+    float4 tintAndAlpha;
+    float4 selfIllumTint;
 };
 
 static const uint SLW_RT_CLASS_WORLD        = 0u;

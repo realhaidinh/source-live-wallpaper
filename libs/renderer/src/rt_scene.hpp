@@ -37,26 +37,40 @@ struct RtInstanceMetaGpu {
 };
 static_assert(sizeof(RtInstanceMetaGpu) == 16);
 
-// 16 bytes exact (matches RtGeometryMeta in shaders/common/types.hlsli)
+// 64 bytes exact (matches RtGeometryMeta in shaders/common/types.hlsli)
 struct RtGeometryMetaGpu {
     uint32_t first_index = 0u;
     uint32_t vertex_offset = 0u;
-    uint32_t draw_data_index = 0u;
-    uint32_t flags = 0u;
+    uint32_t base_tex_index = 0u;
+    uint32_t base_tex2_index = 0u;
+    uint32_t lightmap_or_light_entry = 0u;
+    uint32_t mat_flags = 0u;
+    uint32_t flags = 0u; // bit 0 = 16-bit index, bit 1 = alpha-test
+    float alpha_test_ref = 0.5f;
+    glm::vec4 tint_and_alpha{ 1.0f, 1.0f, 1.0f, 1.0f };
+    glm::vec4 self_illum_tint{ 1.0f, 1.0f, 1.0f, 0.0f };
 };
-static_assert(sizeof(RtGeometryMetaGpu) == 16);
+static_assert(sizeof(RtGeometryMetaGpu) == 64);
 
 [[nodiscard]] inline VkGeometryFlagsKHR make_rt_geometry_flags(bool alpha_test) noexcept {
     return alpha_test ? VkGeometryFlagsKHR{ 0u } : VK_GEOMETRY_OPAQUE_BIT_KHR;
 }
 
 [[nodiscard]] inline RtGeometryMetaGpu pack_rt_geometry_meta(uint32_t first_index, uint32_t vertex_offset,
-                                                             uint32_t draw_data_index, VkIndexType index_type,
-                                                             bool alpha_test) noexcept {
+                                                             uint32_t base_tex_index, VkIndexType index_type,
+                                                             bool alpha_test, uint32_t base_tex2_index = 0u,
+                                                             uint32_t lightmap_or_light_entry = 0u,
+                                                             uint32_t mat_flags = 0u, float alpha_test_ref = 0.5f,
+                                                             glm::vec4 tint_and_alpha = glm::vec4(1.0f),
+                                                             glm::vec4 self_illum_tint = glm::vec4(1.0f, 1.0f, 1.0f,
+                                                                                                   0.0f)) noexcept {
     uint32_t flags = 0u;
     if (index_type == VK_INDEX_TYPE_UINT16) flags |= k_rt_geom_flag_index_u16;
     if (alpha_test) flags |= k_rt_geom_flag_alpha_test;
-    return RtGeometryMetaGpu{ first_index, vertex_offset, draw_data_index, flags };
+    return RtGeometryMetaGpu{
+        first_index, vertex_offset, base_tex_index, base_tex2_index, lightmap_or_light_entry,
+        mat_flags,   flags,         alpha_test_ref, tint_and_alpha,  self_illum_tint,
+    };
 }
 
 [[nodiscard]] inline VkMemoryBarrier2 make_tlas_to_rt_shader_barrier() noexcept {
@@ -166,12 +180,22 @@ compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t verte
 
 } // namespace rt_detail
 
+struct RtMaterialDesc {
+    uint32_t base_tex_index = 0u;
+    uint32_t base_tex2_index = 0u;
+    uint32_t lightmap_or_light_entry = 0u;
+    uint32_t mat_flags = 0u;
+    float alpha_test_ref = 0.5f;
+    glm::vec4 tint_and_alpha{ 1.0f, 1.0f, 1.0f, 1.0f };
+    glm::vec4 self_illum_tint{ 1.0f, 1.0f, 1.0f, 0.0f };
+    bool alpha_test = false;
+};
+
 struct RtBatchRange {
     uint32_t first_index = 0u;
     uint32_t index_count = 0u;
     uint32_t vertex_offset = 0u;
-    uint32_t draw_data_index = 0u;
-    bool alpha_test = false;
+    RtMaterialDesc mat{};
 };
 
 struct RtDynamicBrushInput {
@@ -194,8 +218,7 @@ struct RtSkinnedSubBatch {
     uint32_t first_index = 0u;
     uint32_t index_count = 0u;
     uint32_t vertex_offset = 0u;
-    uint32_t draw_data_index = 0u;
-    bool alpha_test = false;
+    RtMaterialDesc mat{};
     uint32_t body_part_index = UINT32_MAX;
     uint32_t sub_model_index = 0u;
     uint32_t body_part_base = 1u;
@@ -292,7 +315,8 @@ private:
         uint32_t first_index = 0u;
         uint32_t index_count = 0u;
         uint32_t vertex_offset = 0u;
-        uint32_t draw_data_index = 0u;
+        uint32_t base_tex_index = 0u;
+        uint32_t light_entry = 0u;
         bool alpha_test = false;
         bool operator==(const StaticPropBlasKey&) const noexcept = default;
     };
@@ -302,7 +326,8 @@ private:
             uint64_t h = static_cast<uint64_t>(k.first_index) * 0x9E3779B97F4A7C15ull;
             h ^= static_cast<uint64_t>(k.index_count) * 0xBF58476D1CE4E5B9ull;
             h ^= static_cast<uint64_t>(k.vertex_offset) * 0x94D049BB133111EBull;
-            h ^= static_cast<uint64_t>(k.draw_data_index) * 0xD6E8FEB86659FD93ull;
+            h ^= static_cast<uint64_t>(k.base_tex_index) * 0xD6E8FEB86659FD93ull;
+            h ^= static_cast<uint64_t>(k.light_entry) * 0x9E3779B97F4A7C15ull;
             h ^= k.alpha_test ? 0xA5A5A5A5A5A5A5A5ull : 0ull;
             return static_cast<size_t>(h ^ (h >> 32u));
         }

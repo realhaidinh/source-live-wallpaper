@@ -205,7 +205,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             if (b.index_count < 3u) continue;
             VkAccelerationStructureGeometryKHR g{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
             g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-            g.flags = rt_detail::make_rt_geometry_flags(b.alpha_test);
+            g.flags = rt_detail::make_rt_geometry_flags(b.mat.alpha_test);
             g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
             g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
             g.geometry.triangles.vertexData.deviceAddress = vb_addr;
@@ -218,8 +218,10 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             const auto range = rt_detail::compute_as_range_info(b.first_index, b.index_count, b.vertex_offset, index_type);
             ranges.push_back(range);
             max_prims.push_back(range.primitiveCount);
-            geometry_metas.push_back(rt_detail::pack_rt_geometry_meta(b.first_index, b.vertex_offset, b.draw_data_index,
-                                                                      index_type, b.alpha_test));
+            geometry_metas.push_back(rt_detail::pack_rt_geometry_meta(
+                b.first_index, b.vertex_offset, b.mat.base_tex_index, index_type, b.mat.alpha_test,
+                b.mat.base_tex2_index, b.mat.lightmap_or_light_entry, b.mat.mat_flags, b.mat.alpha_test_ref,
+                b.mat.tint_and_alpha, b.mat.self_illum_tint));
         }
         if (geoms.empty()) {
             return rhi::AccelerationStructureHandle{};
@@ -326,7 +328,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         const VkDeviceAddress pvb = m_rhi->get_buffer_device_address(input.prop_vb);
         const VkDeviceAddress pib = m_rhi->get_buffer_device_address(input.prop_ib);
         const StaticPropBlasKey key{ rp.batch.first_index, rp.batch.index_count, rp.batch.vertex_offset,
-                                     rp.batch.draw_data_index, rp.batch.alpha_test };
+                                     rp.batch.mat.base_tex_index, rp.batch.mat.lightmap_or_light_entry,
+                                     rp.batch.mat.alpha_test };
         CachedPropBlas cached{};
         if (auto it = prop_blas_cache.find(key); it != prop_blas_cache.end()) {
             cached = it->second;
@@ -571,9 +574,10 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             for (auto& b : entry.batches) {
                 b.first_index += idx_base;
                 b.vertex_offset = dst_cursor;
-                geometry_metas.push_back(rt_detail::pack_rt_geometry_meta(b.first_index, se.src_vertex_offset,
-                                                                          b.draw_data_index, VK_INDEX_TYPE_UINT32,
-                                                                          b.alpha_test));
+                geometry_metas.push_back(rt_detail::pack_rt_geometry_meta(
+                    b.first_index, se.src_vertex_offset, b.mat.base_tex_index, VK_INDEX_TYPE_UINT32, b.mat.alpha_test,
+                    b.mat.base_tex2_index, b.mat.lightmap_or_light_entry, b.mat.mat_flags, b.mat.alpha_test_ref,
+                    b.mat.tint_and_alpha, b.mat.self_illum_tint));
             }
             dst_cursor += se.vertex_count;
             m_skinned_lookup[se.entity_id] = m_skinned_entities.size();
@@ -623,7 +627,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
                     if (b.index_count < 3u) continue;
                     VkAccelerationStructureGeometryKHR g{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
                     g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-                    g.flags = rt_detail::make_rt_geometry_flags(b.alpha_test);
+                    g.flags = rt_detail::make_rt_geometry_flags(b.mat.alpha_test);
                     g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
                     g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
                     g.geometry.triangles.vertexData.deviceAddress = m_skinned_rt_pos_addrs[0];
@@ -894,7 +898,7 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
 
                     VkAccelerationStructureGeometryKHR g{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
                     g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-                    g.flags = rt_detail::make_rt_geometry_flags(b.alpha_test);
+                    g.flags = rt_detail::make_rt_geometry_flags(b.mat.alpha_test);
                     g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
                     g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
                     g.geometry.triangles.vertexData.deviceAddress = pos_addr;

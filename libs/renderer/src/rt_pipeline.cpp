@@ -172,14 +172,13 @@ void RtPipeline::cmd_trace_with_raygen(VkCommandBuffer cmd, uint32_t raygen_inde
         raygen_index >= k_raygen_count) {
         return;
     }
-    const VkPipelineLayout layout = m_rhi->shared_pipeline_layout();
+    const VkPipelineLayout layout = m_rhi->rt_pipeline_layout();
     const VkDescriptorSet set0 = m_rhi->bindless_descriptor_set();
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, m_vk_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout, 0u, 1u, &set0, 0u, nullptr);
     vkCmdPushConstants(cmd, layout,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT |
-                           VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
+                       VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
                            VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR,
                        0u, sizeof(pc), &pc);
     vkCmdTraceRaysKHR(cmd, &m_raygen_regions[raygen_index], &m_miss_region, &m_hit_region, &m_callable_region, width,

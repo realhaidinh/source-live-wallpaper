@@ -105,7 +105,7 @@ TEST_CASE("RtScene alpha-test flags, geometry metadata packing, and Sync2 RT bar
     const auto meta = slw::renderer::rt_detail::pack_rt_geometry_meta(120u, 40u, 7u, VK_INDEX_TYPE_UINT16, true);
     CHECK(meta.first_index == 120u);
     CHECK(meta.vertex_offset == 40u);
-    CHECK(meta.draw_data_index == 7u);
+    CHECK(meta.base_tex_index == 7u);
     CHECK((meta.flags & slw::renderer::rt_detail::k_rt_geom_flag_index_u16) != 0u);
     CHECK((meta.flags & slw::renderer::rt_detail::k_rt_geom_flag_alpha_test) != 0u);
 

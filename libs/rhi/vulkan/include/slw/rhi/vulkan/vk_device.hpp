@@ -133,6 +133,7 @@ public:
     [[nodiscard]] VoidResult submit_one_shot(const std::function<void(VkCommandBuffer)>& record_fn);
 
     [[nodiscard]] VkPipelineLayout shared_pipeline_layout() const noexcept;
+    [[nodiscard]] VkPipelineLayout rt_pipeline_layout() const noexcept;
     [[nodiscard]] VkDescriptorSet bindless_descriptor_set() const noexcept;
     void bind_global_storage_buffer(BufferHandle handle);
     void bind_global_uniform_buffer(BufferHandle handle);

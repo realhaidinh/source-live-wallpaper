@@ -368,6 +368,7 @@ struct VkDeviceContext::Impl {
     VkDescriptorPool bindless_pool = VK_NULL_HANDLE;
     VkDescriptorSet bindless_set = VK_NULL_HANDLE;
     VkPipelineLayout shared_pipeline_layout = VK_NULL_HANDLE;
+    VkPipelineLayout rt_pipeline_layout = VK_NULL_HANDLE;
     std::array<VkSampler, 4> samplers{};
     std::vector<uint32_t> free_bindless_indices;
     uint32_t next_bindless_index = 0;
@@ -1443,10 +1444,6 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     {
         VkPushConstantRange pc_range{};
         pc_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
-        if (m_impl->supports_ray_tracing) {
-            pc_range.stageFlags |= VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
-                                   VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR;
-        }
         pc_range.offset = 0;
         pc_range.size = k_max_push_constant_bytes;
 
@@ -1457,6 +1454,18 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         pl_info.pPushConstantRanges = &pc_range;
         if (vkCreatePipelineLayout(m_impl->device, &pl_info, nullptr, &m_impl->shared_pipeline_layout) != VK_SUCCESS) {
             return make_error(ErrorCode::RhiError, "Failed to create shared pipeline layout");
+        }
+
+        if (m_impl->supports_ray_tracing) {
+            VkPushConstantRange rt_pc_range{};
+            rt_pc_range.stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
+                                     VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR;
+            rt_pc_range.offset = 0;
+            rt_pc_range.size = k_max_push_constant_bytes;
+            pl_info.pPushConstantRanges = &rt_pc_range;
+            if (vkCreatePipelineLayout(m_impl->device, &pl_info, nullptr, &m_impl->rt_pipeline_layout) != VK_SUCCESS) {
+                return make_error(ErrorCode::RhiError, "Failed to create RT pipeline layout");
+            }
         }
     }
 
@@ -1613,6 +1622,10 @@ void VkDeviceContext::shutdown() {
         save_pipeline_cache();
         vkDestroyPipelineCache(m_impl->device, m_impl->pipeline_cache, nullptr);
         m_impl->pipeline_cache = VK_NULL_HANDLE;
+    }
+    if (m_impl->rt_pipeline_layout != VK_NULL_HANDLE) {
+        vkDestroyPipelineLayout(m_impl->device, m_impl->rt_pipeline_layout, nullptr);
+        m_impl->rt_pipeline_layout = VK_NULL_HANDLE;
     }
     if (m_impl->shared_pipeline_layout != VK_NULL_HANDLE) {
         vkDestroyPipelineLayout(m_impl->device, m_impl->shared_pipeline_layout, nullptr);
@@ -2519,7 +2532,7 @@ Result<PipelineHandle> VkDeviceContext::create_ray_tracing_pipeline(const RayTra
     rtp_info.pGroups = vk_groups.data();
     rtp_info.maxPipelineRayRecursionDepth =
         std::min(desc.max_pipeline_ray_recursion_depth, m_impl->rt_pipeline_props.max_ray_recursion_depth);
-    rtp_info.layout = m_impl->shared_pipeline_layout;
+    rtp_info.layout = m_impl->rt_pipeline_layout;
 
     VkPipeline pipeline = VK_NULL_HANDLE;
     const VkResult res = vkCreateRayTracingPipelinesKHR(m_impl->device, VK_NULL_HANDLE, m_impl->pipeline_cache, 1,
@@ -2607,6 +2620,9 @@ VkPipeline VkDeviceContext::get_vk_pipeline(PipelineHandle handle) const noexcep
 
 VkPipelineLayout VkDeviceContext::shared_pipeline_layout() const noexcept {
     return m_impl->shared_pipeline_layout;
+}
+VkPipelineLayout VkDeviceContext::rt_pipeline_layout() const noexcept {
+    return m_impl->rt_pipeline_layout;
 }
 VkDescriptorSet VkDeviceContext::bindless_descriptor_set() const noexcept {
     return m_impl->bindless_set;
