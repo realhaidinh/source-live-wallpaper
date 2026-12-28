@@ -602,11 +602,71 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
         }
     }
 
-    // Allocate payload buffers and copy inline preload bytes in parallel across workers to avoid
-    // single-threaded page-faulting and zero-fill overhead on large batches.
-    auto prepare_item_buffer = [&](size_t i) {
-        BatchItem& item = items[i];
-        if (item.immediate_error.has_value() || item.is_pak || item.total_size == 0u) return;
+    auto finish_item = [](BatchItem& item) {
+        if (item.immediate_error.has_value()) {
+            (*item.callback)(item.index, std::unexpected(std::move(*item.immediate_error)));
+            return;
+        }
+        if (item.is_pak) {
+            auto data = item.pak_archive->read_file(item.norm_path);
+            if (!data) {
+                (*item.callback)(item.index, std::unexpected(data.error()));
+            } else {
+                (*item.callback)(item.index, ReadFileResult{ std::move(*data), item.source_id, item.layer_kind });
+            }
+            return;
+        }
+        if (item.expected_crc32 != 0u && !item.data.empty()) {
+            const uint32_t computed = util::crc32_ieee(item.data);
+            if (computed != item.expected_crc32) {
+                (*item.callback)(
+                    item.index,
+                    make_error(ErrorCode::InvalidFormat, "VPK CRC32 mismatch for '{}': got 0x{:08X}, expected 0x{:08X}",
+                               item.norm_path, computed, item.expected_crc32));
+                return;
+            }
+        }
+        (*item.callback)(item.index, ReadFileResult{ std::move(item.data), item.source_id, item.layer_kind });
+    };
+
+    // When a ThreadPool is supplied, execute lock-free positional reads (FILE_FLAG_OVERLAPPED on
+    // Windows, pread on POSIX), CRC-32, and callbacks directly on workers so warm OS page-cache
+    // copies scale across all cores while cold disk reads keep multiple overlapped ops in flight.
+    if (pool != nullptr) {
+        pool->parallel_for(static_cast<uint32_t>(items.size()), 1u, JobPriority::Background,
+                           [&](uint32_t begin, uint32_t end) {
+                               for (uint32_t i = begin; i < end; ++i) {
+                                   BatchItem& item = items[i];
+                                   if (!item.immediate_error.has_value() && !item.is_pak && item.total_size > 0u) {
+                                       item.data.resize(item.total_size);
+                                       if (!item.preload_slice.empty()) {
+                                           std::memcpy(item.data.data(), item.preload_slice.data(),
+                                                       item.preload_slice.size());
+                                       }
+                                       if (!item.in_memory_body.empty()) {
+                                           std::memcpy(item.data.data() + item.preload_slice.size(),
+                                                       item.in_memory_body.data(), item.in_memory_body.size());
+                                       } else if (item.disk_op_index != SIZE_MAX) {
+                                           const BatchDiskReadOp& op = disk_ops[item.disk_op_index];
+                                           auto dst = std::span<std::byte>(item.data)
+                                                          .subspan(item.preload_slice.size(), item.disk_length);
+                                           if (auto io_res = unique_files[op.file_index]->read_at(op.offset, dst);
+                                               !io_res) {
+                                               item.immediate_error = std::move(io_res.error());
+                                               item.data.clear();
+                                           }
+                                       }
+                                   }
+                                   finish_item(item);
+                               }
+                           });
+        return;
+    }
+
+    // Single-threaded caller (pool == nullptr): use the platform async batch backend (Win32 IOCP)
+    // to keep multiple disk reads in flight concurrently from one thread.
+    for (BatchItem& item : items) {
+        if (item.immediate_error.has_value() || item.is_pak || item.total_size == 0u) continue;
         item.data.resize(item.total_size);
         if (!item.preload_slice.empty()) {
             std::memcpy(item.data.data(), item.preload_slice.data(), item.preload_slice.size());
@@ -618,68 +678,14 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
             disk_ops[item.disk_op_index].dst =
                 std::span<std::byte>(item.data).subspan(item.preload_slice.size(), item.disk_length);
         }
-    };
-
-    if (pool != nullptr && items.size() >= 8u) {
-        pool->parallel_for(static_cast<uint32_t>(items.size()), 4u, JobPriority::Background,
-                           [&](uint32_t begin, uint32_t end) {
-                               for (uint32_t i = begin; i < end; ++i) {
-                                   prepare_item_buffer(i);
-                               }
-                           });
-    } else {
-        for (size_t i = 0; i < items.size(); ++i) {
-            prepare_item_buffer(i);
-        }
     }
 
-    auto finish_item = [](void* raw) {
-        auto* item = static_cast<BatchItem*>(raw);
-        if (item->immediate_error.has_value()) {
-            (*item->callback)(item->index, std::unexpected(std::move(*item->immediate_error)));
-            return;
-        }
-        if (item->is_pak) {
-            auto data = item->pak_archive->read_file(item->norm_path);
-            if (!data) {
-                (*item->callback)(item->index, std::unexpected(data.error()));
-            } else {
-                (*item->callback)(item->index, ReadFileResult{ std::move(*data), item->source_id, item->layer_kind });
-            }
-            return;
-        }
-        if (item->expected_crc32 != 0u && !item->data.empty()) {
-            const uint32_t computed = util::crc32_ieee(item->data);
-            if (computed != item->expected_crc32) {
-                (*item->callback)(
-                    item->index,
-                    make_error(ErrorCode::InvalidFormat, "VPK CRC32 mismatch for '{}': got 0x{:08X}, expected 0x{:08X}",
-                               item->norm_path, computed, item->expected_crc32));
-                return;
-            }
-        }
-        (*item->callback)(item->index, ReadFileResult{ std::move(item->data), item->source_id, item->layer_kind });
-    };
-
-    JobCounter counter{};
-    auto dispatch_item = [&](BatchItem& item) {
-        if (pool != nullptr) {
-            counter.increment(1u);
-            pool->submit(Job{ finish_item, &item, &counter }, JobPriority::Background);
-        } else {
-            finish_item(&item);
-        }
-    };
-
-    // Dispatch items that do not need disk reads (pakfile, preloaded/in-memory VPK, 0-byte files, or errors) first.
     for (BatchItem& item : items) {
         if (item.disk_op_index == SIZE_MAX) {
-            dispatch_item(item);
+            finish_item(item);
         }
     }
 
-    // Pump all disk reads via the platform async I/O backend (Win32 IOCP on Windows) and
-    // dispatch each completed item to ThreadPool as soon as its bytes arrive.
     if (!disk_ops.empty()) {
         default_async_io_backend().execute_batch_reads(
             unique_files, disk_ops, 64u, [&](size_t op_idx, VoidResult io_res) {
@@ -688,12 +694,8 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
                     item.immediate_error = std::move(io_res.error());
                     item.data.clear();
                 }
-                dispatch_item(item);
+                finish_item(item);
             });
-    }
-
-    if (pool != nullptr) {
-        pool->wait(counter, JobPriority::Background);
     }
 }
 
