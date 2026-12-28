@@ -15,6 +15,7 @@ add_executable(slw_tests
     test_ambient.cpp
     test_audio.cpp
     test_map_override.cpp
+    test_pcf.cpp
 )
 
 target_compile_options(slw_tests
