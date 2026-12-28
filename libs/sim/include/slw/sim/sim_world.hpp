@@ -204,7 +204,7 @@ private:
     std::vector<WaterSurfaceBox> m_water_surfaces;
     physics::World m_physics;
     entt::registry m_registry;
-    std::unordered_map<uint32_t, entt::entity> m_entity_handles;
+    ecs::EntityHandleTable m_entity_handles;
     std::unordered_map<std::string, std::vector<entt::entity>, util::TransparentStringHash, std::equal_to<>>
         m_target_index;
     EntityIoQueue m_io_queue;

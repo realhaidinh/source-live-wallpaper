@@ -7,6 +7,8 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 namespace slw::ecs {
 
@@ -85,7 +87,6 @@ struct LocalBounds {
 };
 
 struct LightComponent {
-    LightKind kind = LightKind::Point;
     glm::vec3 linear_color{ 1.0f }; // Normalized or pre-scaled linear HDR RGB
     float intensity = 1.0f;         // Linear HDR brightness scalar
     float radius = 256.0f;          // Finite culling sphere radius (0 for directional)
@@ -96,7 +97,61 @@ struct LightComponent {
     float stop_dot2 = 0.0f;         // Outer cone cosine (Spot)
     float spot_exponent = 1.0f;
     uint32_t flags = k_light_flag_enabled;
+    LightKind kind = LightKind::Point;
     bool on = true;
+};
+static_assert(sizeof(LightComponent) == 52u);
+
+// Cache-friendly external entity ID -> entt::entity lookup table.
+// Uses a flat direct-indexed vector for dense BSP entity IDs (< k_dense_limit)
+// and a small sparse map only for high dynamic/stress IDs.
+class EntityHandleTable {
+public:
+    static constexpr uint32_t k_dense_limit = 65536u;
+
+    void clear() noexcept {
+        m_dense.clear();
+        m_sparse.clear();
+    }
+
+    void reserve_dense(size_t count) {
+        if (count > k_dense_limit) count = k_dense_limit;
+        if (m_dense.capacity() < count) m_dense.reserve(count);
+    }
+
+    [[nodiscard]] entt::entity find(uint32_t external_id) const noexcept {
+        if (external_id < m_dense.size()) {
+            return m_dense[external_id];
+        }
+        if (m_sparse.empty()) return entt::null;
+        const auto it = m_sparse.find(external_id);
+        return (it != m_sparse.end()) ? it->second : entt::null;
+    }
+
+    void set(uint32_t external_id, entt::entity handle) {
+        if (external_id < k_dense_limit) {
+            if (external_id >= m_dense.size()) {
+                m_dense.resize(static_cast<size_t>(external_id) + 1u, entt::null);
+            }
+            m_dense[external_id] = handle;
+            return;
+        }
+        m_sparse[external_id] = handle;
+    }
+
+    void erase(uint32_t external_id) noexcept {
+        if (external_id < m_dense.size()) {
+            m_dense[external_id] = entt::null;
+            return;
+        }
+        if (!m_sparse.empty()) {
+            m_sparse.erase(external_id);
+        }
+    }
+
+private:
+    std::vector<entt::entity> m_dense;
+    std::unordered_map<uint32_t, entt::entity> m_sparse;
 };
 
 struct LightStyle {

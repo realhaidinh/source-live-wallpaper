@@ -195,8 +195,7 @@ uint32_t SimWorld::next_random() noexcept {
 }
 
 entt::entity SimWorld::find_entity(uint32_t external_id) const noexcept {
-    const auto it = m_entity_handles.find(external_id);
-    return (it != m_entity_handles.end()) ? it->second : entt::null;
+    return m_entity_handles.find(external_id);
 }
 
 entt::entity SimWorld::find_first_handle_by_target(std::string_view target_name) const noexcept {
@@ -543,7 +542,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
                 m_registry.emplace<ecs::LightComponent>(light_ent, lc);
                 m_registry.emplace<ecs::LightStyle>(
                     light_ent, ecs::LightStyle{ 0, ecs::k_invalid_light_style_pattern, 1.0f, lc.intensity });
-                m_entity_handles[light_id] = light_ent;
+                m_entity_handles.set(light_id, light_ent);
             }
             break;
         }
@@ -627,7 +626,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         if (!target_name.empty()) {
             m_target_index[util::to_lower_ascii(target_name)].push_back(h);
         }
-        m_entity_handles[ext_id] = h;
+        m_entity_handles.set(ext_id, h);
     }
 
     // Mark any NPC referenced by npc_template_maker::TemplateName as a hidden template.
@@ -2972,7 +2971,11 @@ void SimWorld::step(double dt) {
             ac.prev_cycle = ac.cycle;
             ac.prev_seq_prev_cycle = ac.prev_seq_cycle;
             ac.prev_blend_weight = ac.blend_weight;
-            ac.prev_pose_params = ac.pose_params;
+            if (ac.pose_param_count > 0u) {
+                std::copy_n(ac.pose_params.data(),
+                            std::min<size_t>(ac.pose_param_count, ac.pose_params.size()),
+                            ac.prev_pose_params.data());
+            }
         }
     }
 
@@ -3379,7 +3382,7 @@ void SimWorld::spawn_stress_lights(uint32_t count, const glm::vec3& center) {
         m_registry.emplace<ecs::LightComponent>(e, lc);
         m_registry.emplace<ecs::LightStyle>(
             e, ecs::LightStyle{ 0, ecs::k_invalid_light_style_pattern, 1.0f, lc.intensity });
-        m_entity_handles[id] = e;
+        m_entity_handles.set(id, e);
     }
 }
 
@@ -3408,7 +3411,7 @@ void SimWorld::spawn_stress_entities(uint32_t count, const glm::vec3& center) {
         m_registry.emplace<ecs::Visibility>(e, ecs::Visibility{ true, true, true, true, 0u });
         m_registry.emplace<RenderTrackedTag>(e);
         m_registry.emplace<HierarchyVisit>(e);
-        m_entity_handles[id] = e;
+        m_entity_handles.set(id, e);
     }
 }
 

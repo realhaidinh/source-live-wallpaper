@@ -516,7 +516,7 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
             m_next_dynamic_npc_id = 500000u;
         }
         new_ext_id = m_next_dynamic_npc_id++;
-        if (m_entity_handles.find(new_ext_id) == m_entity_handles.end()) {
+        if (m_entity_handles.find(new_ext_id) == entt::null) {
             found_free_id = true;
             break;
         }
@@ -591,7 +591,7 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
         m_registry.emplace<AnimComponent>(h, ac);
     }
 
-    m_entity_handles[new_ext_id] = h;
+    m_entity_handles.set(new_ext_id, h);
     if (!tpl_tag.target_name.empty()) {
         m_target_index[util::to_lower_ascii(tpl_tag.target_name)].push_back(h);
     }

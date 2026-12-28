@@ -727,8 +727,13 @@ bool read_skeleton(StreamBinaryReader& r, formats::ParsedSkeleton& s,
         }
     }
 
-    return r.read_pod(s.local_anim_count) && r.read_pod(s.local_seq_count) && r.read_pod(s.included_model_count) &&
-           r.read_pod(s.anim_block_count) && r.read_pod(s.section_anim_count) && r.read_pod(s.frame_anim_count);
+    const bool ok = r.read_pod(s.local_anim_count) && r.read_pod(s.local_seq_count) &&
+                    r.read_pod(s.included_model_count) && r.read_pod(s.anim_block_count) &&
+                    r.read_pod(s.section_anim_count) && r.read_pod(s.frame_anim_count);
+    if (ok) {
+        s.rebuild_autoplay_delta_cache();
+    }
+    return ok;
 }
 
 } // namespace

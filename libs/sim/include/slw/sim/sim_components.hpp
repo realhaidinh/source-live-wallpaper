@@ -204,6 +204,9 @@ struct BuoyancyComponent {
 };
 
 struct AnimComponent {
+    double next_random_time = 0.0;
+    std::array<float, k_max_anim_pose_params> prev_pose_params{};
+    std::array<float, k_max_anim_pose_params> pose_params{};
     uint32_t skeleton_index = UINT32_MAX;
     int32_t default_seq = 0;
     int32_t seq = 0;
@@ -216,15 +219,12 @@ struct AnimComponent {
     float blend_weight = 1.0f;
     float blend_rate = 5.0f; // 1.0 / fade_in_time
     float playback_rate = 1.0f;
+    float min_anim_time = 5.0f;
+    float max_anim_time = 10.0f;
+    uint8_t pose_param_count = 0;
     bool hold_animation = false;
     bool random_animation = false;
     bool finished = false;
-    float min_anim_time = 5.0f;
-    float max_anim_time = 10.0f;
-    double next_random_time = 0.0;
-    std::array<float, k_max_anim_pose_params> prev_pose_params{};
-    std::array<float, k_max_anim_pose_params> pose_params{};
-    uint8_t pose_param_count = 0;
 };
 
 enum class NpcHullKind : uint8_t {

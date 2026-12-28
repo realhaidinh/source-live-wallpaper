@@ -221,6 +221,10 @@ struct ParsedSkeleton {
     std::vector<AnimClip> anims;
     std::vector<SequenceDesc> sequences;
     std::vector<IncludeModelRef> include_models;
+    // Derived indices into sequences[] where (flags & k_studio_autoplay) != 0 && is_delta().
+    // Populated by rebuild_autoplay_delta_cache() on load/merge/cache-read (not serialized in SLWC).
+    std::vector<int32_t> autoplay_delta_sequences;
+    bool autoplay_delta_cache_built = false;
 
     uint32_t local_anim_count = 0;
     uint32_t local_seq_count = 0;
@@ -228,6 +232,8 @@ struct ParsedSkeleton {
     uint32_t anim_block_count = 0;
     uint32_t section_anim_count = 0;
     uint32_t frame_anim_count = 0;
+
+    void rebuild_autoplay_delta_cache();
 
     [[nodiscard]] int32_t find_bone(std::string_view name) const noexcept;
     [[nodiscard]] int32_t find_sequence(std::string_view name) const noexcept;

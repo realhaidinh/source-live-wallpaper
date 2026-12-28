@@ -1219,6 +1219,7 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
         out.sequences.push_back(std::move(seq));
     }
 
+    out.rebuild_autoplay_delta_cache();
     return out;
 }
 
@@ -1325,9 +1326,21 @@ Result<ParsedSkeleton> load_model_skeleton_from_vfs(const vfs::FileSystem& vfs, 
         std::unordered_set<std::string> visited;
         visited.insert(normalize_model_path(root_res->model_path));
         load_includes_recursive(vfs, *root_res, root_res->include_models, visited, include_cache, 0u);
+        root_res->rebuild_autoplay_delta_cache();
     }
 
     return root_res;
+}
+
+void ParsedSkeleton::rebuild_autoplay_delta_cache() {
+    autoplay_delta_sequences.clear();
+    for (size_t s = 0; s < sequences.size(); ++s) {
+        const auto& seq = sequences[s];
+        if ((seq.flags & k_studio_autoplay) != 0u && seq.is_delta()) {
+            autoplay_delta_sequences.push_back(static_cast<int32_t>(s));
+        }
+    }
+    autoplay_delta_cache_built = true;
 }
 
 } // namespace slw::formats

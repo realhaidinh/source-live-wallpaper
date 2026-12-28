@@ -215,9 +215,6 @@ struct RenderPropBatchComponent {
     uint32_t index_count = 0u;
     uint32_t material_index = 0u;
     uint32_t light_entry_index = 0u;
-    scene::RenderPassKind pass_kind = scene::RenderPassKind::Opaque;
-    bool use_vhv = false;
-    bool is_skinned = false;
     uint32_t body_part_index = scene::k_invalid_index;
     uint32_t sub_model_index = 0u;
     uint32_t body_part_base = 1u;
@@ -225,13 +222,21 @@ struct RenderPropBatchComponent {
     uint32_t env_cubemap_bindless = rhi::k_invalid_bindless_index;
     uint32_t env_cubemap2_bindless = rhi::k_invalid_bindless_index;
     float env_map_blend = 0.0f;
-    int32_t eye_bone_index = -1;
+    scene::RenderPassKind pass_kind = scene::RenderPassKind::Opaque;
+    bool use_vhv = false;
+    bool is_skinned = false;
     bool has_eyeball_meta = false;
+};
+static_assert(sizeof(RenderPropBatchComponent) == 52u);
+
+// Cold eyeball/teeth metadata attached only to prop batches that actually use eye/mouth shading.
+struct RenderPropEyeComponent {
     glm::vec3 eye_origin_local{ 0.0f };
     glm::vec3 eye_up_local{ 0.0f, 0.0f, 1.0f };
     glm::vec3 eye_forward_local{ 0.0f, -1.0f, 0.0f };
     float eye_radius = 0.5f;
     float eye_iris_scale = 1.0f;
+    int32_t eye_bone_index = -1;
 };
 
 struct RenderSpriteComponent {
@@ -268,22 +273,28 @@ struct RenderLightComponent {
 struct StaticLightTag {};
 struct DynamicLightTag {};
 
+// Hot per-frame active state for dynamic entities (kept separate from cold defaults).
 struct DynamicEntityStateComponent {
-    uint32_t entity_id = scene::k_invalid_index;
-    glm::mat4 default_model{ 1.0f };
-    glm::vec3 default_pos{ 0.0f };
-    glm::vec4 default_quat{ 0.0f, 0.0f, 0.0f, 1.0f };
-    bool default_visible = true;
-    uint32_t default_body_group = 0u;
     glm::mat4 active_model{ 1.0f };
-    glm::vec3 active_pos{ 0.0f };
     glm::vec4 active_quat{ 0.0f, 0.0f, 0.0f, 1.0f };
-    bool active_visible = true;
+    glm::vec3 active_pos{ 0.0f };
+    uint32_t entity_id = scene::k_invalid_index;
     uint32_t active_body_group = 0u;
     uint32_t skeleton_index = scene::k_invalid_index;
-    int32_t default_sequence = 0;
     uint32_t active_bone_offset = 0u;
+    bool active_visible = true;
     bool dirty = false;
+};
+static_assert(sizeof(DynamicEntityStateComponent) <= 112u);
+
+// Cold initial defaults for dynamic entities (touched only when restoring dirty entities or spawning clones).
+struct DynamicEntityDefaultsComponent {
+    glm::mat4 default_model{ 1.0f };
+    glm::vec4 default_quat{ 0.0f, 0.0f, 0.0f, 1.0f };
+    glm::vec3 default_pos{ 0.0f };
+    uint32_t default_body_group = 0u;
+    int32_t default_sequence = 0;
+    bool default_visible = true;
 };
 
 struct DynamicEntityLinkComponent {
@@ -1508,7 +1519,7 @@ struct WorldRenderer::Impl {
     std::vector<GpuMaterial> gpu_materials;
     std::vector<CpuWaterMaterial> cpu_water_materials;
     std::vector<WaterMaterialGpu> scratch_water_mats_gpu;
-    std::unordered_map<uint32_t, entt::entity> dynamic_entity_map;
+    ecs::EntityHandleTable dynamic_entity_map;
     std::unordered_map<uint32_t, std::vector<entt::entity>> template_prop_batches;
     std::unordered_map<uint32_t, std::vector<entt::entity>> dynamic_clone_batches;
     std::vector<entt::entity> dirty_dynamic_entities;
@@ -2948,28 +2959,31 @@ struct WorldRenderer::Impl {
         pd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
         pd.env_fresnel_exp = mat.env_fresnel_exp;
 
-        const bool valid_eye_bone =
-            pb.is_skinned && pb.eye_bone_index >= 0 && static_cast<uint32_t>(pb.eye_bone_index) < max_bones;
         const bool is_eye_mat =
             (mat.prop_extra_flags & (k_prop_flag_shader_eyes | k_prop_flag_shader_eye_refract)) != 0u;
         const bool is_teeth_mat = (mat.prop_extra_flags & k_prop_flag_shader_teeth) != 0u;
-        if (is_eye_mat && pb.has_eyeball_meta && pb.pass_kind == scene::RenderPassKind::Opaque) {
+        const RenderPropEyeComponent* eye =
+            (is_eye_mat || is_teeth_mat) ? render_registry.try_get<RenderPropEyeComponent>(e) : nullptr;
+        const bool valid_eye_bone =
+            pb.is_skinned && eye && eye->eye_bone_index >= 0 && static_cast<uint32_t>(eye->eye_bone_index) < max_bones;
+        if (is_eye_mat && pb.has_eyeball_meta && eye && pb.pass_kind == scene::RenderPassKind::Opaque) {
             pd.bump_tex_index = mat.iris_tex_bindless;
             pd.phong_exp_tex_index = mat.cornea_tex_bindless;
             pd.detail_tex_index = mat.ambient_occl_tex_bindless;
-            pd.phong_params = glm::vec4(pb.eye_origin_local, pb.eye_radius);
-            pd.phong_fresnel_and_si_min = glm::vec4(pb.eye_up_local, pb.eye_iris_scale);
-            pd.self_illum_tint_and_max = glm::vec4(pb.eye_forward_local, 0.0f);
+            pd.phong_params = glm::vec4(eye->eye_origin_local, eye->eye_radius);
+            pd.phong_fresnel_and_si_min = glm::vec4(eye->eye_up_local, eye->eye_iris_scale);
+            pd.self_illum_tint_and_max = glm::vec4(eye->eye_forward_local, 0.0f);
             pd.env_tint_and_si_exp = glm::vec4(mat.ambient_occl_color, mat.dilation);
             pd.detail_scale = mat.parallax_strength;
             pd.detail_blend_factor = mat.cornea_bump_strength;
-            pd.detail_blend_mode = valid_eye_bone ? static_cast<uint32_t>(pb.eye_bone_index) : 0xFFFFFFFFu;
+            pd.detail_blend_mode = valid_eye_bone ? static_cast<uint32_t>(eye->eye_bone_index) : 0xFFFFFFFFu;
         } else if (is_teeth_mat && pb.pass_kind == scene::RenderPassKind::Opaque) {
             // Default mouth openness (0.65) keeps parted teeth naturally shaded until facial flexes are driven.
             pd.bump_tex_index = mat.bump_tex_bindless;
             pd.phong_params = glm::vec4(mat.phong_params.x, mat.phong_params.y, 0.65f, 0.0f);
-            pd.phong_fresnel_and_si_min = glm::vec4(pb.eye_forward_local, 0.0f);
-            pd.detail_blend_mode = valid_eye_bone ? static_cast<uint32_t>(pb.eye_bone_index) : 0xFFFFFFFFu;
+            pd.phong_fresnel_and_si_min =
+                glm::vec4(eye ? eye->eye_forward_local : glm::vec3(0.0f, -1.0f, 0.0f), 0.0f);
+            pd.detail_blend_mode = valid_eye_bone ? static_cast<uint32_t>(eye->eye_bone_index) : 0xFFFFFFFFu;
         } else {
             pd.extra_flags &= ~(k_prop_flag_shader_eyes | k_prop_flag_shader_eye_refract | k_prop_flag_shader_teeth);
             pd.bump_tex_index = mat.bump_tex_bindless;
@@ -5822,21 +5836,23 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         const entt::entity state_ent = m_impl->render_registry.create();
         DynamicEntityStateComponent st{};
         st.entity_id = de.entity_id;
-        st.default_model = m;
-        st.default_pos = de.initial_origin;
-        st.default_quat = qv;
-        st.default_visible = de.initial_visible;
-        st.default_body_group = de.initial_body_group;
         st.active_model = m;
         st.active_pos = de.initial_origin;
         st.active_quat = qv;
         st.active_visible = de.initial_visible;
         st.active_body_group = de.initial_body_group;
         st.skeleton_index = de.skeleton_index;
-        st.default_sequence = de.initial_sequence;
         st.active_bone_offset = 0u;
+        DynamicEntityDefaultsComponent def{};
+        def.default_model = m;
+        def.default_pos = de.initial_origin;
+        def.default_quat = qv;
+        def.default_visible = de.initial_visible;
+        def.default_body_group = de.initial_body_group;
+        def.default_sequence = de.initial_sequence;
         m_impl->render_registry.emplace<DynamicEntityStateComponent>(state_ent, st);
-        m_impl->dynamic_entity_map[de.entity_id] = state_ent;
+        m_impl->render_registry.emplace<DynamicEntityDefaultsComponent>(state_ent, def);
+        m_impl->dynamic_entity_map.set(de.entity_id, state_ent);
     }
 
     for (const scene::DrawBatch& b : upload_batches) {
@@ -5867,9 +5883,9 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             e, CullBoundsComponent{ b.bounds_min, b.bounds_max, b.sort_center, b.cluster, b.is_3d_skybox });
         bool is_dynamic_world = false;
         if (b.entity_id != scene::k_invalid_index) {
-            const auto it = m_impl->dynamic_entity_map.find(b.entity_id);
-            if (it != m_impl->dynamic_entity_map.end()) {
-                m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, it->second);
+            const entt::entity state_ent = m_impl->dynamic_entity_map.find(b.entity_id);
+            if (state_ent != entt::null) {
+                m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, state_ent);
                 is_dynamic_world = true;
             }
         }
@@ -5913,13 +5929,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         pc.sub_model_index = pb.sub_model_index;
         pc.body_part_base = pb.body_part_base;
         pc.body_part_model_count = pb.body_part_model_count;
-        pc.eye_bone_index = pb.eye_bone_index;
         pc.has_eyeball_meta = pb.has_eyeball_meta;
-        pc.eye_origin_local = pb.eye_origin_local;
-        pc.eye_up_local = pb.eye_up_local;
-        pc.eye_forward_local = pb.eye_forward_local;
-        pc.eye_radius = pb.eye_radius;
-        pc.eye_iris_scale = pb.eye_iris_scale;
         if (pb.env_map_cubemap_idx != scene::k_invalid_index &&
             pb.env_map_cubemap_idx < m_impl->scene_textures.size() &&
             m_impl->scene_textures[pb.env_map_cubemap_idx].is_valid() &&
@@ -5934,13 +5944,18 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             pc.env_map_blend = pb.env_map_blend;
         }
         m_impl->render_registry.emplace<RenderPropBatchComponent>(e, pc);
+        if (pb.has_eyeball_meta || pb.eye_bone_index >= 0) {
+            m_impl->render_registry.emplace<RenderPropEyeComponent>(
+                e, RenderPropEyeComponent{ pb.eye_origin_local, pb.eye_up_local, pb.eye_forward_local, pb.eye_radius,
+                                           pb.eye_iris_scale, pb.eye_bone_index });
+        }
         m_impl->render_registry.emplace<CullBoundsComponent>(
             e, CullBoundsComponent{ pb.bounds_min, pb.bounds_max, pb.sort_center, pb.cluster, pb.is_3d_skybox });
         bool is_dynamic_prop = false;
         if (pb.entity_id != scene::k_invalid_index) {
-            const auto it = m_impl->dynamic_entity_map.find(pb.entity_id);
-            if (it != m_impl->dynamic_entity_map.end()) {
-                m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, it->second);
+            const entt::entity state_ent = m_impl->dynamic_entity_map.find(pb.entity_id);
+            if (state_ent != entt::null) {
+                m_impl->render_registry.emplace<DynamicEntityLinkComponent>(e, state_ent);
                 m_impl->template_prop_batches[pb.entity_id].push_back(e);
                 is_dynamic_prop = true;
             }
@@ -6310,34 +6325,39 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         // Restore only previously modified dynamic entity components, then apply current SimWorld snapshot.
         for (entt::entity state_ent : m_impl->dirty_dynamic_entities) {
             auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(state_ent);
-            st.active_model = st.default_model;
-            st.active_pos = st.default_pos;
-            st.active_quat = st.default_quat;
-            st.active_visible = st.default_visible;
-            st.active_body_group = st.default_body_group;
+            const auto& def = m_impl->render_registry.get<DynamicEntityDefaultsComponent>(state_ent);
+            st.active_model = def.default_model;
+            st.active_pos = def.default_pos;
+            st.active_quat = def.default_quat;
+            st.active_visible = def.default_visible;
+            st.active_body_group = def.default_body_group;
             st.dirty = false;
         }
         m_impl->dirty_dynamic_entities.clear();
         for (const auto& dt : dynamic_transforms) {
-            auto it = m_impl->dynamic_entity_map.find(dt.entity_id);
-            if (it == m_impl->dynamic_entity_map.end()) {
+            entt::entity state_ent = m_impl->dynamic_entity_map.find(dt.entity_id);
+            if (state_ent == entt::null) {
                 // On-demand runtime NPC clone instantiation (M10 npc_template_maker):
                 // reuses template's GPU skinned mesh batches & skeleton with zero extra VRAM.
                 if (dt.visible && dt.template_entity_id != scene::k_invalid_index) {
-                    const auto tpl_state_it = m_impl->dynamic_entity_map.find(dt.template_entity_id);
+                    const entt::entity tpl_state_ent = m_impl->dynamic_entity_map.find(dt.template_entity_id);
                     const auto tpl_batch_it = m_impl->template_prop_batches.find(dt.template_entity_id);
-                    if (tpl_state_it != m_impl->dynamic_entity_map.end() &&
-                        tpl_batch_it != m_impl->template_prop_batches.end()) {
+                    if (tpl_state_ent != entt::null && tpl_batch_it != m_impl->template_prop_batches.end()) {
                         const DynamicEntityStateComponent tpl_st =
-                            m_impl->render_registry.get<DynamicEntityStateComponent>(tpl_state_it->second);
+                            m_impl->render_registry.get<DynamicEntityStateComponent>(tpl_state_ent);
+                        const DynamicEntityDefaultsComponent tpl_def =
+                            m_impl->render_registry.get<DynamicEntityDefaultsComponent>(tpl_state_ent);
                         const entt::entity clone_state = m_impl->render_registry.create();
                         DynamicEntityStateComponent cst = tpl_st;
                         cst.entity_id = dt.entity_id;
-                        cst.default_visible = false;
                         cst.active_visible = false;
                         cst.dirty = false;
+                        DynamicEntityDefaultsComponent cdef = tpl_def;
+                        cdef.default_visible = false;
                         m_impl->render_registry.emplace<DynamicEntityStateComponent>(clone_state, cst);
-                        it = m_impl->dynamic_entity_map.emplace(dt.entity_id, clone_state).first;
+                        m_impl->render_registry.emplace<DynamicEntityDefaultsComponent>(clone_state, cdef);
+                        m_impl->dynamic_entity_map.set(dt.entity_id, clone_state);
+                        state_ent = clone_state;
 
                         auto& clone_vec = m_impl->dynamic_clone_batches[dt.entity_id];
                         clone_vec.reserve(tpl_batch_it->second.size());
@@ -6345,8 +6365,13 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                             if (!m_impl->render_registry.valid(src_batch_ent)) continue;
                             const auto src_pc = m_impl->render_registry.get<RenderPropBatchComponent>(src_batch_ent);
                             const auto src_cb = m_impl->render_registry.get<CullBoundsComponent>(src_batch_ent);
+                            const auto* src_eye =
+                                m_impl->render_registry.try_get<RenderPropEyeComponent>(src_batch_ent);
                             const entt::entity clone_batch = m_impl->render_registry.create();
                             m_impl->render_registry.emplace<RenderPropBatchComponent>(clone_batch, src_pc);
+                            if (src_eye) {
+                                m_impl->render_registry.emplace<RenderPropEyeComponent>(clone_batch, *src_eye);
+                            }
                             m_impl->render_registry.emplace<CullBoundsComponent>(clone_batch, src_cb);
                             m_impl->render_registry.emplace<DynamicEntityLinkComponent>(clone_batch, clone_state);
                             clone_vec.push_back(clone_batch);
@@ -6354,8 +6379,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                     }
                 }
             }
-            if (it == m_impl->dynamic_entity_map.end()) continue;
-            const entt::entity state_ent = it->second;
+            if (state_ent == entt::null) continue;
             auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(state_ent);
             st.active_model = dt.model_matrix;
             st.active_visible = dt.visible;
@@ -6379,10 +6403,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             bool any_removed = false;
             for (auto cl_it = m_impl->dynamic_clone_batches.begin(); cl_it != m_impl->dynamic_clone_batches.end();) {
                 const uint32_t clone_id = cl_it->first;
-                const auto st_it = m_impl->dynamic_entity_map.find(clone_id);
+                const entt::entity st_ent = m_impl->dynamic_entity_map.find(clone_id);
                 bool keep = false;
-                if (st_it != m_impl->dynamic_entity_map.end() && m_impl->render_registry.valid(st_it->second)) {
-                    const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(st_it->second);
+                if (st_ent != entt::null && m_impl->render_registry.valid(st_ent)) {
+                    const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(st_ent);
                     keep = st.dirty && st.active_visible;
                 }
                 if (keep) {
@@ -6393,12 +6417,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                             m_impl->render_registry.destroy(b_ent);
                         }
                     }
-                    if (st_it != m_impl->dynamic_entity_map.end()) {
-                        const entt::entity st_ent = st_it->second;
+                    if (st_ent != entt::null) {
                         if (m_impl->render_registry.valid(st_ent)) {
                             m_impl->render_registry.destroy(st_ent);
                         }
-                        m_impl->dynamic_entity_map.erase(st_it);
+                        m_impl->dynamic_entity_map.erase(clone_id);
                         any_removed = true;
                     }
                     cl_it = m_impl->dynamic_clone_batches.erase(cl_it);
@@ -7422,7 +7445,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 PoseEvalJob job{};
                 job.skeleton_index = st.skeleton_index;
                 job.dst_bone_offset = local_bone_cursor;
-                job.eval.sequence = st.default_sequence;
+                job.eval.sequence = m_impl->render_registry.get<DynamicEntityDefaultsComponent>(ent).default_sequence;
                 job.eval.cycle = 0.0f;
                 job.eval.prev_sequence = -1;
                 job.eval.blend_weight = 1.0f;

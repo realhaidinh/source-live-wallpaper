@@ -460,10 +460,10 @@ void evaluate_skeleton_pose(const formats::ParsedSkeleton& skel, const AnimEvalP
         std::vector<BonePose>& auto_pose =
             (scratch && &out_pose != &scratch->autoplay_pose) ? scratch->autoplay_pose : local_auto_pose;
 
-        for (size_t s = 0; s < skel.sequences.size(); ++s) {
+        auto apply_autoplay_seq = [&](size_t s) {
+            if (static_cast<int32_t>(s) == params.sequence || s >= skel.sequences.size()) return;
             const auto& auto_seq = skel.sequences[s];
-            if ((auto_seq.flags & formats::k_studio_autoplay) == 0u || !auto_seq.is_delta()) continue;
-            if (static_cast<int32_t>(s) == params.sequence) continue;
+            if ((auto_seq.flags & formats::k_studio_autoplay) == 0u || !auto_seq.is_delta()) return;
 
             // Fast-skip 1D pose-parameter autoplay deltas when their controlling parameter is at neutral 0.
             const int32_t p0 = auto_seq.param_index[0];
@@ -479,12 +479,22 @@ void evaluate_skeleton_pose(const formats::ParsedSkeleton& skel, const AnimEvalP
                 const float lo = std::min(p_start, p_end);
                 const float hi = std::max(p_start, p_end);
                 if (lo < 0.0f && hi > 0.0f && std::abs(pv) <= 1e-4f) {
-                    continue;
+                    return;
                 }
             }
 
             evaluate_sequence_pose(skel, static_cast<int32_t>(s), 0.0f, pose_span, auto_pose, 1u, scratch);
             accumulate_delta_pose(out_pose, auto_pose, 1.0f, auto_seq.bone_weights);
+        };
+
+        if (skel.autoplay_delta_cache_built) {
+            for (const int32_t s : skel.autoplay_delta_sequences) {
+                if (s >= 0) apply_autoplay_seq(static_cast<size_t>(s));
+            }
+        } else {
+            for (size_t s = 0; s < skel.sequences.size(); ++s) {
+                apply_autoplay_seq(s);
+            }
         }
     }
 }
