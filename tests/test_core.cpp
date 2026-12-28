@@ -279,6 +279,34 @@ TEST_CASE("Config serialization and atomic SaveConfigFile round-trip (M8)") {
     if (!bad_pwo_int.has_value()) CHECK(bad_pwo_int.error().code == slw::ErrorCode::ConfigError);
 }
 
+TEST_CASE("GraphicsConfig WaterDetail::RayTraced and rt_material_reflections round-trip") {
+    slw::Config cfg{};
+    cfg.graphics.water_detail = slw::WaterDetail::RayTraced;
+    cfg.graphics.water_reflection_quality = slw::WaterReflectionQuality::Medium;
+    cfg.graphics.rt_material_reflections = true;
+    CHECK(slw::is_valid_graphics_config(cfg.graphics));
+    CHECK(slw::detect_graphics_preset(cfg.graphics) == slw::QualityPreset::Custom);
+
+    const std::string toml = slw::serialize_config(cfg);
+    auto parsed = slw::parse_config(toml);
+    REQUIRE(parsed.has_value());
+    CHECK(parsed->graphics.water_detail == slw::WaterDetail::RayTraced);
+    CHECK(parsed->graphics.water_reflection_quality == slw::WaterReflectionQuality::Medium);
+    CHECK(parsed->graphics.rt_material_reflections == true);
+
+    // Presets keep RT reflections off by default
+    for (auto p : { slw::QualityPreset::Low, slw::QualityPreset::Medium, slw::QualityPreset::High }) {
+        const auto g = slw::graphics_preset_config(p);
+        CHECK(g.water_detail != slw::WaterDetail::RayTraced);
+        CHECK(g.rt_material_reflections == false);
+    }
+
+    // Out-of-range WaterDetail rejected (Review Focus #4)
+    slw::GraphicsConfig invalid{};
+    invalid.water_detail = static_cast<slw::WaterDetail>(4);
+    CHECK(!slw::is_valid_graphics_config(invalid));
+}
+
 TEST_CASE("slw::util binary_reader bounds checks and writer/reader round-trip") {
     constexpr size_t k_max = std::numeric_limits<size_t>::max();
     CHECK(slw::util::has_range(16, 4, 12));

@@ -125,6 +125,7 @@ Result<WaterDetail> parse_water_detail(std::string_view v) {
     if (util::equals_ignore_case(v, "simple")) return WaterDetail::Simple;
     if (util::equals_ignore_case(v, "reflect_world")) return WaterDetail::ReflectWorld;
     if (util::equals_ignore_case(v, "reflect_all")) return WaterDetail::ReflectAll;
+    if (util::equals_ignore_case(v, "ray_traced")) return WaterDetail::RayTraced;
     return make_error(ErrorCode::ConfigError, "Invalid graphics.water_detail '{}'", v);
 }
 
@@ -136,6 +137,8 @@ std::string_view to_toml_string(WaterDetail v) noexcept {
         return "reflect_world";
     case WaterDetail::ReflectAll:
         return "reflect_all";
+    case WaterDetail::RayTraced:
+        return "ray_traced";
     }
     return "reflect_all";
 }
@@ -329,7 +332,7 @@ bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept {
            static_cast<uint8_t>(cfg.texture_filtering) <= static_cast<uint8_t>(TextureFilterMode::Aniso16x) &&
            static_cast<uint8_t>(cfg.model_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.lighting_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
-           static_cast<uint8_t>(cfg.water_detail) <= static_cast<uint8_t>(WaterDetail::ReflectAll) &&
+           static_cast<uint8_t>(cfg.water_detail) <= static_cast<uint8_t>(WaterDetail::RayTraced) &&
            static_cast<uint8_t>(cfg.particle_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.water_reflection_quality) <= static_cast<uint8_t>(WaterReflectionQuality::High) &&
            static_cast<uint8_t>(cfg.shadow_quality) <= static_cast<uint8_t>(ShadowQuality::RtContact) &&
@@ -572,6 +575,14 @@ Result<Config> parse_config(std::string_view toml_text) {
             }
             cfg.graphics.enable_bloom = *b;
         }
+        if (const toml::node* rt_mat_node = gfx_tbl->get("rt_material_reflections")) {
+            auto b = rt_mat_node->value_exact<bool>();
+            if (!b) {
+                return make_error(ErrorCode::ConfigError,
+                                  "Field 'graphics.rt_material_reflections' must be a boolean");
+            }
+            cfg.graphics.rt_material_reflections = *b;
+        }
         if (auto cg = get_str("color_grade"); !cg) {
             return std::unexpected(cg.error());
         } else if (*cg) {
@@ -671,6 +682,7 @@ std::string serialize_config(const Config& cfg) {
         gfx_tbl.insert("shadows", to_toml_string(cfg.graphics.shadow_quality));
         gfx_tbl.insert("volumetrics", to_toml_string(cfg.graphics.volumetric_quality));
         gfx_tbl.insert("bloom", cfg.graphics.enable_bloom);
+        gfx_tbl.insert("rt_material_reflections", cfg.graphics.rt_material_reflections);
         gfx_tbl.insert("color_grade", to_toml_string(cfg.graphics.color_grade));
         if (!cfg.graphics.lut_path.empty()) {
             gfx_tbl.insert("lut_path", cfg.graphics.lut_path);

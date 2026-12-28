@@ -53,6 +53,7 @@ enum class WaterDetail : uint8_t {
     Simple = 0,
     ReflectWorld = 1,
     ReflectAll = 2,
+    RayTraced = 3,
 };
 
 enum class WaterReflectionQuality : uint8_t {
@@ -105,6 +106,7 @@ struct GraphicsConfig {
     ShadowQuality shadow_quality = ShadowQuality::Off;
     VolumetricQuality volumetric_quality = VolumetricQuality::Off;
     bool enable_bloom = false;
+    bool rt_material_reflections = false;
     ColorGradePreset color_grade = ColorGradePreset::None;
     std::string lut_path; // Optional external .cube or Source .raw 3D LUT file
     float lut_strength = 0.8f;

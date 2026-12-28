@@ -108,8 +108,8 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
 
-    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte + 3 enh bytes + 18 audio-upgrade bytes
-    constexpr size_t k_audio_upgrade_tail = 18u;
+    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte + 3 enh bytes + 18 audio-upgrade bytes + 1 rt_mat_refl byte
+    constexpr size_t k_audio_upgrade_tail = 18u + 1u;
     constexpr size_t k_post_gfx_tail = 7u + 1u + 3u + k_audio_upgrade_tail;
     REQUIRE(cfg_bytes.size() > 8u + k_post_gfx_tail);
     auto legacy_cfg = slw::ipc::deserialize_config_data(
@@ -146,7 +146,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     sg.graphics.enable_bloom = true;
     sg.persist = true;
     const auto sg_bytes = slw::ipc::serialize_set_graphics(sg);
-    REQUIRE(sg_bytes.size() == 12u);
+    REQUIRE(sg_bytes.size() == 13u);
     auto sg_frame = slw::ipc::encode_frame(slw::ipc::MsgType::SetGraphics, sg_bytes, slw::ipc::k_flag_none);
     REQUIRE(sg_frame.has_value());
     auto sg_dec = slw::ipc::decode_frame(*sg_frame);
@@ -159,10 +159,23 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
 
     slw::ipc::SetGraphicsPayload sg_rt = sg;
     sg_rt.graphics.shadow_quality = slw::ShadowQuality::RtContact;
+    sg_rt.graphics.water_detail = slw::WaterDetail::RayTraced;
+    sg_rt.graphics.rt_material_reflections = true;
     const auto sg_rt_bytes = slw::ipc::serialize_set_graphics(sg_rt);
+    REQUIRE(sg_rt_bytes.size() == 13u);
     auto sg_rt_out = slw::ipc::deserialize_set_graphics(sg_rt_bytes);
     REQUIRE(sg_rt_out.has_value());
     CHECK(sg_rt_out->graphics.shadow_quality == slw::ShadowQuality::RtContact);
+    CHECK(sg_rt_out->graphics.water_detail == slw::WaterDetail::RayTraced);
+    CHECK(sg_rt_out->graphics.rt_material_reflections == true);
+
+    // Legacy 12-byte SetGraphics payload (no rt_material_reflections byte) defaults rt_material_reflections to false
+    std::vector<std::byte> legacy12_sg(sg_rt_bytes.begin(), sg_rt_bytes.begin() + 11);
+    legacy12_sg.push_back(sg_rt_bytes.back());
+    auto legacy12_sg_out = slw::ipc::deserialize_set_graphics(legacy12_sg);
+    REQUIRE(legacy12_sg_out.has_value());
+    CHECK(legacy12_sg_out->graphics.rt_material_reflections == false);
+    CHECK(legacy12_sg_out->persist == true);
 
     // Legacy 9-byte SetGraphics payload (no shadows/volumetrics/bloom) defaults those to Off/Off/false
     std::vector<std::byte> legacy9_sg(sg_bytes.begin(), sg_bytes.begin() + 8);
@@ -182,7 +195,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(legacy_sg_out->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
     CHECK(legacy_sg_out->persist == true);
 
-    for (size_t i = 0; i < 11u; ++i) {
+    for (size_t i = 0; i < 12u; ++i) {
         auto mutated = sg_bytes;
         mutated[i] = std::byte{ 99 };
         auto res = slw::ipc::deserialize_set_graphics(mutated);
@@ -403,8 +416,15 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(cfg_dec->audio_output_mode == slw::AudioOutputMode::Speakers);
     CHECK(cfg_dec->audio_acoustics_quality == slw::AcousticsQuality::Off);
 
-    // Backward-compatible ConfigData without trailing 18-byte audio upgrade block defaults new fields
-    constexpr size_t k_upgrade_bytes = 18u;
+    // Backward-compatible ConfigData without trailing 1-byte rt_material_reflections defaults it to false
+    REQUIRE(cfg_bytes.size() > 1u);
+    auto pre_rt_dec = slw::ipc::deserialize_config_data(
+        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 1u));
+    REQUIRE(pre_rt_dec.has_value());
+    CHECK(pre_rt_dec->graphics.rt_material_reflections == false);
+
+    // Backward-compatible ConfigData without trailing 18-byte audio upgrade + 1-byte rt_material_reflections defaults new fields
+    constexpr size_t k_upgrade_bytes = 18u + 1u;
     REQUIRE(cfg_bytes.size() > k_upgrade_bytes);
     auto pre_upgrade_dec = slw::ipc::deserialize_config_data(
         std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - k_upgrade_bytes));

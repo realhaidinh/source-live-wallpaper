@@ -240,9 +240,10 @@ bool read_graphics_enhancements(util::BinaryReader& r, GraphicsConfig& g) {
 }
 
 std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
-    util::BinaryWriter w(12u);
+    util::BinaryWriter w(13u);
     write_graphics_config(w, p.graphics);
     write_graphics_enhancements(w, p.graphics);
+    w.write_bool(p.graphics.rt_material_reflections);
     w.write_bool(p.persist);
     return w.take_bytes();
 }
@@ -250,15 +251,18 @@ std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
 Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     SetGraphicsPayload p{};
-    if (bytes.size() != 8u && bytes.size() != 9u && bytes.size() != 12u) {
+    if (bytes.size() != 8u && bytes.size() != 9u && bytes.size() != 12u && bytes.size() != 13u) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
     }
     const bool has_ext = (bytes.size() >= 9u);
     if (!read_graphics_config(r, p.graphics, has_ext)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
     }
-    if (bytes.size() == 12u && !read_graphics_enhancements(r, p.graphics)) {
+    if (bytes.size() >= 12u && !read_graphics_enhancements(r, p.graphics)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics enhancement payload");
+    }
+    if (bytes.size() == 13u && !r.read_bool(p.graphics.rt_material_reflections)) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics rt_material_reflections payload");
     }
     if (!r.read_bool(p.persist) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
@@ -411,6 +415,7 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     write_graphics_enhancements(w, cfg.graphics);
     write_audio_upgrade_fields(w, cfg.audio_ambience_volume, cfg.audio_music_volume, cfg.audio_sfx_volume,
                                cfg.audio_dialogue_volume, cfg.audio_output_mode, cfg.audio_acoustics_quality);
+    w.write_bool(cfg.graphics.rt_material_reflections);
     return w.take_bytes();
 }
 
@@ -464,10 +469,15 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
                         if (!r.at_end()) {
                             if (!read_audio_upgrade_fields(r, cfg.audio_ambience_volume, cfg.audio_music_volume,
                                                            cfg.audio_sfx_volume, cfg.audio_dialogue_volume,
-                                                           cfg.audio_output_mode, cfg.audio_acoustics_quality) ||
-                                !r.at_end()) {
+                                                           cfg.audio_output_mode, cfg.audio_acoustics_quality)) {
                                 return make_error(ErrorCode::InvalidFormat,
                                                   "Invalid extended audio config in ConfigData");
+                            }
+                            if (!r.at_end()) {
+                                if (!r.read_bool(cfg.graphics.rt_material_reflections) || !r.at_end()) {
+                                    return make_error(ErrorCode::InvalidFormat,
+                                                      "Invalid rt_material_reflections in ConfigData");
+                                }
                             }
                         }
                     }

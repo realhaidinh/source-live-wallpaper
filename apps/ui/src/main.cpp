@@ -904,6 +904,7 @@ void draw_ui(UiAppState& app) {
                         "Simple reflections",
                         "Reflect world",
                         "Reflect all",
+                        "Ray Traced",
                     };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
@@ -913,7 +914,7 @@ void draw_ui(UiAppState& app) {
                     ImGui::SetNextItemWidth(-1.0f);
                     if (ImGui::BeginCombo("##WaterDetail",
                                           k_water_labels[static_cast<size_t>(app.edit_graphics.water_detail)])) {
-                        for (int i = 0; i < 3; ++i) {
+                        for (int i = 0; i < 4; ++i) {
                             const auto val = static_cast<slw::WaterDetail>(i);
                             if (ImGui::Selectable(k_water_labels[i], app.edit_graphics.water_detail == val)) {
                                 app.edit_graphics.water_detail = val;
@@ -929,7 +930,7 @@ void draw_ui(UiAppState& app) {
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
                     ImGui::AlignTextToFramePadding();
-                    ImGui::TextUnformatted("Water reflection quality");
+                    ImGui::TextUnformatted("Reflection quality");
                     ImGui::TableSetColumnIndex(1);
                     ImGui::SetNextItemWidth(-1.0f);
                     if (ImGui::BeginCombo(
@@ -945,6 +946,13 @@ void draw_ui(UiAppState& app) {
                         ImGui::EndCombo();
                     }
 
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("RT material reflections");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::Checkbox("##RtMatRefl", &app.edit_graphics.rt_material_reflections);
+
                     draw_level_row("Particle / effect detail", "##ParticleDetail", app.edit_graphics.particle_detail);
 
                     static constexpr const char* k_shadow_labels[] = {
@@ -952,7 +960,7 @@ void draw_ui(UiAppState& app) {
                         "Contact",
                         "Dynamic (2-Cascade CSM)",
                         "High (3-Cascade CSM 4K)",
-                        "RT Contact (Ray Query)",
+                        "RT Contact (Ray Traced)",
                     };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);

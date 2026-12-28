@@ -336,10 +336,14 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 opt.graphics.water_detail = slw::WaterDetail::ReflectWorld;
             else if (slw::util::equals_ignore_case(val, "all") || slw::util::equals_ignore_case(val, "reflect_all"))
                 opt.graphics.water_detail = slw::WaterDetail::ReflectAll;
+            else if (slw::util::equals_ignore_case(val, "ray_traced") || slw::util::equals_ignore_case(val, "rt"))
+                opt.graphics.water_detail = slw::WaterDetail::RayTraced;
             else {
                 std::println(stderr, "Invalid --water value: '{}'", val);
                 return false;
             }
+        } else if (arg == "--rt-materials") {
+            opt.graphics.rt_material_reflections = true;
         } else if (arg == "--water-refl") {
             const char* val = require_value(i, arg);
             if (!val) return false;
