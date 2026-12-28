@@ -52,12 +52,16 @@ constexpr uint32_t k_mat_flag_base_alpha_mask = 1u << 14u;
 constexpr uint32_t k_mat_flag_additive = 1u << 15u;
 constexpr uint32_t k_mat_flag_sky3d = 1u << 16u;
 constexpr uint32_t k_mat_flag_water_above = 1u << 17u;
+constexpr uint32_t k_mat_flag_4way_blend = 1u << 17u; // World-only alias of water_above.
 constexpr uint32_t k_mat_flag_water_fog = 1u << 18u;
+constexpr uint32_t k_mat_flag_decal_modulate = 1u << 18u; // World-only alias of water_fog.
 constexpr uint32_t k_mat_flag_has_normal = 1u << 19u;
 constexpr uint32_t k_mat_flag_has_depth_tex = 1u << 20u;
+constexpr uint32_t k_mat_flag_lightmapped_reflective = 1u << 20u; // World-only alias of has_depth_tex.
 constexpr uint32_t k_mat_flag_normal_snorm = 1u << 21u;
 constexpr uint32_t k_mat_flag_no_fog = 1u << 22u;
 constexpr uint32_t k_mat_flag_water_simple = 1u << 23u;
+constexpr uint32_t k_mat_flag_solid_energy = 1u << 23u; // World-only alias of water_simple.
 constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
 constexpr uint32_t k_mat_flag_ss_bump = 1u << 25u;
 constexpr uint32_t k_mat_flag_blend_modulate = 1u << 26u;
@@ -403,6 +407,38 @@ inline void encode_oct_snorm16(const glm::vec3& n_in, int16_t out[2]) noexcept {
     out[1] = static_cast<int16_t>(std::lround(std::clamp(oy, -1.0f, 1.0f) * 32767.0f));
 }
 
+inline void encode_oct_snorm8(const glm::vec3& n_in, int8_t out[2]) noexcept {
+    const float len = glm::length(n_in);
+    const glm::vec3 n = (len > 1e-6f) ? (n_in / len) : glm::vec3(0.0f, 0.0f, 1.0f);
+    const float l1 = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+    float ox = n.x / l1;
+    float oy = n.y / l1;
+    if (n.z < 0.0f) {
+        const float tx = (1.0f - std::abs(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+        const float ty = (1.0f - std::abs(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+        ox = tx;
+        oy = ty;
+    }
+    out[0] = static_cast<int8_t>(std::clamp<long>(std::lround(std::clamp(ox, -1.0f, 1.0f) * 127.0f), -127L, 127L));
+    out[1] = static_cast<int8_t>(std::clamp<long>(std::lround(std::clamp(oy, -1.0f, 1.0f) * 127.0f), -127L, 127L));
+}
+
+inline uint32_t pack_unorm8x4(const glm::vec4& v) noexcept {
+    auto quantize = [](float x) noexcept -> uint32_t {
+        if (!std::isfinite(x)) return 0u;
+        return static_cast<uint32_t>(std::clamp<long>(std::lround(std::clamp(x, 0.0f, 1.0f) * 255.0f), 0L, 255L));
+    };
+    return quantize(v.x) | (quantize(v.y) << 8u) | (quantize(v.z) << 16u) | (quantize(v.w) << 24u);
+}
+
+inline glm::vec4 unpack_unorm8x4(uint32_t packed) noexcept {
+    constexpr float k_inv = 1.0f / 255.0f;
+    return glm::vec4(static_cast<float>(packed & 0xFFu) * k_inv,
+                     static_cast<float>((packed >> 8u) & 0xFFu) * k_inv,
+                     static_cast<float>((packed >> 16u) & 0xFFu) * k_inv,
+                     static_cast<float>((packed >> 24u) & 0xFFu) * k_inv);
+}
+
 inline uint16_t pack_unorm16(float v) noexcept {
     return static_cast<uint16_t>(std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f));
 }
@@ -430,11 +466,11 @@ inline uint32_t pack_rgb9e5(const glm::vec3& c) noexcept {
 // Compact GPU-uploaded vertex formats (WorldScene & SLWC disk cache stay unchanged)
 struct GpuWorldVertex {
     glm::vec3 position{ 0.0f };
-    int16_t oct_normal[2]{ 0, 0 };
+    int8_t oct_normal[2]{ 0, 0 };
+    uint16_t bump_lm_stride_u = 0;
     glm::vec2 base_uv{ 0.0f };
     uint16_t lightmap_uv[2]{ 0, 0 };
-    uint16_t blend_alpha = 0;
-    uint16_t bump_lm_stride_u = 0;
+    uint32_t packed_blend_weights = 0x000000FFu; // unorm8x4: byte0=w0, byte1=w1, byte2=w2, byte3=w3
 };
 static_assert(sizeof(GpuWorldVertex) == 32);
 
@@ -467,12 +503,12 @@ static_assert(sizeof(GpuSkinnedVertex) == 32);
 inline GpuWorldVertex pack_world_vertex(const scene::WorldVertex& v) noexcept {
     GpuWorldVertex g{};
     g.position = v.position;
-    encode_oct_snorm16(v.normal, g.oct_normal);
+    encode_oct_snorm8(v.normal, g.oct_normal);
+    g.bump_lm_stride_u = scene::float_to_half(v.bump_lm_stride_u);
     g.base_uv = v.base_uv;
     g.lightmap_uv[0] = pack_unorm16(v.lightmap_uv.x);
     g.lightmap_uv[1] = pack_unorm16(v.lightmap_uv.y);
-    g.blend_alpha = pack_unorm16(v.blend_weights.y);
-    g.bump_lm_stride_u = scene::float_to_half(v.bump_lm_stride_u);
+    g.packed_blend_weights = pack_unorm8x4(v.blend_weights);
     return g;
 }
 
@@ -616,7 +652,7 @@ struct FrameGlobalsGpu {
 };
 static_assert(sizeof(FrameGlobalsGpu) == 768);
 
-// 96 bytes (matches WorldDrawData in shaders/common/types.hlsli)
+// 128 bytes (matches WorldDrawData in shaders/common/types.hlsli)
 struct WorldDrawDataGpu {
     uint32_t base_tex_index = 0;
     uint32_t base_tex2_index = 0;
@@ -639,8 +675,16 @@ struct WorldDrawDataGpu {
     uint32_t packed_env_fresnel_rg = 0;
     float env_fresnel_exp = 5.0f;
     float _pad_world = 0.0f;
+    uint32_t base_tex3_index = rhi::k_invalid_bindless_index;
+    uint32_t base_tex4_index = rhi::k_invalid_bindless_index;
+    uint32_t bump_tex2_index = rhi::k_invalid_bindless_index;
+    uint32_t bump_tex3_index = rhi::k_invalid_bindless_index;
+    uint32_t bump_tex4_index = rhi::k_invalid_bindless_index;
+    uint32_t packed_uv_scale2 = 0;
+    uint32_t packed_uv_scale3 = 0;
+    uint32_t packed_uv_scale4 = 0;
 };
-static_assert(sizeof(WorldDrawDataGpu) == 96);
+static_assert(sizeof(WorldDrawDataGpu) == 128u);
 
 // 176 bytes (matches PropDrawData in shaders/common/types.hlsli)
 struct PropDrawDataGpu {
@@ -819,7 +863,12 @@ inline rhi::TextureFormat map_gpu_format(formats::GpuTextureFormat fmt, bool is_
 struct GpuMaterial {
     uint32_t base_tex_bindless = 0;
     uint32_t base_tex2_bindless = 0;
+    uint32_t base_tex3_bindless = rhi::k_invalid_bindless_index;
+    uint32_t base_tex4_bindless = rhi::k_invalid_bindless_index;
     uint32_t bump_tex_bindless = 0;
+    uint32_t bump_tex2_bindless = rhi::k_invalid_bindless_index;
+    uint32_t bump_tex3_bindless = rhi::k_invalid_bindless_index;
+    uint32_t bump_tex4_bindless = rhi::k_invalid_bindless_index;
     uint32_t normal_tex_bindless = 0;
     uint32_t env_cubemap_bindless = 0;
     uint32_t env_mask_bindless = 0;
@@ -851,6 +900,7 @@ struct GpuMaterial {
     float self_illum_fresnel_exp = 1.0f;
     bool no_cull = false;
     bool additive = false;
+    bool decal_modulate = false;
     bool is_water = false;
     bool has_base_tex = false;
     scene::RenderPassKind pass_kind = scene::RenderPassKind::Opaque;
@@ -858,6 +908,9 @@ struct GpuMaterial {
     uint32_t packed_env_tint_b_mod = 0;
     uint32_t packed_base_scroll = 0;
     uint32_t packed_tex2_scroll = 0;
+    uint32_t packed_uv_scale2 = 0;
+    uint32_t packed_uv_scale3 = 0;
+    uint32_t packed_uv_scale4 = 0;
     uint32_t water_mat_index = 0;
 };
 
@@ -1046,6 +1099,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle world_alpha_test_no_cull_pipe{};
     rhi::PipelineHandle world_translucent_pipe{};
     rhi::PipelineHandle world_additive_pipe{};
+    rhi::PipelineHandle world_decal_modulate_pipe{};
     rhi::PipelineHandle prop_opaque_cull_back_pipe{};
     rhi::PipelineHandle prop_simple_cull_back_pipe{};
     rhi::PipelineHandle prop_simple_no_cull_pipe{};
@@ -1096,7 +1150,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle monitor_prop_pipe{};
     rhi::PipelineHandle monitor_skinned_prop_pipe{};
     std::array<std::array<rhi::PipelineHandle, 2>, 3> monitor_special_prop_pipe{};
-    std::array<rhi::PipelineHandle, 2> monitor_world_translucent_pipe{};
+    std::array<rhi::PipelineHandle, 3> monitor_world_translucent_pipe{};
     std::array<rhi::PipelineHandle, 2> monitor_prop_translucent_pipe{};
     std::array<rhi::PipelineHandle, 2> monitor_skinned_translucent_pipe{};
     rhi::PipelineHandle refl_world_no_cull_pipe{};
@@ -1146,6 +1200,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_world_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_translucent_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_decal_modulate_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_simple_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_simple_no_cull_pipe = VK_NULL_HANDLE;
@@ -1234,7 +1289,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_monitor_prop_pipe = VK_NULL_HANDLE;
     VkPipeline vk_monitor_skinned_prop_pipe = VK_NULL_HANDLE;
     std::array<std::array<VkPipeline, 2>, 3> vk_monitor_special_prop_pipe{};
-    std::array<VkPipeline, 2> vk_monitor_world_translucent_pipe{};
+    std::array<VkPipeline, 3> vk_monitor_world_translucent_pipe{};
     std::array<VkPipeline, 2> vk_monitor_prop_translucent_pipe{};
     std::array<VkPipeline, 2> vk_monitor_skinned_translucent_pipe{};
     VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;

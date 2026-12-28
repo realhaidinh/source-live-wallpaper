@@ -947,10 +947,10 @@ VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t fu
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, sizeof(GpuWorldVertex) } };
     const std::vector<rhi::VertexAttributeDesc> world_attrs = {
         { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm8x2 },
         { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2 },
         { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, blend_alpha)), rhi::VertexFormat::Unorm16x1 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, packed_blend_weights)), rhi::VertexFormat::Unorm8x4 },
         { 5, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float16x1 },
     };
     const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0, sizeof(GpuPropVertex) } };

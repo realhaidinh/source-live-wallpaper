@@ -80,6 +80,7 @@ enum class BlendMode : uint8_t {
     AlphaBlend,
     Additive,
     PremultVolumetric, // dst = src.rgb * 1 + dst.rgb * src.a (in-scatter + Beer-Lambert transmittance)
+    Modulate2x,        // dst = src.rgb * dst.rgb + dst.rgb * src.rgb = 2 * src * dst (Source DecalModulate, 0.5 neutral)
 };
 
 enum class DepthCompare : uint8_t {
@@ -101,6 +102,7 @@ enum class VertexFormat : uint8_t {
     Float16x2,
     Unorm8x4,
     Uint8x4,
+    Snorm8x2,
     Uint1,
 };
 

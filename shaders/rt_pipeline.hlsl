@@ -40,6 +40,13 @@ uint3 FetchTriangleIndices(uint bufSlot, RtGeometryMeta geom, uint primIdx)
     return uint3(i0, i1, i2);
 }
 
+float2 DecodeSnorm8x2(uint packed)
+{
+    int x = int(packed << 24u) >> 24;
+    int y = int(packed << 16u) >> 24;
+    return clamp(float2(float(x), float(y)) / 127.0f, -1.0f, 1.0f);
+}
+
 float2 DecodeSnorm16x2(uint packed)
 {
     int x = int(packed << 16u) >> 16;
@@ -569,9 +576,9 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
     float w1 = attr.barycentrics.x;
     float w2 = attr.barycentrics.y;
 
-    float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 12u)));
-    float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 12u)));
-    float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 12u)));
+    float3 n0 = DecodeOctSnorm(DecodeSnorm8x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 12u)));
+    float3 n1 = DecodeOctSnorm(DecodeSnorm8x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 12u)));
+    float3 n2 = DecodeOctSnorm(DecodeSnorm8x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 12u)));
     float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
     float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
 
@@ -588,11 +595,11 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
     float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
 
-    if ((geom.matFlags & SLW_MAT_DISPLACEMENT) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    if ((geom.matFlags & (SLW_MAT_DISPLACEMENT | SLW_MAT_4WAY_BLEND)) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
     {
-        float b0 = float(g_rtGeoBuffers[0].Load(idx.x * 32u + 28u) & 0xFFFFu) / 65535.0f;
-        float b1 = float(g_rtGeoBuffers[0].Load(idx.y * 32u + 28u) & 0xFFFFu) / 65535.0f;
-        float b2 = float(g_rtGeoBuffers[0].Load(idx.z * 32u + 28u) & 0xFFFFu) / 65535.0f;
+        float b0 = float((g_rtGeoBuffers[0].Load(idx.x * 32u + 28u) >> 8u) & 0xFFu) / 255.0f;
+        float b1 = float((g_rtGeoBuffers[0].Load(idx.y * 32u + 28u) >> 8u) & 0xFFu) / 255.0f;
+        float b2 = float((g_rtGeoBuffers[0].Load(idx.z * 32u + 28u) >> 8u) & 0xFFu) / 255.0f;
         float blend = saturate(b0 * w0 + b1 * w1 + b2 * w2);
         float4 albedo2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
             g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);

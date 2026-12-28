@@ -84,6 +84,8 @@ inline VkFormat to_vk_vertex_format(VertexFormat f) noexcept {
         return VK_FORMAT_R8G8B8A8_UNORM;
     case VertexFormat::Uint8x4:
         return VK_FORMAT_R8G8B8A8_UINT;
+    case VertexFormat::Snorm8x2:
+        return VK_FORMAT_R8G8_SNORM;
     case VertexFormat::Uint1:
         return VK_FORMAT_R32_UINT;
     }

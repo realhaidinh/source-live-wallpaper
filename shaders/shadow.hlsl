@@ -12,7 +12,7 @@ struct WorldVSInput
     float2 octNormal     : NORMAL;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
-    float  blendAlpha    : TEXCOORD2;
+    float4 blendWeights  : TEXCOORD2;
     float  bumpLmStrideU : TEXCOORD3;
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };

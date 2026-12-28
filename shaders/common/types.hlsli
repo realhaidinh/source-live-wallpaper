@@ -202,7 +202,7 @@ struct FrameGlobalsData
 [[vk::binding(10, 0)]] StructuredBuffer<ClusterGridEntry> g_clusterGrid;
 [[vk::binding(11, 0)]] StructuredBuffer<uint> g_clusterIndices;
 #endif
-// 96 bytes exact (per-draw payload for World multi-draw indirect)
+// 128 bytes exact (per-draw payload for World multi-draw indirect)
 struct WorldDrawData
 {
     uint   baseTexIndex;
@@ -226,6 +226,14 @@ struct WorldDrawData
     uint   packedEnvFresnelRG;     // f16x2 (fresnelMin, fresnelMax)
     float  envFresnelExp;
     float  _padWorld;
+    uint   baseTex3Index;          // 0xFFFFFFFFu when unbound
+    uint   baseTex4Index;          // 0xFFFFFFFFu when unbound
+    uint   bumpTex2Index;          // 0xFFFFFFFFu when unbound
+    uint   bumpTex3Index;          // 0xFFFFFFFFu when unbound
+    uint   bumpTex4Index;          // 0xFFFFFFFFu when unbound
+    uint   packedUvScale2;         // f16x2 (layer_uv_scale[1].x, layer_uv_scale[1].y)
+    uint   packedUvScale3;         // f16x2 (layer_uv_scale[2].x, layer_uv_scale[2].y)
+    uint   packedUvScale4;         // f16x2 (layer_uv_scale[3].x, layer_uv_scale[3].y)
 };
 
 // 176 bytes exact (per-draw payload for Prop multi-draw indirect)
@@ -401,15 +409,19 @@ static const uint SLW_MAT_ENVMAP_MASK       = 1u << 12u;
 static const uint SLW_MAT_NORMAL_ALPHA_MASK = 1u << 13u;
 static const uint SLW_MAT_BASE_ALPHA_MASK   = 1u << 14u;
 static const uint SLW_MAT_ADDITIVE          = 1u << 15u;
-static const uint SLW_MAT_SKY3D             = 1u << 16u;
-static const uint SLW_MAT_WATER_ABOVE       = 1u << 17u;
-static const uint SLW_MAT_WATER_FOG         = 1u << 18u;
-static const uint SLW_MAT_HAS_NORMAL        = 1u << 19u;
-static const uint SLW_MAT_HAS_DEPTH_TEX     = 1u << 20u;
-static const uint SLW_MAT_NORMAL_SNORM        = 1u << 21u;
-static const uint SLW_MAT_NO_FOG              = 1u << 22u;
-static const uint SLW_MAT_WATER_SIMPLE        = 1u << 23u;
-static const uint SLW_MAT_WATER_NO_SUN_GLINT  = 1u << 24u;
+static const uint SLW_MAT_SKY3D                   = 1u << 16u;
+static const uint SLW_MAT_WATER_ABOVE             = 1u << 17u;
+static const uint SLW_MAT_4WAY_BLEND              = 1u << 17u; // World-only alias of SLW_MAT_WATER_ABOVE.
+static const uint SLW_MAT_WATER_FOG               = 1u << 18u;
+static const uint SLW_MAT_DECAL_MODULATE          = 1u << 18u; // World-only alias of SLW_MAT_WATER_FOG.
+static const uint SLW_MAT_HAS_NORMAL              = 1u << 19u;
+static const uint SLW_MAT_HAS_DEPTH_TEX           = 1u << 20u;
+static const uint SLW_MAT_LIGHTMAPPED_REFLECTIVE  = 1u << 20u; // World-only alias of SLW_MAT_HAS_DEPTH_TEX.
+static const uint SLW_MAT_NORMAL_SNORM            = 1u << 21u;
+static const uint SLW_MAT_NO_FOG                  = 1u << 22u;
+static const uint SLW_MAT_WATER_SIMPLE            = 1u << 23u;
+static const uint SLW_MAT_SOLID_ENERGY            = 1u << 23u; // World-only alias of SLW_MAT_WATER_SIMPLE.
+static const uint SLW_MAT_WATER_NO_SUN_GLINT      = 1u << 24u;
 static const uint SLW_MAT_SSBUMP              = 1u << 25u;
 static const uint SLW_MAT_BLEND_MODULATE      = 1u << 26u;
 static const uint SLW_MAT_SEAMLESS            = 1u << 27u;

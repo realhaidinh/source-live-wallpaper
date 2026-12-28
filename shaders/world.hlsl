@@ -11,7 +11,7 @@ struct VSInput
     float2 octNormal     : NORMAL;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
-    float  blendAlpha    : TEXCOORD2;
+    float4 blendWeights  : TEXCOORD2;
     float  bumpLmStrideU : TEXCOORD3;
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
@@ -23,7 +23,7 @@ struct VSOutput
     float3 worldNormal   : TEXCOORD5;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
-    float  blendAlpha    : TEXCOORD2;
+    float4 blendWeights  : TEXCOORD2;
     float  bumpLmStrideU : TEXCOORD3;
     float  viewDepth     : TEXCOORD6;
     nointerpolation uint drawIndex : TEXCOORD7;
@@ -59,7 +59,7 @@ VSOutput VSMain(VSInput input)
     o.worldNormal = DecodeOctSnorm(input.octNormal);
     o.baseUv = input.baseUv;
     o.lightmapUv = input.lightmapUv;
-    o.blendAlpha = input.blendAlpha;
+    o.blendWeights = input.blendWeights;
     o.bumpLmStrideU = input.bumpLmStrideU;
     o.viewDepth = o.position.w;
     o.drawIndex = input.drawIndex;
@@ -166,7 +166,47 @@ float4 PSMain(VSOutput input) : SV_Target0
         albedo = SampleBindless2D(wd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv1);
     }
 
-    if ((wd.flags & SLW_MAT_DISPLACEMENT) != 0u && (wd.flags & SLW_MAT_HAS_BASE2) != 0u)
+    bool is4Way = (wd.flags & SLW_MAT_4WAY_BLEND) != 0u;
+    float4 w4 = float4(1.0f, 0.0f, 0.0f, 0.0f);
+    float2 uv2_4w = input.baseUv;
+    float2 uv3_4w = input.baseUv;
+    float2 uv4_4w = input.baseUv;
+    if (is4Way)
+    {
+        bool hasBase2 = (wd.flags & SLW_MAT_HAS_BASE2) != 0u;
+        bool hasBase3 = (wd.baseTex3Index != 0xFFFFFFFFu);
+        bool hasBase4 = (wd.baseTex4Index != 0xFFFFFFFFu);
+        w4 = float4(
+            max(input.blendWeights.x, 0.0f),
+            hasBase2 ? max(input.blendWeights.y, 0.0f) : 0.0f,
+            hasBase3 ? max(input.blendWeights.z, 0.0f) : 0.0f,
+            hasBase4 ? max(input.blendWeights.w, 0.0f) : 0.0f);
+        float wSum = w4.x + w4.y + w4.z + w4.w;
+        w4 = (wSum > 1e-5f) ? (w4 / wSum) : float4(1.0f, 0.0f, 0.0f, 0.0f);
+
+        float2 s2 = UnpackHalf2(wd.packedUvScale2);
+        float2 s3 = UnpackHalf2(wd.packedUvScale3);
+        float2 s4 = UnpackHalf2(wd.packedUvScale4);
+        uv2_4w = input.baseUv * ((s2.x > 0.0f && s2.y > 0.0f) ? s2 : float2(1.0f, 1.0f));
+        uv3_4w = input.baseUv * ((s3.x > 0.0f && s3.y > 0.0f) ? s3 : float2(1.0f, 1.0f));
+        uv4_4w = input.baseUv * ((s4.x > 0.0f && s4.y > 0.0f) ? s4 : float2(1.0f, 1.0f));
+
+        float4 blended = albedo * w4.x;
+        if (hasBase2)
+        {
+            blended += SampleBindless2D(wd.baseTex2Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv2_4w) * w4.y;
+        }
+        if (hasBase3)
+        {
+            blended += SampleBindless2D(wd.baseTex3Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv3_4w) * w4.z;
+        }
+        if (hasBase4)
+        {
+            blended += SampleBindless2D(wd.baseTex4Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv4_4w) * w4.w;
+        }
+        albedo = blended;
+    }
+    else if ((wd.flags & SLW_MAT_DISPLACEMENT) != 0u && (wd.flags & SLW_MAT_HAS_BASE2) != 0u)
     {
         float4 albedo2;
         if (useSeamless)
@@ -181,7 +221,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             albedo2 = SampleBindless2D(wd.baseTex2Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.baseUv);
         }
 
-        float blendFactor = saturate(input.blendAlpha);
+        float blendFactor = saturate(input.blendWeights.y);
         if ((wd.flags & SLW_MAT_BLEND_MODULATE) != 0u)
         {
             uint modIdx = (wd.packedEnvTintB_Mod >> 16u) & 0xFFFFu;
@@ -195,6 +235,13 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     float3 baseRgb = albedo.rgb * wd.tintAndAlpha.rgb;
     float outAlpha = albedo.a * wd.tintAndAlpha.a;
+
+    if ((wd.flags & SLW_MAT_DECAL_MODULATE) != 0u)
+    {
+        // Source DecalModulate: 2 * src * dst where 0.5 is neutral (no lightmap or fog washout).
+        float3 modRgb = lerp(float3(0.5f, 0.5f, 0.5f), baseRgb, saturate(outAlpha));
+        return float4(modRgb, 1.0f);
+    }
 
     if ((wd.flags & SLW_MAT_HAS_DETAIL) != 0u)
     {
@@ -239,6 +286,11 @@ float4 PSMain(VSOutput input) : SV_Target0
             outAlpha *= tex2.a;
         }
     }
+    else if ((wd.flags & SLW_MAT_SOLID_ENERGY) != 0u)
+    {
+        // Unlit scrolling emissive energy tinted by $flow_color (passed in tintAndAlpha.rgb).
+        finalRgb = baseRgb;
+    }
     else if ((wd.flags & SLW_MAT_UNLIT) != 0u)
     {
         finalRgb = baseRgb;
@@ -254,7 +306,41 @@ float4 PSMain(VSOutput input) : SV_Target0
 
         // Sample bump texture in draw-uniform control flow when bump is present (supports both RNM and envmap normal perturbation).
         float4 rawBumpSample = float4(0.5f, 0.5f, 1.0f, 1.0f);
-        if ((wd.flags & SLW_MAT_HAS_BUMP) != 0u)
+        bool hasAny4WayBump = is4Way && ((wd.flags & SLW_MAT_HAS_BUMP) != 0u ||
+            wd.bumpTex2Index != 0xFFFFFFFFu || wd.bumpTex3Index != 0xFFFFFFFFu || wd.bumpTex4Index != 0xFFFFFFFFu);
+        if (hasAny4WayBump)
+        {
+            float4 neutralBump = ((wd.flags & SLW_MAT_SSBUMP) != 0u)
+                ? float4(0.5773503f, 0.5773503f, 0.5773503f, 1.0f)
+                : float4(0.5f, 0.5f, 1.0f, 1.0f);
+            float4 b1 = ((wd.flags & SLW_MAT_HAS_BUMP) != 0u)
+                ? SampleBindless2D(wd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv1) : neutralBump;
+            float4 b2 = (wd.bumpTex2Index != 0xFFFFFFFFu)
+                ? SampleBindless2D(wd.bumpTex2Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv2_4w) : neutralBump;
+            float4 b3 = (wd.bumpTex3Index != 0xFFFFFFFFu)
+                ? SampleBindless2D(wd.bumpTex3Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv3_4w) : neutralBump;
+            float4 b4 = (wd.bumpTex4Index != 0xFFFFFFFFu)
+                ? SampleBindless2D(wd.bumpTex4Index, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv4_4w) : neutralBump;
+            rawBumpSample = b1 * w4.x + b2 * w4.y + b3 * w4.z + b4 * w4.w;
+            bumpAlpha = rawBumpSample.a;
+            if ((wd.flags & SLW_MAT_SSBUMP) != 0u)
+            {
+                float3 ssN = rawBumpSample.x * kBumpBasis0 + rawBumpSample.y * kBumpBasis1 + rawBumpSample.z * kBumpBasis2;
+                float ssLen = length(ssN);
+                bumpTangentNormal = (ssLen > 1e-4f) ? (ssN / ssLen) : float3(0.0f, 0.0f, 1.0f);
+                hasBumpTangentNormal = true;
+            }
+            else
+            {
+                float3 nSample = ((wd.flags & SLW_MAT_BUMP_SNORM) != 0u)
+                    ? float3(rawBumpSample.xy, sqrt(saturate(1.0f - dot(rawBumpSample.xy, rawBumpSample.xy))))
+                    : (rawBumpSample.xyz * 2.0f - 1.0f);
+                float nLen = length(nSample);
+                bumpTangentNormal = (nLen > 1e-4f) ? (nSample / nLen) : float3(0.0f, 0.0f, 1.0f);
+                hasBumpTangentNormal = true;
+            }
+        }
+        else if ((wd.flags & SLW_MAT_HAS_BUMP) != 0u)
         {
             if (useSeamless)
             {
@@ -332,7 +418,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
         }
 
-        if (input.bumpLmStrideU > 0.0f && (wd.flags & SLW_MAT_HAS_BUMP) != 0u)
+        if (input.bumpLmStrideU > 0.0f && ((wd.flags & SLW_MAT_HAS_BUMP) != 0u || hasAny4WayBump))
         {
             float3 lm1 = g_textures[wd.lightmapTexIndex].Sample(
                 g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv + float2(input.bumpLmStrideU * 1.0f, 0.0f)).rgb;
@@ -443,7 +529,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             {
                 float maxTint = max(envTint.r, max(envTint.g, envTint.b));
                 float reflStrength = mask * maxTint;
-                if (reflStrength >= 0.15f)
+                float minRtThreshold = ((wd.flags & SLW_MAT_LIGHTMAPPED_REFLECTIVE) != 0u) ? 0.02f : 0.15f;
+                if (reflStrength >= minRtThreshold)
                 {
                     bool halfRes = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_HALF_RES) != 0u;
                     float4 rtRefl = SampleRtReflection(
@@ -451,7 +538,7 @@ float4 PSMain(VSOutput input) : SV_Target0
                         g_frame.rtTexMeta.y, g_frame.rtTexMeta.w, g_frame.rtExtraMeta.x, halfRes);
                     if (rtRefl.a > 0.5f)
                     {
-                        float rtWeight = smoothstep(0.15f, 0.25f, reflStrength);
+                        float rtWeight = smoothstep(minRtThreshold, minRtThreshold + 0.10f, reflStrength);
                         envRgb = lerp(envRgb, rtRefl.rgb, rtWeight);
                     }
                 }

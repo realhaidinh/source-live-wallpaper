@@ -25,6 +25,7 @@ void WorldRenderer::Impl::destroy_msaa_pipelines() {
     kill(world_alpha_test_no_cull_pipe, vk_world_alpha_test_no_cull_pipe);
     kill(world_translucent_pipe, vk_world_translucent_pipe);
     kill(world_additive_pipe, vk_world_additive_pipe);
+    kill(world_decal_modulate_pipe, vk_world_decal_modulate_pipe);
     kill(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe);
     kill(prop_simple_cull_back_pipe, vk_prop_simple_cull_back_pipe);
     kill(prop_simple_no_cull_pipe, vk_prop_simple_no_cull_pipe);
@@ -70,10 +71,10 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWorldVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> world_attrs = {
         { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm8x2 },
         { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2 },
         { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, blend_alpha)), rhi::VertexFormat::Unorm16x1 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, packed_blend_weights)), rhi::VertexFormat::Unorm8x4 },
         { 5, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float16x1 },
     };
     const std::vector<rhi::VertexBindingDesc> water_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWaterVertex)) } };
@@ -247,6 +248,10 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         return r;
     if (auto r = assign_pipe(world_additive_pipe, vk_world_additive_pipe,
                              make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+        !r)
+        return r;
+    if (auto r = assign_pipe(world_decal_modulate_pipe, vk_world_decal_modulate_pipe,
+                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
         !r)
         return r;
 
@@ -504,6 +509,8 @@ void WorldRenderer::Impl::destroy_pipelines() {
     }
     for (size_t i = 0; i < monitor_world_translucent_pipe.size(); ++i) {
         kill(monitor_world_translucent_pipe[i], vk_monitor_world_translucent_pipe[i]);
+    }
+    for (size_t i = 0; i < monitor_prop_translucent_pipe.size(); ++i) {
         kill(monitor_prop_translucent_pipe[i], vk_monitor_prop_translucent_pipe[i]);
         kill(monitor_skinned_translucent_pipe[i], vk_monitor_skinned_translucent_pipe[i]);
     }
@@ -969,10 +976,10 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWorldVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> world_attrs = {
         { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Snorm8x2 },
         { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2 },
         { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, blend_alpha)), rhi::VertexFormat::Unorm16x1 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, packed_blend_weights)), rhi::VertexFormat::Unorm8x4 },
         { 5, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, bump_lm_stride_u)), rhi::VertexFormat::Float16x1 },
     };
     const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuPropVertex)) } };
@@ -1095,8 +1102,10 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             }
         }
         d.depth_write_enable = false;
-        for (size_t i = 0; i < 2; ++i) {
-            d.blend_mode = i == 0 ? rhi::BlendMode::AlphaBlend : rhi::BlendMode::Additive;
+        const std::array world_mon_blends{ rhi::BlendMode::AlphaBlend, rhi::BlendMode::Additive,
+                                           rhi::BlendMode::Modulate2x };
+        for (size_t i = 0; i < world_mon_blends.size(); ++i) {
+            d.blend_mode = world_mon_blends[i];
             d.vertex_spirv = m_impl->world_vs_spv;
             d.fragment_spirv = *world_monitor_ps;
             d.vertex_bindings = world_bindings;
@@ -1107,6 +1116,9 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
                 shutdown();
                 return r;
             }
+        }
+        for (size_t i = 0; i < 2; ++i) {
+            d.blend_mode = i == 0 ? rhi::BlendMode::AlphaBlend : rhi::BlendMode::Additive;
             d.vertex_spirv = m_impl->prop_vs_spv;
             d.fragment_spirv = *prop_monitor_ps;
             d.vertex_bindings = prop_bindings;

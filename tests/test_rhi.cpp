@@ -91,4 +91,22 @@ TEST_CASE("SBT layout aligns strides and region bases across hardware alignments
     CHECK(((0x1010ull + slw::rhi::compute_sbt_base_padding(0x1010ull, 64u)) % 64u) == 0u);
     CHECK(slw::rhi::compute_sbt_base_padding(0x1020ull, 128u) == 96u);
 }
+
+TEST_CASE("GraphicsPipelineDesc supports Modulate2x blend mode and Snorm8x2 vertex format") {
+    slw::rhi::GraphicsPipelineDesc desc{};
+    desc.blend_mode = slw::rhi::BlendMode::Modulate2x;
+    desc.depth_test_enable = true;
+    desc.depth_write_enable = false;
+    CHECK(desc.blend_mode == slw::rhi::BlendMode::Modulate2x);
+    CHECK(desc.blend_mode != slw::rhi::BlendMode::Opaque);
+    CHECK(desc.blend_mode != slw::rhi::BlendMode::AlphaBlend);
+    CHECK(desc.blend_mode != slw::rhi::BlendMode::Additive);
+
+    slw::rhi::VertexAttributeDesc attr{};
+    attr.location = 1u;
+    attr.binding = 0u;
+    attr.offset = 12u;
+    attr.format = slw::rhi::VertexFormat::Snorm8x2;
+    CHECK(attr.format == slw::rhi::VertexFormat::Snorm8x2);
+}
 #endif

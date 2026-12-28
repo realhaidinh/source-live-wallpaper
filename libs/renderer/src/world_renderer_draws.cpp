@@ -105,6 +105,14 @@ WorldDrawDataGpu WorldRenderer::Impl::build_world_draw_data(const RenderWorldBat
         cube2_idx | (static_cast<uint32_t>(scene::float_to_half(batch.env_map_blend)) << 16u);
     wd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
     wd.env_fresnel_exp = mat.env_fresnel_exp;
+    wd.base_tex3_index = mat.base_tex3_bindless;
+    wd.base_tex4_index = mat.base_tex4_bindless;
+    wd.bump_tex2_index = mat.bump_tex2_bindless;
+    wd.bump_tex3_index = mat.bump_tex3_bindless;
+    wd.bump_tex4_index = mat.bump_tex4_bindless;
+    wd.packed_uv_scale2 = mat.packed_uv_scale2;
+    wd.packed_uv_scale3 = mat.packed_uv_scale3;
+    wd.packed_uv_scale4 = mat.packed_uv_scale4;
     return wd;
 }
 
@@ -248,9 +256,11 @@ void WorldRenderer::Impl::draw_batch_list(VkCommandBuffer cmd, std::vector<entt:
         const auto& wb_pool = render_registry.storage<RenderWorldBatchComponent>();
         const auto& link_pool = render_registry.storage<DynamicEntityLinkComponent>();
         const auto& st_pool = render_registry.storage<DynamicEntityStateComponent>();
-        constexpr uint32_t k_complex_world_mask = k_mat_flag_has_bump | k_mat_flag_has_env_map | k_mat_flag_has_detail |
-                                                  k_mat_flag_displacement | k_mat_flag_seamless | k_mat_flag_refract |
-                                                  k_mat_flag_unlit_two_tex | k_mat_flag_self_illum;
+        constexpr uint32_t k_complex_world_mask =
+            k_mat_flag_has_bump | k_mat_flag_has_env_map | k_mat_flag_has_detail | k_mat_flag_displacement |
+            k_mat_flag_seamless | k_mat_flag_refract | k_mat_flag_unlit_two_tex | k_mat_flag_self_illum |
+            k_mat_flag_4way_blend | k_mat_flag_decal_modulate | k_mat_flag_lightmapped_reflective |
+            k_mat_flag_solid_energy;
         for (entt::entity e : batch_entities) {
             const auto& cb = cb_pool.get(e);
             const auto& wb = wb_pool.get(e);
@@ -310,7 +320,9 @@ void WorldRenderer::Impl::draw_batch_list(VkCommandBuffer cmd, std::vector<entt:
         } else if (pass_kind == scene::RenderPassKind::Opaque) {
             constexpr uint32_t k_complex_world_mask =
                 k_mat_flag_has_bump | k_mat_flag_has_env_map | k_mat_flag_has_detail | k_mat_flag_displacement |
-                k_mat_flag_seamless | k_mat_flag_refract | k_mat_flag_unlit_two_tex | k_mat_flag_self_illum;
+                k_mat_flag_seamless | k_mat_flag_refract | k_mat_flag_unlit_two_tex | k_mat_flag_self_illum |
+                k_mat_flag_4way_blend | k_mat_flag_decal_modulate | k_mat_flag_lightmapped_reflective |
+                k_mat_flag_solid_energy;
             const bool use_simple = !force_no_cull && !batch.is_displacement &&
                                     batch.env_cubemap_bindless == rhi::k_invalid_bindless_index &&
                                     ((mat.base_flags & k_complex_world_mask) == 0u) &&
@@ -344,7 +356,9 @@ void WorldRenderer::Impl::draw_batch_list(VkCommandBuffer cmd, std::vector<entt:
         } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
             desired_pipe = force_no_cull ? vk_world_alpha_test_no_cull_pipe : vk_world_alpha_test_cull_back_pipe;
         } else {
-            desired_pipe = mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe;
+            desired_pipe = mat.decal_modulate
+                               ? vk_world_decal_modulate_pipe
+                               : (mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe);
         }
         if (desired_pipe == VK_NULL_HANDLE) continue;
 
@@ -653,8 +667,11 @@ void WorldRenderer::Impl::draw_translucent_interleaved(
             const auto& batch = render_registry.get<RenderWorldBatchComponent>(item.entity);
             if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
             const GpuMaterial& mat = gpu_materials[batch.material_index];
-            const VkPipeline pipe = monitor_pass ? vk_monitor_world_translucent_pipe[mat.additive ? 1u : 0u]
-                                                 : (mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe);
+            const VkPipeline pipe =
+                monitor_pass
+                    ? vk_monitor_world_translucent_pipe[mat.decal_modulate ? 2u : (mat.additive ? 1u : 0u)]
+                    : (mat.decal_modulate ? vk_world_decal_modulate_pipe
+                                          : (mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe));
             if (pipe == VK_NULL_HANDLE) continue;
 
             const uint32_t draw_idx = alloc_world_draw(build_world_draw_data(batch, cb, mat, camera));

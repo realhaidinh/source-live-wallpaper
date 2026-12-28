@@ -2,6 +2,7 @@
 
 #include "prop_tint.hpp"
 #include "rt_scene.hpp"
+#include "world_renderer_internal.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -163,5 +164,56 @@ TEST_CASE("RtScene rigid prop BLAS key deduplicates across light entries and fil
     REQUIRE(filtered.size() == 1u);
     CHECK(filtered[0].first_index == 3u);
     CHECK(filtered[0].index_count == 9u);
+}
+
+TEST_CASE("GpuWorldVertex unorm8x4 blend weight packing and GPU struct sizes") {
+    CHECK(sizeof(slw::renderer::GpuWorldVertex) == 32u);
+    CHECK(sizeof(slw::renderer::WorldDrawDataGpu) == 128u);
+    CHECK(sizeof(slw::renderer::rt_detail::RtGeometryMetaGpu) == 64u);
+
+    constexpr float k_eps = 1.0f / 255.0f + 1e-5f;
+
+    // 2-way blend: (1-a, a, 0, 0)
+    const glm::vec4 w2(0.25f, 0.75f, 0.0f, 0.0f);
+    const uint32_t p2 = slw::renderer::pack_unorm8x4(w2);
+    const glm::vec4 u2 = slw::renderer::unpack_unorm8x4(p2);
+    CHECK(u2.x == doctest::Approx(0.25f).epsilon(k_eps));
+    CHECK(u2.y == doctest::Approx(0.75f).epsilon(k_eps));
+    CHECK(u2.z == doctest::Approx(0.0f).epsilon(k_eps));
+    CHECK(u2.w == doctest::Approx(0.0f).epsilon(k_eps));
+    // RT ClosestHitWorld extracts layer-2 weight from byte 1
+    CHECK(static_cast<float>((p2 >> 8u) & 0xFFu) / 255.0f == doctest::Approx(0.75f).epsilon(k_eps));
+
+    // 4-way blend: (0.4, 0.3, 0.2, 0.1)
+    const glm::vec4 w4(0.4f, 0.3f, 0.2f, 0.1f);
+    const uint32_t p4 = slw::renderer::pack_unorm8x4(w4);
+    const glm::vec4 u4 = slw::renderer::unpack_unorm8x4(p4);
+    CHECK(u4.x == doctest::Approx(0.4f).epsilon(k_eps));
+    CHECK(u4.y == doctest::Approx(0.3f).epsilon(k_eps));
+    CHECK(u4.z == doctest::Approx(0.2f).epsilon(k_eps));
+    CHECK(u4.w == doctest::Approx(0.1f).epsilon(k_eps));
+
+    // Clamping out-of-range inputs
+    const uint32_t p_clamp = slw::renderer::pack_unorm8x4(glm::vec4(-0.5f, 1.5f, 0.0f, 1.0f));
+    const glm::vec4 u_clamp = slw::renderer::unpack_unorm8x4(p_clamp);
+    CHECK(u_clamp.x == doctest::Approx(0.0f));
+    CHECK(u_clamp.y == doctest::Approx(1.0f));
+    CHECK(u_clamp.z == doctest::Approx(0.0f));
+    CHECK(u_clamp.w == doctest::Approx(1.0f));
+
+    // pack_world_vertex packs blend_weights into packed_blend_weights at offset 28
+    CHECK(offsetof(slw::renderer::GpuWorldVertex, packed_blend_weights) == 28u);
+    slw::scene::WorldVertex v{};
+    v.position = glm::vec3(1.0f, 2.0f, 3.0f);
+    v.normal = glm::vec3(0.0f, 0.0f, 1.0f);
+    v.blend_weights = w4;
+    v.bump_lm_stride_u = 0.015625f;
+    const slw::renderer::GpuWorldVertex gv = slw::renderer::pack_world_vertex(v);
+    const glm::vec4 gv_w = slw::renderer::unpack_unorm8x4(gv.packed_blend_weights);
+    CHECK(gv_w.x == doctest::Approx(0.4f).epsilon(k_eps));
+    CHECK(gv_w.y == doctest::Approx(0.3f).epsilon(k_eps));
+    CHECK(gv_w.z == doctest::Approx(0.2f).epsilon(k_eps));
+    CHECK(gv_w.w == doctest::Approx(0.1f).epsilon(k_eps));
+    CHECK(gv.bump_lm_stride_u != 0u);
 }
 #endif

@@ -15,7 +15,7 @@ struct WorldVSInput
     float2 octNormal     : NORMAL;
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
-    float  blendAlpha    : TEXCOORD2;
+    float4 blendWeights  : TEXCOORD2;
     float  bumpLmStrideU : TEXCOORD3;
     [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
 };
@@ -133,7 +133,8 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
             mask = 1.0f - baseAlpha;
         }
 
-        if (mask * maxTint >= 0.15f)
+        float minThreshold = ((wd.flags & SLW_MAT_LIGHTMAPPED_REFLECTIVE) != 0u) ? 0.02f : 0.15f;
+        if (mask * maxTint >= minThreshold)
         {
             reflectMask = saturate(mask);
         }

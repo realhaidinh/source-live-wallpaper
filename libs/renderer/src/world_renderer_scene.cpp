@@ -421,6 +421,15 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             gm.base_tex2_bindless = gm.base_tex_bindless;
         }
 
+        if (m.base_texture3_idx != scene::k_invalid_index && m.base_texture3_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.base_texture3_idx].is_valid()) {
+            gm.base_tex3_bindless = tex_bindless[m.base_texture3_idx];
+        }
+        if (m.base_texture4_idx != scene::k_invalid_index && m.base_texture4_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.base_texture4_idx].is_valid()) {
+            gm.base_tex4_bindless = tex_bindless[m.base_texture4_idx];
+        }
+
         if (m.bump_texture_idx != scene::k_invalid_index && m.bump_texture_idx < m_impl->scene_textures.size() &&
             m_impl->scene_textures[m.bump_texture_idx].is_valid()) {
             gm.bump_tex_bindless = tex_bindless[m.bump_texture_idx];
@@ -435,6 +444,19 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             }
         } else {
             gm.bump_tex_bindless = m_impl->white_fallback_bindless;
+        }
+
+        if (m.bump_texture2_idx != scene::k_invalid_index && m.bump_texture2_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.bump_texture2_idx].is_valid()) {
+            gm.bump_tex2_bindless = tex_bindless[m.bump_texture2_idx];
+        }
+        if (m.bump_texture3_idx != scene::k_invalid_index && m.bump_texture3_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.bump_texture3_idx].is_valid()) {
+            gm.bump_tex3_bindless = tex_bindless[m.bump_texture3_idx];
+        }
+        if (m.bump_texture4_idx != scene::k_invalid_index && m.bump_texture4_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.bump_texture4_idx].is_valid()) {
+            gm.bump_tex4_bindless = tex_bindless[m.bump_texture4_idx];
         }
 
         if (m.normal_texture_idx != scene::k_invalid_index && m.normal_texture_idx < m_impl->scene_textures.size() &&
@@ -579,28 +601,55 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             gm.is_water = true;
             if (m.is_water_above) gm.base_flags |= k_mat_flag_water_above;
             if (m.water_fog_enable) gm.base_flags |= k_mat_flag_water_fog;
+        } else if (m.shader == formats::ShaderKind::Lightmapped4WayBlend) {
+            gm.base_flags |= k_mat_flag_4way_blend;
+            if (m.ss_bump) gm.base_flags |= k_mat_flag_ss_bump;
+        } else if (m.shader == formats::ShaderKind::DecalModulate) {
+            gm.decal_modulate = true;
+            gm.base_flags |= k_mat_flag_decal_modulate | k_mat_flag_no_fog;
+        } else if (m.shader == formats::ShaderKind::LightmappedReflective) {
+            gm.base_flags |= k_mat_flag_lightmapped_reflective | k_mat_flag_env_fresnel;
+            if ((gm.base_flags & k_mat_flag_has_bump) == 0u && (gm.base_flags & k_mat_flag_has_normal) != 0u) {
+                gm.bump_tex_bindless = gm.normal_tex_bindless;
+                gm.base_flags |= k_mat_flag_has_bump;
+                if ((gm.base_flags & k_mat_flag_normal_snorm) != 0u) {
+                    gm.base_flags |= k_mat_flag_bump_snorm;
+                }
+            }
+            gm.packed_env_fresnel_rg = pack_half2(m.min_reflectivity, m.max_reflectivity);
+            gm.env_fresnel_exp = m.fresnel_power;
+        } else if (m.shader == formats::ShaderKind::SolidEnergy) {
+            gm.base_flags |= k_mat_flag_solid_energy | k_mat_flag_unlit;
         }
 
-        gm.tint_and_alpha = glm::vec4(m.color, m.alpha);
+        gm.tint_and_alpha =
+            (m.shader == formats::ShaderKind::SolidEnergy) ? glm::vec4(m.flow_color * m.color, m.alpha)
+                                                           : glm::vec4(m.color, m.alpha);
         if (!has_base_tex && m.shader != formats::ShaderKind::Water && m.shader != formats::ShaderKind::EyeRefract) {
             // Dynamic render targets (e.g. _rt_Camera / dev_combinemonitor) have no VTF on disk.
             gm.tint_and_alpha = glm::vec4(0.06f, 0.09f, 0.11f, m.alpha);
         }
         gm.alpha_test_ref = m.alpha_test_reference;
         gm.seamless_scale = m.seamless_scale;
-        gm.env_map_tint = m.env_map_tint;
+        const glm::vec3 effective_env_tint = (m.shader == formats::ShaderKind::LightmappedReflective)
+                                                 ? (m.reflect_tint * m.reflect_amount)
+                                                 : m.env_map_tint;
+        gm.env_map_tint = effective_env_tint;
         gm.phong_params = glm::vec4(m.phong_exponent, m.phong_boost, m.rim_light_exponent, m.rim_light_boost);
         gm.phong_fresnel_and_si_min = glm::vec4(m.phong_fresnel_ranges, m.self_illum_fresnel_minmax_exp.x);
         gm.self_illum_tint_and_max = glm::vec4(m.self_illum_tint, m.self_illum_fresnel_minmax_exp.y);
         gm.self_illum_fresnel_exp = m.self_illum_fresnel_minmax_exp.z;
         gm.no_cull = m.no_cull;
-        gm.additive = m.additive && !monitor;
+        gm.additive = m.additive && !monitor && !gm.decal_modulate;
         gm.pass_kind = m.pass_kind;
-        gm.packed_env_tint_rg = pack_half2(m.env_map_tint.r, m.env_map_tint.g);
-        gm.packed_env_tint_b_mod = static_cast<uint32_t>(scene::float_to_half(m.env_map_tint.b)) |
+        gm.packed_env_tint_rg = pack_half2(effective_env_tint.r, effective_env_tint.g);
+        gm.packed_env_tint_b_mod = static_cast<uint32_t>(scene::float_to_half(effective_env_tint.b)) |
                                    ((gm.blend_modulate_bindless & 0xFFFFu) << 16u);
         gm.packed_base_scroll = pack_half2(m.base_tex_scroll.x, m.base_tex_scroll.y);
         gm.packed_tex2_scroll = pack_half2(m.tex2_scroll.x, m.tex2_scroll.y);
+        gm.packed_uv_scale2 = pack_half2(m.layer_uv_scale[1].x, m.layer_uv_scale[1].y);
+        gm.packed_uv_scale3 = pack_half2(m.layer_uv_scale[2].x, m.layer_uv_scale[2].y);
+        gm.packed_uv_scale4 = pack_half2(m.layer_uv_scale[3].x, m.layer_uv_scale[3].y);
         if (m.shader == formats::ShaderKind::Water) {
             if (m_impl->cpu_water_materials.size() < k_max_water_materials) {
                 CpuWaterMaterial cwm{};
