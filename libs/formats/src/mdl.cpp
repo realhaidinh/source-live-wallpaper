@@ -507,7 +507,6 @@ Result<ParsedStaticModel> parse_static_model(std::string_view model_path, std::s
                     }
 
                     const uint32_t local_vert_base = static_cast<uint32_t>(out_mesh.vertices.size());
-                    out_mesh.vertices.reserve(out_mesh.vertices.size() + static_cast<size_t>(sg_num_verts));
                     std::vector<uint8_t> vert_valid(static_cast<size_t>(sg_num_verts), 0u);
 
                     for (int32_t vi = 0; vi < sg_num_verts; ++vi) {

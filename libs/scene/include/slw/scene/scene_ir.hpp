@@ -210,6 +210,7 @@ struct SceneMaterial {
     // Water parameters (M7)
     bool is_water_above = true;
     bool water_fog_enable = true;
+    bool is_chemical_water = false;
     float water_refract_amount = 0.5f;
     float water_reflect_amount = 0.5f;
     float water_fog_start = 0.0f;
@@ -221,10 +222,11 @@ struct SceneMaterial {
     glm::vec2 water_scroll2{ 0.0f, 0.0f };
     float water_normal_fps = 0.0f;
 
-    // TextureScroll proxy velocities (UV/s)
+    // TextureScroll / AnimatedTexture / LinearRamp proxy parameters
     glm::vec2 base_tex_scroll{ 0.0f, 0.0f };
     glm::vec2 tex2_scroll{ 0.0f, 0.0f };
     glm::vec2 bump_tex_scroll{ 0.0f, 0.0f };
+    float base_tex_fps = 0.0f;
 
     // Lightmapped_4WayBlend / LightmappedReflective / SolidEnergy parameters (Black Mesa)
     std::array<glm::vec2, 4> layer_uv_scale{ glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f) };

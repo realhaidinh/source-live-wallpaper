@@ -177,6 +177,7 @@ private:
 
     struct SimSequenceMeta {
         std::string name;
+        std::string activity_name;
         float duration = 0.0f;
         float fade_in_time = 0.2f;
         bool looping = false;

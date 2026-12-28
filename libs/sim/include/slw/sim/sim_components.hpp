@@ -109,6 +109,7 @@ struct TrackTrainComponent {
     float max_speed = 100.0f;
     float height = 0.0f;
     int32_t orientation_type = 1; // 0=none, 1=near path, 2=linear blend
+    bool no_pitch = false;
     entt::entity current_track = entt::null;
     entt::entity next_track = entt::null;
 };
@@ -342,7 +343,7 @@ struct NpcComponent {
     double wait_until = 0.0;
     bool busy_active = false;
     double busy_finish_time = 0.0;
-    uint8_t script_phase = 0; // 0=Idle, 1=MoveTo, 2=Entry, 3=Play, 4=PostIdle
+    uint8_t script_phase = 0; // 0=Idle, 1=MoveTo, 2=Entry, 3=Play, 4=PostIdle, 5=PreActionIdle
     bool grounded_once = false;
 
     // Scripted ballistic jump / chasm free-fall state (e.g. npc_antlion JumpAtTarget)
@@ -425,6 +426,8 @@ struct ScriptedSequenceComponent {
     float radius = 0.0f;
     bool repeatable = false;
     bool loop_in_post_idle = false;
+    bool loop_action = false;
+    bool spawn_pending = false;
     bool started = false;
     bool move_only = false;
     double phase_end_time = 0.0;

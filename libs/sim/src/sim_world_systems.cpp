@@ -75,6 +75,17 @@ void SimWorld::run_track_train_system(float fdt) {
     auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, TrackTrainComponent, ecs::LocalTransform>();
     for (auto [h, id, vis, tc, lt] : view.each()) {
         if (!vis.alive || std::abs(tc.speed) <= 1e-4f) continue;
+        auto orient_to_path = [&](glm::vec3 direction) {
+            if (tc.orientation_type == 0) return;
+            if (tc.no_pitch) {
+                direction.z = 0.0f;
+                // Vertical lifts have no horizontal heading. Keep their authored yaw.
+                if (glm::dot(direction, direction) <= 1e-6f) return;
+                lt.angles.y = math::direction_to_qangle(direction).y;
+            } else {
+                lt.angles = math::direction_to_qangle(direction);
+            }
+        };
         float rem = std::abs(tc.speed) * fdt;
         for (uint32_t hops = 0; hops < 4u && rem > 1e-4f; ++hops) {
             const bool forward = (tc.speed >= 0.0f);
@@ -97,9 +108,7 @@ void SimWorld::run_track_train_system(float fdt) {
             if (dist <= rem) {
                 lt.origin = goal;
                 rem -= dist;
-                if (tc.orientation_type != 0 && dist > 1e-3f) {
-                    lt.angles = math::direction_to_qangle(forward ? (delta / dist) : (-delta / dist));
-                }
+                if (dist > 1e-3f) orient_to_path(forward ? (delta / dist) : (-delta / dist));
                 tc.current_track = goal_h;
                 const uint32_t node_ext_id = m_registry.get<ecs::EntityId>(goal_h).value;
                 auto* node_io = m_registry.try_get<EntityIoComponent>(goal_h);
@@ -126,9 +135,7 @@ void SimWorld::run_track_train_system(float fdt) {
             } else {
                 const glm::vec3 dir = delta / dist;
                 lt.origin += dir * rem;
-                if (tc.orientation_type != 0) {
-                    lt.angles = math::direction_to_qangle(forward ? dir : -dir);
-                }
+                orient_to_path(forward ? dir : -dir);
                 rem = 0.0f;
             }
         }
@@ -348,6 +355,7 @@ void SimWorld::set_skeleton_data(std::span<const formats::ParsedSkeleton> skelet
         for (size_t s = 0; s < src.sequences.size(); ++s) {
             SimSequenceMeta sm{};
             sm.name = src.sequences[s].name;
+            sm.activity_name = src.sequences[s].activity_name;
             sm.duration = src.sequence_duration(static_cast<int32_t>(s));
             sm.fade_in_time = src.sequences[s].fade_in_time;
             sm.looping = src.sequence_is_looping(static_cast<int32_t>(s));

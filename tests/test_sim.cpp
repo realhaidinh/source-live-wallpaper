@@ -17,6 +17,37 @@
 #include <cmath>
 #include <thread>
 
+TEST_CASE("Vertical tracktrains preserve piston orientation with no-pitch spawn flag") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "path_track" "targetname" "bottom" "target" "top" "origin" "0 0 0"}
+{"classname" "path_track" "targetname" "top" "origin" "0 0 100"}
+{"classname" "func_tracktrain" "targetname" "pump" "target" "bottom"
+ "startspeed" "32" "spawnflags" "3" "angles" "0 45 0"}
+{"classname" "prop_dynamic" "targetname" "piston" "parentname" "pump"
+ "origin" "0 0 20" "angles" "0 90 180"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const auto pump = world.find_first_handle_by_target("pump");
+    const auto piston = world.find_first_handle_by_target("piston");
+    // speed defaults to 0 so the train waits until StartForward (startspeed=32 is max speed).
+    world.step();
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(pump).pos.z == doctest::Approx(0.0f));
+    world.dispatch_input("pump", "StartForward");
+    for (int i = 0; i < 70; ++i) {
+        world.step();
+        const auto& transform = world.registry().get<slw::ecs::WorldTransform>(pump);
+        CHECK(transform.angles.x == doctest::Approx(0.0f));
+        CHECK(transform.angles.y == doctest::Approx(45.0f));
+        const auto& child = world.registry().get<slw::ecs::WorldTransform>(piston);
+        CHECK(child.pos.x == doctest::Approx(0.0f).epsilon(0.001));
+        CHECK(child.pos.y == doctest::Approx(0.0f).epsilon(0.001));
+    }
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(pump).pos.z == doctest::Approx(100.0f));
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(piston).pos.z == doctest::Approx(120.0f));
+}
+
 TEST_CASE("TripleBuffer SPSC publish, overwrite, and acquire semantics") {
     slw::sim::TripleBuffer<int> tb;
     CHECK(!tb.acquire());
@@ -1695,4 +1726,135 @@ TEST_CASE("SimWorld Black Mesa NPCs and creature skeletons without head pose par
         world.step(0.05);
     }
     CHECK(world.active_npc_count() == 5u);
+}
+
+TEST_CASE("Scripted seated idle starts on spawn and waits for BeginSequence") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+ {"classname" "npc_human_security" "targetname" "guard"}
+ {"classname" "scripted_sequence" "targetname" "seated" "m_iszEntity" "guard" "origin" "500 500 0"
+  "spawnflags" "16" "m_fMoveTo" "0" "m_iszIdle" "Sit_Typing" "m_iszPlay" "Sit_Office_Chair" "m_bLoopActionSequence" "1"}
+ )");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    slw::formats::ParsedSkeleton skel;
+    for (const auto* name : { "idle", "Sit_Typing", "Sit_Office_Chair" }) {
+        slw::formats::AnimClip clip;
+        clip.num_frames = 31;
+        clip.fps = 30;
+        skel.anims.push_back(clip);
+        slw::formats::SequenceDesc seq;
+        seq.name = name;
+        seq.anim_indices = { static_cast<int32_t>(skel.anims.size() - 1) };
+        skel.sequences.push_back(seq);
+    }
+    const std::array skeletons{ skel };
+    const std::array bindings{ slw::sim::EntitySkeletonBinding{ 0, 0, 0, false, false, 1 } };
+    world.set_skeleton_data(skeletons, bindings);
+    const auto actor = world.find_first_handle_by_target("guard");
+    for (int i = 0; i < 100; ++i) {
+        world.step();
+        CHECK(world.registry().get<slw::sim::AnimComponent>(actor).seq == 1);
+    }
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(actor).pos.x == doctest::Approx(0.0f));
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(actor).pos.y == doctest::Approx(0.0f));
+    world.dispatch_input("seated", "BeginSequence");
+    for (int i = 0; i < 100; ++i)
+        world.step();
+    CHECK(world.registry().get<slw::sim::AnimComponent>(actor).seq == 2);
+    CHECK(world.registry().get<slw::sim::NpcComponent>(actor).goal_kind == slw::sim::NpcGoalKind::ScriptedSequence);
+    world.dispatch_input("seated", "CancelSequence");
+    world.step();
+    CHECK(world.registry().get<slw::sim::NpcComponent>(actor).goal_kind != slw::sim::NpcGoalKind::ScriptedSequence);
+}
+
+TEST_CASE("func_tracktrain binds parented children before initial path_track snap") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "path_track" "targetname" "up_node" "target" "down_node" "origin" "100 0 360"}
+{"classname" "path_track" "targetname" "down_node" "target" "up_node" "origin" "100 0 232"}
+{"classname" "func_tracktrain" "targetname" "pump_01" "target" "up_node"
+ "origin" "100 0 232" "speed" "0" "startspeed" "32" "height" "4" "spawnflags" "3"}
+{"classname" "prop_dynamic_override" "targetname" "piston_top" "parentname" "pump_01"
+ "origin" "100 0 469" "angles" "0 180 -180"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const auto pump = world.find_first_handle_by_target("pump_01");
+    const auto piston = world.find_first_handle_by_target("piston_top");
+    REQUIRE((pump != entt::null));
+    REQUIRE((piston != entt::null));
+    // Train snapped from Hammer z=232 to up_node z=360+4=364 (+132), carrying child from 469 to 601.
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(pump).pos.z == doctest::Approx(364.0f));
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(piston).pos.z == doctest::Approx(601.0f));
+    // With speed=0, train stays parked until StartForward.
+    for (int i = 0; i < 20; ++i)
+        world.step();
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(pump).pos.z == doctest::Approx(364.0f));
+    world.dispatch_input("pump_01", "StartForward");
+    for (int i = 0; i < 40; ++i)
+        world.step();
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(pump).pos.z < 310.0f);
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(piston).pos.z ==
+          doctest::Approx(world.registry().get<slw::ecs::WorldTransform>(pump).pos.z + 237.0f));
+}
+
+TEST_CASE("Headcrab NPC resolves Run1/ACT_RUN as walking locomotion when ACT_WALK is absent") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "npc_headcrab" "targetname" "crab" "origin" "0 0 0"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+
+    slw::formats::ParsedSkeleton skel{};
+    auto add_seq = [&](const char* name, const char* act) {
+        slw::formats::AnimClip clip{};
+        clip.num_frames = 30;
+        clip.fps = 30.0f;
+        skel.anims.push_back(clip);
+        slw::formats::SequenceDesc seq{};
+        seq.name = name;
+        seq.activity_name = act;
+        seq.anim_indices = { static_cast<int32_t>(skel.anims.size() - 1) };
+        skel.sequences.push_back(std::move(seq));
+    };
+    add_seq("Idle01", "ACT_IDLE");
+    add_seq("IdleB", "ACT_IDLE");
+    add_seq("Run1", "ACT_RUN");
+
+    const std::array skeletons{ skel };
+    const std::array bindings{ slw::sim::EntitySkeletonBinding{ 0u, 0u, 0, true, false, 1u } };
+    world.set_skeleton_data(skeletons, bindings);
+
+    const auto crab = world.find_first_handle_by_target("crab");
+    REQUIRE((crab != entt::null));
+    const auto& npc = world.registry().get<slw::sim::NpcComponent>(crab);
+    CHECK(npc.idle_seq == 0);
+    CHECK(npc.walk_seq == 2);
+    CHECK(npc.run_seq == 2);
+}
+
+TEST_CASE("Scripted sequence MoveToPosition without pre-action idle moves and releases actor") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "npc_human_security" "targetname" "guard" "origin" "0 0 0"}
+{"classname" "scripted_sequence" "targetname" "move_seq" "m_iszEntity" "guard" "origin" "40 0 0"
+ "m_fMoveTo" "0"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+
+    const auto actor = world.find_first_handle_by_target("guard");
+    REQUIRE((actor != entt::null));
+
+    world.dispatch_input("move_seq", "MoveToPosition");
+    world.step();
+    CHECK(world.registry().get<slw::sim::NpcComponent>(actor).goal_kind == slw::sim::NpcGoalKind::ScriptedSequence);
+
+    for (int i = 0; i < 80; ++i)
+        world.step();
+
+    CHECK(world.registry().get<slw::ecs::WorldTransform>(actor).pos.x == doctest::Approx(40.0f));
+    CHECK(world.registry().get<slw::sim::NpcComponent>(actor).goal_kind == slw::sim::NpcGoalKind::None);
 }

@@ -133,10 +133,11 @@ struct VmtMaterial {
     float water_normal_fps = 0.0f;
     bool has_water_scroll = false;
 
-    // TextureScroll proxy velocities (UV units / second)
+    // TextureScroll / AnimatedTexture / LinearRamp proxy parameters
     glm::vec2 base_tex_scroll{ 0.0f, 0.0f };
     glm::vec2 tex2_scroll{ 0.0f, 0.0f };
     glm::vec2 bump_tex_scroll{ 0.0f, 0.0f };
+    float base_tex_fps = 0.0f;
 
     // Lightmapped_4WayBlend / LightmappedReflective / SolidEnergy parameters (Black Mesa)
     std::array<glm::vec2, 4> layer_uv_scale{ glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f) };

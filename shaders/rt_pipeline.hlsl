@@ -599,6 +599,13 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
     }
 
     float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+        float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
+        baseRgb *= tex2.rgb * mult;
+    }
     float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
     bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_WORLD) || ((geom.matFlags & SLW_MAT_SKY3D) != 0u);
 
@@ -652,6 +659,13 @@ void ClosestHitRigidProp(inout ReflectPayload payload, in BuiltInTriangleInterse
     float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
     float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+        float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
+        baseRgb *= tex2.rgb * mult;
+    }
     float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
     bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_PROP) || ((geom.matFlags & SLW_MAT_SKY3D) != 0u);
 
@@ -723,6 +737,13 @@ void ClosestHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleInter
     float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
         g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
     float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+        float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
+        baseRgb *= tex2.rgb * mult;
+    }
     float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
 
     float3 rgb;

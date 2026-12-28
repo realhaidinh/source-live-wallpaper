@@ -176,6 +176,14 @@ void SimWorld::resolve_npc_sequences(entt::entity handle, NpcComponent& npc, con
         }
         return -1;
     };
+    auto pick_activity = [&](std::initializer_list<std::string_view> acts) -> int32_t {
+        for (std::string_view act : acts) {
+            for (size_t i = 0; i < seqs.size(); ++i) {
+                if (util::equals_ignore_case(seqs[i].activity_name, act)) return static_cast<int32_t>(i);
+            }
+        }
+        return -1;
+    };
 
     if (auto* bc = m_registry.try_get<BirdComponent>(handle)) {
         npc.idle_seq = pick_first({ "Idle01", "idle01", "idle", "Fly01", "Fly" });
@@ -193,12 +201,17 @@ void SimWorld::resolve_npc_sequences(entt::entity handle, NpcComponent& npc, con
         npc.run_seq = pick_first({ "Fly01", "Fly", "fly", "idle", "Idle01", "hover" });
     } else {
         npc.idle_seq = pick_first({ "idle_subtle", "batonidle1", "Idle01", "idle01", "idle1", "Idle1", "idle" });
+        if (npc.idle_seq < 0) npc.idle_seq = pick_activity({ "ACT_IDLE", "ACT_IDLE_RELAXED" });
         npc.walk_seq =
             pick_first({ "walk_all_Moderate", "walk_all", "Walk_all", "walk_all_holdbaton", "WalkN", "walk", "Walk" });
-        npc.run_seq = pick_first({ "run_all", "Run_all", "run_all_holdbaton", "RunN", "run", "Run" });
+        if (npc.walk_seq < 0) npc.walk_seq = pick_activity({ "ACT_WALK", "ACT_WALK_AIM", "ACT_WALK_RELAXED" });
+        npc.run_seq = pick_first({ "run_all", "Run_all", "run_all_holdbaton", "RunN", "Run1", "run1", "run", "Run" });
+        if (npc.run_seq < 0) npc.run_seq = pick_activity({ "ACT_RUN", "ACT_RUN_AIM" });
     }
 
     if (npc.idle_seq < 0) npc.idle_seq = ac.default_seq;
+    // Creatures without a dedicated walk sequence (e.g. headcrab Run1 / ACT_RUN) use their run cycle for locomotion.
+    if (npc.walk_seq < 0 && npc.run_seq >= 0) npc.walk_seq = npc.run_seq;
     if (npc.walk_seq < 0) npc.walk_seq = npc.idle_seq;
     if (npc.run_seq < 0) npc.run_seq = npc.walk_seq;
     npc.jump_start_seq = pick_first({ "jump_start", "fly_in" });
@@ -897,6 +910,8 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
     }
     if (npc_h == entt::null) return false;
 
+    ss->spawn_pending = false;
+
     release_npc_hint(npc_h);
     auto& npc = m_registry.get<NpcComponent>(npc_h);
     auto& npc_lt = m_registry.get<ecs::LocalTransform>(npc_h);
@@ -911,6 +926,8 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
     npc.goal_kind = NpcGoalKind::ScriptedSequence;
     npc.goal_entity = seq_handle;
 
+    const bool hold_pre_action_idle = move_only && !ss->idle_anim.empty();
+
     if (ss->move_to == 4) {
         // Instantaneous teleport to sequence origin/angles
         npc_lt.origin = ss_wt->pos;
@@ -922,13 +939,17 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
         npc_wt.rot = ss_wt->rot;
         npc_wt.prev_rot = ss_wt->rot;
         npc.has_move_goal = false;
-        npc.script_phase = move_only ? 0u : 2u;
-        if (move_only) {
+        if (hold_pre_action_idle) {
+            npc.script_phase = 5u;
+        } else if (move_only) {
+            npc.script_phase = 0u;
             npc.goal_kind = NpcGoalKind::None;
             npc.goal_entity = entt::null;
             ss->active_npc = entt::null;
+        } else {
+            npc.script_phase = 2u;
         }
-    } else if (ss->move_to == 1 || ss->move_to == 2 || move_only) {
+    } else if (ss->move_to == 1 || ss->move_to == 2 || (move_only && !hold_pre_action_idle)) {
         const bool run = (ss->move_to == 2);
         assign_npc_move_goal(npc_h, ss_wt->pos, run, ss->move_to != 5, ss_wt->angles.y);
         npc.script_phase = 1u;
@@ -937,7 +958,7 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
         npc.has_move_goal = false;
         npc.align_goal_yaw = (ss->move_to != 5);
         npc.goal_yaw = ss_wt->angles.y;
-        npc.script_phase = 2u;
+        npc.script_phase = hold_pre_action_idle ? 5u : 2u;
     }
 
     if (npc.script_phase == 2u) {
@@ -954,6 +975,7 @@ void SimWorld::cancel_scripted_sequence(entt::entity seq_handle) {
     if (seq_handle == entt::null || !m_registry.valid(seq_handle)) return;
     auto* ss = m_registry.try_get<ScriptedSequenceComponent>(seq_handle);
     if (!ss) return;
+    ss->spawn_pending = false;
 
     if (ss->active_npc != entt::null && m_registry.valid(ss->active_npc)) {
         if (auto* ac = m_registry.try_get<AnimComponent>(ss->active_npc)) {
@@ -979,6 +1001,10 @@ void SimWorld::cancel_scripted_sequence(entt::entity seq_handle) {
 void SimWorld::run_scripted_sequence_system() {
     auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, ScriptedSequenceComponent>();
     for (auto [sh, s_id, s_vis, ss] : view.each()) {
+        if (s_vis.alive && ss.spawn_pending) {
+            // A pre-action idle reserves the actor until BeginSequence is received.
+            start_scripted_sequence(sh, !ss.idle_anim.empty(), s_id.value);
+        }
         if (!s_vis.alive || ss.active_npc == entt::null || !m_registry.valid(ss.active_npc)) continue;
 
         const entt::entity nh = ss.active_npc;
@@ -997,16 +1023,37 @@ void SimWorld::run_scripted_sequence_system() {
         if (npc->script_phase == 1u) {
             // Waiting for MoveTo arrival
             if (!npc->has_move_goal) {
-                if (ss.move_only) {
-                    npc->goal_kind = NpcGoalKind::None;
-                    npc->goal_entity = entt::null;
-                    npc->script_phase = 0u;
-                    ss.active_npc = entt::null;
+                const auto& goal = m_registry.get<ecs::WorldTransform>(sh);
+                auto& local = m_registry.get<ecs::LocalTransform>(nh);
+                // Navigation accepts a radius around the goal; furniture interactions
+                // need the exact authored position and facing before their first pose.
+                if (glm::distance(local.origin, goal.pos) > 32.0f) {
+                    cancel_scripted_sequence(sh);
                     continue;
                 }
-                npc->script_phase = 2u;
-                if (ss_io) {
-                    m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs, "OnBeginSequence");
+                local.origin = goal.pos;
+                local.angles = goal.angles;
+                local.local_quat = goal.rot;
+                auto& world = m_registry.get<ecs::WorldTransform>(nh);
+                world.pos = goal.pos;
+                world.angles = goal.angles;
+                world.rot = goal.rot;
+                npc->align_goal_yaw = false;
+                if (ss.move_only) {
+                    if (!ss.idle_anim.empty()) {
+                        npc->script_phase = 5u;
+                    } else {
+                        npc->goal_kind = NpcGoalKind::None;
+                        npc->goal_entity = entt::null;
+                        npc->script_phase = 0u;
+                        ss.active_npc = entt::null;
+                        continue;
+                    }
+                } else {
+                    npc->script_phase = 2u;
+                    if (ss_io) {
+                        m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs, "OnBeginSequence");
+                    }
                 }
             }
         }
@@ -1039,6 +1086,15 @@ void SimWorld::run_scripted_sequence_system() {
             return ac->finished;
         };
 
+        if (npc->script_phase == 5u) {
+            step_anim_phase(ss.idle_anim, true);
+            if (ac && ac->finished) {
+                ac->cycle = 0.0f;
+                ac->finished = false;
+            }
+            continue;
+        }
+
         if (npc->script_phase == 2u) {
             // Entry animation (optional)
             if (step_anim_phase(ss.entry_anim, true)) {
@@ -1049,7 +1105,13 @@ void SimWorld::run_scripted_sequence_system() {
 
         if (npc->script_phase == 3u) {
             // Play animation (optional)
-            if (step_anim_phase(ss.play_anim, true)) {
+            const bool complete = step_anim_phase(ss.play_anim, true);
+            if (ss.loop_action && !ss.play_anim.empty()) {
+                if (ac && ac->finished) {
+                    ac->cycle = 0.0f;
+                    ac->finished = false;
+                }
+            } else if (complete) {
                 if (ss_io) {
                     m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs, "OnEndSequence");
                 }

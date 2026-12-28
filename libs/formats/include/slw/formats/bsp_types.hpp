@@ -30,6 +30,8 @@ enum class BspLump : uint32_t {
     LeafFaces = 16,
     DispInfo = 26,
     PhysCollide = 29,
+    VertNormals = 30,
+    VertNormalIndices = 31,
     DispVerts = 33,
     GameLump = 35,
     Pakfile = 40,
@@ -222,7 +224,7 @@ struct BspDispMultiBlend {
 enum StaticPropFlags : uint8_t {
     k_static_prop_flag_fades = 0x01u,
     k_static_prop_flag_use_lighting_origin = 0x02u,
-    k_static_prop_flag_no_draw = 0x04u,
+    k_static_prop_flag_no_draw = 0x04u, // Runtime-only in Source; Black Mesa sprp v11 reuses bit 0x04 on visible props
     k_static_prop_flag_ignore_normals = 0x08u,
     k_static_prop_flag_no_shadow = 0x10u,
     k_static_prop_flag_no_per_vertex_lighting = 0x40u,

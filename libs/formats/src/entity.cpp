@@ -511,10 +511,19 @@ std::vector<MapLightInfo> extract_map_lights(const EntityList& list) {
                 parse_light_color_brightness(*legacy, info.linear_color, color_scale);
             }
 
-            info.constant_attn = std::max(0.0f, ent.find_float("falloffConstant").value_or(0.0f));
-            info.linear_attn = std::max(0.0f, ent.find_float("falloffLinear").value_or(0.0f));
-            info.quadratic_attn = std::max(0.0f, ent.find_float("falloffQuadratic").value_or(0.0f));
-            if (info.constant_attn <= 1e-6f && info.linear_attn <= 1e-6f && info.quadratic_attn <= 1e-6f) {
+            const bool use_old_falloff = ent.find_int("bUseOldFallOff").value_or(0) != 0;
+            if (use_old_falloff) {
+                info.constant_attn = std::max(0.0f, ent.find_float("falloffConstant").value_or(0.0f));
+                info.linear_attn = std::max(0.0f, ent.find_float("falloffLinear").value_or(0.0f));
+                info.quadratic_attn = std::max(0.0f, ent.find_float("falloffQuadratic").value_or(0.0f));
+                if (info.constant_attn <= 1e-6f && info.linear_attn <= 1e-6f && info.quadratic_attn <= 1e-6f) {
+                    info.quadratic_attn = 1.0f;
+                }
+            } else {
+                // Black Mesa newLight_* with bUseOldFallOff=0 uses inverse-square falloff;
+                // Hammer still serializes unused legacy falloffConstant=1/0/0 defaults.
+                info.constant_attn = 0.0f;
+                info.linear_attn = 0.0f;
                 info.quadratic_attn = 1.0f;
             }
 

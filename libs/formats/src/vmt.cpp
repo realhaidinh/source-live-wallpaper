@@ -291,19 +291,38 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
                                    std::max(0.0f, finite_or(fc->b, 1.0f)));
     }
 
-    // Parse TextureScroll and AnimatedTexture proxies for animated water / UnlitTwoTexture materials
+    // Parse TextureScroll, AnimatedTexture, and LinearRamp+TextureTransform proxies
     if (const KvNode* proxies = root.find_child("Proxies"); proxies && proxies->is_section) {
+        bool has_base_scroll = false;
+        bool has_tex2_scroll = false;
+        std::unordered_map<std::string, glm::vec2> ramp_vel;
+
         for (const auto& p : proxies->children) {
             if (!p.is_section) continue;
             if (util::equals_ignore_case(p.key, "AnimatedTexture")) {
                 const auto var_opt = p.find_string("animatedtexturevar");
                 if (!var_opt) continue;
                 const std::string var_lower = util::to_lower_ascii(util::trim_ascii(*var_opt));
-                if (var_lower == "$normalmap" || var_lower == "$bumpmap") {
-                    const float fps = p.find_float("animatedtextureframerate").value_or(0.0f);
-                    if (std::isfinite(fps) && fps > 0.0f) {
-                        mat.water_normal_fps = std::clamp(fps, 0.5f, 120.0f);
+                const float fps = p.find_float("animatedtextureframerate").value_or(0.0f);
+                if (std::isfinite(fps) && fps > 0.0f) {
+                    const float clamped_fps = std::clamp(fps, 0.5f, 120.0f);
+                    if (var_lower == "$normalmap" || var_lower == "$bumpmap") {
+                        mat.water_normal_fps = clamped_fps;
+                    } else if (var_lower == "$basetexture") {
+                        mat.base_tex_fps = clamped_fps;
                     }
+                }
+                continue;
+            }
+            if (util::equals_ignore_case(p.key, "LinearRamp")) {
+                const auto var_opt = p.find_string("resultvar");
+                const auto rate_opt = p.find_float("rate");
+                if (!var_opt || !rate_opt || !std::isfinite(*rate_opt)) continue;
+                const std::string var_lower = util::to_lower_ascii(util::trim_ascii(*var_opt));
+                if (var_lower.size() > 3u && var_lower.ends_with("[0]")) {
+                    ramp_vel[var_lower.substr(0u, var_lower.size() - 3u)].x = *rate_opt;
+                } else if (var_lower.size() > 3u && var_lower.ends_with("[1]")) {
+                    ramp_vel[var_lower.substr(0u, var_lower.size() - 3u)].y = *rate_opt;
                 }
                 continue;
             }
@@ -312,19 +331,40 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
             if (!var_opt) continue;
             const float rate = p.find_float("texturescrollrate").value_or(0.0f);
             const float angle_deg = p.find_float("texturescrollangle").value_or(0.0f);
+            if (!std::isfinite(rate) || !std::isfinite(angle_deg)) continue;
             const float rad = glm::radians(angle_deg);
             const glm::vec2 vel(std::cos(rad) * rate, std::sin(rad) * rate);
             const std::string var_lower = util::to_lower_ascii(util::trim_ascii(*var_opt));
             if (var_lower == "$basetexturetransform") {
                 mat.base_tex_scroll = vel;
+                has_base_scroll = true;
             } else if (var_lower == "$texture2transform") {
                 mat.tex2_scroll = vel;
+                has_tex2_scroll = true;
             } else if (var_lower == "$bumptransform") {
                 mat.bump_tex_scroll = vel;
                 if (!mat.has_water_scroll) {
                     mat.water_scroll1 = vel;
                     mat.water_scroll2 = glm::vec2(-vel.y * 0.7f, vel.x * 0.55f);
                     mat.has_water_scroll = true;
+                }
+            }
+        }
+
+        if (!ramp_vel.empty()) {
+            for (const auto& p : proxies->children) {
+                if (!p.is_section || !util::equals_ignore_case(p.key, "TextureTransform")) continue;
+                const auto trans_opt = p.find_string("translatevar");
+                const auto res_opt = p.find_string("resultvar");
+                if (!trans_opt || !res_opt) continue;
+                const std::string trans_lower = util::to_lower_ascii(util::trim_ascii(*trans_opt));
+                const auto it = ramp_vel.find(trans_lower);
+                if (it == ramp_vel.end()) continue;
+                const std::string res_lower = util::to_lower_ascii(util::trim_ascii(*res_opt));
+                if (res_lower == "$basetexturetransform" && !has_base_scroll) {
+                    mat.base_tex_scroll = it->second;
+                } else if (res_lower == "$texture2transform" && !has_tex2_scroll) {
+                    mat.tex2_scroll = it->second;
                 }
             }
         }

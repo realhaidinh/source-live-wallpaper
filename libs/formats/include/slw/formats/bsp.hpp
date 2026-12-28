@@ -50,6 +50,8 @@ struct BspFile {
     std::vector<BspTexData> tex_data;
     std::vector<std::string> tex_data_strings; // Resolved material paths indexed by tex_data.name_string_table_id
     std::vector<glm::vec3> vertices;
+    std::vector<glm::vec3> vert_normals;
+    std::vector<uint16_t> vert_normal_indices;
     std::vector<BspNode> nodes;
     std::vector<BspTexInfo> tex_info;
     std::vector<BspFace> faces;          // From LUMP_FACES_HDR (58) if using_hdr, else LUMP_FACES (7)

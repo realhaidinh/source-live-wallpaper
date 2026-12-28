@@ -378,6 +378,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_bool(m.sphere_texkill);
     w.write_bool(m.is_water_above);
     w.write_bool(m.water_fog_enable);
+    w.write_bool(m.is_chemical_water);
     w.write_pod(m.water_refract_amount);
     w.write_pod(m.water_reflect_amount);
     w.write_pod(m.water_fog_start);
@@ -391,6 +392,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_pod(m.base_tex_scroll);
     w.write_pod(m.tex2_scroll);
     w.write_pod(m.bump_tex_scroll);
+    w.write_pod(m.base_tex_fps);
     w.write_pod(m.layer_uv_scale);
     w.write_pod(m.fresnel_power);
     w.write_pod(m.min_reflectivity);
@@ -427,7 +429,8 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
            r.read_pod(m.eyeball_radius) && r.read_pod(m.dilation) && r.read_pod(m.parallax_strength) &&
            r.read_pod(m.cornea_bump_strength) && r.read_bool(m.raytrace_sphere) && r.read_bool(m.sphere_texkill) &&
            r.read_bool(m.is_water_above) &&
-           r.read_bool(m.water_fog_enable) && r.read_pod(m.water_refract_amount) &&
+           r.read_bool(m.water_fog_enable) && r.read_bool(m.is_chemical_water) &&
+           r.read_pod(m.water_refract_amount) &&
            r.read_pod(m.water_reflect_amount) && r.read_pod(m.water_fog_start) && r.read_pod(m.water_fog_end) &&
            r.read_pod(m.water_fog_color) && r.read_pod(m.water_refract_tint) && r.read_pod(m.water_reflect_tint);
     if (!ok || !r.read_pod(m.water_scroll1) || !r.read_pod(m.water_scroll2) || !r.read_pod(m.water_normal_fps)) {
@@ -438,8 +441,16 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
     } else if (m.water_normal_fps > 120.0f) {
         m.water_normal_fps = 120.0f;
     }
-    return r.read_pod(m.base_tex_scroll) &&
-           r.read_pod(m.tex2_scroll) && r.read_pod(m.bump_tex_scroll) && r.read_pod(m.layer_uv_scale) &&
+    if (!r.read_pod(m.base_tex_scroll) || !r.read_pod(m.tex2_scroll) || !r.read_pod(m.bump_tex_scroll) ||
+        !r.read_pod(m.base_tex_fps)) {
+        return false;
+    }
+    if (!std::isfinite(m.base_tex_fps) || m.base_tex_fps < 0.0f) {
+        m.base_tex_fps = 0.0f;
+    } else if (m.base_tex_fps > 120.0f) {
+        m.base_tex_fps = 120.0f;
+    }
+    return r.read_pod(m.layer_uv_scale) &&
            r.read_pod(m.fresnel_power) && r.read_pod(m.min_reflectivity) && r.read_pod(m.max_reflectivity) &&
            r.read_pod(m.reflect_amount) && r.read_pod(m.reflect_tint) && r.read_pod(m.flow_color) &&
            r.read_pod_vector(m.source_ids);
@@ -757,8 +768,8 @@ bool read_skeleton(StreamBinaryReader& r, formats::ParsedSkeleton& s,
 
 uint32_t hash_build_options(const SceneBuildOptions& options) noexcept {
     uint32_t h = util::k_fnv1a_32_basis;
-    // Scene caches include the selected initial camera.
-    constexpr uint32_t k_scene_builder_revision = 3u;
+    // Invalidate scenes built before scripted spawn poses and NPC equipment geometry.
+    constexpr uint32_t k_scene_builder_revision = 4u;
     h = util::fnv1a_32_update(h, k_scene_builder_revision);
     h = util::fnv1a_32_update(h, options.decode_textures ? 1u : 0u);
     h = util::fnv1a_32_update(h, options.initial_lightmap_atlas_size);

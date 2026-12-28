@@ -65,6 +65,7 @@ constexpr uint32_t k_mat_flag_solid_energy = 1u << 23u; // World-only alias of w
 constexpr uint32_t k_mat_flag_water_no_sun_glint = 1u << 24u;
 constexpr uint32_t k_mat_flag_screen_refract = 1u << 24u; // World/prop only, never a Water draw.
 constexpr uint32_t k_mat_flag_ss_bump = 1u << 25u;
+constexpr uint32_t k_mat_flag_water_chemical = 1u << 25u; // Water-only alias of ss_bump.
 constexpr uint32_t k_mat_flag_blend_modulate = 1u << 26u;
 constexpr uint32_t k_mat_flag_seamless = 1u << 27u;
 constexpr uint32_t k_mat_flag_has_detail = 1u << 28u;
@@ -926,6 +927,8 @@ struct GpuMaterial {
     uint32_t packed_uv_scale3 = 0;
     uint32_t packed_uv_scale4 = 0;
     uint32_t water_mat_index = 0;
+    std::vector<uint32_t> base_frame_bindless;
+    float base_tex_fps = 0.0f;
 };
 
 inline rhi::TextureFilter to_rhi_texture_filter(TextureFilterMode m) noexcept {
@@ -1592,6 +1595,8 @@ struct WorldRenderer::Impl {
     void destroy_water_targets();
     VoidResult create_monitor_targets(uint32_t resolution);
     VoidResult ensure_post_aa_target(uint32_t w, uint32_t h);
+    double current_frame_time = 0.0;
+
     void destroy_post_aa_target();
     void destroy_shadow_resources();
     VoidResult ensure_shadow_resources();
@@ -1616,6 +1621,7 @@ struct WorldRenderer::Impl {
                            uint32_t& io_cmd_idx, int32_t vertex_offset = 0) noexcept;
     void flush_indirect_run(VkCommandBuffer cmd, uint32_t run_start, uint32_t run_count,
                             uint32_t& io_draw_calls) const noexcept;
+    [[nodiscard]] uint32_t resolve_animated_base_tex(const GpuMaterial& mat) const noexcept;
     WorldDrawDataGpu build_world_draw_data(const RenderWorldBatchComponent& batch, const CullBoundsComponent& cb,
                                            const GpuMaterial& mat, const CameraParams& camera) const noexcept;
     bool build_prop_draw_data(entt::entity e, const RenderPropBatchComponent& pb, const CullBoundsComponent& cb,

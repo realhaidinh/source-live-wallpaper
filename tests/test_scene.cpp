@@ -9,6 +9,7 @@
 #include "slw/scene/scene_builder.hpp"
 #include "slw/scene/scene_cache.hpp"
 #include "slw/scene/scene_ir.hpp"
+#include "slw/sim/sim_world.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
 
@@ -1881,7 +1882,7 @@ TEST_CASE("FrustumCullSoa matches FrustumPlanes::intersects_aabb across sizes, b
 
 TEST_CASE("SLWC v18 round-trip preserves 4-way blend weights and Black Mesa material fields and rejects v17") {
     TempDirGuard tmp("slwc_v18");
-    CHECK(slw::scene::k_scene_cache_version == 18u);
+    CHECK(slw::scene::k_scene_cache_version == 19u);
 
     slw::scene::WorldScene src{};
     src.map_name = "bms_test_v18";
@@ -2238,4 +2239,200 @@ TEST_CASE("4-way displacement re-normalizes blend_weights when deferred layer 4 
     CHECK(scene_res->vertices[0].blend_weights.y == doctest::Approx(0.50f));
     CHECK(scene_res->vertices[0].blend_weights.z == doctest::Approx(0.25f));
     CHECK(scene_res->vertices[0].blend_weights.w == doctest::Approx(0.0f));
+}
+
+TEST_CASE("Optional real Black Mesa seated lobby guard and HECU weapon geometry") {
+    auto game_dir = slw::vfs::find_game_dir("bms");
+    if (!game_dir) return;
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*game_dir).has_value());
+    slw::scene::SceneBuildOptions options;
+    options.decode_textures = false;
+    SUBCASE("Scripted seats align at runtime") {
+        slw::sim::NavCollisionBvh collision;
+        options.solid_world_bvh = &collision;
+        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", options);
+        REQUIRE(scene.has_value());
+        std::vector<slw::sim::EntitySkeletonBinding> bindings;
+        std::vector<slw::sim::EntityBounds> bounds;
+        for (const auto& entity : scene->dynamic_entities) {
+            bounds.push_back({ entity.entity_id, entity.local_mins, entity.local_maxs });
+            if (entity.skeleton_index < scene->skeletons.size())
+                bindings.push_back({ entity.entity_id, entity.skeleton_index, entity.initial_sequence,
+                                     entity.hold_animation, entity.random_animation, entity.playback_rate });
+        }
+        slw::sim::SimWorld world;
+        world.load(scene->entities, bounds, scene->collision);
+        world.set_skeleton_data(scene->skeletons, bindings);
+        world.set_navigation_data(scene->nav_graph, std::move(collision));
+        for (int i = 0; i < 600; ++i)
+            world.step();
+        const auto actor = world.find_first_handle_by_target("Sci03_Lobby");
+        const auto script = world.find_first_handle_by_target("seq_Sci03_sit");
+        REQUIRE((actor != entt::null));
+        REQUIRE((script != entt::null));
+        const auto& actual = world.registry().get<slw::ecs::WorldTransform>(actor).pos;
+        const auto& expected = world.registry().get<slw::ecs::WorldTransform>(script).pos;
+        CHECK(actual.x == doctest::Approx(expected.x));
+        CHECK(actual.y == doctest::Approx(expected.y));
+        CHECK(actual.z == doctest::Approx(expected.z));
+        const auto guard = world.find_first_handle_by_target("Grd02_Lobby");
+        REQUIRE((guard != entt::null));
+        const auto& guard_pos = world.registry().get<slw::ecs::WorldTransform>(guard).pos;
+        CHECK(guard_pos.x == doctest::Approx(384.0f));
+        CHECK(guard_pos.y == doctest::Approx(679.0f));
+        CHECK(guard_pos.z == doctest::Approx(512.0f));
+    }
+    SUBCASE("Lobby guard starts in the map-authored seated idle") {
+        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", options);
+        REQUIRE(scene.has_value());
+        bool found = false;
+        for (const auto& entity : scene->dynamic_entities) {
+            if (scene->entities.entities[entity.entity_id].target_name() != "Grd02_Lobby") continue;
+            found = true;
+            REQUIRE(entity.skeleton_index < scene->skeletons.size());
+            const auto& skeleton = scene->skeletons[entity.skeleton_index];
+            CHECK(skeleton.sequences[static_cast<size_t>(entity.initial_sequence)].name == "Sit_Typing");
+        }
+        CHECK(found);
+    }
+    SUBCASE("Each equipped marine has a skinned MP5 batch attached to its hand") {
+        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background05", options);
+        REQUIRE(scene.has_value());
+        uint32_t equipped_count = 0;
+        for (const auto& entity : scene->dynamic_entities) {
+            const auto& source = scene->entities.entities[entity.entity_id];
+            if (source.find_string("additionalequipment").value_or("") != "weapon_mp5") continue;
+            ++equipped_count;
+            uint32_t weapon_batches = 0;
+            for (const auto& batch : scene->prop_batches) {
+                if (batch.entity_id != entity.entity_id ||
+                    scene->materials[batch.material_index].vmt_path.find("w_mp5") == std::string::npos)
+                    continue;
+                ++weapon_batches;
+                CHECK(batch.is_skinned);
+                CHECK(batch.skeleton_index == entity.skeleton_index);
+                const auto hand = scene->skeletons[entity.skeleton_index].find_bone("ValveBiped.Bip01_R_Hand");
+                REQUIRE(hand >= 0);
+                for (uint32_t i = 0; i < batch.index_count; ++i) {
+                    const auto& vertex = scene->skinned_vertices[scene->skinned_indices[batch.first_index + i]];
+                    REQUIRE(vertex.bone_indices[0] == static_cast<uint32_t>(hand));
+                    REQUIRE(vertex.bone_weights[0] == 1.0f);
+                }
+            }
+            CHECK(weapon_batches > 0);
+        }
+        CHECK(equipped_count > 0);
+    }
+    SUBCASE("background17 loads chemical storage static props despite sprp bit 0x04") {
+        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background17", options);
+        REQUIRE(scene.has_value());
+        CHECK(scene->static_prop_count >= 250u);
+    }
+    SUBCASE("background02 curved labmap wall preserves smooth BSP vertex normals") {
+        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", options);
+        REQUIRE(scene.has_value());
+        uint32_t labmap_batches = 0;
+        uint32_t smooth_quads = 0;
+        for (const auto& batch : scene->batches) {
+            if (batch.material_index >= scene->materials.size()) continue;
+            const auto& vmt = scene->materials[batch.material_index].vmt_path;
+            if (vmt.find("labmap") == std::string::npos) continue;
+            ++labmap_batches;
+            for (uint32_t t = 0; t + 2u < batch.index_count; t += 3u) {
+                const glm::vec3 n0 = scene->vertices[scene->indices[batch.first_index + t + 0u]].normal;
+                const glm::vec3 n1 = scene->vertices[scene->indices[batch.first_index + t + 1u]].normal;
+                const glm::vec3 n2 = scene->vertices[scene->indices[batch.first_index + t + 2u]].normal;
+                if (glm::length(n0 - n1) > 1e-3f || glm::length(n1 - n2) > 1e-3f) {
+                    ++smooth_quads;
+                }
+            }
+        }
+        CHECK(labmap_batches > 0u);
+        CHECK(smooth_quads > 0u);
+    }
+}
+
+TEST_CASE("Black Mesa newLight_Point uses inverse-square falloff unless bUseOldFallOff is enabled") {
+    const auto ents = slw::formats::parse_entity_lump(R"(
+{
+"classname" "newLight_Point"
+"LightColor" "255 159 0 1"
+"Intensity" "17500"
+"Range" "750"
+"bUseOldFallOff" "0"
+"falloffConstant" "1"
+"falloffLinear" "0"
+"falloffQuadratic" "0"
+}
+{
+"classname" "newLight_Point"
+"LightColor" "255 255 255 1"
+"Intensity" "500"
+"Range" "500"
+"bUseOldFallOff" "1"
+"falloffConstant" "1"
+"falloffLinear" "0.25"
+"falloffQuadratic" "0"
+}
+)");
+    REQUIRE(ents.has_value());
+    const auto lights = slw::formats::extract_map_lights(*ents);
+    REQUIRE(lights.size() == 2u);
+    CHECK(lights[0].constant_attn == doctest::Approx(0.0f));
+    CHECK(lights[0].linear_attn == doctest::Approx(0.0f));
+    CHECK(lights[0].quadratic_attn == doctest::Approx(1.0f));
+    CHECK(lights[1].constant_attn == doctest::Approx(1.0f));
+    CHECK(lights[1].linear_attn == doctest::Approx(0.25f));
+    CHECK(lights[1].quadratic_attn == doctest::Approx(0.0f));
+}
+
+TEST_CASE("SceneCache v19 round-trips base_tex_fps and is_chemical_water") {
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "slw_test_scene_cache_v19";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+    std::filesystem::create_directories(tmp_dir, ec);
+    REQUIRE(!ec);
+
+    slw::scene::WorldScene src{};
+    src.map_name = "maps/test_chemical.bsp";
+
+    slw::scene::SceneMaterial chem{};
+    chem.vmt_path = "materials/liquids/slime.vmt";
+    chem.shader = slw::formats::ShaderKind::Water;
+    chem.is_chemical_water = true;
+    chem.base_tex_fps = -5.0f; // Invalid negative value should sanitize to 0.0f on load
+
+    slw::scene::SceneMaterial anim{};
+    anim.vmt_path = "materials/liquids/rp_model_slime.vmt";
+    anim.shader = slw::formats::ShaderKind::UnlitTwoTexture;
+    anim.is_chemical_water = false;
+    anim.base_tex_fps = 8.0f;
+
+    slw::scene::SceneMaterial clamped{};
+    clamped.vmt_path = "materials/liquids/fast.vmt";
+    clamped.shader = slw::formats::ShaderKind::UnlitGeneric;
+    clamped.is_chemical_water = false;
+    clamped.base_tex_fps = 999.0f; // Above max should sanitize to 120.0f on load
+
+    src.materials.push_back(chem);
+    src.materials.push_back(anim);
+    src.materials.push_back(clamped);
+
+    const auto cache_path = slw::scene::scene_cache_path_for_map(tmp_dir, "test_chemical");
+    constexpr uint64_t k_fp = 0xCAFEBABE12345678ull;
+    const slw::scene::SceneBuildOptions opts{};
+    REQUIRE(slw::scene::save_scene_cache(cache_path, src, k_fp, opts).has_value());
+
+    auto loaded = slw::scene::load_scene_cache(cache_path, k_fp, opts);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->materials.size() == 3u);
+    CHECK(loaded->materials[0].is_chemical_water == true);
+    CHECK(loaded->materials[0].base_tex_fps == doctest::Approx(0.0f));
+    CHECK(loaded->materials[1].is_chemical_water == false);
+    CHECK(loaded->materials[1].base_tex_fps == doctest::Approx(8.0f));
+    CHECK(loaded->materials[2].is_chemical_water == false);
+    CHECK(loaded->materials[2].base_tex_fps == doctest::Approx(120.0f));
+
+    std::filesystem::remove_all(tmp_dir, ec);
 }

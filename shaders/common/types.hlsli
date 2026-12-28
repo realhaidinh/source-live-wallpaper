@@ -431,6 +431,7 @@ static const uint SLW_MAT_SOLID_ENERGY            = 1u << 23u; // World-only ali
 static const uint SLW_MAT_WATER_NO_SUN_GLINT      = 1u << 24u;
 static const uint SLW_MAT_SCREEN_REFRACT         = 1u << 24u; // World/prop only. alphaTestRef stores $refractamount.
 static const uint SLW_MAT_SSBUMP              = 1u << 25u;
+static const uint SLW_MAT_WATER_CHEMICAL      = 1u << 25u; // Water-only alias of SLW_MAT_SSBUMP.
 static const uint SLW_MAT_BLEND_MODULATE      = 1u << 26u;
 static const uint SLW_MAT_SEAMLESS            = 1u << 27u;
 static const uint SLW_MAT_HAS_DETAIL          = 1u << 28u;

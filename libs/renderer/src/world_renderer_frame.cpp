@@ -1094,6 +1094,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     // Build and upload per-frame FrameGlobals uniform buffer (fog, sky fog, time, camera, viewport, planar refl, sun, clip, cluster)
     FrameGlobalsGpu fg{};
     const float frame_time = atmosphere ? atmosphere->time_seconds : 0.0f;
+    m_impl->current_frame_time = static_cast<double>(frame_time);
     const float frame_dt = atmosphere ? atmosphere->delta_time_seconds : 0.016f;
     fg.cam_pos_and_time = glm::vec4(camera.origin, frame_time);
     fg.cam_forward_and_dt = glm::vec4(basis.forward, frame_dt);

@@ -170,7 +170,6 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             if (!b.is_water || b.index_count == 0u) continue;
             if (static_cast<uint64_t>(b.first_index) + b.index_count > upload_indices.size()) continue;
             const uint32_t new_first = static_cast<uint32_t>(water_indices.size());
-            water_indices.reserve(water_indices.size() + b.index_count);
             for (uint32_t k = 0; k < b.index_count; ++k) {
                 const uint32_t old_vi = upload_indices[b.first_index + k];
                 auto [it, inserted] = water_remap.emplace(old_vi, static_cast<uint32_t>(water_verts.size()));
@@ -677,6 +676,80 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         gm.packed_uv_scale2 = pack_half2(m.layer_uv_scale[1].x, m.layer_uv_scale[1].y);
         gm.packed_uv_scale3 = pack_half2(m.layer_uv_scale[2].x, m.layer_uv_scale[2].y);
         gm.packed_uv_scale4 = pack_half2(m.layer_uv_scale[3].x, m.layer_uv_scale[3].y);
+        auto upload_anim_frames = [&](uint32_t tex_idx, float fps, const char* label) -> std::vector<uint32_t> {
+            if (fps <= 0.0f || tex_idx == scene::k_invalid_index || tex_idx >= scene.textures.size()) {
+                return {};
+            }
+            auto cache_it = anim_frame_cache.find(tex_idx);
+            if (cache_it != anim_frame_cache.end()) {
+                return cache_it->second;
+            }
+            std::vector<uint32_t> frame_slots;
+            const scene::SceneTexture& st = scene.textures[tex_idx];
+            if (st.decoded && !st.is_cubemap && st.texture.header.frames > 1u &&
+                m_impl->scene_textures[tex_idx].is_valid()) {
+                const uint32_t frame_count = std::min<uint32_t>(st.texture.header.frames, 64u);
+                frame_slots.reserve(frame_count);
+                frame_slots.push_back(tex_bindless[tex_idx]);
+                const rhi::TextureFormat vk_fmt = map_gpu_format(st.texture.gpu_format, st.is_srgb);
+                for (uint32_t fi = 1u; fi < frame_count; ++fi) {
+                    std::vector<rhi::TextureSubresourceUpload> f_uploads;
+                    uint32_t f_max_mip = 0u;
+                    for (const auto& slice : st.texture.slices) {
+                        if (slice.frame != fi || slice.face != 0u) continue;
+                        if (slice.data_size == 0 ||
+                            !util::has_range(st.texture.pixel_data.size(), slice.data_offset, slice.data_size)) {
+                            continue;
+                        }
+                        rhi::TextureSubresourceUpload u{};
+                        u.mip_level = slice.mip_level;
+                        u.array_layer = 0u;
+                        u.width = std::max(1u, slice.width);
+                        u.height = std::max(1u, slice.height);
+                        u.data = std::span<const std::byte>(st.texture.pixel_data.data() + slice.data_offset,
+                                                            slice.data_size);
+                        f_uploads.push_back(u);
+                        f_max_mip = std::max(f_max_mip, slice.mip_level);
+                    }
+                    if (f_uploads.empty()) break;
+                    rhi::TextureDesc td{};
+                    td.width = std::max<uint32_t>(1u, st.texture.header.width);
+                    td.height = std::max<uint32_t>(1u, st.texture.header.height);
+                    td.mip_levels = f_max_mip + 1u;
+                    td.array_layers = 1u;
+                    td.is_cubemap = false;
+                    td.format = vk_fmt;
+                    td.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
+                    td.register_bindless = true;
+                    auto ft_res = m_impl->rhi->create_texture(td, f_uploads);
+                    if (!ft_res) {
+                        log::warn("Failed uploading animated {} frame {} for '{}': {}", label, fi, st.vtf_path,
+                                  ft_res.error().message);
+                        break;
+                    }
+                    const uint32_t fb_idx = m_impl->rhi->get_bindless_index(*ft_res);
+                    if (fb_idx == rhi::k_invalid_bindless_index) {
+                        log::warn("Animated {} frame {} for '{}' ran out of bindless slots", label, fi, st.vtf_path);
+                        m_impl->rhi->destroy_texture(*ft_res);
+                        break;
+                    }
+                    m_impl->extra_anim_frame_textures.push_back(*ft_res);
+                    frame_slots.push_back(fb_idx);
+                }
+                if (frame_slots.size() > 1u) {
+                    log::info("Uploaded {} animated {} frames for '{}' ({:.1f} fps)", frame_slots.size(), label,
+                              st.vtf_path, fps);
+                }
+            }
+            cache_it = anim_frame_cache.emplace(tex_idx, std::move(frame_slots)).first;
+            return cache_it->second;
+        };
+
+        if (m.base_tex_fps > 0.0f && m.shader != formats::ShaderKind::Water) {
+            gm.base_frame_bindless = upload_anim_frames(m.base_texture_idx, m.base_tex_fps, "base texture");
+            gm.base_tex_fps = m.base_tex_fps;
+        }
+
         if (m.shader == formats::ShaderKind::Water) {
             if (m_impl->cpu_water_materials.size() < k_max_water_materials) {
                 CpuWaterMaterial cwm{};
@@ -695,74 +768,16 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
                                      k_mat_flag_normal_snorm | k_mat_flag_water_above | k_mat_flag_water_fog);
                 cwm.scroll1 = glm::dvec2(m.water_scroll1.x, m.water_scroll1.y);
                 cwm.scroll2 = glm::dvec2(m.water_scroll2.x, m.water_scroll2.y);
-                cwm.normal_fps = m.water_normal_fps;
-                if (m.water_normal_fps > 0.0f && m.normal_texture_idx != scene::k_invalid_index &&
-                    m.normal_texture_idx < scene.textures.size()) {
-                    const uint32_t nt_idx = m.normal_texture_idx;
-                    auto cache_it = anim_frame_cache.find(nt_idx);
-                    if (cache_it == anim_frame_cache.end()) {
-                        std::vector<uint32_t> frame_slots;
-                        const scene::SceneTexture& st = scene.textures[nt_idx];
-                        if (st.decoded && !st.is_cubemap && st.texture.header.frames > 1u &&
-                            m_impl->scene_textures[nt_idx].is_valid()) {
-                            const uint32_t frame_count = std::min<uint32_t>(st.texture.header.frames, 64u);
-                            frame_slots.reserve(frame_count);
-                            frame_slots.push_back(tex_bindless[nt_idx]);
-                            const rhi::TextureFormat vk_fmt = map_gpu_format(st.texture.gpu_format, st.is_srgb);
-                            for (uint32_t fi = 1u; fi < frame_count; ++fi) {
-                                std::vector<rhi::TextureSubresourceUpload> f_uploads;
-                                uint32_t f_max_mip = 0u;
-                                for (const auto& slice : st.texture.slices) {
-                                    if (slice.frame != fi || slice.face != 0u) continue;
-                                    if (slice.data_size == 0 || !util::has_range(st.texture.pixel_data.size(),
-                                                                                 slice.data_offset, slice.data_size)) {
-                                        continue;
-                                    }
-                                    rhi::TextureSubresourceUpload u{};
-                                    u.mip_level = slice.mip_level;
-                                    u.array_layer = 0u;
-                                    u.width = std::max(1u, slice.width);
-                                    u.height = std::max(1u, slice.height);
-                                    u.data = std::span<const std::byte>(
-                                        st.texture.pixel_data.data() + slice.data_offset, slice.data_size);
-                                    f_uploads.push_back(u);
-                                    f_max_mip = std::max(f_max_mip, slice.mip_level);
-                                }
-                                if (f_uploads.empty()) break;
-                                rhi::TextureDesc td{};
-                                td.width = std::max<uint32_t>(1u, st.texture.header.width);
-                                td.height = std::max<uint32_t>(1u, st.texture.header.height);
-                                td.mip_levels = f_max_mip + 1u;
-                                td.array_layers = 1u;
-                                td.is_cubemap = false;
-                                td.format = vk_fmt;
-                                td.usage = rhi::k_texture_usage_sampled | rhi::k_texture_usage_transfer_dst;
-                                td.register_bindless = true;
-                                auto ft_res = m_impl->rhi->create_texture(td, f_uploads);
-                                if (!ft_res) {
-                                    log::warn("Failed uploading animated water normal frame {} for '{}': {}", fi,
-                                              st.vtf_path, ft_res.error().message);
-                                    break;
-                                }
-                                const uint32_t fb_idx = m_impl->rhi->get_bindless_index(*ft_res);
-                                if (fb_idx == rhi::k_invalid_bindless_index) {
-                                    log::warn("Animated water normal frame {} for '{}' ran out of bindless slots", fi,
-                                              st.vtf_path);
-                                    m_impl->rhi->destroy_texture(*ft_res);
-                                    break;
-                                }
-                                m_impl->extra_anim_frame_textures.push_back(*ft_res);
-                                frame_slots.push_back(fb_idx);
-                            }
-                            if (frame_slots.size() > 1u) {
-                                log::info("Uploaded {} animated water normal frames for '{}' ({:.1f} fps)",
-                                          frame_slots.size(), st.vtf_path, m.water_normal_fps);
-                            }
-                        }
-                        cache_it = anim_frame_cache.emplace(nt_idx, std::move(frame_slots)).first;
+                if (m.is_chemical_water) {
+                    cwm.static_gpu.flags |= k_mat_flag_water_chemical;
+                    if (cwm.scroll1 == glm::dvec2(0.0) && cwm.scroll2 == glm::dvec2(0.0)) {
+                        cwm.scroll1 = glm::dvec2(0.015, 0.012);
+                        cwm.scroll2 = glm::dvec2(-0.020, 0.018);
                     }
-                    cwm.normal_frame_bindless = cache_it->second;
                 }
+                cwm.normal_fps = m.water_normal_fps;
+                cwm.normal_frame_bindless =
+                    upload_anim_frames(m.normal_texture_idx, m.water_normal_fps, "water normal");
                 gm.water_mat_index = static_cast<uint32_t>(m_impl->cpu_water_materials.size());
                 m_impl->cpu_water_materials.push_back(cwm);
             } else {

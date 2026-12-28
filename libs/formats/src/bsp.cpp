@@ -446,6 +446,28 @@ Result<BspFile> parse_bsp(std::span<const std::byte> bsp_bytes, const BspParseOp
         }
     }
 
+    // 4b. Smooth vertex normals (Lump 30 + Lump 31, optional)
+    {
+        auto vn_lump = extract_lump_data(bsp_bytes, hdr, BspLump::VertNormals, options.max_lump_bytes);
+        auto vni_lump = extract_lump_data(bsp_bytes, hdr, BspLump::VertNormalIndices, options.max_lump_bytes);
+        if (vn_lump && vni_lump && !vn_lump->bytes.empty() && !vni_lump->bytes.empty() &&
+            (vn_lump->bytes.size() % 12u) == 0u && (vni_lump->bytes.size() % 2u) == 0u) {
+            const size_t vn_count = vn_lump->bytes.size() / 12u;
+            bsp.vert_normals.resize(vn_count);
+            for (size_t i = 0; i < vn_count; ++i) {
+                const size_t base = i * 12u;
+                bsp.vert_normals[i] = glm::vec3(util::read_le<float>(vn_lump->bytes, base + 0),
+                                                util::read_le<float>(vn_lump->bytes, base + 4),
+                                                util::read_le<float>(vn_lump->bytes, base + 8));
+            }
+            const size_t vni_count = vni_lump->bytes.size() / 2u;
+            bsp.vert_normal_indices.resize(vni_count);
+            for (size_t i = 0; i < vni_count; ++i) {
+                bsp.vert_normal_indices[i] = util::read_le<uint16_t>(vni_lump->bytes, i * 2u);
+            }
+        }
+    }
+
     // 5. Visibility (Lump 4)
     {
         auto lump = extract_lump_data(bsp_bytes, hdr, BspLump::Visibility, options.max_lump_bytes);

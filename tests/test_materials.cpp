@@ -1358,3 +1358,124 @@ TEST_CASE("Xen socket variants resolve the shipped exponent texture only when th
         CHECK(mat->phong_exponent_texture == k_authored);
     }
 }
+
+TEST_CASE("VMT AnimatedTexture basetexture and LinearRamp+TextureTransform proxies") {
+    const std::string rp_slime_vmt = R"(
+        "UnlitTwoTexture"
+        {
+            "$basetexture" "liquids/Toxic_Slime_Anim"
+            "$texture2" "liquids/Toxic_Slime_Base"
+            "$tex2offset" "[0 0]"
+            "Proxies"
+            {
+                "LinearRamp"
+                {
+                    "resultVar" "$tex2offset[0]"
+                    "rate" "0.001"
+                }
+                "LinearRamp"
+                {
+                    "resultVar" "$tex2offset[1]"
+                    "rate" "-0.01"
+                }
+                "TextureTransform"
+                {
+                    "translateVar" "$tex2offset"
+                    "resultVar" "$texture2transform"
+                }
+                "AnimatedTexture"
+                {
+                    "animatedtexturevar" "$basetexture"
+                    "animatedtextureframenumvar" "$frame"
+                    "animatedtextureframerate" "8"
+                }
+            }
+        }
+    )";
+    auto slime = slw::formats::parse_vmt_raw(rp_slime_vmt, "materials/liquids/rp_model_slime.vmt");
+    REQUIRE(slime.has_value());
+    CHECK(slime->shader == slw::formats::ShaderKind::UnlitTwoTexture);
+    CHECK(slime->base_tex_fps == doctest::Approx(8.0f));
+    CHECK(slime->tex2_scroll.x == doctest::Approx(0.001f).epsilon(0.0001));
+    CHECK(slime->tex2_scroll.y == doctest::Approx(-0.01f).epsilon(0.0001));
+
+    const std::string partial_ramp_vmt = R"(
+        "UnlitGeneric"
+        {
+            "$basetexture" "liquids/toxic_flow"
+            "Proxies"
+            {
+                "LinearRamp"
+                {
+                    "resultVar" "$offset[1]"
+                    "rate" "0.05"
+                }
+                "TextureTransform"
+                {
+                    "translateVar" "$offset"
+                    "resultVar" "$basetexturetransform"
+                }
+            }
+        }
+    )";
+    auto partial = slw::formats::parse_vmt_raw(partial_ramp_vmt, "materials/liquids/partial.vmt");
+    REQUIRE(partial.has_value());
+    CHECK(partial->base_tex_scroll.x == doctest::Approx(0.0f));
+    CHECK(partial->base_tex_scroll.y == doctest::Approx(0.05f).epsilon(0.0001));
+
+    const std::string invalid_proxy_vmt = R"(
+        "UnlitGeneric"
+        {
+            "$basetexture" "liquids/toxic_bad"
+            "Proxies"
+            {
+                "TextureTransform"
+                {
+                    "translateVar" "$missing"
+                    "resultVar" "$basetexturetransform"
+                }
+                "AnimatedTexture"
+                {
+                    "animatedtexturevar" "$basetexture"
+                    "animatedtextureframerate" "-5.0"
+                }
+            }
+        }
+    )";
+    auto invalid = slw::formats::parse_vmt_raw(invalid_proxy_vmt, "materials/liquids/bad.vmt");
+    REQUIRE(invalid.has_value());
+    CHECK(invalid->base_tex_fps == doctest::Approx(0.0f));
+    CHECK(invalid->base_tex_scroll.x == doctest::Approx(0.0f));
+    CHECK(invalid->base_tex_scroll.y == doctest::Approx(0.0f));
+
+    const std::string precedence_vmt = R"(
+        "UnlitTwoTexture"
+        {
+            "$basetexture" "liquids/a"
+            "$texture2" "liquids/b"
+            "Proxies"
+            {
+                "LinearRamp"
+                {
+                    "resultVar" "$tex2offset[1]"
+                    "rate" "-0.01"
+                }
+                "TextureTransform"
+                {
+                    "translateVar" "$tex2offset"
+                    "resultVar" "$texture2transform"
+                }
+                "TextureScroll"
+                {
+                    "texturescrollvar" "$texture2transform"
+                    "texturescrollrate" "0.5"
+                    "texturescrollangle" "0"
+                }
+            }
+        }
+    )";
+    auto prec = slw::formats::parse_vmt_raw(precedence_vmt, "materials/liquids/prec.vmt");
+    REQUIRE(prec.has_value());
+    CHECK(prec->tex2_scroll.x == doctest::Approx(0.5f).epsilon(0.001));
+    CHECK(prec->tex2_scroll.y == doctest::Approx(0.0f).epsilon(0.001));
+}

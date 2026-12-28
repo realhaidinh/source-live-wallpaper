@@ -66,11 +66,23 @@ void WorldRenderer::Impl::flush_indirect_run(VkCommandBuffer cmd, uint32_t run_s
     }
 }
 
+uint32_t WorldRenderer::Impl::resolve_animated_base_tex(const GpuMaterial& mat) const noexcept {
+    if (mat.base_frame_bindless.size() > 1u && std::isfinite(mat.base_tex_fps) && mat.base_tex_fps > 0.0f) {
+        const uint32_t n_frames = static_cast<uint32_t>(mat.base_frame_bindless.size());
+        double f = std::fmod(current_frame_time * static_cast<double>(mat.base_tex_fps), static_cast<double>(n_frames));
+        if (std::isfinite(f)) {
+            if (f < 0.0) f += static_cast<double>(n_frames);
+            return mat.base_frame_bindless[static_cast<uint32_t>(f) % n_frames];
+        }
+    }
+    return mat.base_tex_bindless;
+}
+
 WorldDrawDataGpu WorldRenderer::Impl::build_world_draw_data(const RenderWorldBatchComponent& batch,
                                                             const CullBoundsComponent& cb, const GpuMaterial& mat,
                                                             const CameraParams& camera) const noexcept {
     WorldDrawDataGpu wd{};
-    wd.base_tex_index = mat.base_tex_bindless;
+    wd.base_tex_index = resolve_animated_base_tex(mat);
     wd.base_tex2_index = mat.base_tex2_bindless;
     wd.lightmap_tex_index = camera.debug_no_lightmap ? white_fallback_bindless : lightmap_bindless;
     wd.flags = mat.base_flags;
@@ -139,7 +151,7 @@ bool WorldRenderer::Impl::build_prop_draw_data(entt::entity e, const RenderPropB
             }
         }
     }
-    pd.base_tex_index = mat.base_tex_bindless;
+    pd.base_tex_index = resolve_animated_base_tex(mat);
     pd.flags = mat.base_flags;
     pd.extra_flags = mat.prop_extra_flags;
     if (pb.is_skinned) pd.extra_flags |= k_prop_flag_is_skinned;

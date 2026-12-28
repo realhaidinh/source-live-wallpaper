@@ -310,10 +310,14 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         case SimEntityKind::FuncTracktrain: {
             TrackTrainComponent tc{};
             tc.target_name = std::string(src.find_string("target").value_or(""));
-            tc.max_speed = std::max(0.0f, src.find_float("speed").value_or(100.0f));
-            tc.speed = src.find_float("startspeed").value_or(0.0f);
+            // In Source Engine func_tracktrain, "startspeed" is m_flMaxSpeed and "speed" is initial m_flSpeed.
+            const auto speed_kv = src.find_float("speed");
+            const auto max_speed_kv = src.find_float("startspeed");
+            tc.speed = speed_kv.value_or(0.0f);
+            tc.max_speed = std::max(0.0f, max_speed_kv.value_or(speed_kv.value_or(100.0f)));
             tc.height = src.find_float("height").value_or(0.0f);
             tc.orientation_type = src.find_int("orientationtype").value_or(1);
+            tc.no_pitch = (spawn_flags & 1) != 0;
             if (tc.speed > 0.0f && tc.max_speed < tc.speed) {
                 tc.max_speed = tc.speed;
             }
@@ -588,6 +592,8 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             ss.radius = std::max(0.0f, src.find_float("m_flRadius").value_or(0.0f));
             ss.repeatable = (spawn_flags & 4) != 0;
             ss.loop_in_post_idle = (spawn_flags & 256) != 0;
+            ss.loop_action = src.find_int("m_bLoopActionSequence").value_or(0) != 0;
+            ss.spawn_pending = (spawn_flags & 16) != 0 || target_name.empty();
             m_registry.emplace<ScriptedSequenceComponent>(h, std::move(ss));
             break;
         }
@@ -736,6 +742,23 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         }
     }
 
+    // Resolve initial parenting hierarchy at Hammer-authored positions BEFORE func_tracktrain snaps to its first
+    // path_track, so parented children (e.g. Black Mesa pistons) inherit the initial track snap offset.
+    auto sync_init_view = m_registry.view<const ecs::LocalTransform, ecs::WorldTransform>();
+    for (auto [h, lt, wt] : sync_init_view.each()) {
+        wt.pos = lt.origin;
+        wt.angles = lt.angles;
+        wt.rot = lt.use_local_quat ? lt.local_quat : qangle_to_quat(lt.angles);
+    }
+    auto parent_init_view = m_registry.view<const ecs::NameTag>();
+    for (auto [h, tag] : parent_init_view.each()) {
+        if (tag.parent_name.empty()) continue;
+        const entt::entity p_h = find_first_handle_by_target(tag.parent_name);
+        if (p_h != entt::null && p_h != h) {
+            attach_parent(h, p_h);
+        }
+    }
+
     // Resolve initial placement & track targets for func_tracktrain.
     auto tr_view = m_registry.view<TrackTrainComponent, ecs::LocalTransform, ecs::WorldTransform>();
     for (auto [h, tc, lt, wt] : tr_view.each()) {
@@ -753,23 +776,12 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             tc.next_track = track_h;
         }
     }
-
-    // Resolve initial parenting hierarchy.
-    auto sync_init_view = m_registry.view<const ecs::LocalTransform, ecs::WorldTransform>();
-    for (auto [h, lt, wt] : sync_init_view.each()) {
-        wt.pos = lt.origin;
-        wt.angles = lt.angles;
-        wt.rot = lt.use_local_quat ? lt.local_quat : qangle_to_quat(lt.angles);
-    }
-    auto parent_init_view = m_registry.view<const ecs::NameTag>();
-    for (auto [h, tag] : parent_init_view.each()) {
-        if (tag.parent_name.empty()) continue;
-        const entt::entity p_h = find_first_handle_by_target(tag.parent_name);
-        if (p_h != entt::null && p_h != h) {
-            attach_parent(h, p_h);
-        }
-    }
     resolve_hierarchy();
+    auto snap_prev_view = m_registry.view<ecs::WorldTransform>();
+    for (auto [h, wt] : snap_prev_view.each()) {
+        wt.prev_pos = wt.pos;
+        wt.prev_rot = wt.rot;
+    }
 
     // Map spawn inputs can enable, impulse or remove bodies before the first tick.
     m_physics.load(list, collision);

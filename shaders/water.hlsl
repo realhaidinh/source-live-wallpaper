@@ -2,6 +2,7 @@
 #include "common/materials.hlsli"
 #include "common/clustered.hlsli"
 #include "common/rotor_wash.hlsli"
+#include "common/chemical.hlsli"
 
 [[vk::push_constant]]
 WaterPushConstants g_pc;
@@ -172,8 +173,16 @@ float4 PSMain(VSOutput input) : SV_Target0
     float3 tanY = cross(geomN, tanX) * tanSign;
 
     // Use the same animated surface slope for Fresnel, distortion and specular highlights.
+    const bool isSky3D = (g_pc.drawFlags & SLW_MAT_SKY3D) != 0u;
+    const bool isChemical = aboveWater && !isSky3D && ((wm.flags & SLW_MAT_WATER_CHEMICAL) != 0u);
+
+    ChemicalWaveSample chem = (ChemicalWaveSample)0;
     float2 waveXY = tNormal.xy * 0.95f;
-    bool isSky3D = (g_pc.drawFlags & SLW_MAT_SKY3D) != 0u;
+    if (isChemical)
+    {
+        chem = EvalChemicalWaveField(input.worldPos, tNormal, g_frame.camPosAndTime.w);
+        waveXY = chem.waveSlope;
+    }
 
     RotorWashSample wash = (RotorWashSample)0;
     if (aboveWater && !isSky3D)
@@ -195,16 +204,20 @@ float4 PSMain(VSOutput input) : SV_Target0
     float ndotv = saturate(dot(waveN, V));
 
     // Phase 1: Physical water Schlick Fresnel (IOR 1.333 -> F0 = 0.0204, explicit 5th power).
+    // Chemical liquids use a higher viscous sheen floor so reflections remain visible at steep indoor angles.
     float oneMinusNdotV = 1.0f - ndotv;
     float f2 = oneMinusNdotV * oneMinusNdotV;
     float f5 = f2 * f2 * oneMinusNdotV;
     float reflGain = clamp(reflectAmount * 2.15f, 0.35f, 1.25f);
-    float fresnel = saturate(0.0204f + (1.0f - 0.0204f) * f5 * reflGain);
+    float fresnel = isChemical
+        ? saturate(0.085f + 0.72f * f5 * max(reflGain, 0.85f))
+        : saturate(0.0204f + (1.0f - 0.0204f) * f5 * reflGain);
 
     // Screen-space refraction with Phase 1 depth-based foreground rejection & true submerged fog depth.
     // Simple water mode skips refraction and depth reads, using water fog color + cubemap reflection.
     float3 refractCol;
     float edgeSoftness = 1.0f;
+    float chemSubmergedDepth = 256.0f;
     if ((g_pc.drawFlags & SLW_MAT_WATER_SIMPLE) != 0u)
     {
         refractCol = fogColor * refractTint;
@@ -271,7 +284,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             if (aboveWater)
             {
                 edgeSoftness = smoothstep(0.0f, 20.0f, submergedDepth);
-                fresnel *= smoothstep(0.0f, 36.0f, submergedDepth);
+                fresnel *= smoothstep(0.0f, isChemical ? 12.0f : 36.0f, submergedDepth);
+                chemSubmergedDepth = submergedDepth;
             }
         }
         else
@@ -321,7 +335,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             g_frame.rtTexMeta.z, g_frame.rtExtraMeta.y, 0xFFFFFFFFu, halfRes);
         if (rtWater.a > 0.5f)
         {
-            reflectCol = rtWater.rgb * reflectTint;
+            float3 effReflTint = isChemical ? max(reflectTint, float3(0.45f, 0.58f, 0.38f)) : reflectTint;
+            reflectCol = rtWater.rgb * effReflTint;
         }
     }
     // Phase 2: Planar reflection (full- or half-res per water_reflection_quality) on the dominant horizontal above-water plane.
@@ -356,6 +371,27 @@ float4 PSMain(VSOutput input) : SV_Target0
         }
     }
 
+    if (isChemical)
+    {
+        // Break up flat saturated toxic fog with animated rolling wave crests, troughs,
+        // subsurface radioactive caustic veins, and shoreline/barrel meniscus foam.
+        float waveMod = lerp(0.66f, 1.34f, chem.crestMask);
+        float slopeShade = saturate(dot(waveN, normalize(float3(0.35f, 0.25f, 0.90f))));
+        float3 chemGlowTint = max(fogColor, float3(0.04f, 0.14f, 0.02f));
+        float vein = smoothstep(0.54f, 0.92f, chem.crestMask * 0.70f + chem.boilPattern * 0.48f);
+        refractCol = refractCol * (waveMod * lerp(0.86f, 1.14f, slopeShade))
+                   + chemGlowTint * (vein * 0.34f + chem.boilPattern * 0.12f);
+
+        if ((g_pc.drawFlags & SLW_MAT_HAS_DEPTH_TEX) != 0u)
+        {
+            float rim = (1.0f - smoothstep(2.0f, 26.0f, chemSubmergedDepth)) * smoothstep(0.0f, 3.0f, chemSubmergedDepth);
+            float foamNoise = smoothstep(0.22f, 0.78f, chem.boilPattern * 0.75f + chem.crestMask * 0.45f);
+            float meniscusFoam = rim * lerp(0.35f, 1.0f, foamNoise);
+            float3 foamCol = chemGlowTint * 1.75f + float3(0.12f, 0.22f, 0.05f);
+            refractCol = lerp(refractCol, foamCol, meniscusFoam * 0.65f);
+        }
+    }
+
     float3 finalRgb = aboveWater
         ? lerp(refractCol, reflectCol, fresnel)
         : refractCol;
@@ -379,8 +415,8 @@ float4 PSMain(VSOutput input) : SV_Target0
         g_frame.sunDirAndIntensity.w > 0.0f)
     {
         float3 sunDir = normalize(g_frame.sunDirAndIntensity.xyz);
-        float roughness = lerp(clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f),
-                               clamp(g_frame.sunColorAndRoughness.w, 0.24f, 0.5f), washTurbulence);
+        float baseRough = isChemical ? 0.18f : clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);
+        float roughness = lerp(baseRough, clamp(g_frame.sunColorAndRoughness.w, 0.24f, 0.5f), washTurbulence);
         float spec = EvalGgxSpecular(waveN, V, sunDir, roughness);
         finalRgb += g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * spec * fresnel);
     }
@@ -388,10 +424,11 @@ float4 PSMain(VSOutput input) : SV_Target0
     // Clustered forward: dynamic non-baked lights add specular glints only (no diffuse wash).
     if (aboveWater && !isSky3D)
     {
-        float roughness = lerp(clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f),
-                               clamp(g_frame.sunColorAndRoughness.w, 0.24f, 0.5f), washTurbulence);
+        float baseRough = isChemical ? 0.18f : clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);
+        float roughness = lerp(baseRough, clamp(g_frame.sunColorAndRoughness.w, 0.24f, 0.5f), washTurbulence);
+        float specFresnel = isChemical ? max(fresnel, 0.22f) : fresnel;
         finalRgb += EvalClusteredWaterSpecular(
-            input.position.xy, input.viewDepth, input.worldPos, waveN, V, roughness, fresnel);
+            input.position.xy, input.viewDepth, input.worldPos, waveN, V, roughness, specFresnel);
     }
 
     finalRgb = EvalFog(input.worldPos, input.viewDepth, finalRgb, allFlags & ~SLW_MAT_ADDITIVE);

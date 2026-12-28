@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <deque>
 #include <limits>
 #include <map>
 #include <unordered_map>
@@ -613,6 +614,15 @@ struct BuilderContext {
         sm.base_tex_scroll = vmt.base_tex_scroll;
         sm.tex2_scroll = vmt.tex2_scroll;
         sm.bump_tex_scroll = vmt.bump_tex_scroll;
+        sm.base_tex_fps = vmt.base_tex_fps;
+        if (vmt.shader == formats::ShaderKind::Water) {
+            const std::string lower_path = util::to_lower_ascii(vmt_path);
+            sm.is_chemical_water = (vmt.surface_prop == "slime") ||
+                                   (lower_path.find("slime") != std::string::npos) ||
+                                   (lower_path.find("toxic") != std::string::npos) ||
+                                   (lower_path.find("chemical") != std::string::npos) ||
+                                   (lower_path.find("acid") != std::string::npos);
+        }
         sm.layer_uv_scale = vmt.layer_uv_scale;
         sm.fresnel_power = vmt.fresnel_power;
         sm.min_reflectivity = vmt.min_reflectivity;
@@ -640,7 +650,8 @@ struct BuilderContext {
         // Modulate2x consumes a multiplier with a neutral midpoint of 0.5.
         const bool want_srgb_albedo = !vmt.no_srgb && vmt.shader != formats::ShaderKind::DecalModulate;
         const std::string& primary_tex = (!vmt.base_texture.empty()) ? vmt.base_texture : vmt.hdr_compressed_texture;
-        sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo);
+        const bool anim_base_tex = (vmt.base_tex_fps > 0.0f);
+        sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo, anim_base_tex);
         sm.base_texture2_idx = get_or_load_texture(vmt.base_texture2, want_srgb_albedo);
         sm.base_texture3_idx = get_or_load_texture(vmt.base_texture3, want_srgb_albedo);
         sm.base_texture4_idx = get_or_load_texture(vmt.base_texture4, want_srgb_albedo);
@@ -788,9 +799,11 @@ struct BuilderContext {
         std::vector<glm::vec2> local_luxel_coords; // [0..w-1, 0..h-1] per vertex
     };
     std::vector<DeferredLmUvFixup> lm_fixups;
+    std::vector<size_t> face_vert_normal_offsets;
 
-    void emit_face(const formats::BspFace& face, int32_t cluster, bool is_3d_skybox, const glm::vec3& brush_origin,
-                   const glm::mat3& brush_rot, bool has_brush_transform, uint32_t entity_id = k_invalid_index) {
+    void emit_face(size_t face_idx, const formats::BspFace& face, int32_t cluster, bool is_3d_skybox,
+                   const glm::vec3& brush_origin, const glm::mat3& brush_rot, bool has_brush_transform,
+                   uint32_t entity_id = k_invalid_index) {
 
         if (face.num_edges < 3 || face.first_edge < 0) return;
         if (face.tex_info < 0 || static_cast<size_t>(face.tex_info) >= bsp.tex_info.size()) return;
@@ -1029,11 +1042,28 @@ struct BuilderContext {
         const float max_lu = lm_rect ? static_cast<float>(lm_rect->w - 1u) : 0.0f;
         const float max_lv = lm_rect ? static_cast<float>(lm_rect->h - 1u) : 0.0f;
 
+        const bool has_smooth_normals =
+            face_idx < face_vert_normal_offsets.size() && !bsp.vert_normals.empty() &&
+            face_vert_normal_offsets[face_idx] <= bsp.vert_normal_indices.size() &&
+            poly_pos.size() <= bsp.vert_normal_indices.size() - face_vert_normal_offsets[face_idx];
+
         for (size_t i = 0; i < poly_pos.size(); ++i) {
             const glm::vec3& local_pos = poly_pos[i];
             WorldVertex& v = scene.vertices[first_vertex + static_cast<uint32_t>(i)];
             v.position = has_brush_transform ? (brush_rot * local_pos + brush_origin) : local_pos;
-            v.normal = world_normal;
+            glm::vec3 v_normal = world_normal;
+            if (has_smooth_normals) {
+                const uint16_t vn_idx = bsp.vert_normal_indices[face_vert_normal_offsets[face_idx] + i];
+                if (vn_idx < bsp.vert_normals.size()) {
+                    const glm::vec3 vn = bsp.vert_normals[vn_idx];
+                    const float len = glm::length(vn);
+                    if (std::isfinite(len) && len > 1e-4f && glm::dot(vn, face_normal) > 0.0f) {
+                        const glm::vec3 unit_vn = vn / len;
+                        v_normal = has_brush_transform ? glm::normalize(brush_rot * unit_vn) : unit_vn;
+                    }
+                }
+            }
+            v.normal = v_normal;
             v.tangent = world_tangent;
             v.base_uv = compute_base_uv(local_pos);
             v.blend_weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
@@ -1112,7 +1142,7 @@ struct BuilderContext {
     }
 };
 
-void build_collision(const formats::BspFile& bsp, const vfs::FileSystem& vfs, WorldScene& scene) {
+void build_collision(const formats::BspFile& bsp, const vfs::FileSystem& vfs, WorldScene& scene, ThreadPool* pool) {
     auto& out = scene.collision;
     std::vector<formats::Solid> brushes(bsp.models.size());
     formats::append_bsp_phy(bsp.phys_collide, out, brushes);
@@ -1132,6 +1162,37 @@ void build_collision(const formats::BspFile& bsp, const vfs::FileSystem& vfs, Wo
         }
     }
     std::unordered_map<std::string, formats::Solid> cache;
+    if (pool != nullptr) {
+        std::vector<std::string> phy_paths;
+        std::unordered_set<std::string> seen_phy;
+        auto queue_phy = [&](std::string_view path) {
+            if (!util::ends_with_ignore_case(path, ".mdl")) return;
+            std::string phy = std::string(path.substr(0, path.size() - 4)) + ".phy";
+            if (seen_phy.insert(phy).second) phy_paths.push_back(std::move(phy));
+        };
+        for (const auto& e : bsp.entities.entities) {
+            if (!e.find_string("parentname").value_or("").empty()) continue;
+            if (util::starts_with_ignore_case(e.class_name(), "prop_physics")) queue_phy(e.model());
+        }
+        for (const auto& prop : bsp.static_props) {
+            if (!prop.solid || prop.prop_type >= bsp.static_prop_dict.size()) continue;
+            queue_phy(bsp.static_prop_dict[prop.prop_type]);
+        }
+        if (!phy_paths.empty()) {
+            std::vector<std::vector<std::byte>> phy_bytes(phy_paths.size());
+            vfs.read_files_batch(
+                phy_paths,
+                [&](size_t i, Result<vfs::ReadFileResult> res) {
+                    if (res) phy_bytes[i] = std::move(res->data);
+                },
+                pool);
+            for (size_t i = 0; i < phy_paths.size(); ++i) {
+                formats::Solid solid{};
+                if (!phy_bytes[i].empty()) solid = formats::append_model_phy(phy_bytes[i], out);
+                cache.emplace(std::move(phy_paths[i]), solid);
+            }
+        }
+    }
     auto model = [&](std::string_view path) {
         if (!util::ends_with_ignore_case(path, ".mdl")) return formats::Solid{};
         auto [it, added] = cache.try_emplace(std::string(path.substr(0, path.size() - 4)) + ".phy");
@@ -1224,6 +1285,19 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
     }
 
     BuilderContext ctx(bsp, vfs, options, scene);
+    if (!bsp.vert_normals.empty() && !bsp.vert_normal_indices.empty()) {
+        const size_t vn_limit = bsp.vert_normal_indices.size();
+        ctx.face_vert_normal_offsets.resize(bsp.faces.size(), vn_limit + 1u);
+        size_t vn_cursor = 0u;
+        for (size_t fi = 0; fi < bsp.faces.size(); ++fi) {
+            ctx.face_vert_normal_offsets[fi] = vn_cursor;
+            if (bsp.faces[fi].num_edges > 0) {
+                const size_t n = static_cast<size_t>(bsp.faces[fi].num_edges);
+                vn_cursor =
+                    (vn_cursor <= vn_limit && n <= vn_limit - vn_cursor) ? (vn_cursor + n) : (vn_limit + 1u);
+            }
+        }
+    }
     ctx.resolve_2d_skybox();
 
     // 1. Emit worldspawn geometry (models[0])
@@ -1237,7 +1311,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             const int32_t cluster = face_cluster[f_idx];
             const bool is_sky_3d =
                 (sky_cluster >= 0 && cluster >= 0 && bsp.visibility.is_cluster_visible(sky_cluster, cluster));
-            ctx.emit_face(bsp.faces[f_idx], cluster, is_sky_3d, glm::vec3(0.0f), identity_rot, false);
+            ctx.emit_face(f_idx, bsp.faces[f_idx], cluster, is_sky_3d, glm::vec3(0.0f), identity_rot, false);
         }
     }
 
@@ -1276,7 +1350,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
         const size_t first_face = static_cast<size_t>(model.first_face);
         const size_t end_face = first_face + static_cast<size_t>(model.num_faces);
         for (size_t f_idx = first_face; f_idx < end_face && f_idx < bsp.faces.size(); ++f_idx) {
-            ctx.emit_face(bsp.faces[f_idx], vis.cluster, vis.is_3d_skybox, glm::vec3(0.0f), identity_rot, false,
+            ctx.emit_face(f_idx, bsp.faces[f_idx], vis.cluster, vis.is_3d_skybox, glm::vec3(0.0f), identity_rot, false,
                           be.entity_index);
         }
         if (!initially_hidden) {
@@ -1605,7 +1679,6 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             unique_prop_types.reserve(bsp.static_prop_dict.size());
             std::vector<uint8_t> type_queued(bsp.static_prop_dict.size(), 0u);
             for (const formats::BspStaticProp& sp : bsp.static_props) {
-                if ((sp.flags & formats::k_static_prop_flag_no_draw) != 0u) continue;
                 if (sp.prop_type < type_queued.size() && type_queued[sp.prop_type] == 0u) {
                     type_queued[sp.prop_type] = 1u;
                     unique_prop_types.push_back(sp.prop_type);
@@ -1706,7 +1779,6 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             std::vector<uint32_t> vhv_prop_indices;
             for (uint32_t prop_idx = 0; prop_idx < static_cast<uint32_t>(bsp.static_props.size()); ++prop_idx) {
                 const formats::BspStaticProp& sp = bsp.static_props[prop_idx];
-                if ((sp.flags & formats::k_static_prop_flag_no_draw) != 0u) continue;
                 if ((sp.flags & formats::k_static_prop_flag_no_per_vertex_lighting) != 0u) continue;
                 if (sp.prop_type >= model_cache.size() || !model_cache[sp.prop_type].has_value() ||
                     model_cache[sp.prop_type]->meshes.empty()) {
@@ -1750,19 +1822,36 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             return model_cache[prop_type].has_value() ? &(*model_cache[prop_type]) : nullptr;
         };
 
+        struct StaticPropMeshEmitJob {
+            const formats::ModelMesh* mesh = nullptr;
+            const formats::VhvFile* vhv = nullptr;
+            glm::mat3 rot{ 1.0f };
+            glm::vec3 origin{ 0.0f };
+            uint32_t v_base = 0;
+            uint32_t i_base = 0;
+            uint32_t batch_idx = 0;
+            uint32_t prop_idx = 0;
+        };
+        if (!has_preloaded_vhv) {
+            preloaded_vhv.resize(bsp.static_props.size());
+        }
+        std::vector<StaticPropMeshEmitJob> static_emit_jobs;
+        static_emit_jobs.reserve(bsp.static_props.size() * 2u);
+        uint32_t next_prop_vert = static_cast<uint32_t>(scene.prop_vertices.size());
+        uint32_t next_prop_idx = static_cast<uint32_t>(scene.prop_indices.size());
+
         for (size_t prop_idx = 0; prop_idx < bsp.static_props.size(); ++prop_idx) {
             const formats::BspStaticProp& sp = bsp.static_props[prop_idx];
-            if ((sp.flags & formats::k_static_prop_flag_no_draw) != 0u) continue;
 
             const formats::ParsedStaticModel* model = get_model(sp.prop_type);
             if (!model || model->meshes.empty()) continue;
 
             // Optional per-vertex lighting (.vhv) for background06 / background07 (uses original 'sprp' index)
-            std::optional<formats::VhvFile> vhv;
+            const formats::VhvFile* vhv_ptr = nullptr;
             if ((sp.flags & formats::k_static_prop_flag_no_per_vertex_lighting) == 0u) {
                 if (has_preloaded_vhv) {
                     if (preloaded_vhv[prop_idx].has_value() && preloaded_vhv[prop_idx]->checksum == model->checksum) {
-                        vhv = std::move(preloaded_vhv[prop_idx]);
+                        vhv_ptr = &(*preloaded_vhv[prop_idx]);
                         scene.static_prop_vhv_count += 1u;
                     }
                 } else {
@@ -1771,7 +1860,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     if (auto vhv_bytes = vfs.read_file(vhv_name)) {
                         auto parsed_vhv = formats::parse_vhv(vhv_bytes->data);
                         if (parsed_vhv && parsed_vhv->checksum == model->checksum) {
-                            vhv = std::move(*parsed_vhv);
+                            preloaded_vhv[prop_idx] = std::move(*parsed_vhv);
+                            vhv_ptr = &(*preloaded_vhv[prop_idx]);
                             scene.static_prop_vhv_count += 1u;
                         }
                     }
@@ -1786,7 +1876,6 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
 
             const std::array<glm::vec3, 6> ambient_cube = bsp.sample_ambient_cube(lighting_pos);
 
-            uint32_t missing_vhv_verts = 0;
             for (const auto& mesh : model->meshes) {
                 if (mesh.sub_model_index != 0u) continue; // Static props always use sub-model 0
                 if (mesh.vertices.empty() || mesh.indices.empty()) continue;
@@ -1797,39 +1886,10 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 const uint32_t mat_idx = ctx.get_or_load_material(vmt_path, 0u, skip_mat);
                 if (skip_mat || mat_idx == k_invalid_index) continue;
 
-                const uint32_t v_base = static_cast<uint32_t>(scene.prop_vertices.size());
-                const uint32_t i_base = static_cast<uint32_t>(scene.prop_indices.size());
-
-                glm::vec3 b_min(std::numeric_limits<float>::max());
-                glm::vec3 b_max(std::numeric_limits<float>::lowest());
-
-                scene.prop_vertices.reserve(scene.prop_vertices.size() + mesh.vertices.size());
-                for (const auto& mv : mesh.vertices) {
-                    PropVertex pv{};
-                    pv.position = rot * mv.position + sp.origin;
-                    pv.normal = glm::normalize(rot * mv.normal);
-                    if (!std::isfinite(pv.normal.x)) pv.normal = glm::vec3(0.0f, 0.0f, 1.0f);
-                    pv.uv = mv.uv;
-                    pv.vertex_color = glm::vec3(1.0f);
-
-                    if (vhv.has_value()) {
-                        if (mv.vhv_mesh_index < vhv->mesh_colors.size() &&
-                            mv.vhv_vertex_index < vhv->mesh_colors[mv.vhv_mesh_index].size()) {
-                            pv.vertex_color = vhv->mesh_colors[mv.vhv_mesh_index][mv.vhv_vertex_index];
-                        } else {
-                            missing_vhv_verts += 1u;
-                        }
-                    }
-
-                    b_min = glm::min(b_min, pv.position);
-                    b_max = glm::max(b_max, pv.position);
-                    scene.prop_vertices.push_back(pv);
-                }
-
-                scene.prop_indices.reserve(scene.prop_indices.size() + mesh.indices.size());
-                for (uint32_t idx : mesh.indices) {
-                    scene.prop_indices.push_back(v_base + idx);
-                }
+                const uint32_t v_base = next_prop_vert;
+                const uint32_t i_base = next_prop_idx;
+                next_prop_vert += static_cast<uint32_t>(mesh.vertices.size());
+                next_prop_idx += static_cast<uint32_t>(mesh.indices.size());
 
                 PropBatch pb{};
                 pb.first_index = i_base;
@@ -1838,10 +1898,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 pb.pass_kind = scene.materials[mat_idx].pass_kind;
                 pb.cluster = vis.cluster;
                 pb.is_3d_skybox = vis.is_3d_skybox;
-                pb.use_vhv = vhv.has_value();
-                pb.bounds_min = b_min;
-                pb.bounds_max = b_max;
-                pb.sort_center = 0.5f * (b_min + b_max);
+                pb.use_vhv = (vhv_ptr != nullptr);
                 {
                     const auto& pmat = scene.materials[mat_idx];
                     if (pmat.shader == formats::ShaderKind::Refract) {
@@ -1857,15 +1914,91 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 }
                 pb.ambient_cube = ambient_cube;
                 apply_eyeball_or_mouth_meta(pb, scene.materials[mat_idx], *model, mesh);
+                const uint32_t batch_idx = static_cast<uint32_t>(scene.prop_batches.size());
                 scene.prop_batches.push_back(pb);
-            }
-            if (missing_vhv_verts > 0u) {
-                total_missing_vhv_props += 1u;
-                total_missing_vhv_verts += missing_vhv_verts;
-                log::debug("Static prop {} ('{}') had {} vertices missing from .vhv; defaulted to white", sp.sprp_index,
-                           bsp.static_prop_dict[sp.prop_type], missing_vhv_verts);
+
+                static_emit_jobs.push_back(StaticPropMeshEmitJob{ &mesh, vhv_ptr, rot, sp.origin, v_base, i_base,
+                                                                  batch_idx, static_cast<uint32_t>(prop_idx) });
             }
             scene.static_prop_count += 1u;
+        }
+
+        if (!static_emit_jobs.empty()) {
+            scene.prop_vertices.resize(next_prop_vert);
+            scene.prop_indices.resize(next_prop_idx);
+            std::vector<uint32_t> job_missing_vhv(static_emit_jobs.size(), 0u);
+
+            auto run_static_jobs = [&](uint32_t begin, uint32_t end) {
+                for (uint32_t j = begin; j < end; ++j) {
+                    const StaticPropMeshEmitJob& job = static_emit_jobs[j];
+                    const auto& mesh = *job.mesh;
+                    const formats::VhvFile* vhv = job.vhv;
+                    PropVertex* dst_verts = scene.prop_vertices.data() + job.v_base;
+                    uint32_t* dst_indices = scene.prop_indices.data() + job.i_base;
+
+                    glm::vec3 b_min(std::numeric_limits<float>::max());
+                    glm::vec3 b_max(std::numeric_limits<float>::lowest());
+                    uint32_t missing_vhv = 0u;
+
+                    const size_t nv = mesh.vertices.size();
+                    for (size_t vi = 0; vi < nv; ++vi) {
+                        const auto& mv = mesh.vertices[vi];
+                        PropVertex pv{};
+                        pv.position = job.rot * mv.position + job.origin;
+                        pv.normal = glm::normalize(job.rot * mv.normal);
+                        if (!std::isfinite(pv.normal.x)) pv.normal = glm::vec3(0.0f, 0.0f, 1.0f);
+                        pv.uv = mv.uv;
+                        pv.vertex_color = glm::vec3(1.0f);
+
+                        if (vhv != nullptr) {
+                            if (mv.vhv_mesh_index < vhv->mesh_colors.size() &&
+                                mv.vhv_vertex_index < vhv->mesh_colors[mv.vhv_mesh_index].size()) {
+                                pv.vertex_color = vhv->mesh_colors[mv.vhv_mesh_index][mv.vhv_vertex_index];
+                            } else {
+                                missing_vhv += 1u;
+                            }
+                        }
+
+                        b_min = glm::min(b_min, pv.position);
+                        b_max = glm::max(b_max, pv.position);
+                        dst_verts[vi] = pv;
+                    }
+
+                    const size_t ni = mesh.indices.size();
+                    for (size_t ii = 0; ii < ni; ++ii) {
+                        dst_indices[ii] = job.v_base + mesh.indices[ii];
+                    }
+
+                    PropBatch& pb = scene.prop_batches[job.batch_idx];
+                    pb.bounds_min = b_min;
+                    pb.bounds_max = b_max;
+                    pb.sort_center = 0.5f * (b_min + b_max);
+                    job_missing_vhv[j] = missing_vhv;
+                }
+            };
+
+            if (ctx.pool != nullptr && static_emit_jobs.size() >= 8u) {
+                ctx.pool->parallel_for(static_cast<uint32_t>(static_emit_jobs.size()), 4u, JobPriority::Background,
+                                       [&](uint32_t begin, uint32_t end) { run_static_jobs(begin, end); });
+            } else {
+                run_static_jobs(0u, static_cast<uint32_t>(static_emit_jobs.size()));
+            }
+
+            std::vector<uint32_t> missing_per_prop(bsp.static_props.size(), 0u);
+            for (size_t j = 0; j < static_emit_jobs.size(); ++j) {
+                if (job_missing_vhv[j] > 0u) {
+                    missing_per_prop[static_emit_jobs[j].prop_idx] += job_missing_vhv[j];
+                }
+            }
+            for (size_t prop_idx = 0; prop_idx < bsp.static_props.size(); ++prop_idx) {
+                if (missing_per_prop[prop_idx] > 0u) {
+                    total_missing_vhv_props += 1u;
+                    total_missing_vhv_verts += missing_per_prop[prop_idx];
+                    const formats::BspStaticProp& sp = bsp.static_props[prop_idx];
+                    log::debug("Static prop {} ('{}') had {} vertices missing from .vhv; defaulted to white",
+                               sp.sprp_index, bsp.static_prop_dict[sp.prop_type], missing_per_prop[prop_idx]);
+                }
+            }
         }
         if (total_missing_vhv_props > 0u) {
             log::warn("Static props: {} props ({} vertices) missing from .vhv; defaulted to white",
@@ -1997,6 +2130,21 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                    util::equals_ignore_case(cls, "prop_physics_respawnable");
         };
 
+        auto resolve_hecu_weapon_path = [](std::string_view cls, const formats::Entity& ent) -> std::string_view {
+            const bool is_hecu = util::equals_ignore_case(cls, "npc_human_grunt") ||
+                                 util::equals_ignore_case(cls, "npc_human_medic") ||
+                                 util::equals_ignore_case(cls, "npc_human_commander");
+            if (!is_hecu) return {};
+            const auto equipment = ent.find_string("additionalequipment").value_or("Default");
+            if (util::equals_ignore_case(equipment, "weapon_mp5") || util::equals_ignore_case(equipment, "Default"))
+                return "models/weapons/w_mp5.mdl";
+            if (util::equals_ignore_case(equipment, "weapon_shotgun")) return "models/weapons/w_shotgun.mdl";
+            if (util::equals_ignore_case(equipment, "weapon_rpg")) return "models/weapons/w_rpg.mdl";
+            if (util::equals_ignore_case(equipment, "weapon_glock")) return "models/weapons/w_glock.mdl";
+            if (util::equals_ignore_case(equipment, "weapon_357")) return "models/weapons/w_357.mdl";
+            return {};
+        };
+
         // Preload unique dynamic/NPC models and skeletons in parallel when a ThreadPool is supplied.
         if (ctx.pool != nullptr) {
             std::vector<std::string> unique_dyn_paths;
@@ -2028,6 +2176,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                             enqueue_path(fallback_npc_mdl);
                         }
                     }
+                    enqueue_path(resolve_hecu_weapon_path(cls, ent));
                 }
             }
 
@@ -2314,6 +2463,24 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 }
             }
         }
+        struct DynMeshEmitJob {
+            const formats::ModelMesh* mesh = nullptr;
+            uint32_t v_base = 0;
+            uint32_t i_base = 0;
+            uint32_t batch_idx = 0;
+            uint32_t meta_idx = 0;
+            uint32_t num_skel_bones = 0;
+            bool is_skinned = false;
+            bool has_seq_bb = false;
+            glm::vec3 seq_bb_min{ 0.0f };
+            glm::vec3 seq_bb_max{ 0.0f };
+        };
+        std::deque<formats::ParsedStaticModel> equipment_models_storage;
+        std::vector<DynMeshEmitJob> dyn_emit_jobs;
+        uint32_t next_skin_vert = static_cast<uint32_t>(scene.skinned_vertices.size());
+        uint32_t next_skin_idx = static_cast<uint32_t>(scene.skinned_indices.size());
+        uint32_t next_dyn_prop_vert = static_cast<uint32_t>(scene.prop_vertices.size());
+        uint32_t next_dyn_prop_idx = static_cast<uint32_t>(scene.prop_indices.size());
 
         for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
             const formats::Entity& ent = bsp.entities.entities[ent_idx];
@@ -2391,90 +2558,119 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                         }
                     }
                 }
+                // Start-on-spawn scripts can reserve actors in a seated pre-action idle.
+                // Match the first rendered frame to the pose SimWorld will acquire.
+                if (is_npc && !ent.target_name().empty()) {
+                    for (const auto& script : bsp.entities.entities) {
+                        if (!util::equals_ignore_case(script.class_name(), "scripted_sequence") ||
+                            !util::equals_ignore_case(script.find_string("m_iszEntity").value_or(""),
+                                                      ent.target_name()))
+                            continue;
+                        if ((script.find_int("spawnflags").value_or(0) & 16) == 0 && !script.target_name().empty())
+                            continue;
+                        if (script.find_int("m_fMoveTo").value_or(0) != 0) continue;
+                        auto animation = script.find_string("m_iszIdle").value_or("");
+                        if (animation.empty()) animation = script.find_string("m_iszEntry").value_or("");
+                        if (animation.empty()) animation = script.find_string("m_iszPlay").value_or("");
+                        if (animation.empty()) continue;
+                        const int32_t found = scene.skeletons[skel_idx].find_sequence(animation);
+                        if (found >= 0) init_seq = found;
+                        break;
+                    }
+                }
+            }
+
+            const formats::ParsedStaticModel* equipment_model = nullptr;
+            if (is_skinned) {
+                const std::string_view weapon_path = resolve_hecu_weapon_path(cls, ent);
+                if (!weapon_path.empty()) {
+                    const auto* weapon = get_dyn_model(std::string(weapon_path));
+                    const uint32_t weapon_skel_idx = get_dyn_skeleton_index(std::string(weapon_path));
+                    if (weapon && weapon_skel_idx < scene.skeletons.size()) {
+                        const auto& weapon_skel = scene.skeletons[weapon_skel_idx];
+                        const auto& actor_skel = scene.skeletons[skel_idx];
+                        // World weapons are rigid children of a named hand bone. Move their
+                        // bind-space vertices into the NPC bind space, then reuse its skinning.
+                        const int32_t hand =
+                            weapon_skel.bones.empty() ? -1 : actor_skel.find_bone(weapon_skel.bones[0].name);
+                        if (hand >= 0 && hand <= 255 && weapon_skel.bones[0].parent == -1) {
+                            auto bind_matrix = [](const formats::BoneDesc& bone) {
+                                glm::mat4 matrix(1.0f);
+                                for (glm::length_t row = 0; row < 3; ++row)
+                                    for (glm::length_t col = 0; col < 4; ++col)
+                                        matrix[col][row] = bone.pose_to_bone[static_cast<size_t>(row)][col];
+                                return matrix;
+                            };
+                            const glm::mat4 actor_inverse_bind =
+                                bind_matrix(actor_skel.bones[static_cast<size_t>(hand)]);
+                            if (std::abs(glm::determinant(actor_inverse_bind)) > 1e-6f) {
+                                const glm::mat4 transform =
+                                    glm::inverse(actor_inverse_bind) * bind_matrix(weapon_skel.bones[0]);
+                                auto& stored = equipment_models_storage.emplace_back(*weapon);
+                                for (auto& mesh : stored.meshes) {
+                                    for (auto& vertex : mesh.vertices) {
+                                        vertex.position = glm::vec3(transform * glm::vec4(vertex.position, 1.0f));
+                                        const glm::vec3 n = glm::mat3(transform) * vertex.normal;
+                                        const float n_len = glm::length(n);
+                                        vertex.normal = (std::isfinite(n_len) && n_len > 1e-5f)
+                                                            ? (n / n_len)
+                                                            : glm::vec3(0.0f, 0.0f, 1.0f);
+                                        vertex.num_bones = 1;
+                                        vertex.bone_indices = { static_cast<uint8_t>(hand), 0, 0 };
+                                        vertex.bone_weights = { 1.0f, 0.0f, 0.0f };
+                                    }
+                                }
+                                equipment_model = &stored;
+                            }
+                        }
+                    }
+                }
             }
 
             const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, origin);
             const std::array<glm::vec3, 6> ambient_cube = bsp.sample_ambient_cube(origin);
 
-            glm::vec3 local_mins(std::numeric_limits<float>::max());
-            glm::vec3 local_maxs(std::numeric_limits<float>::lowest());
+            bool has_seq_bb = false;
+            glm::vec3 seq_bb_min(0.0f);
+            glm::vec3 seq_bb_max(0.0f);
+            if (is_skinned && init_seq >= 0 &&
+                static_cast<size_t>(init_seq) < scene.skeletons[skel_idx].sequences.size()) {
+                seq_bb_min = scene.skeletons[skel_idx].sequences[static_cast<size_t>(init_seq)].bb_min;
+                seq_bb_max = scene.skeletons[skel_idx].sequences[static_cast<size_t>(init_seq)].bb_max;
+                has_seq_bb = (seq_bb_min.x < seq_bb_max.x && seq_bb_min.y < seq_bb_max.y &&
+                              seq_bb_min.z < seq_bb_max.z);
+            }
 
-            for (const auto& mesh : model->meshes) {
+            const uint32_t meta_idx = static_cast<uint32_t>(scene.dynamic_entities.size());
+            bool emitted_any_mesh = false;
+
+            const size_t mesh_count = model->meshes.size() + (equipment_model ? equipment_model->meshes.size() : 0u);
+            for (size_t mesh_index = 0; mesh_index < mesh_count; ++mesh_index) {
+                const bool is_equipment = mesh_index >= model->meshes.size();
+                const auto& mesh_model = is_equipment ? *equipment_model : *model;
+                const auto& mesh = mesh_model.meshes[is_equipment ? mesh_index - model->meshes.size() : mesh_index];
+                if (is_equipment && mesh.sub_model_index != 0u) continue;
                 if (mesh.vertices.empty() || mesh.indices.empty()) continue;
 
-                const int32_t tex_idx = model->resolve_texture_index(skin, mesh.skin_ref_index);
-                const std::string vmt_path = formats::resolve_model_material_vmt_path(vfs, *model, tex_idx);
+                const int32_t tex_idx = mesh_model.resolve_texture_index(is_equipment ? 0 : skin, mesh.skin_ref_index);
+                const std::string vmt_path = formats::resolve_model_material_vmt_path(vfs, mesh_model, tex_idx);
                 bool skip_mat = false;
                 const uint32_t mat_idx = ctx.get_or_load_material(vmt_path, 0u, skip_mat);
                 if (skip_mat || mat_idx == k_invalid_index) continue;
 
-                glm::vec3 b_min(std::numeric_limits<float>::max());
-                glm::vec3 b_max(std::numeric_limits<float>::lowest());
-
+                uint32_t v_base = 0;
                 uint32_t i_base = 0;
                 if (is_skinned) {
-                    const uint32_t v_base = static_cast<uint32_t>(scene.skinned_vertices.size());
-                    i_base = static_cast<uint32_t>(scene.skinned_indices.size());
-
-                    scene.skinned_vertices.reserve(scene.skinned_vertices.size() + mesh.vertices.size());
-                    for (const auto& mv : mesh.vertices) {
-                        SkinnedVertex sv{};
-                        sv.position = mv.position;
-                        sv.normal = mv.normal;
-                        sv.uv = mv.uv;
-
-                        const uint8_t nb = std::min<uint8_t>(mv.num_bones, 3u);
-                        glm::vec4 w(0.0f);
-                        std::array<uint32_t, 4> bi{ 0u, 0u, 0u, 0u };
-                        float w_sum = 0.0f;
-                        for (uint8_t k = 0; k < nb; ++k) {
-                            const float wk = std::max(0.0f, mv.bone_weights[k]);
-                            w[k] = wk;
-                            w_sum += wk;
-                            bi[k] = (num_skel_bones > 0u) ? std::min<uint32_t>(mv.bone_indices[k], num_skel_bones - 1u)
-                                                          : 0u;
-                        }
-                        if (w_sum > 1e-5f) {
-                            w /= w_sum;
-                        } else {
-                            w = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
-                            bi = { 0u, 0u, 0u, 0u };
-                        }
-                        sv.bone_weights = w;
-                        sv.bone_indices = bi;
-
-                        b_min = glm::min(b_min, sv.position);
-                        b_max = glm::max(b_max, sv.position);
-                        scene.skinned_vertices.push_back(sv);
-                    }
-
-                    scene.skinned_indices.reserve(scene.skinned_indices.size() + mesh.indices.size());
-                    for (uint32_t idx : mesh.indices) {
-                        scene.skinned_indices.push_back(v_base + idx);
-                    }
+                    v_base = next_skin_vert;
+                    i_base = next_skin_idx;
+                    next_skin_vert += static_cast<uint32_t>(mesh.vertices.size());
+                    next_skin_idx += static_cast<uint32_t>(mesh.indices.size());
                 } else {
-                    const uint32_t v_base = static_cast<uint32_t>(scene.prop_vertices.size());
-                    i_base = static_cast<uint32_t>(scene.prop_indices.size());
-
-                    scene.prop_vertices.reserve(scene.prop_vertices.size() + mesh.vertices.size());
-                    for (const auto& mv : mesh.vertices) {
-                        PropVertex pv{};
-                        pv.position = mv.position; // Local space; transformed by SimWorld entity matrix
-                        pv.normal = mv.normal;
-                        pv.uv = mv.uv;
-                        pv.vertex_color = glm::vec3(1.0f);
-                        b_min = glm::min(b_min, pv.position);
-                        b_max = glm::max(b_max, pv.position);
-                        scene.prop_vertices.push_back(pv);
-                    }
-
-                    scene.prop_indices.reserve(scene.prop_indices.size() + mesh.indices.size());
-                    for (uint32_t idx : mesh.indices) {
-                        scene.prop_indices.push_back(v_base + idx);
-                    }
+                    v_base = next_dyn_prop_vert;
+                    i_base = next_dyn_prop_idx;
+                    next_dyn_prop_vert += static_cast<uint32_t>(mesh.vertices.size());
+                    next_dyn_prop_idx += static_cast<uint32_t>(mesh.indices.size());
                 }
-                local_mins = glm::min(local_mins, b_min);
-                local_maxs = glm::max(local_maxs, b_max);
 
                 PropBatch pb{};
                 pb.first_index = i_base;
@@ -2489,23 +2685,11 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 pb.entity_id = static_cast<uint32_t>(ent_idx);
                 pb.body_part_index = mesh.body_part_index;
                 pb.sub_model_index = mesh.sub_model_index;
-                if (mesh.body_part_index < model->body_part_base_values.size() &&
+                if (!is_equipment && mesh.body_part_index < model->body_part_base_values.size() &&
                     mesh.body_part_index < model->body_part_model_counts.size()) {
                     pb.body_part_base = model->body_part_base_values[mesh.body_part_index];
                     pb.body_part_model_count = model->body_part_model_counts[mesh.body_part_index];
                 }
-                pb.bounds_min = b_min;
-                pb.bounds_max = b_max;
-                if (is_skinned && init_seq >= 0 &&
-                    static_cast<size_t>(init_seq) < scene.skeletons[skel_idx].sequences.size()) {
-                    const auto& seq_bb_min = scene.skeletons[skel_idx].sequences[static_cast<size_t>(init_seq)].bb_min;
-                    const auto& seq_bb_max = scene.skeletons[skel_idx].sequences[static_cast<size_t>(init_seq)].bb_max;
-                    if (seq_bb_min.x < seq_bb_max.x && seq_bb_min.y < seq_bb_max.y && seq_bb_min.z < seq_bb_max.z) {
-                        pb.bounds_min = glm::min(pb.bounds_min, seq_bb_min);
-                        pb.bounds_max = glm::max(pb.bounds_max, seq_bb_max);
-                    }
-                }
-                pb.sort_center = 0.5f * (pb.bounds_min + pb.bounds_max);
                 {
                     const auto& pmat = scene.materials[mat_idx];
                     if (pmat.shader == formats::ShaderKind::Refract) {
@@ -2520,17 +2704,22 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     }
                 }
                 pb.ambient_cube = ambient_cube;
-                apply_eyeball_or_mouth_meta(pb, scene.materials[mat_idx], *model, mesh);
+                apply_eyeball_or_mouth_meta(pb, scene.materials[mat_idx], mesh_model, mesh);
+                const uint32_t batch_idx = static_cast<uint32_t>(scene.prop_batches.size());
                 scene.prop_batches.push_back(pb);
+
+                dyn_emit_jobs.push_back(DynMeshEmitJob{ &mesh, v_base, i_base, batch_idx, meta_idx, num_skel_bones,
+                                                        is_skinned, has_seq_bb, seq_bb_min, seq_bb_max });
+                emitted_any_mesh = true;
             }
 
-            if (local_mins.x <= local_maxs.x) {
+            if (emitted_any_mesh) {
                 DynamicEntityMeta meta{};
                 meta.entity_id = static_cast<uint32_t>(ent_idx);
                 meta.initial_origin = origin;
                 meta.initial_angles = angles;
-                meta.local_mins = local_mins;
-                meta.local_maxs = local_maxs;
+                meta.local_mins = glm::vec3(std::numeric_limits<float>::max());
+                meta.local_maxs = glm::vec3(std::numeric_limits<float>::lowest());
                 meta.initial_visible = !start_disabled && !is_npc_template && render_mode != 10 && render_amt > 0;
                 meta.initial_body_group = body_group;
                 meta.is_3d_skybox = vis.is_3d_skybox;
@@ -2547,6 +2736,104 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     scene.dynamic_prop_count += 1u;
                 }
                 if (is_skinned) scene.skinned_prop_count += 1u;
+            }
+        }
+
+        if (!dyn_emit_jobs.empty()) {
+            scene.skinned_vertices.resize(next_skin_vert);
+            scene.skinned_indices.resize(next_skin_idx);
+            scene.prop_vertices.resize(next_dyn_prop_vert);
+            scene.prop_indices.resize(next_dyn_prop_idx);
+            std::vector<glm::vec3> job_mins(dyn_emit_jobs.size());
+            std::vector<glm::vec3> job_maxs(dyn_emit_jobs.size());
+
+            auto run_dyn_jobs = [&](uint32_t begin, uint32_t end) {
+                for (uint32_t j = begin; j < end; ++j) {
+                    const DynMeshEmitJob& job = dyn_emit_jobs[j];
+                    const auto& mesh = *job.mesh;
+                    glm::vec3 b_min(std::numeric_limits<float>::max());
+                    glm::vec3 b_max(std::numeric_limits<float>::lowest());
+
+                    const size_t nv = mesh.vertices.size();
+                    const size_t ni = mesh.indices.size();
+                    if (job.is_skinned) {
+                        SkinnedVertex* dst_verts = scene.skinned_vertices.data() + job.v_base;
+                        uint32_t* dst_indices = scene.skinned_indices.data() + job.i_base;
+                        for (size_t vi = 0; vi < nv; ++vi) {
+                            const auto& mv = mesh.vertices[vi];
+                            SkinnedVertex sv{};
+                            sv.position = mv.position;
+                            sv.normal = mv.normal;
+                            sv.uv = mv.uv;
+
+                            const uint8_t nb = std::min<uint8_t>(mv.num_bones, 3u);
+                            glm::vec4 w(0.0f);
+                            std::array<uint32_t, 4> bi{ 0u, 0u, 0u, 0u };
+                            float w_sum = 0.0f;
+                            for (uint8_t k = 0; k < nb; ++k) {
+                                const float wk = std::max(0.0f, mv.bone_weights[k]);
+                                w[k] = wk;
+                                w_sum += wk;
+                                bi[k] = (job.num_skel_bones > 0u)
+                                            ? std::min<uint32_t>(mv.bone_indices[k], job.num_skel_bones - 1u)
+                                            : 0u;
+                            }
+                            if (w_sum > 1e-5f) {
+                                w /= w_sum;
+                            } else {
+                                w = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                                bi = { 0u, 0u, 0u, 0u };
+                            }
+                            sv.bone_weights = w;
+                            sv.bone_indices = bi;
+
+                            b_min = glm::min(b_min, sv.position);
+                            b_max = glm::max(b_max, sv.position);
+                            dst_verts[vi] = sv;
+                        }
+                        for (size_t ii = 0; ii < ni; ++ii) {
+                            dst_indices[ii] = job.v_base + mesh.indices[ii];
+                        }
+                    } else {
+                        PropVertex* dst_verts = scene.prop_vertices.data() + job.v_base;
+                        uint32_t* dst_indices = scene.prop_indices.data() + job.i_base;
+                        for (size_t vi = 0; vi < nv; ++vi) {
+                            const auto& mv = mesh.vertices[vi];
+                            PropVertex pv{};
+                            pv.position = mv.position; // Local space; transformed by SimWorld entity matrix
+                            pv.normal = mv.normal;
+                            pv.uv = mv.uv;
+                            pv.vertex_color = glm::vec3(1.0f);
+                            b_min = glm::min(b_min, pv.position);
+                            b_max = glm::max(b_max, pv.position);
+                            dst_verts[vi] = pv;
+                        }
+                        for (size_t ii = 0; ii < ni; ++ii) {
+                            dst_indices[ii] = job.v_base + mesh.indices[ii];
+                        }
+                    }
+
+                    job_mins[j] = b_min;
+                    job_maxs[j] = b_max;
+
+                    PropBatch& pb = scene.prop_batches[job.batch_idx];
+                    pb.bounds_min = job.has_seq_bb ? glm::min(b_min, job.seq_bb_min) : b_min;
+                    pb.bounds_max = job.has_seq_bb ? glm::max(b_max, job.seq_bb_max) : b_max;
+                    pb.sort_center = 0.5f * (pb.bounds_min + pb.bounds_max);
+                }
+            };
+
+            if (ctx.pool != nullptr && dyn_emit_jobs.size() >= 8u) {
+                ctx.pool->parallel_for(static_cast<uint32_t>(dyn_emit_jobs.size()), 4u, JobPriority::Background,
+                                       [&](uint32_t begin, uint32_t end) { run_dyn_jobs(begin, end); });
+            } else {
+                run_dyn_jobs(0u, static_cast<uint32_t>(dyn_emit_jobs.size()));
+            }
+
+            for (size_t j = 0; j < dyn_emit_jobs.size(); ++j) {
+                auto& meta = scene.dynamic_entities[dyn_emit_jobs[j].meta_idx];
+                meta.local_mins = glm::min(meta.local_mins, job_mins[j]);
+                meta.local_maxs = glm::max(meta.local_maxs, job_maxs[j]);
             }
         }
     }
@@ -2951,7 +3238,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
 
     // 7d. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
     ctx.flush_pending_textures();
-    build_collision(bsp, vfs, scene);
+    build_collision(bsp, vfs, scene, ctx.pool);
     build_cubemap_probes(scene, options.solid_world_bvh);
 
     // 8. Load M10 navigation nodegraph (.ain from VFS, or fallback from BSP info_node* entities)

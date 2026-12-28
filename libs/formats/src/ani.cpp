@@ -451,7 +451,6 @@ bool append_track_to_bank(AnimTrackBank& bank, const BoneAnimTrack& src, uint32_
                 bank.rotations.push_back(encode_packed_quat(q0));
             } else {
                 ft.flags |= k_track_flag_anim_rot;
-                bank.rotations.reserve(bank.rotations.size() + num_frames);
                 for (uint32_t f = 0u; f < num_frames; ++f) {
                     bank.rotations.push_back(encode_packed_quat(src.rotations[f]));
                 }

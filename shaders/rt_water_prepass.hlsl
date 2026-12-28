@@ -1,6 +1,7 @@
 #define SLW_WATER_DEPTH_1X 1
 #include "common/types.hlsli"
 #include "common/rotor_wash.hlsli"
+#include "common/chemical.hlsli"
 
 [[vk::push_constant]]
 WaterPushConstants g_pc;
@@ -95,7 +96,9 @@ float4 PSMain(VSOutput input) : SV_Target0
     float tanSign = (input.worldTan.w < 0.0f) ? -1.0f : 1.0f;
     float3 tanY = cross(geomN, tanX) * tanSign;
 
-    float2 waveXY = tNormal.xy * 0.95f;
+    float2 waveXY = ((wm.flags & SLW_MAT_WATER_CHEMICAL) != 0u)
+        ? EvalChemicalWaveField(input.worldPos, tNormal, g_frame.camPosAndTime.w).waveSlope
+        : (tNormal.xy * 0.95f);
     waveXY += EvalRotorWash(input.worldPos, tanX, tanY, g_frame.rotorWashPosAndRadius,
                              g_frame.rotorWashParams, g_frame.camPosAndTime.w).waveSlope;
 
