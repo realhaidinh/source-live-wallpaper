@@ -2,6 +2,12 @@ add_library(slw_renderer STATIC
     src/rt_pipeline.cpp
     src/rt_scene.cpp
     src/world_renderer.cpp
+    src/world_renderer_draws.cpp
+    src/world_renderer_frame.cpp
+    src/world_renderer_passes.cpp
+    src/world_renderer_post.cpp
+    src/world_renderer_resources.cpp
+    src/world_renderer_scene.cpp
 )
 target_include_directories(slw_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(slw_renderer
