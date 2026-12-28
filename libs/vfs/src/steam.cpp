@@ -1,6 +1,8 @@
 #include "slw/vfs/steam.hpp"
 #include "slw/core/file_util.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/vfs/gameinfo.hpp"
+#include "slw/vfs/vpk.hpp"
 
 #include <algorithm>
 #include <array>
@@ -201,15 +203,28 @@ Result<std::string> parse_app_manifest_install_dir(std::string_view acf_text) {
     return make_error(ErrorCode::InvalidFormat, "appmanifest missing 'installdir' field");
 }
 
-Result<std::filesystem::path> find_hl2_game_dir() {
-    auto steam_roots = find_steam_roots();
-    if (steam_roots.empty()) {
-        return make_error(ErrorCode::IoError, "Steam installation not found");
-    }
+namespace {
 
+struct GameCatalogEntry {
+    std::string_view id;
+    std::string_view display_name;
+    uint32_t app_id;
+    std::string_view mod_dir;
+    std::string_view fallback_install_dir;
+};
+
+constexpr std::array<GameCatalogEntry, 2> k_game_catalog = { {
+    { "hl2", "Half-Life 2", k_half_life2_app_id, "hl2", "Half-Life 2" },
+    { "bms", "Black Mesa", k_black_mesa_app_id, "bms", "Black Mesa" },
+} };
+
+std::vector<std::filesystem::path> gather_steam_libraries() {
+    auto steam_roots = find_steam_roots();
     std::vector<std::filesystem::path> libraries;
     for (const auto& root : steam_roots) {
-        libraries.push_back(root);
+        if (std::find(libraries.begin(), libraries.end(), root) == libraries.end()) {
+            libraries.push_back(root);
+        }
         const auto vdf_path = root / "steamapps" / "libraryfolders.vdf";
         if (auto vdf_text = util::read_text_file(vdf_path); vdf_text && !vdf_text->empty()) {
             for (auto& lib : parse_library_folders_vdf(*vdf_text)) {
@@ -219,32 +234,76 @@ Result<std::filesystem::path> find_hl2_game_dir() {
             }
         }
     }
+    return libraries;
+}
 
+std::filesystem::path find_catalog_game_in_libraries(const GameCatalogEntry& entry,
+                                                     std::span<const std::filesystem::path> libraries) {
     std::error_code ec;
-    // Pass 1: authoritative check via appmanifest_220.acf
+    const std::string manifest_name = "appmanifest_" + std::to_string(entry.app_id) + ".acf";
+
+    // Pass 1: authoritative check via appmanifest_<appid>.acf
     for (const auto& lib : libraries) {
-        const auto acf_path = lib / "steamapps" / "appmanifest_220.acf";
+        const auto acf_path = lib / "steamapps" / manifest_name;
         if (std::filesystem::is_regular_file(acf_path, ec)) {
             if (auto acf_text = util::read_text_file(acf_path)) {
                 if (auto install_dir = parse_app_manifest_install_dir(*acf_text)) {
-                    const auto candidate = lib / "steamapps" / "common" / *install_dir / "hl2";
+                    const auto candidate = lib / "steamapps" / "common" / *install_dir / entry.mod_dir;
                     if (std::filesystem::is_regular_file(candidate / "gameinfo.txt", ec)) {
                         return candidate;
                     }
                 }
             }
         }
+        ec.clear();
     }
 
     // Pass 2: direct folder fallback
     for (const auto& lib : libraries) {
-        const auto candidate = lib / "steamapps" / "common" / "Half-Life 2" / "hl2";
+        const auto candidate = lib / "steamapps" / "common" / entry.fallback_install_dir / entry.mod_dir;
         if (std::filesystem::is_regular_file(candidate / "gameinfo.txt", ec)) {
             return candidate;
         }
+        ec.clear();
     }
 
-    return make_error(ErrorCode::IoError, "Half-Life 2 (app 220) installation not found in Steam libraries");
+    return {};
+}
+
+} // namespace
+
+std::vector<InstalledGame> discover_installed_games_in_libraries(std::span<const std::filesystem::path> libraries) {
+    std::vector<InstalledGame> out;
+    for (const auto& entry : k_game_catalog) {
+        auto game_dir = find_catalog_game_in_libraries(entry, libraries);
+        if (!game_dir.empty()) {
+            out.push_back(InstalledGame{
+                .id = std::string(entry.id),
+                .display_name = std::string(entry.display_name),
+                .app_id = entry.app_id,
+                .game_dir = std::move(game_dir),
+            });
+        }
+    }
+    return out;
+}
+
+std::vector<InstalledGame> discover_installed_games() {
+    const auto libraries = gather_steam_libraries();
+    return discover_installed_games_in_libraries(libraries);
+}
+
+Result<std::filesystem::path> find_game_dir(std::string_view game_id) {
+    for (auto& game : discover_installed_games()) {
+        if (util::equals_ignore_case(game.id, game_id)) {
+            return std::move(game.game_dir);
+        }
+    }
+    return make_error(ErrorCode::IoError, "Game '{}' installation not found in Steam libraries", game_id);
+}
+
+Result<std::filesystem::path> find_hl2_game_dir() {
+    return find_game_dir("hl2");
 }
 
 namespace {
@@ -289,6 +348,39 @@ bool mod_has_bsp_file(const std::filesystem::path& mod_dir, std::string_view map
     return rel_lower != rel && std::filesystem::is_regular_file(mod_dir / std::filesystem::path(rel_lower), ec);
 }
 
+bool is_path_inside_dir(const std::filesystem::path& candidate, const std::filesystem::path& dir) {
+    const auto norm_cand = clean_dir_path(candidate);
+    const auto norm_dir = clean_dir_path(dir);
+    const auto rel = norm_cand.lexically_relative(norm_dir);
+    if (rel.empty() || rel.is_absolute()) {
+        return false;
+    }
+    const auto first = *rel.begin();
+    return first != ".." && first != ".";
+}
+
+std::filesystem::path resolve_vpk_disk_path(const std::filesystem::path& declared_path) {
+    std::error_code ec;
+    const std::string ext_lower = util::to_lower_ascii(declared_path.extension().string());
+    if (ext_lower != ".vpk") {
+        return {};
+    }
+
+    const std::string stem_lower = util::to_lower_ascii(declared_path.stem().string());
+    if (!stem_lower.ends_with("_dir")) {
+        auto dir_candidate = declared_path.parent_path() / (declared_path.stem().string() + "_dir.vpk");
+        if (std::filesystem::is_regular_file(dir_candidate, ec)) {
+            return dir_candidate;
+        }
+        ec.clear();
+    }
+
+    if (std::filesystem::is_regular_file(declared_path, ec)) {
+        return declared_path;
+    }
+    return {};
+}
+
 } // namespace
 
 std::vector<std::filesystem::path> discover_hl2_episode_dirs(const std::filesystem::path& game_dir) {
@@ -325,8 +417,7 @@ std::vector<std::filesystem::path> discover_hl2_episode_dirs(const std::filesyst
     return dirs;
 }
 
-ResolvedMapMount resolve_hl2_map_game_dir(const std::filesystem::path& base_game_dir,
-                                          std::string_view map_name_or_path) {
+ResolvedMapMount resolve_map_game_dir(const std::filesystem::path& base_game_dir, std::string_view map_name_or_path) {
     const auto [mod_prefix, bare_map] = split_qualified_map(map_name_or_path);
     const auto episode_dirs = discover_hl2_episode_dirs(base_game_dir);
 
@@ -366,7 +457,12 @@ ResolvedMapMount resolve_hl2_map_game_dir(const std::filesystem::path& base_game
     return ResolvedMapMount{ episode_dirs.empty() ? base_game_dir : episode_dirs.front(), std::string(bare_map) };
 }
 
-std::vector<std::string> list_hl2_available_maps(const std::filesystem::path& base_game_dir) {
+ResolvedMapMount resolve_hl2_map_game_dir(const std::filesystem::path& base_game_dir,
+                                          std::string_view map_name_or_path) {
+    return resolve_map_game_dir(base_game_dir, map_name_or_path);
+}
+
+std::vector<std::string> list_available_maps(const std::filesystem::path& base_game_dir) {
     const auto episode_dirs = discover_hl2_episode_dirs(base_game_dir);
     std::vector<std::string> out;
     std::unordered_set<std::string> seen_stems;
@@ -374,26 +470,60 @@ std::vector<std::string> list_hl2_available_maps(const std::filesystem::path& ba
 
     for (const auto& dir : episode_dirs) {
         const std::string mod_name = util::to_lower_ascii(dir.filename().string());
+        std::vector<std::string> dir_stems;
+
         const std::filesystem::path maps_dir = dir / "maps";
-        if (!std::filesystem::is_directory(maps_dir, ec)) {
-            ec.clear();
-            continue;
+        if (std::filesystem::is_directory(maps_dir, ec)) {
+            for (const auto& entry : std::filesystem::directory_iterator(maps_dir, ec)) {
+                if (!entry.is_regular_file(ec)) {
+                    ec.clear();
+                    continue;
+                }
+                const std::string filename = entry.path().filename().string();
+                if (!util::ends_with_ignore_case(filename, ".bsp")) continue;
+                const std::string stem = util::to_lower_ascii(entry.path().stem().string());
+                if (!stem.empty()) {
+                    dir_stems.push_back(stem);
+                }
+            }
+        }
+        ec.clear();
+
+        if (auto search_paths = load_game_info_search_paths(dir); search_paths.has_value()) {
+            std::unordered_set<std::string> visited_vpks;
+            for (const auto& sp : *search_paths) {
+                if (sp.is_wildcard) continue;
+                if (!util::equals_ignore_case(sp.resolved.extension().string(), ".vpk")) continue;
+                if (!is_path_inside_dir(sp.resolved, dir)) continue;
+
+                const auto vpk_path = resolve_vpk_disk_path(sp.resolved);
+                if (vpk_path.empty()) continue;
+
+                const std::string vpk_key = util::to_lower_ascii(vpk_path.lexically_normal().string());
+                if (!visited_vpks.insert(vpk_key).second) continue;
+
+                if (auto vpk = VpkArchive::open(vpk_path); vpk.has_value()) {
+                    (*vpk)->for_each_file([&](std::string_view rel_path) {
+                        constexpr std::string_view k_maps_prefix = "maps/";
+                        constexpr std::string_view k_bsp_ext = ".bsp";
+                        if (!rel_path.starts_with(k_maps_prefix) || !rel_path.ends_with(k_bsp_ext)) {
+                            return;
+                        }
+                        const std::string_view rest = rel_path.substr(k_maps_prefix.size());
+                        if (rest.find('/') != std::string_view::npos) {
+                            return;
+                        }
+                        const std::string_view stem = rest.substr(0, rest.size() - k_bsp_ext.size());
+                        if (!stem.empty()) {
+                            dir_stems.emplace_back(stem);
+                        }
+                    });
+                }
+            }
         }
 
-        std::vector<std::string> dir_stems;
-        for (const auto& entry : std::filesystem::directory_iterator(maps_dir, ec)) {
-            if (!entry.is_regular_file(ec)) {
-                ec.clear();
-                continue;
-            }
-            const std::string filename = entry.path().filename().string();
-            if (!util::ends_with_ignore_case(filename, ".bsp")) continue;
-            const std::string stem = util::to_lower_ascii(entry.path().stem().string());
-            if (!stem.empty()) {
-                dir_stems.push_back(stem);
-            }
-        }
         std::sort(dir_stems.begin(), dir_stems.end());
+        dir_stems.erase(std::unique(dir_stems.begin(), dir_stems.end()), dir_stems.end());
 
         for (const std::string& stem : dir_stems) {
             if (seen_stems.insert(stem).second) {
@@ -406,6 +536,10 @@ std::vector<std::string> list_hl2_available_maps(const std::filesystem::path& ba
 
     std::sort(out.begin(), out.end());
     return out;
+}
+
+std::vector<std::string> list_hl2_available_maps(const std::filesystem::path& base_game_dir) {
+    return list_available_maps(base_game_dir);
 }
 
 } // namespace slw::vfs

@@ -16,6 +16,7 @@
 #include <lzma.h>
 #include <miniz.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -583,15 +584,15 @@ TEST_CASE("FileSystem::read_files_batch async I/O across VPK, loose, pakfile, an
     vfs.add_game_loose_dir(game_dir);
 
     const std::vector<std::string> batch_paths = {
-        "override.txt", "loose.txt",    "pak_entry.txt", "vpk_ext.txt",
+        "override.txt", "loose.txt",       "pak_entry.txt", "vpk_ext.txt",
         "vpk_emb.txt",  "vpk_bad_crc.txt", "vpk_trunc.txt", "does_not_exist.txt",
     };
 
     auto verify_batch = [&](slw::ThreadPool* pool) {
         std::vector<std::optional<slw::Result<slw::vfs::ReadFileResult>>> results(batch_paths.size());
         vfs.read_files_batch(
-            batch_paths,
-            [&](size_t idx, slw::Result<slw::vfs::ReadFileResult> res) { results[idx] = std::move(res); }, pool);
+            batch_paths, [&](size_t idx, slw::Result<slw::vfs::ReadFileResult> res) { results[idx] = std::move(res); },
+            pool);
 
         for (size_t i = 0; i < batch_paths.size(); ++i) {
             REQUIRE(results[i].has_value());
@@ -817,4 +818,119 @@ TEST_CASE("HL2 20th Anniversary bundled episodes discovery, resolution, and coll
     const auto solo_dirs = slw::vfs::discover_hl2_episode_dirs(solo.path / "mymod");
     REQUIRE(solo_dirs.size() == 1u);
     CHECK(solo_dirs[0].filename() == "mymod");
+}
+
+TEST_CASE("discover_installed_games_in_libraries finds HL2 and Black Mesa") {
+    TempDirGuard tmp("steam_multi_game");
+    const auto steamapps = tmp.path / "steamapps";
+
+    write_text_file(steamapps / "appmanifest_220.acf", R"(
+        "AppState"
+        {
+            "appid"         "220"
+            "name"          "Half-Life 2"
+            "installdir"    "Half-Life 2"
+        }
+    )");
+    const auto hl2_dir = steamapps / "common" / "Half-Life 2" / "hl2";
+    write_text_file(hl2_dir / "gameinfo.txt", "\"GameInfo\" { FileSystem { SearchPaths { } } }");
+
+    write_text_file(steamapps / "appmanifest_362890.acf", R"(
+        "AppState"
+        {
+            "appid"         "362890"
+            "name"          "Black Mesa"
+            "installdir"    "Black Mesa"
+        }
+    )");
+    const auto bms_dir = steamapps / "common" / "Black Mesa" / "bms";
+    write_text_file(bms_dir / "gameinfo.txt", "\"GameInfo\" { FileSystem { SearchPaths { } } }");
+
+    const std::array<std::filesystem::path, 1> libs = { tmp.path };
+    const auto games = slw::vfs::discover_installed_games_in_libraries(libs);
+
+    REQUIRE(games.size() == 2u);
+    CHECK(games[0].id == "hl2");
+    CHECK(games[0].display_name == "Half-Life 2");
+    CHECK(games[0].app_id == slw::vfs::k_half_life2_app_id);
+    CHECK(games[0].game_dir == hl2_dir);
+
+    CHECK(games[1].id == "bms");
+    CHECK(games[1].display_name == "Black Mesa");
+    CHECK(games[1].app_id == slw::vfs::k_black_mesa_app_id);
+    CHECK(games[1].game_dir == bms_dir);
+}
+
+TEST_CASE("list_available_maps enumerates VPK-packed maps alongside loose BSPs") {
+    TempDirGuard tmp("vpk_map_list");
+    const auto bms_dir = tmp.path / "bms";
+    const auto hl2_dir = tmp.path / "hl2";
+
+    write_text_file(bms_dir / "gameinfo.txt", R"(
+        "GameInfo"
+        {
+            game "Black Mesa"
+            FileSystem
+            {
+                SteamAppId 362890
+                SearchPaths
+                {
+                    game+mod    bms/bms_maps.vpk
+                    game        |all_source_engine_paths|hl2/hl2_misc.vpk
+                    game        |gameinfo_path|.
+                }
+            }
+        }
+    )");
+
+    auto build_minimal_vpk_v2 = [](std::initializer_list<std::pair<const char*, const char*>> dir_and_names) {
+        std::vector<std::byte> tree;
+        append_c_string(tree, "bsp");
+        for (const auto& [dir, name] : dir_and_names) {
+            append_c_string(tree, dir);
+            append_c_string(tree, name);
+            append_u32_le(tree, 0u); // crc32
+            append_u16_le(tree, 0u); // preload_bytes
+            append_u16_le(tree, slw::vfs::VpkArchive::k_embedded_archive_index);
+            append_u32_le(tree, 0u); // entry_offset
+            append_u32_le(tree, 0u); // entry_length
+            append_u16_le(tree, 0xFFFFu);
+            append_c_string(tree, ""); // end files in dir
+        }
+        append_c_string(tree, ""); // end dirs for bsp
+        append_c_string(tree, ""); // end extensions
+
+        std::vector<std::byte> vpk;
+        append_u32_le(vpk, slw::vfs::VpkArchive::k_signature);
+        append_u32_le(vpk, 2u);
+        append_u32_le(vpk, static_cast<uint32_t>(tree.size()));
+        append_u32_le(vpk, 0u);
+        append_u32_le(vpk, 0u);
+        append_u32_le(vpk, 0u);
+        append_u32_le(vpk, 0u);
+        append_bytes(vpk, tree);
+        return vpk;
+    };
+
+    // BMS VPK contains maps/background01.bsp, maps/background16.bsp, and a nested subdir map that should be ignored
+    const auto bms_vpk = build_minimal_vpk_v2({
+        { "maps", "background16" },
+        { "maps", "background01" },
+        { "maps/nested", "should_ignore" },
+    });
+    write_binary_file(bms_dir / "bms_maps_dir.vpk", bms_vpk);
+
+    // Inherited HL2 VPK outside bms/ should NOT leak into Black Mesa's map list
+    const auto hl2_vpk = build_minimal_vpk_v2({
+        { "maps", "hl2_only_map" },
+    });
+    write_binary_file(hl2_dir / "hl2_misc_dir.vpk", hl2_vpk);
+
+    // Loose BSPs: custom_test.bsp + duplicate background01.bsp to verify deduplication
+    write_text_file(bms_dir / "maps" / "custom_test.bsp", "BSP");
+    write_text_file(bms_dir / "maps" / "background01.bsp", "BSP");
+
+    const auto maps = slw::vfs::list_available_maps(bms_dir);
+    const std::vector<std::string> expected = { "background01", "background16", "custom_test" };
+    CHECK(maps == expected);
 }
