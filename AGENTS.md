@@ -27,7 +27,7 @@ libs/
   audio/         Portable miniaudio + dynamically loaded Steam Audio (Embree) engine (soundscripts, soundscapes, acoustics pathing, streaming LRU, equal-power/HRTF)
   ecs/           Shared EnTT (ENTT_NOEXCEPTION) components & Source lightstyle evaluator
   physics/       Portable Jolt Physics 5.3.0 rigid-body & constraint simulation (LUMP_PHYSCOLLIDE, .phy, buoyancy, rotor wash)
-  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v16), skeleton_pose
+  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v17), skeleton_pose
   sim/           Portable 20 Hz SimWorld (pure EnTT SimRegistry), EntityIoQueue, TripleBuffer, SimThread
   ipc/           Framed Named Pipe protocol (\\.\pipe\slw_ipc, user-SID restricted)
   rhi/           interface/ (handles/types) + vulkan/ (Vulkan 1.3 dynamic rendering, Sync2, bindless Set 0, optional VK_KHR_ray_tracing_pipeline / AS)

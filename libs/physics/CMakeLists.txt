@@ -16,6 +16,6 @@ FetchContent_Declare(jolt
 FetchContent_MakeAvailable(jolt)
 set(SLW_JOLT_LICENSE "${jolt_SOURCE_DIR}/LICENSE" PARENT_SCOPE)
 
-add_library(slw_physics STATIC src/world.cpp)
+add_library(slw_physics STATIC src/world.cpp src/rope.cpp)
 target_include_directories(slw_physics PUBLIC include)
 target_link_libraries(slw_physics PUBLIC slw_formats PRIVATE slw_no_exceptions Jolt)

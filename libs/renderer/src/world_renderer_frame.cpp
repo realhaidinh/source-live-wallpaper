@@ -1,5 +1,7 @@
 #include "world_renderer_internal.hpp"
 
+#include <limits>
+
 namespace slw::renderer {
 
 namespace {
@@ -203,6 +205,21 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             st.dirty = false;
         }
         m_impl->dirty_dynamic_entities.clear();
+        auto& rope_lookup = m_impl->scratch_rope_lookup;
+        rope_lookup.clear();
+        if (atmosphere) {
+            for (const auto& rope : atmosphere->ropes) {
+                if (rope.node_count < 2u || rope.node_count > physics::k_max_rope_nodes) continue;
+                rope_lookup[rope.entity_id] = &rope;
+                const auto state = m_impl->dynamic_entity_map.find(rope.entity_id);
+                if (state == entt::null) continue;
+                auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(state);
+                if (!st.is_rope) continue;
+                st.active_visible = rope.visible;
+                st.dirty = true;
+                m_impl->dirty_dynamic_entities.push_back(state);
+            }
+        }
         for (const auto& dt : dynamic_transforms) {
             entt::entity state_ent = m_impl->dynamic_entity_map.find(dt.entity_id);
             if (state_ent == entt::null) {
@@ -376,11 +393,27 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         // Collect visible dynamic prop batches via dedicated DynamicEntityLinkComponent view.
         auto dyn_prop_view =
             m_impl->render_registry
-                .view<const RenderPropBatchComponent, const CullBoundsComponent, const DynamicEntityLinkComponent>();
+                .view<const RenderPropBatchComponent, CullBoundsComponent, const DynamicEntityLinkComponent>();
         for (auto [ent, pb, cb, link] : dyn_prop_view.each()) {
             if (pb.index_count == 0 || link.state_entity == entt::null) continue;
             const auto& st = m_impl->render_registry.get<DynamicEntityStateComponent>(link.state_entity);
             if (!st.active_visible) continue;
+            if (st.is_rope && st.skeleton_index < m_impl->skeletons.size()) {
+                const auto& bones = m_impl->skeletons[st.skeleton_index].bones;
+                const auto it = rope_lookup.find(st.entity_id);
+                const physics::RopePose* rope = it == rope_lookup.end() ? nullptr : it->second;
+                glm::vec3 low(std::numeric_limits<float>::max());
+                glm::vec3 high(std::numeric_limits<float>::lowest());
+                for (size_t i = 0u; i < bones.size(); ++i) {
+                    const glm::vec3 point = rope && rope->node_count == bones.size() ? rope->points[i] : bones[i].pos;
+                    low = glm::min(low, point);
+                    high = glm::max(high, point);
+                }
+                // Width is clamped to 24 by the scene builder; pad by the maximum tube radius.
+                cb.bounds_min = low - glm::vec3(12.0f);
+                cb.bounds_max = high + glm::vec3(12.0f);
+                cb.sort_center = (low + high) * 0.5f;
+            }
             if (pb.body_part_index != scene::k_invalid_index && pb.body_part_model_count > 1u &&
                 pb.body_part_base > 0u) {
                 const uint32_t active_sub = (st.active_body_group / pb.body_part_base) % pb.body_part_model_count;
@@ -1382,6 +1415,17 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 if (skel.bones.empty()) continue;
                 const uint32_t bone_count = static_cast<uint32_t>(skel.bones.size());
                 if (local_bone_cursor + bone_count > k_max_bone_matrices) continue;
+
+                if (st.is_rope) {
+                    const auto it = m_impl->scratch_rope_lookup.find(st.entity_id);
+                    if (it != m_impl->scratch_rope_lookup.end() && it->second->node_count == bone_count) {
+                        scene::compute_rope_skin_matrices(skel, { it->second->points.data(), bone_count },
+                                                          { slot_bones + local_bone_cursor, bone_count });
+                        st.active_bone_offset = bone_slot_base + local_bone_cursor;
+                        local_bone_cursor += bone_count;
+                        continue;
+                    }
+                }
 
                 PoseEvalJob job{};
                 job.skeleton_index = st.skeleton_index;

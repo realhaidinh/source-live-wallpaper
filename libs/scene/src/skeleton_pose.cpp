@@ -575,4 +575,36 @@ void evaluate_skeleton_skin_matrices(const formats::ParsedSkeleton& skel, const 
     compute_skin_matrices(skel, pose, out_matrices, scratch);
 }
 
+void compute_rope_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const glm::vec3> points,
+                                std::span<SkinMatrix3x4> matrices) noexcept {
+    const size_t count = skel.bones.size();
+    if (count < 2u || points.size() != count || matrices.size() < count) return;
+    for (size_t i = 0u; i < count; ++i) {
+        const size_t before = i == 0u ? 0u : i - 1u;
+        const size_t after = std::min(i + 1u, count - 1u);
+        glm::vec3 from = skel.bones[after].pos - skel.bones[before].pos;
+        glm::vec3 to = points[after] - points[before];
+        glm::quat rotation(1.0f, 0.0f, 0.0f, 0.0f);
+        if (glm::length(from) > 1e-5f && glm::length(to) > 1e-5f) {
+            from = glm::normalize(from);
+            to = glm::normalize(to);
+            const float d = glm::clamp(glm::dot(from, to), -1.0f, 1.0f);
+            if (d < -0.9999f) {
+                const glm::vec3 axis = glm::normalize(glm::cross(
+                    from, std::abs(from.z) < 0.9f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(1.0f, 0.0f, 0.0f)));
+                rotation = glm::quat(0.0f, axis.x, axis.y, axis.z);
+            } else {
+                const glm::vec3 axis = glm::cross(from, to);
+                rotation = glm::normalize(glm::quat(1.0f + d, axis.x, axis.y, axis.z));
+            }
+        }
+        glm::mat4 matrix = glm::mat4_cast(rotation);
+        matrix[3] = glm::vec4(points[i] - rotation * skel.bones[i].pos, 1.0f);
+        for (int row = 0; row < 3; ++row) {
+            matrices[i].rows[static_cast<size_t>(row)] =
+                glm::vec4(matrix[0][row], matrix[1][row], matrix[2][row], matrix[3][row]);
+        }
+    }
+}
+
 } // namespace slw::scene

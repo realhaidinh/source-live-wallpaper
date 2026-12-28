@@ -99,4 +99,8 @@ void compute_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const 
 void evaluate_skeleton_skin_matrices(const formats::ParsedSkeleton& skel, const AnimEvalParams& params,
                                      std::vector<SkinMatrix3x4>& out_matrices, SkeletonPoseScratch* scratch = nullptr);
 
+// Deform cable rings around their bind centers; input and output remain in world space.
+void compute_rope_skin_matrices(const formats::ParsedSkeleton& skel, std::span<const glm::vec3> points,
+                                std::span<SkinMatrix3x4> matrices) noexcept;
+
 } // namespace slw::scene

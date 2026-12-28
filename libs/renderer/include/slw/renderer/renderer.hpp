@@ -1,4 +1,5 @@
 #pragma once
+#include "slw/physics/rope.hpp"
 
 #include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
@@ -128,6 +129,7 @@ struct AtmosphereParams {
     bool has_lights_override = false; // When true, replaces scene.dynamic_lights even if lights is empty
     std::span<const DynamicLightState> lights{};
     std::span<const DynamicAnimState> anims{};
+    std::span<const physics::RopePose> ropes{};
     RotorWashRenderState rotor_wash{};
     bool debug_clusters = false;
 };

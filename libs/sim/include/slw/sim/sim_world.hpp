@@ -168,6 +168,8 @@ private:
     void start_sequence_on_entity(entt::entity handle, AnimComponent& ac, int32_t new_seq, bool reset_cycle,
                                   uint32_t activator_id);
     void update_camera_snapshot();
+    void initialize_ropes(const formats::EntityList& list);
+    void run_rope_system(float dt);
     void update_fog_snapshot();
     void update_tonemap_snapshot();
     void seed_random(uint64_t seed) noexcept { m_rng_state = seed; }

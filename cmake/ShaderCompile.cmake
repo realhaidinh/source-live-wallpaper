@@ -33,7 +33,7 @@ function(slw_add_hlsl_shader)
         list(APPEND DEF_FLAGS "-D${DEF}")
     endforeach()
 
-    file(GLOB SLW_COMMON_SHADER_HEADERS "${CMAKE_SOURCE_DIR}/shaders/common/*.hlsli")
+    file(GLOB SLW_COMMON_SHADER_HEADERS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/shaders/common/*.hlsli")
 
     add_custom_command(
         OUTPUT "${OUT_SPV}"
@@ -70,7 +70,7 @@ function(slw_add_hlsl_rt_library)
         list(APPEND DEF_FLAGS "-D${DEF}")
     endforeach()
 
-    file(GLOB SLW_COMMON_SHADER_HEADERS "${CMAKE_SOURCE_DIR}/shaders/common/*.hlsli")
+    file(GLOB SLW_COMMON_SHADER_HEADERS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/shaders/common/*.hlsli")
 
     add_custom_command(
         OUTPUT "${OUT_SPV}"

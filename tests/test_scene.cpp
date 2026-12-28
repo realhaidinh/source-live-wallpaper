@@ -1769,6 +1769,41 @@ TEST_CASE("move_rope emits outward CCW catenary tube geometry and sanitizes NaN 
     CHECK(outward_count == pb.index_count / 3u);
 }
 
+TEST_CASE("Parented crane ropes use deformable geometry instead of a baked world-space cable") {
+    TempDirGuard tmp("moving_rope");
+    write_text_file(tmp.path / "materials/cable/cable.vmt", R"("Cable" { "$nocull" "1" })");
+    slw::vfs::FileSystem vfs;
+    vfs.add_game_loose_dir(tmp.path);
+    slw::formats::BspFile bsp{};
+    auto ents = slw::formats::parse_entity_lump(R"(
+{ "classname" "info_target" "targetname" "load" "origin" "0 0 0" }
+{ "classname" "move_rope" "origin" "0 0 200" "NextKey" "end" "Slack" "0" }
+{ "classname" "keyframe_rope" "targetname" "end" "origin" "0 0 20" "parentname" "load" }
+)");
+    REQUIRE(ents.has_value());
+    bsp.entities = std::move(*ents);
+    slw::scene::SceneBuildOptions opt{};
+    opt.decode_textures = false;
+    auto scene = slw::scene::build_world_scene(bsp, vfs, "moving_rope", opt);
+    REQUIRE(scene.has_value());
+    REQUIRE(scene->prop_batches.size() == 1u);
+    const auto& cable = scene->prop_batches.front();
+    CHECK(cable.is_skinned);
+    CHECK(cable.entity_id == 1u);
+    CHECK(cable.skeleton_index < scene->skeletons.size());
+    CHECK(!scene->skinned_vertices.empty());
+    REQUIRE(scene->dynamic_entities.size() == 1u);
+    CHECK(scene->dynamic_entities[0].is_rope);
+    const auto cache_path = tmp.path / "rope.slwcache";
+    REQUIRE(slw::scene::save_scene_cache(cache_path, *scene, 42u, opt).has_value());
+    auto cached = slw::scene::load_scene_cache(cache_path, 42u, opt);
+    REQUIRE(cached.has_value());
+    REQUIRE(cached->dynamic_entities.size() == 1u);
+    CHECK(cached->dynamic_entities[0].is_rope);
+    CHECK(cached->prop_batches[0].is_skinned);
+    CHECK(cached->skeletons[cable.skeleton_index].bones.size() == 7u);
+}
+
 TEST_CASE("FrustumCullSoa matches FrustumPlanes::intersects_aabb across sizes, boundaries, and NaN") {
     const glm::mat4 proj = slw::math::make_perspective_vulkan_zo(75.0f, 16.0f / 9.0f, 4.0f, 2000.0f);
     const glm::mat4 view =

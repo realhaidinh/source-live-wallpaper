@@ -861,6 +861,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         if (auto t4 = src.find_string("target4")) cs.targets[3] = std::string(util::trim_ascii(*t4));
         m_registry.emplace_or_replace<ChoreographedSceneComponent>(h, std::move(cs));
     }
+    initialize_ropes(list);
     run_audio_system();
 }
 
@@ -3017,6 +3018,7 @@ void SimWorld::step(double dt) {
 
     // 4. Resolve parent->child hierarchy, lightstyles, and snapshots directly from SimRegistry
     resolve_hierarchy();
+    run_rope_system(fdt);
     // Runtime SetParent transfers transform authority to the hierarchy until ClearParent.
     auto parented = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::ParentLink>();
     for (auto [h, id, wt, link] : parented.each()) {
@@ -3113,6 +3115,33 @@ void SimWorld::write_snapshot(SimSnapshot& out_snapshot) const {
     out_snapshot.camera = m_camera;
     out_snapshot.fog = m_fog;
     out_snapshot.tonemap = m_tonemap;
+
+    out_snapshot.ropes.clear();
+    auto rope_parent = [&](entt::entity handle) -> std::optional<RopeAnchorSnapshot> {
+        const auto* link = m_registry.try_get<ecs::ParentLink>(handle);
+        if (!link || !m_registry.valid(link->parent)) return std::nullopt;
+        const auto& parent = m_registry.get<ecs::WorldTransform>(link->parent);
+        const auto& child = m_registry.get<ecs::WorldTransform>(handle);
+        // A reparent on this tick has no matching previous attachment frame.
+        if (glm::distance(parent.prev_pos + parent.prev_rot * link->local_pos_offset, child.prev_pos) > 1e-3f)
+            return std::nullopt;
+        return RopeAnchorSnapshot{ parent.prev_pos, parent.pos, parent.prev_rot, parent.rot, link->local_pos_offset };
+    };
+    auto rope_view = m_registry.view<const ecs::EntityId, const RopeComponent, const ecs::Visibility>();
+    for (auto [handle, id, rope, vis] : rope_view.each()) {
+        RopeSnapshot dst{};
+        dst.entity_id = id.value;
+        dst.node_count = rope.simulation.node_count();
+        const auto* end_vis = m_registry.try_get<ecs::Visibility>(rope.end);
+        dst.visible = vis.alive && vis.visible && end_vis && end_vis->alive;
+        const auto previous = rope.simulation.previous_positions();
+        const auto current = rope.simulation.positions();
+        std::copy(previous.begin(), previous.end(), dst.prev_points.begin());
+        std::copy(current.begin(), current.end(), dst.curr_points.begin());
+        dst.start_parent = rope_parent(handle);
+        if (m_registry.valid(rope.end)) dst.end_parent = rope_parent(rope.end);
+        out_snapshot.ropes.push_back(dst);
+    }
 
     out_snapshot.transforms.clear();
     auto tr_view =

@@ -29,6 +29,7 @@ class TriangleBvh;
 namespace slw::scene {
 
 inline constexpr uint32_t k_invalid_index = UINT32_MAX;
+inline constexpr float k_rope_vertex_tint = 0.03f;
 
 // Interleaved world/displacement/brush vertex (64 bytes, 16-byte aligned).
 // Winding convention: standard mathematical CCW when viewed from the front face
@@ -265,6 +266,7 @@ struct DynamicEntityMeta {
     bool hold_animation = false;
     bool random_animation = false;
     float playback_rate = 1.0f;
+    bool is_rope = false; // Procedural cable skin; model transform stays identity (nodes are world-space).
 };
 
 // 2D Skybox cubemap face order matching Source naming: bk, dn, ft, lf, rt, up.

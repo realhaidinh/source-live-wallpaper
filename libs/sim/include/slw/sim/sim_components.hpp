@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/formats/entity.hpp"
+#include "slw/physics/rope.hpp"
 #include "slw/sim/sim_snapshot.hpp"
 
 #include <entt/entity/entity.hpp>
@@ -64,6 +65,11 @@ struct EntityIoComponent {
 
 // Zero-size EnTT tag components for packed view iteration in write_snapshot().
 struct RenderTrackedTag {};
+
+struct RopeComponent {
+    entt::entity end = entt::null;
+    physics::Rope simulation;
+};
 
 // Per-entity memoization stamp for allocation-free resolve_hierarchy().
 struct HierarchyVisit {

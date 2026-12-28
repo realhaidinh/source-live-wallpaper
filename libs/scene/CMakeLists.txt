@@ -15,6 +15,7 @@ target_link_libraries(slw_scene
         slw_core
         slw_ecs
         slw_formats
+        slw_physics
     PRIVATE
         LZ4::lz4
         slw_no_exceptions

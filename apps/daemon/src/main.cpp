@@ -696,6 +696,7 @@ struct RenderRuntime {
     std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
     std::vector<slw::renderer::DynamicAnimState> dynamic_anims;
+    std::vector<slw::physics::RopePose> dynamic_ropes;
     std::chrono::steady_clock::time_point anim_start_time = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point last_frame_time = std::chrono::steady_clock::now();
     DaemonSharedState* shared_state = nullptr;
@@ -787,6 +788,7 @@ struct RenderRuntime {
         dynamic_sprites.clear();
         dynamic_lights.clear();
         dynamic_anims.clear();
+        dynamic_ropes.clear();
         loaded_map.clear();
         has_loaded_scene = false;
         clear_in_flight();
@@ -869,7 +871,7 @@ struct RenderRuntime {
         ent_bounds.reserve(scene.dynamic_entities.size());
         for (const auto& de : scene.dynamic_entities) {
             ent_bounds.push_back(slw::sim::EntityBounds{ de.entity_id, de.local_mins, de.local_maxs });
-            if (de.skeleton_index != slw::scene::k_invalid_index) {
+            if (!de.is_rope && de.skeleton_index != slw::scene::k_invalid_index) {
                 skel_bindings.push_back(slw::sim::EntitySkeletonBinding{ de.entity_id, de.skeleton_index,
                                                                          de.initial_sequence, de.hold_animation,
                                                                          de.random_animation, de.playback_rate });
@@ -909,6 +911,7 @@ struct RenderRuntime {
         dynamic_sprites.clear();
         dynamic_lights.clear();
         dynamic_anims.clear();
+        dynamic_ropes.clear();
         anim_start_time = std::chrono::steady_clock::now();
         last_frame_time = anim_start_time;
         start_sim();
@@ -1452,6 +1455,11 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         atmo.has_lights_override = true;
         atmo.lights = rt.dynamic_lights;
         atmo.anims = rt.dynamic_anims;
+        rt.dynamic_ropes.resize(snap.ropes.size());
+        for (size_t i = 0u; i < snap.ropes.size(); ++i) {
+            rt.dynamic_ropes[i] = slw::sim::interpolate_rope(snap.ropes[i], sim_alpha);
+        }
+        atmo.ropes = rt.dynamic_ropes;
         if (snap.rotor_wash.active) {
             // Avoid interpolating across a jump when a different helicopter or water elevation becomes active.
             const bool snap_wash =

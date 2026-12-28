@@ -1,4 +1,5 @@
 #include "slw/scene/scene_builder.hpp"
+#include "slw/scene/skeleton_pose.hpp"
 #include "slw/sim/sim_world.hpp"
 #include "slw/vfs/steam.hpp"
 #include <algorithm>
@@ -19,6 +20,70 @@ slw::formats::CollisionData cube() {
     return data;
 }
 } // namespace
+
+TEST_CASE("Rope dynamics pin moving endpoints, sag under gravity, and remain bounded") {
+    slw::physics::Rope rope;
+    rope.reset({ 0, 0, 100 }, { 100, 0, 100 }, 25.0f, 9u);
+    for (int i = 0; i < 200; ++i)
+        rope.step({ 0, 0, 100 }, { 100, 0, 100 }, 0.05f);
+    REQUIRE(rope.positions().size() == 9u);
+    CHECK(rope.positions().front() == glm::vec3(0, 0, 100));
+    CHECK(rope.positions().back() == glm::vec3(100, 0, 100));
+    CHECK(rope.positions()[4].z < 85.0f);
+    for (size_t i = 1u; i < rope.positions().size(); ++i) {
+        CHECK(glm::distance(rope.positions()[i - 1u], rope.positions()[i]) == doctest::Approx(15.625f).epsilon(0.03));
+    }
+    rope.step({ 10, 20, 100 }, { 110, 20, 100 }, 0.05f);
+    CHECK(rope.previous_positions().front() == glm::vec3(0, 0, 100));
+    CHECK(rope.positions().front() == glm::vec3(10, 20, 100));
+    CHECK(rope.positions().back() == glm::vec3(110, 20, 100));
+    for (int i = 0; i < 200; ++i)
+        rope.step({ 10, 20, 100 }, { 10, 20, 100 }, 0.25f);
+    for (const auto& point : rope.positions()) {
+        CHECK(std::isfinite(point.x));
+        CHECK(std::isfinite(point.y));
+        CHECK(std::isfinite(point.z));
+        CHECK(glm::distance(point, glm::vec3(10, 20, 100)) < 130.0f);
+    }
+    rope.step({ 2000, 0, 100 }, { 2100, 0, 100 }, 0.05f);
+    CHECK(rope.previous_positions().front() == rope.positions().front());
+    CHECK(rope.positions().back() == glm::vec3(2100, 0, 100));
+}
+
+TEST_CASE("Rope skins rotate each tube ring onto the simulated centerline without changing its radius") {
+    slw::formats::ParsedSkeleton skeleton;
+    skeleton.bones.resize(3u);
+    for (size_t i = 0u; i < 3u; ++i)
+        skeleton.bones[i].pos = { 0, 0, static_cast<float>(i) * 10.0f };
+    const std::array<glm::vec3, 3> points{ glm::vec3(10, 20, 0), glm::vec3(20, 20, 0), glm::vec3(30, 20, 0) };
+    std::array<slw::scene::SkinMatrix3x4, 3> matrices{};
+    slw::scene::compute_rope_skin_matrices(skeleton, points, matrices);
+    for (size_t i = 0u; i < points.size(); ++i) {
+        const glm::vec4 center(skeleton.bones[i].pos, 1.0f);
+        const glm::vec4 edge(skeleton.bones[i].pos + glm::vec3(1, 0, 0), 1.0f);
+        const auto& rows = matrices[i].rows;
+        const glm::vec3 transformed(glm::dot(rows[0], center), glm::dot(rows[1], center), glm::dot(rows[2], center));
+        const glm::vec3 rim(glm::dot(rows[0], edge), glm::dot(rows[1], edge), glm::dot(rows[2], edge));
+        CHECK(glm::distance(transformed, points[i]) < 1e-4f);
+        CHECK(glm::distance(rim, points[i] + glm::vec3(0, 0, -1)) < 1e-4f);
+    }
+}
+
+TEST_CASE("Slack rope motion stays continuous when the integration substep duration changes") {
+    slw::physics::Rope reference;
+    reference.reset({ 0, 0, 100 }, { 100, 0, 100 }, 25.0f, 9u);
+    for (int i = 0; i < 200; ++i)
+        reference.step({ 0, 0, 100 }, { 100, 0, 100 }, 0.05f);
+    reference.step({ 0, 0, 100 }, { 110, 0, 100 }, 0.05f);
+    auto subdivided = reference;
+    reference.step({ 0, 0, 100 }, { 110, 0, 100 }, 0.0083f);
+    subdivided.step({ 0, 0, 100 }, { 110, 0, 100 }, 0.00834f);
+    for (size_t i = 0; i < reference.positions().size(); ++i) {
+        // Allow the first-order integration/constraint error, not a doubled speed
+        // (which displaces this 100-unit cable by over 1.6 units in one frame).
+        CHECK(glm::distance(reference.positions()[i], subdivided.positions()[i]) < 0.3f);
+    }
+}
 
 TEST_CASE("M13 PHY rejects truncated records, cyclic nodes and out-of-range vertices atomically") {
     std::vector<std::byte> bytes(20 + 28 + 48 + 16 + 16 + 64 + 28);
@@ -218,6 +283,22 @@ TEST_CASE("M13 real background02 maintains suspended crate, locked gear and buoy
     REQUIRE(scene.has_value());
     slw::sim::SimWorld world;
     world.load(scene->entities, {}, scene->collision);
+    slw::sim::SimSnapshot rope_snapshot;
+    world.write_snapshot(rope_snapshot);
+    REQUIRE_FALSE(rope_snapshot.ropes.empty());
+    const auto initial_ropes = rope_snapshot.ropes;
+    auto check_rope_anchors = [&] {
+        world.write_snapshot(rope_snapshot);
+        for (const auto& rope : rope_snapshot.ropes) {
+            const auto handle = world.find_entity(rope.entity_id);
+            const auto& cable = world.registry().get<slw::sim::RopeComponent>(handle);
+            const auto& start = world.registry().get<slw::ecs::WorldTransform>(handle);
+            const auto& end = world.registry().get<slw::ecs::WorldTransform>(cable.end);
+            REQUIRE(rope.node_count >= 2u);
+            CHECK(glm::distance(rope.curr_points[0], start.pos) < 1e-4f);
+            CHECK(glm::distance(rope.curr_points[rope.node_count - 1u], end.pos) < 1e-4f);
+        }
+    };
     std::vector<slw::sim::WaterSurfaceBox> water;
     for (auto& b : scene->batches)
         if (b.is_water && !b.is_3d_skybox && scene->materials[b.material_index].is_water_above &&
@@ -231,8 +312,20 @@ TEST_CASE("M13 real background02 maintains suspended crate, locked gear and buoy
         return world.registry().get<slw::ecs::WorldTransform>(world.find_first_handle_by_target(name));
     };
     auto gear = transform("gear_assembly");
-    for (int i = 0; i < 600; ++i)
+    for (int i = 0; i < 600; ++i) {
         world.step();
+        if (i % 20 == 0) check_rope_anchors();
+    }
+    check_rope_anchors();
+    bool rope_moved = false;
+    for (size_t i = 0; i < initial_ropes.size(); ++i) {
+        const auto& before = initial_ropes[i];
+        const auto& after = rope_snapshot.ropes[i];
+        rope_moved |=
+            glm::distance(before.curr_points[0], after.curr_points[0]) > 0.1f ||
+            glm::distance(before.curr_points[before.node_count - 1u], after.curr_points[after.node_count - 1u]) > 0.1f;
+    }
+    CHECK(rope_moved);
     CHECK(glm::distance(gear.pos, transform("gear_assembly").pos) < 0.01f);
     CHECK(glm::dot(gear.rot, transform("gear_assembly").rot) > 0.9999f);
     CHECK(transform("crate").pos.z > 0);

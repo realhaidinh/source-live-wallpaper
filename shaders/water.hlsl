@@ -1,6 +1,7 @@
 #include "common/types.hlsli"
 #include "common/materials.hlsli"
 #include "common/clustered.hlsli"
+#include "common/rotor_wash.hlsli"
 
 [[vk::push_constant]]
 WaterPushConstants g_pc;
@@ -95,25 +96,6 @@ VSOutput VSMain(VSInput input)
     return o;
 }
 
-float WaterHash21(float2 p)
-{
-    p = frac(p * float2(123.34f, 456.21f));
-    p += dot(p, p + 45.32f);
-    return frac(p.x * p.y);
-}
-
-float WaterValueNoise(float2 p)
-{
-    float2 i = floor(p);
-    float2 f = frac(p);
-    f = f * f * (3.0f - 2.0f * f);
-    float a = WaterHash21(i);
-    float b = WaterHash21(i + float2(1.0f, 0.0f));
-    float c = WaterHash21(i + float2(0.0f, 1.0f));
-    float d = WaterHash21(i + float2(1.0f, 1.0f));
-    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-}
-
 float3 SampleAnimatedNormal(uint texIdx, uint texIdxNext, float blend, float2 uv, bool isSnorm)
 {
     float4 raw = g_textures[texIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv);
@@ -193,71 +175,16 @@ float4 PSMain(VSOutput input) : SV_Target0
     float2 waveXY = tNormal.xy * 0.95f;
     bool isSky3D = (g_pc.drawFlags & SLW_MAT_SKY3D) != 0u;
 
-    // Helicopter rotor-wash organic wave distortion, directional wake & lacy spray foam (early-out outside radius).
-    float washFoam = 0.0f;
-    float washRippleShade = 0.0f;
-    float washStrength = g_frame.rotorWashParams.x;
-    if (aboveWater && !isSky3D && washStrength > 1e-3f)
+    RotorWashSample wash = (RotorWashSample)0;
+    if (aboveWater && !isSky3D)
     {
-        float2 heliVel = g_frame.rotorWashParams.zw;
-        float velLen = length(heliVel);
-        float2 velDir = (velLen > 10.0f) ? (heliVel / velLen) : float2(0.0f, 1.0f);
-        float2 velSide = float2(-velDir.y, velDir.x);
-
-        // Shift center slightly behind helicopter velocity and elongate into a trailing wake oval.
-        float wakeLag = saturate(velLen / 650.0f) * 85.0f;
-        float2 washCenter = g_frame.rotorWashPosAndRadius.xy - velDir * wakeLag;
-        float2 toWash = input.worldPos.xy - washCenter;
-        float washR = max(g_frame.rotorWashPosAndRadius.w, 64.0f);
-        float along = dot(toWash, velDir) / (1.0f + saturate(velLen / 750.0f) * 0.38f);
-        float across = dot(toWash, velSide);
-        float dWash = length(float2(along, across));
-        float outerR = washR * 1.65f;
-
-        if (dWash < outerR && abs(input.worldPos.z - g_frame.rotorWashPosAndRadius.z) < 24.0f)
-        {
-            float simT = g_frame.camPosAndTime.w;
-            float toWashLen = length(toWash);
-            float2 dirWash = (toWashLen > 1e-3f) ? (toWash / toWashLen) : float2(1.0f, 0.0f);
-            float2 tangentWash = float2(-dirWash.y, dirWash.x);
-
-            // Organic turbulence warp breaks up rigid circular rings into realistic gusty air-blast waves.
-            float2 pN0 = input.worldPos.xy * 0.011f - dirWash * (simT * 1.8f);
-            float2 pN1 = input.worldPos.xy * 0.026f - dirWash * (simT * 3.4f) + float2(17.3f, -9.1f);
-            float2 pN2 = input.worldPos.xy * 0.062f - dirWash * (simT * 5.6f) + float2(-23.7f, 14.9f);
-            float n0 = WaterValueNoise(pN0);
-            float n1 = WaterValueNoise(pN1);
-            float n2 = WaterValueNoise(pN2);
-            float warp = (n0 - 0.5f) * 58.0f + (n1 - 0.5f) * 26.0f;
-
-            float dWarped = dWash + warp;
-            float normR = dWash / washR;
-            float env = (1.0f - smoothstep(0.60f, 1.65f, normR)) * washStrength;
-
-            // Layered expanding wave packets with asymmetric steep crests and broad troughs.
-            float phaseA = dWarped * 0.058f - simT * 10.8f;
-            float phaseB = dWarped * 0.112f - simT * 15.2f + n0 * 2.1f;
-            float waveA = sin(phaseA);
-            float crestA = pow(max(saturate(waveA * 0.5f + 0.5f), 1e-4f), 2.2f) * 2.0f - 0.7f;
-            float waveB = sin(phaseB) * 0.45f;
-            float chop = (n1 - 0.5f) * 1.6f + (n2 - 0.5f) * 1.1f;
-
-            float radialSlope = env * (crestA * 1.15f + waveB * 0.85f + chop * 0.65f) * 1.65f;
-            float swirlSlope = env * (n1 - 0.5f) * 0.65f;
-            waveXY += dirWash * radialSlope + tangentWash * swirlSlope;
-            washRippleShade = env * (crestA * 0.30f + waveB * 0.14f);
-
-            // Ridged lacy foam filaments clinging to expanding wave crests + frothy core spray.
-            float ridge = 1.0f - abs(n1 * 2.0f - 1.0f);
-            float fineSpray = smoothstep(0.30f, 0.88f, n2);
-            float outerRing = smoothstep(0.18f, 0.48f, normR) * (1.0f - smoothstep(0.75f, 1.38f, normR));
-            float innerChurn = (1.0f - smoothstep(0.0f, 0.52f, normR)) * 0.70f;
-            float crestMask = smoothstep(0.18f, 0.92f, crestA * 0.5f + 0.5f);
-            float filament = saturate(ridge * 0.72f + fineSpray * 0.52f);
-            float sprayMask = outerRing * (0.38f + 0.85f * crestMask) + innerChurn * (0.45f + 0.55f * crestMask);
-            washFoam = saturate(sprayMask * filament * smoothstep(0.18f, 0.78f, n0 * 0.55f + n1 * 0.65f) * washStrength * 1.95f);
-        }
+        wash = EvalRotorWash(input.worldPos, tanX, tanY, g_frame.rotorWashPosAndRadius,
+                             g_frame.rotorWashParams, g_frame.camPosAndTime.w);
     }
+    waveXY += wash.waveSlope;
+    float washFoam = wash.foam;
+    float washRippleShade = wash.rippleShade;
+    float washTurbulence = wash.turbulence;
 
     float3 waveN = normalize(geomN + tanX * waveXY.x + tanY * waveXY.y);
 
@@ -441,8 +368,8 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
     if (washFoam > 1e-3f)
     {
-        float3 sprayTint = lerp(fogColor * 1.55f + float3(0.42f, 0.45f, 0.46f),
-                                g_frame.sunColorAndRoughness.rgb * max(g_frame.sunDirAndIntensity.w * 0.95f, 0.90f),
+        float3 sprayTint = lerp(saturate(fogColor * 1.55f + float3(0.42f, 0.45f, 0.46f)),
+                                saturate(g_frame.sunColorAndRoughness.rgb * max(g_frame.sunDirAndIntensity.w * 0.95f, 0.90f)),
                                 0.52f);
         finalRgb = lerp(finalRgb, sprayTint, washFoam * shoreWashFade * 0.92f);
     }
@@ -452,7 +379,8 @@ float4 PSMain(VSOutput input) : SV_Target0
         g_frame.sunDirAndIntensity.w > 0.0f)
     {
         float3 sunDir = normalize(g_frame.sunDirAndIntensity.xyz);
-        float roughness = clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);
+        float roughness = lerp(clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f),
+                               clamp(g_frame.sunColorAndRoughness.w, 0.24f, 0.5f), washTurbulence);
         float spec = EvalGgxSpecular(waveN, V, sunDir, roughness);
         finalRgb += g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * spec * fresnel);
     }
@@ -460,7 +388,8 @@ float4 PSMain(VSOutput input) : SV_Target0
     // Clustered forward: dynamic non-baked lights add specular glints only (no diffuse wash).
     if (aboveWater && !isSky3D)
     {
-        float roughness = clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f);
+        float roughness = lerp(clamp(g_frame.sunColorAndRoughness.w, 0.03f, 0.5f),
+                               clamp(g_frame.sunColorAndRoughness.w, 0.24f, 0.5f), washTurbulence);
         finalRgb += EvalClusteredWaterSpecular(
             input.position.xy, input.viewDepth, input.worldPos, waveN, V, roughness, fresnel);
     }

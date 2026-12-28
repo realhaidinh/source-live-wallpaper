@@ -2,6 +2,7 @@
 
 #include "compact_indices.hpp"
 #include "monitor_light_culling.hpp"
+#include "prop_tint.hpp"
 #include "rt_pipeline.hpp"
 #include "rt_scene.hpp"
 #include "shadow_cascade.hpp"
@@ -290,6 +291,7 @@ struct DynamicEntityStateComponent {
     uint32_t active_bone_offset = 0u;
     bool active_visible = true;
     bool dirty = false;
+    bool is_rope = false;
 };
 static_assert(sizeof(DynamicEntityStateComponent) <= 112u);
 
@@ -1455,6 +1457,7 @@ struct WorldRenderer::Impl {
     std::vector<scene::SkinMatrix3x4> scratch_entity_skin_mats;
     std::vector<PoseEvalJob> scratch_pose_jobs;
     std::unordered_map<uint32_t, const DynamicAnimState*> scratch_anim_lookup;
+    std::unordered_map<uint32_t, const physics::RopePose*> scratch_rope_lookup;
     ThreadPool* thread_pool = nullptr;
     rhi::BufferHandle water_materials_buffer{};
     rhi::TextureHandle lightmap_tex{};

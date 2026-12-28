@@ -1344,6 +1344,83 @@ TEST_CASE("SimWorld buoyancy and env_physimpact edge cases: dead, wrong target, 
     CHECK(world.registry().get<slw::sim::BuoyancyComponent>(h_live).home_pos == orig_home);
 }
 
+TEST_CASE("SimWorld crane rope endpoints follow rotating parents on the same tick and interpolate together") {
+    auto entities = slw::formats::parse_entity_lump(R"(
+{ "classname" "func_rotating" "targetname" "load" "origin" "0 0 0" "maxspeed" "90" "spawnflags" "1" }
+{ "classname" "move_rope" "targetname" "rope" "origin" "100 0 200" "NextKey" "end" }
+{ "classname" "keyframe_rope" "targetname" "end" "origin" "100 0 0" "parentname" "load" }
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    slw::sim::SimSnapshot snapshot;
+    world.write_snapshot(snapshot);
+    REQUIRE(snapshot.ropes.size() == 1u);
+    CHECK(snapshot.ropes[0].curr_points[0] == glm::vec3(100, 0, 200));
+    const auto end = world.find_first_handle_by_target("end");
+    const auto& anchor = world.registry().get<slw::ecs::WorldTransform>(end);
+    for (int i = 0; i < 20; ++i) {
+        world.step();
+        world.write_snapshot(snapshot);
+        const auto& rope = snapshot.ropes[0];
+        CHECK(rope.curr_points[rope.node_count - 1u] == anchor.pos);
+        CHECK(rope.prev_points[rope.node_count - 1u] == anchor.prev_pos);
+    }
+    CHECK(glm::distance(anchor.pos, glm::vec3(100, 0, 0)) > 20.0f);
+    slw::sim::RopeSnapshot sample{};
+    sample.entity_id = 42u;
+    sample.node_count = 2u;
+    sample.prev_points[0] = { 0, 0, 100 };
+    sample.curr_points[0] = { 40, 20, 100 };
+    sample.prev_points[1] = { 0, 0, 0 };
+    sample.curr_points[1] = { 20, 40, 0 };
+    const auto interpolated = slw::sim::interpolate_rope(sample, 0.25f);
+    CHECK(interpolated.entity_id == 42u);
+    CHECK(interpolated.points[0] == glm::vec3(10, 5, 100));
+    CHECK(interpolated.points[1] == glm::vec3(5, 10, 0));
+    world.dispatch_input("end", "Kill");
+    world.step();
+    world.write_snapshot(snapshot);
+    CHECK_FALSE(snapshot.ropes[0].visible);
+}
+
+TEST_CASE("SimWorld rope NextKey selects rope nodes when another entity shares their targetname") {
+    auto entities = slw::formats::parse_entity_lump(R"(
+{ "classname" "info_target" "targetname" "load" }
+{ "classname" "logic_relay" "targetname" "end" }
+{ "classname" "move_rope" "origin" "0 0 200" "NextKey" "end" }
+{ "classname" "keyframe_rope" "targetname" "end" "origin" "0 0 20" "parentname" "load" }
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    slw::sim::SimSnapshot snapshot;
+    world.write_snapshot(snapshot);
+    REQUIRE(snapshot.ropes.size() == 1u);
+    CHECK(snapshot.ropes[0].curr_points[snapshot.ropes[0].node_count - 1u] == glm::vec3(0, 0, 20));
+}
+
+TEST_CASE("Rope render anchors follow the same rotation arc as their rendered parent") {
+    auto entities = slw::formats::parse_entity_lump(R"(
+{ "classname" "func_rotating" "targetname" "load" "maxspeed" "600" "spawnflags" "1" }
+{ "classname" "move_rope" "origin" "100 0 200" "NextKey" "end" }
+{ "classname" "keyframe_rope" "targetname" "end" "origin" "100 0 0" "parentname" "load" }
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    world.step();
+    slw::sim::SimSnapshot snapshot;
+    world.write_snapshot(snapshot);
+    REQUIRE(snapshot.ropes.size() == 1u);
+    const auto pose = slw::sim::interpolate_rope(snapshot.ropes[0], 0.5f);
+    const auto& end = pose.points[pose.node_count - 1u];
+    // 600 degrees/s at 20 Hz: halfway through this tick is 15 degrees.
+    CHECK(end.x == doctest::Approx(96.59258f).epsilon(1e-5));
+    CHECK(end.y == doctest::Approx(25.88190f).epsilon(1e-5));
+    CHECK(pose.points[0] == glm::vec3(100, 0, 200));
+}
+
 TEST_CASE("SimWorld exports helicopter rotor-wash state over water surfaces") {
     constexpr std::string_view k_ent =
         "{\n"

@@ -994,13 +994,14 @@ int main(int argc, char** argv) {
     std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
     std::vector<slw::renderer::DynamicAnimState> dynamic_anims;
+    std::vector<slw::physics::RopePose> dynamic_ropes;
     if (use_local_sim) {
         std::vector<slw::sim::EntityBounds> ent_bounds;
         std::vector<slw::sim::EntitySkeletonBinding> skel_bindings;
         ent_bounds.reserve(scene_res->dynamic_entities.size());
         for (const auto& de : scene_res->dynamic_entities) {
             ent_bounds.push_back(slw::sim::EntityBounds{ de.entity_id, de.local_mins, de.local_maxs });
-            if (de.skeleton_index != slw::scene::k_invalid_index) {
+            if (!de.is_rope && de.skeleton_index != slw::scene::k_invalid_index) {
                 skel_bindings.push_back(slw::sim::EntitySkeletonBinding{ de.entity_id, de.skeleton_index,
                                                                          de.initial_sequence, de.hold_animation,
                                                                          de.random_animation, de.playback_rate });
@@ -1097,6 +1098,11 @@ int main(int argc, char** argv) {
 
     auto apply_sim_atmosphere = [&](slw::renderer::AtmosphereParams& atmo, const slw::sim::SimSnapshot& snap,
                                     bool reset_exposure) {
+        dynamic_ropes.resize(snap.ropes.size());
+        for (size_t i = 0u; i < snap.ropes.size(); ++i) {
+            dynamic_ropes[i] = slw::sim::interpolate_rope(snap.ropes[i], 1.0f);
+        }
+        atmo.ropes = dynamic_ropes;
         if (snap.fog.active) {
             atmo.has_fog_override = true;
             atmo.fog.enabled = snap.fog.enabled;

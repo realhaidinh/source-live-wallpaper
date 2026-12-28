@@ -1,5 +1,6 @@
 #define SLW_WATER_DEPTH_1X 1
 #include "common/types.hlsli"
+#include "common/rotor_wash.hlsli"
 
 [[vk::push_constant]]
 WaterPushConstants g_pc;
@@ -50,25 +51,6 @@ float3 SampleAnimatedNormalPre(uint texIdx, uint texIdxNext, float blend, float2
     return n;
 }
 
-float WaterHash21Pre(float2 p)
-{
-    p = frac(p * float2(123.34f, 456.21f));
-    p += dot(p, p + 45.32f);
-    return frac(p.x * p.y);
-}
-
-float WaterValueNoisePre(float2 p)
-{
-    float2 i = floor(p);
-    float2 f = frac(p);
-    f = f * f * (3.0f - 2.0f * f);
-    float a = WaterHash21Pre(i);
-    float b = WaterHash21Pre(i + float2(1.0f, 0.0f));
-    float c = WaterHash21Pre(i + float2(0.0f, 1.0f));
-    float d = WaterHash21Pre(i + float2(1.0f, 1.0f));
-    return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
-}
-
 float4 PSMain(VSOutput input) : SV_Target0
 {
     WaterMaterialData wm = g_waterMats[g_pc.waterMatIndex];
@@ -114,39 +96,8 @@ float4 PSMain(VSOutput input) : SV_Target0
     float3 tanY = cross(geomN, tanX) * tanSign;
 
     float2 waveXY = tNormal.xy * 0.95f;
-    float washStrength = g_frame.rotorWashParams.x;
-    if (washStrength > 1e-3f)
-    {
-        float2 heliVel = g_frame.rotorWashParams.zw;
-        float velLen = length(heliVel);
-        float2 velDir = (velLen > 10.0f) ? (heliVel / velLen) : float2(0.0f, 1.0f);
-        float2 velSide = float2(-velDir.y, velDir.x);
-        float wakeLag = saturate(velLen / 650.0f) * 85.0f;
-        float2 washCenter = g_frame.rotorWashPosAndRadius.xy - velDir * wakeLag;
-        float2 toWash = input.worldPos.xy - washCenter;
-        float washR = max(g_frame.rotorWashPosAndRadius.w, 64.0f);
-        float along = dot(toWash, velDir) / (1.0f + saturate(velLen / 750.0f) * 0.38f);
-        float across = dot(toWash, velSide);
-        float dWash = length(float2(along, across));
-        if (dWash < washR * 1.65f && abs(input.worldPos.z - g_frame.rotorWashPosAndRadius.z) < 24.0f)
-        {
-            float simT = g_frame.camPosAndTime.w;
-            float toWashLen = length(toWash);
-            float2 dirWash = (toWashLen > 1e-3f) ? (toWash / toWashLen) : float2(1.0f, 0.0f);
-            float2 tangentWash = float2(-dirWash.y, dirWash.x);
-            float n0 = WaterValueNoisePre(input.worldPos.xy * 0.011f - dirWash * (simT * 1.8f));
-            float n1 = WaterValueNoisePre(input.worldPos.xy * 0.026f - dirWash * (simT * 3.4f) + float2(17.3f, -9.1f));
-            float n2 = WaterValueNoisePre(input.worldPos.xy * 0.062f - dirWash * (simT * 5.6f) + float2(-23.7f, 14.9f));
-            float dWarped = dWash + (n0 - 0.5f) * 58.0f + (n1 - 0.5f) * 26.0f;
-            float env = (1.0f - smoothstep(0.60f, 1.65f, dWash / washR)) * washStrength;
-            float waveA = sin(dWarped * 0.058f - simT * 10.8f);
-            float crestA = pow(max(saturate(waveA * 0.5f + 0.5f), 1e-4f), 2.2f) * 2.0f - 0.7f;
-            float waveB = sin(dWarped * 0.112f - simT * 15.2f + n0 * 2.1f) * 0.45f;
-            float chop = (n1 - 0.5f) * 1.6f + (n2 - 0.5f) * 1.1f;
-            waveXY += dirWash * (env * (crestA * 1.15f + waveB * 0.85f + chop * 0.65f) * 1.65f)
-                    + tangentWash * (env * (n1 - 0.5f) * 0.65f);
-        }
-    }
+    waveXY += EvalRotorWash(input.worldPos, tanX, tanY, g_frame.rotorWashPosAndRadius,
+                             g_frame.rotorWashParams, g_frame.camPosAndTime.w).waveSlope;
 
     float3 waveN = normalize(geomN + tanX * waveXY.x + tanY * waveXY.y);
     return float4(waveN, 1.0f);

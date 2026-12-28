@@ -791,6 +791,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         st.active_visible = de.initial_visible;
         st.active_body_group = de.initial_body_group;
         st.skeleton_index = de.skeleton_index;
+        st.is_rope = de.is_rope;
         st.active_bone_offset = 0u;
         DynamicEntityDefaultsComponent def{};
         def.default_model = m;
@@ -1098,6 +1099,10 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
                 md.tint_and_alpha = m.tint_and_alpha;
                 md.self_illum_tint = glm::vec4(glm::vec3(m.self_illum_tint_and_max), 0.0f);
             }
+            const auto state = m_impl->dynamic_entity_map.find(pb.entity_id);
+            const bool is_rope =
+                state != entt::null && m_impl->render_registry.get<DynamicEntityStateComponent>(state).is_rope;
+            md.tint_and_alpha = prop_draw_tint(md.tint_and_alpha, is_rope, (md.mat_flags & k_mat_flag_unlit) != 0u);
             return md;
         };
 

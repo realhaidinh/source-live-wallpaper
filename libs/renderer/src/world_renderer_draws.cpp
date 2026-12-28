@@ -113,9 +113,11 @@ bool WorldRenderer::Impl::build_prop_draw_data(entt::entity e, const RenderPropB
                                                const CameraParams& camera, PropDrawDataGpu& out_pd) const noexcept {
     PropDrawDataGpu pd{};
     uint32_t max_bones = 0u;
+    bool is_rope = false;
     if (const auto* link = render_registry.try_get<DynamicEntityLinkComponent>(e);
         link && link->state_entity != entt::null) {
         const auto& st = render_registry.get<DynamicEntityStateComponent>(link->state_entity);
+        is_rope = st.is_rope;
         pd.model_pos = st.active_pos;
         pd.model_quat = st.active_quat;
         if (pb.is_skinned) {
@@ -146,7 +148,7 @@ bool WorldRenderer::Impl::build_prop_draw_data(entt::entity e, const RenderPropB
         pd.extra_flags &= ~(k_prop_flag_phong | k_prop_flag_rim_light);
     }
     pd.light_entry_index = pb.light_entry_index;
-    pd.tint_and_alpha = mat.tint_and_alpha;
+    pd.tint_and_alpha = prop_draw_tint(mat.tint_and_alpha, is_rope, (pd.flags & k_mat_flag_unlit) != 0u);
     pd.alpha_test_ref = mat.alpha_test_ref;
     pd.packed_env_indices = (env_cube_idx & 0xFFFFu) | ((mat.env_mask_bindless & 0xFFFFu) << 16u);
     const uint32_t cube2_idx =

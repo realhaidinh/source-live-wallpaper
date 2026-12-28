@@ -5,6 +5,7 @@
 #include "slw/core/thread_pool.hpp"
 #include "slw/formats/ain.hpp"
 #include "slw/formats/mdl.hpp"
+#include "slw/physics/rope.hpp"
 
 #include <glm/geometric.hpp>
 
@@ -2297,6 +2298,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             if (next_it == rope_nodes.end() || next_it->second == ent_idx) continue;
 
             const formats::Entity& end_ent = bsp.entities.entities[next_it->second];
+            const bool dynamic_rope = !ent.find_string("parentname").value_or("").empty() ||
+                                      !end_ent.find_string("parentname").value_or("").empty();
             const auto finite_float_or = [](const std::optional<float>& v, float fallback) noexcept {
                 return (v && std::isfinite(*v)) ? *v : fallback;
             };
@@ -2327,7 +2330,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             const float slack = std::clamp(finite_float_or(ent.find_float("Slack"), 0.0f), 0.0f, 512.0f);
             const float sag = std::min(slack * 0.35f, chord_len * 0.25f);
             const int32_t subdiv = std::clamp(ent.find_int("Subdiv").value_or(2), 0, 16);
-            const uint32_t segs = static_cast<uint32_t>(std::clamp(subdiv + 4, 4, 16));
+            const uint32_t segs = physics::rope_node_count(subdiv) - 1u;
+            const auto centerline = physics::initial_rope_points(p0, p1, slack, segs + 1u);
             const float tex_scale = std::clamp(finite_float_or(ent.find_float("TextureScale"), 1.0f), 0.1f, 8.0f);
             constexpr uint32_t k_sides = 4u;
 
@@ -2335,8 +2339,15 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             const ClusterVisibility vis = resolve_cluster_and_sky3d(bsp, sky_cluster, mid);
             const std::array<glm::vec3, 6> ambient_cube = bsp.sample_ambient_cube(mid);
 
-            const uint32_t v_base = static_cast<uint32_t>(scene.prop_vertices.size());
-            const uint32_t i_base = static_cast<uint32_t>(scene.prop_indices.size());
+            const uint32_t v_base =
+                static_cast<uint32_t>(dynamic_rope ? scene.skinned_vertices.size() : scene.prop_vertices.size());
+            auto& indices = dynamic_rope ? scene.skinned_indices : scene.prop_indices;
+            const uint32_t i_base = static_cast<uint32_t>(indices.size());
+            formats::ParsedSkeleton rope_skeleton{};
+            if (dynamic_rope) {
+                rope_skeleton.model_path = "procedural_rope";
+                rope_skeleton.bones.resize(segs + 1u);
+            }
 
             glm::vec3 b_min(std::numeric_limits<float>::max());
             glm::vec3 b_max(std::numeric_limits<float>::lowest());
@@ -2345,8 +2356,14 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             glm::vec3 prev_pt = p0;
             for (uint32_t s = 0; s <= segs; ++s) {
                 const float t = static_cast<float>(s) / static_cast<float>(segs);
-                const float drop = 4.0f * t * (1.0f - t) * sag;
-                const glm::vec3 pt = glm::mix(p0, p1, t) - glm::vec3(0.0f, 0.0f, drop);
+                const glm::vec3 pt = centerline[s];
+                if (dynamic_rope) {
+                    auto& bone = rope_skeleton.bones[s];
+                    bone.pos = pt;
+                    bone.pose_to_bone[0].w = -pt.x;
+                    bone.pose_to_bone[1].w = -pt.y;
+                    bone.pose_to_bone[2].w = -pt.z;
+                }
                 if (s > 0u) accum_len += glm::length(pt - prev_pt);
                 prev_pt = pt;
 
@@ -2370,10 +2387,19 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     pv.position = pos;
                     pv.normal = nrm;
                     pv.uv = glm::vec2(static_cast<float>(k) / static_cast<float>(k_sides), v_coord);
-                    pv.vertex_color = glm::vec3(0.03f, 0.03f, 0.03f);
+                    pv.vertex_color = glm::vec3(k_rope_vertex_tint);
                     b_min = glm::min(b_min, pos);
                     b_max = glm::max(b_max, pos);
-                    scene.prop_vertices.push_back(pv);
+                    if (dynamic_rope) {
+                        SkinnedVertex vertex{};
+                        vertex.position = pv.position;
+                        vertex.normal = pv.normal;
+                        vertex.uv = pv.uv;
+                        vertex.bone_indices[0] = s;
+                        scene.skinned_vertices.push_back(vertex);
+                    } else {
+                        scene.prop_vertices.push_back(pv);
+                    }
                 }
             }
 
@@ -2385,25 +2411,38 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     const uint32_t i01 = i00 + stride;
                     const uint32_t i11 = i01 + 1u;
                     // Outward CCW winding: cross(side_v, tang) = +side_u = +nrm.
-                    scene.prop_indices.push_back(i00);
-                    scene.prop_indices.push_back(i11);
-                    scene.prop_indices.push_back(i01);
-                    scene.prop_indices.push_back(i00);
-                    scene.prop_indices.push_back(i10);
-                    scene.prop_indices.push_back(i11);
+                    indices.push_back(i00);
+                    indices.push_back(i11);
+                    indices.push_back(i01);
+                    indices.push_back(i00);
+                    indices.push_back(i10);
+                    indices.push_back(i11);
                 }
             }
 
             PropBatch pb{};
             pb.first_index = i_base;
-            pb.index_count = static_cast<uint32_t>(scene.prop_indices.size()) - i_base;
+            pb.index_count = static_cast<uint32_t>(indices.size()) - i_base;
             pb.material_index = mat_idx;
             pb.pass_kind = scene.materials[mat_idx].pass_kind;
             pb.cluster = vis.cluster;
             pb.is_3d_skybox = vis.is_3d_skybox;
             pb.use_vhv = false;
-            pb.is_skinned = false;
-            pb.entity_id = k_invalid_index;
+            pb.is_skinned = dynamic_rope;
+            pb.entity_id = dynamic_rope ? static_cast<uint32_t>(ent_idx) : k_invalid_index;
+            if (dynamic_rope) {
+                pb.skeleton_index = static_cast<uint32_t>(scene.skeletons.size());
+                scene.skeletons.push_back(std::move(rope_skeleton));
+                DynamicEntityMeta meta{};
+                meta.entity_id = pb.entity_id;
+                meta.is_rope = true;
+                meta.skeleton_index = pb.skeleton_index;
+                meta.local_mins = b_min;
+                meta.local_maxs = b_max;
+                meta.cluster = vis.cluster;
+                meta.is_3d_skybox = vis.is_3d_skybox;
+                scene.dynamic_entities.push_back(meta);
+            }
             pb.bounds_min = b_min;
             pb.bounds_max = b_max;
             pb.sort_center = 0.5f * (b_min + b_max);

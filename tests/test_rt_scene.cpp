@@ -1,9 +1,21 @@
 #include <doctest/doctest.h>
 
+#include "prop_tint.hpp"
 #include "rt_scene.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+
+TEST_CASE("Unlit rope draw tint preserves cable darkness and alpha without changing shared materials") {
+    const glm::vec4 material(0.5f, 0.25f, 1.0f, 0.4f);
+    const auto rope = slw::renderer::prop_draw_tint(material, true, true);
+    CHECK(rope.r == doctest::Approx(0.015f));
+    CHECK(rope.g == doctest::Approx(0.0075f));
+    CHECK(rope.b == doctest::Approx(0.03f));
+    CHECK(rope.a == doctest::Approx(0.4f));
+    CHECK(slw::renderer::prop_draw_tint(material, false, true) == material);
+    CHECK(slw::renderer::prop_draw_tint(material, true, false) == material);
+}
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN

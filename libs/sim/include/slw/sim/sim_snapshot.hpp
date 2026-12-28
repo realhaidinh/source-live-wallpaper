@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/core/math.hpp"
+#include "slw/physics/rope.hpp"
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/vec2.hpp>
@@ -8,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace slw::sim {
@@ -112,6 +114,24 @@ struct RotorWashSnapshot {
     glm::vec2 velocity_xy{ 0.0f };
 };
 
+struct RopeAnchorSnapshot {
+    glm::vec3 prev_pos{ 0.0f };
+    glm::vec3 curr_pos{ 0.0f };
+    glm::quat prev_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+    glm::quat curr_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+    glm::vec3 local_offset{ 0.0f };
+};
+
+struct RopeSnapshot {
+    uint32_t entity_id = 0u;
+    uint32_t node_count = 0u;
+    bool visible = true;
+    physics::RopePoints prev_points{};
+    physics::RopePoints curr_points{};
+    std::optional<RopeAnchorSnapshot> start_parent;
+    std::optional<RopeAnchorSnapshot> end_parent;
+};
+
 struct SpriteSnapshot {
     uint32_t entity_id = 0;
     glm::vec3 prev_pos{ 0.0f };
@@ -194,6 +214,7 @@ struct SimSnapshot {
     FogSnapshot fog{};
     TonemapSnapshot tonemap{};
     RotorWashSnapshot rotor_wash{};
+    std::vector<RopeSnapshot> ropes;
     std::vector<EntityRenderTransform> transforms;
     std::vector<SpriteSnapshot> sprites;
     std::vector<LightSnapshot> lights;
@@ -215,5 +236,6 @@ struct SimSnapshot {
 
 // Computes interpolated model matrix (T * R) for a dynamic entity.
 [[nodiscard]] glm::mat4 interpolate_transform_matrix(const EntityRenderTransform& t, float alpha) noexcept;
+[[nodiscard]] physics::RopePose interpolate_rope(const RopeSnapshot& rope, float alpha) noexcept;
 
 } // namespace slw::sim
