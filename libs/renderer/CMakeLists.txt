@@ -1,4 +1,5 @@
 add_library(slw_renderer STATIC
+    src/rt_scene.cpp
     src/world_renderer.cpp
 )
 target_include_directories(slw_renderer PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

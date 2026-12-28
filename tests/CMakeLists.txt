@@ -55,6 +55,11 @@ slw_stage_steam_audio_dll(slw_tests)
 if(WIN32)
     add_executable(slw_rhi_tests
         test_rhi.cpp
+        test_rt_scene.cpp
+    )
+    target_include_directories(slw_rhi_tests
+        PRIVATE
+            "${CMAKE_SOURCE_DIR}/libs/renderer/src"
     )
     target_compile_options(slw_rhi_tests
         PRIVATE
@@ -66,6 +71,7 @@ if(WIN32)
             slw_core
             slw_rhi_interface
             slw_rhi_vulkan
+            slw_renderer
             doctest::doctest
     )
     add_test(NAME slw_rhi_tests COMMAND slw_rhi_tests)

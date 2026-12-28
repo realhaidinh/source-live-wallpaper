@@ -1,0 +1,269 @@
+#pragma once
+
+#include "slw/core/error.hpp"
+#include "slw/rhi/vulkan/vk_device.hpp"
+
+#include <glm/gtc/quaternion.hpp>
+#include <glm/mat4x4.hpp>
+#include <glm/vec3.hpp>
+#include <volk.h>
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <span>
+#include <unordered_map>
+#include <vector>
+
+namespace slw::renderer {
+
+namespace rt_detail {
+
+[[nodiscard]] inline VkTransformMatrixKHR build_tlas_transform(const glm::vec3& pos, const glm::quat& rot) noexcept {
+    const glm::mat3 r = glm::mat3_cast(rot);
+    VkTransformMatrixKHR out{};
+    // glm::mat3 is column-major (r[col][row]); VkTransformMatrixKHR is row-major 3x4.
+    out.matrix[0][0] = r[0][0];
+    out.matrix[0][1] = r[1][0];
+    out.matrix[0][2] = r[2][0];
+    out.matrix[0][3] = pos.x;
+
+    out.matrix[1][0] = r[0][1];
+    out.matrix[1][1] = r[1][1];
+    out.matrix[1][2] = r[2][1];
+    out.matrix[1][3] = pos.y;
+
+    out.matrix[2][0] = r[0][2];
+    out.matrix[2][1] = r[1][2];
+    out.matrix[2][2] = r[2][2];
+    out.matrix[2][3] = pos.z;
+    return out;
+}
+
+[[nodiscard]] inline VkTransformMatrixKHR build_tlas_transform(const glm::mat4& m) noexcept {
+    VkTransformMatrixKHR out{};
+    // glm::mat4 is column-major (m[col][row]); VkTransformMatrixKHR is row-major 3x4.
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            out.matrix[row][col] = m[col][row];
+        }
+    }
+    return out;
+}
+
+[[nodiscard]] inline VkAccelerationStructureBuildRangeInfoKHR
+compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t vertex_offset,
+                      VkIndexType index_type) noexcept {
+    const uint32_t index_stride = (index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
+    VkAccelerationStructureBuildRangeInfoKHR range{};
+    range.primitiveCount = index_count / 3u;
+    range.primitiveOffset = first_index * index_stride;
+    range.firstVertex = vertex_offset;
+    range.transformOffset = 0u;
+    return range;
+}
+
+[[nodiscard]] inline bool should_rebuild_skinned_blas(uint64_t prev_topology_hash,
+                                                      uint64_t curr_topology_hash) noexcept {
+    return prev_topology_hash == 0u || prev_topology_hash != curr_topology_hash;
+}
+
+[[nodiscard]] inline uint64_t align_up(uint64_t value, uint64_t alignment) noexcept {
+    if (alignment <= 1u) return value;
+    return (value + alignment - 1u) & ~(alignment - 1u);
+}
+
+} // namespace rt_detail
+
+struct RtBatchRange {
+    uint32_t first_index = 0u;
+    uint32_t index_count = 0u;
+    uint32_t vertex_offset = 0u;
+};
+
+struct RtDynamicBrushInput {
+    uint32_t entity_id = 0u;
+    std::vector<RtBatchRange> batches;
+};
+
+struct RtRigidPropInstanceInput {
+    uint32_t entity_id = UINT32_MAX; // UINT32_MAX = static prop, otherwise dynamic prop entity_id
+    glm::vec3 model_pos{ 0.0f };
+    glm::quat model_quat{ 1.0f, 0.0f, 0.0f, 0.0f };
+    RtBatchRange batch{};
+};
+
+struct RtSkinnedSubBatch {
+    uint32_t first_index = 0u;
+    uint32_t index_count = 0u;
+    uint32_t vertex_offset = 0u;
+    uint32_t body_part_index = UINT32_MAX;
+    uint32_t sub_model_index = 0u;
+    uint32_t body_part_base = 1u;
+    uint32_t body_part_model_count = 1u;
+};
+
+struct RtSkinnedEntityInput {
+    uint32_t entity_id = 0u;
+    uint32_t src_vertex_offset = 0u;
+    uint32_t vertex_count = 0u;
+    std::vector<RtSkinnedSubBatch> batches;
+};
+
+struct RtStaticSceneInput {
+    rhi::BufferHandle world_vb{};
+    rhi::BufferHandle world_ib{};
+    uint32_t world_vertex_count = 0u;
+    VkIndexType world_index_type = VK_INDEX_TYPE_UINT32;
+    std::vector<RtBatchRange> static_world_batches;
+    std::vector<RtDynamicBrushInput> dynamic_brushes;
+
+    rhi::BufferHandle prop_vb{};
+    rhi::BufferHandle prop_ib{};
+    uint32_t prop_vertex_count = 0u;
+    VkIndexType prop_index_type = VK_INDEX_TYPE_UINT32;
+    std::vector<RtRigidPropInstanceInput> rigid_props;
+
+    rhi::BufferHandle skinned_vb{};
+    rhi::BufferHandle skinned_ib{};
+    uint32_t skinned_vertex_count = 0u;
+    VkIndexType skinned_index_type = VK_INDEX_TYPE_UINT32;
+    std::vector<RtSkinnedEntityInput> skinned_entities;
+};
+
+struct RtDynamicBrushFrameState {
+    uint32_t entity_id = 0u;
+    glm::mat4 model_matrix{ 1.0f };
+    bool visible = true;
+};
+
+struct RtDynamicPropFrameState {
+    uint32_t entity_id = 0u;
+    glm::vec3 model_pos{ 0.0f };
+    glm::quat model_quat{ 1.0f, 0.0f, 0.0f, 0.0f };
+    bool visible = true;
+};
+
+struct RtSkinnedFrameState {
+    uint32_t entity_id = 0u;
+    glm::vec3 model_pos{ 0.0f };
+    glm::quat model_quat{ 1.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t bone_offset = 0u;
+    uint32_t body_group = 0u;
+    bool visible = true;
+};
+
+struct RtFrameUpdateInput {
+    std::span<const RtDynamicBrushFrameState> dynamic_brushes;
+    std::span<const RtDynamicPropFrameState> dynamic_props;
+    std::span<const RtSkinnedFrameState> skinned_entities;
+};
+
+// Manages Vulkan ray-query acceleration structures (static BLASes, 3-slot dynamic skinned BLASes
+// with compute skinning, and 3-slot ring-buffered TLAS) for inline RT contact shadows.
+class RtScene {
+public:
+    RtScene() = default;
+    ~RtScene();
+
+    RtScene(const RtScene&) = delete;
+    RtScene& operator=(const RtScene&) = delete;
+
+    [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir);
+    void shutdown();
+
+    [[nodiscard]] VoidResult build_static(const RtStaticSceneInput& input);
+    void unload_scene();
+
+    [[nodiscard]] bool has_valid_tlas() const noexcept { return m_has_valid_tlas; }
+
+    // Records rt_skin_cs, dynamic skinned BLAS builds/refits, TLAS build, and Sync2 barriers.
+    // Returns false if no valid TLAS instances were built for this frame.
+    [[nodiscard]] bool record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const RtFrameUpdateInput& input);
+
+private:
+    static constexpr uint32_t k_ring_slots = rhi::vk::k_rt_ring_slots;
+
+    struct StaticPropBlasKey {
+        uint32_t first_index = 0u;
+        uint32_t index_count = 0u;
+        uint32_t vertex_offset = 0u;
+        bool operator==(const StaticPropBlasKey&) const noexcept = default;
+    };
+
+    struct StaticPropBlasKeyHash {
+        size_t operator()(const StaticPropBlasKey& k) const noexcept {
+            uint64_t h = static_cast<uint64_t>(k.first_index) * 0x9E3779B97F4A7C15ull;
+            h ^= static_cast<uint64_t>(k.index_count) * 0xBF58476D1CE4E5B9ull;
+            h ^= static_cast<uint64_t>(k.vertex_offset) * 0x94D049BB133111EBull;
+            return static_cast<size_t>(h ^ (h >> 32u));
+        }
+    };
+
+    struct DynamicBrushBlas {
+        uint32_t entity_id = 0u;
+        rhi::AccelerationStructureHandle blas{};
+        VkDeviceAddress address = 0;
+    };
+
+    struct DynamicRigidPropRef {
+        uint32_t entity_id = 0u;
+        VkDeviceAddress blas_address = 0;
+    };
+
+    struct SkinnedEntityRt {
+        uint32_t entity_id = 0u;
+        uint32_t src_vertex_offset = 0u;
+        uint32_t dst_vertex_offset = 0u;
+        uint32_t vertex_count = 0u;
+        std::vector<RtSkinnedSubBatch> batches;
+        std::array<rhi::AccelerationStructureHandle, k_ring_slots> blas{};
+        std::array<VkDeviceAddress, k_ring_slots> blas_address{};
+        std::array<uint64_t, k_ring_slots> built_topo_hash{};
+        uint64_t build_scratch_size = 0u;
+        uint64_t update_scratch_size = 0u;
+    };
+
+    rhi::vk::VkDeviceContext* m_rhi = nullptr;
+    rhi::PipelineHandle m_rt_skin_pipe{};
+    VkPipeline m_vk_rt_skin_pipe = VK_NULL_HANDLE;
+
+    // Static BLASes (built once per scene)
+    rhi::AccelerationStructureHandle m_static_world_blas{};
+    std::vector<rhi::AccelerationStructureHandle> m_rigid_prop_blases;
+    std::vector<DynamicBrushBlas> m_dynamic_brush_blases;
+    std::unordered_map<uint32_t, size_t> m_dynamic_brush_lookup;
+    std::vector<DynamicRigidPropRef> m_dynamic_rigid_props;
+    std::unordered_map<uint32_t, std::vector<VkDeviceAddress>> m_dynamic_prop_lookup;
+
+    // Precomputed static TLAS instances (world + static rigid props)
+    std::vector<VkAccelerationStructureInstanceKHR> m_static_instances;
+
+    // Skinned character RT state (3-slot ring buffered)
+    VkDeviceAddress m_skinned_ib_addr = 0;
+    VkIndexType m_skinned_index_type = VK_INDEX_TYPE_UINT32;
+    uint32_t m_total_rt_skinned_vertices = 0u;
+    std::array<rhi::BufferHandle, k_ring_slots> m_skinned_rt_pos_buffers{};
+    std::array<VkDeviceAddress, k_ring_slots> m_skinned_rt_pos_addrs{};
+    std::vector<SkinnedEntityRt> m_skinned_entities;
+    std::unordered_map<uint32_t, size_t> m_skinned_lookup;
+
+    // 3-slot ring-buffered TLAS + instance + scratch buffers
+    uint32_t m_max_tlas_instances = 0u;
+    std::array<rhi::AccelerationStructureHandle, k_ring_slots> m_tlas{};
+    std::array<rhi::BufferHandle, k_ring_slots> m_tlas_instance_buffers{};
+    std::array<VkAccelerationStructureInstanceKHR*, k_ring_slots> m_tlas_instance_mapped{};
+    std::array<VkDeviceAddress, k_ring_slots> m_tlas_instance_addrs{};
+    std::array<rhi::BufferHandle, k_ring_slots> m_scratch_buffers{};
+    std::array<VkDeviceAddress, k_ring_slots> m_scratch_addrs{};
+    uint64_t m_scratch_buffer_size = 0u;
+
+    // Reusable per-frame scratch vectors (zero per-frame heap allocations)
+    std::vector<VkAccelerationStructureGeometryKHR> m_scratch_geoms;
+    std::vector<VkAccelerationStructureBuildRangeInfoKHR> m_scratch_ranges;
+    std::vector<VkAccelerationStructureInstanceKHR> m_scratch_instances;
+
+    bool m_has_valid_tlas = false;
+};
+
+} // namespace slw::renderer

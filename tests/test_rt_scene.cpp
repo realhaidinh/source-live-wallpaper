@@ -1,0 +1,71 @@
+#include <doctest/doctest.h>
+
+#include "rt_scene.hpp"
+
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+TEST_CASE("RtScene pure math and AS range helpers") {
+    // 1. Row-major 3x4 TLAS transform from pos + quat
+    const glm::vec3 pos(10.0f, -20.0f, 30.0f);
+    const glm::quat rot = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
+    const VkTransformMatrixKHR tm = slw::renderer::rt_detail::build_tlas_transform(pos, rot);
+    // Rotating (1, 0, 0) by +90 deg around Z gives (0, 1, 0), plus pos -> (10, -19, 30)
+    const glm::vec3 p(1.0f, 0.0f, 0.0f);
+    const glm::vec3 transformed(tm.matrix[0][0] * p.x + tm.matrix[0][1] * p.y + tm.matrix[0][2] * p.z + tm.matrix[0][3],
+                                tm.matrix[1][0] * p.x + tm.matrix[1][1] * p.y + tm.matrix[1][2] * p.z + tm.matrix[1][3],
+                                tm.matrix[2][0] * p.x + tm.matrix[2][1] * p.y + tm.matrix[2][2] * p.z + tm.matrix[2][3]);
+    CHECK(transformed.x == doctest::Approx(10.0f).epsilon(1e-4f));
+    CHECK(transformed.y == doctest::Approx(-19.0f).epsilon(1e-4f));
+    CHECK(transformed.z == doctest::Approx(30.0f).epsilon(1e-4f));
+
+    // 2. Row-major 3x4 TLAS transform from glm::mat4
+    const glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(3.0f, 4.0f, 5.0f));
+    const VkTransformMatrixKHR tm2 = slw::renderer::rt_detail::build_tlas_transform(m);
+    CHECK(tm2.matrix[0][3] == doctest::Approx(3.0f));
+    CHECK(tm2.matrix[1][3] == doctest::Approx(4.0f));
+    CHECK(tm2.matrix[2][3] == doctest::Approx(5.0f));
+    CHECK(tm2.matrix[0][0] == doctest::Approx(1.0f));
+    CHECK(tm2.matrix[1][1] == doctest::Approx(1.0f));
+    CHECK(tm2.matrix[2][2] == doctest::Approx(1.0f));
+
+    // 3. AS range info for 16-bit vs 32-bit packed indices (Review Focus #5)
+    const auto r16 = slw::renderer::rt_detail::compute_as_range_info(12u, 36u, 500u, VK_INDEX_TYPE_UINT16);
+    CHECK(r16.primitiveCount == 12u);
+    CHECK(r16.primitiveOffset == 24u);
+    CHECK(r16.firstVertex == 500u);
+    CHECK(r16.transformOffset == 0u);
+
+    const auto r32 = slw::renderer::rt_detail::compute_as_range_info(12u, 36u, 500u, VK_INDEX_TYPE_UINT32);
+    CHECK(r32.primitiveCount == 12u);
+    CHECK(r32.primitiveOffset == 48u);
+    CHECK(r32.firstVertex == 500u);
+
+    // 4. Skinned BLAS topology change forces BUILD (Review Focus #2)
+    CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(0u, 12345u) == true);
+    CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(12345u, 12345u) == false);
+    CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(12345u, 67890u) == true);
+}
+
+TEST_CASE("RtScene empty scene handling (Review Focus #1)") {
+    slw::renderer::RtScene rt_scene;
+    CHECK(!rt_scene.has_valid_tlas());
+
+    slw::renderer::RtStaticSceneInput empty_input{};
+    auto build_res = rt_scene.build_static(empty_input);
+    CHECK(build_res.has_value());
+    CHECK(!rt_scene.has_valid_tlas());
+
+    slw::renderer::RtFrameUpdateInput frame_input{};
+    CHECK(rt_scene.record_frame_update(VK_NULL_HANDLE, 0u, frame_input) == false);
+}
+#endif
