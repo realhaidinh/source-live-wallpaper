@@ -20,6 +20,8 @@ namespace slw::rhi::vk {
 
 inline constexpr uint32_t k_frames_in_flight = 2;
 inline constexpr uint32_t k_rt_ring_slots = 3;
+inline constexpr uint32_t k_rt_tlas_slots = 4; // 0..2 main world ring, 3 static 3D skybox
+inline constexpr uint32_t k_rt_geo_buffer_count = 6; // world_vb, world_ib, prop_vb, prop_ib, skinned_vb, skinned_rt_ib
 inline constexpr uint32_t k_max_bindless_textures = 2048;
 inline constexpr uint32_t k_max_push_constant_bytes = 128;
 
@@ -154,11 +156,14 @@ public:
     void bind_global_rw_texture_2d(uint32_t slot, TextureHandle handle);
     // Updates Set 0 binding 23 slot [0..3] (RWTexture2D<float>, UPDATE_AFTER_BIND).
     void bind_global_rw_texture_2d_float(uint32_t slot, TextureHandle handle);
-    // Updates Set 0 binding 24 slot [0..2] (TLAS array); caller must ensure GPU is idle.
+    // Updates Set 0 binding 24 slot [0..3] (TLAS array: 0..2 main ring, 3 static sky3d); caller must ensure GPU is idle.
     void bind_global_tlas(uint32_t slot, AccelerationStructureHandle handle);
     // Updates Set 0 bindings 25..26 (RT compute skinning src & 3-slot dst buffers); caller must ensure GPU is idle.
     void bind_global_rt_skin_buffers(BufferHandle src_skinned_vb,
                                      std::span<const BufferHandle, k_rt_ring_slots> dst_pos_buffers);
+    // Updates Set 0 bindings 27..29 (RT instance meta, geometry meta, and 6 read-only scene VB/IB buffers).
+    void bind_global_rt_scene_buffers(BufferHandle instances_buf, BufferHandle geoms_buf,
+                                      std::span<const BufferHandle, k_rt_geo_buffer_count> geo_buffers);
     [[nodiscard]] VkFormat swapchain_vk_format() const noexcept;
     [[nodiscard]] TextureFormat swapchain_format() const noexcept;
     [[nodiscard]] uint32_t swapchain_width() const noexcept;

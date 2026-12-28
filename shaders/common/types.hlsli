@@ -262,8 +262,8 @@ struct PropDrawData
 [[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[8];
 [[vk::binding(22, 0)]] StructuredBuffer<CubemapProbeData> g_cubemapProbes;
 [[vk::binding(23, 0)]] RWTexture2D<float> g_rwTex2DFloat[4];
-#ifdef SLW_RT_CONTACT
-[[vk::binding(24, 0)]] RaytracingAccelerationStructure g_tlas[3];
+#if defined(SLW_RT_CONTACT) || defined(SLW_RT_PIPELINE)
+[[vk::binding(24, 0)]] RaytracingAccelerationStructure g_tlas[4];
 #endif
 #ifdef SLW_RT_SKIN
 [[vk::binding(25, 0)]] ByteAddressBuffer g_rtSkinnedSrc;
@@ -281,6 +281,39 @@ struct RtSkinPushConstants
     uint _pad1;
     uint _pad2;
 };
+#endif
+#ifdef SLW_RT_PIPELINE
+// 16 bytes exact (matches RtInstanceMetaGpu in rt_scene.hpp)
+struct RtInstanceMeta
+{
+    uint geomBase;
+    uint geomClass;  // 0=World, 1=RigidProp, 2=SkinnedProp, 3=Sky3DWorld, 4=Sky3DProp
+    uint extraIndex; // skinned srcVertexOffset or unused
+    uint flags;
+};
+
+// 16 bytes exact (matches RtGeometryMetaGpu in rt_scene.hpp)
+struct RtGeometryMeta
+{
+    uint firstIndex;
+    uint vertexOffset;
+    uint drawDataIndex;
+    uint flags; // bit 0 = 16-bit index, bit 1 = alpha-test
+};
+
+static const uint SLW_RT_CLASS_WORLD        = 0u;
+static const uint SLW_RT_CLASS_RIGID_PROP   = 1u;
+static const uint SLW_RT_CLASS_SKINNED_PROP = 2u;
+static const uint SLW_RT_CLASS_SKY3D_WORLD  = 3u;
+static const uint SLW_RT_CLASS_SKY3D_PROP   = 4u;
+
+static const uint SLW_RT_GEOM_FLAG_INDEX_U16  = 1u << 0u;
+static const uint SLW_RT_GEOM_FLAG_ALPHA_TEST = 1u << 1u;
+
+[[vk::binding(26, 0)]] ByteAddressBuffer g_rtSkinnedPosRead[3];
+[[vk::binding(27, 0)]] StructuredBuffer<RtInstanceMeta> g_rtInstances;
+[[vk::binding(28, 0)]] StructuredBuffer<RtGeometryMeta> g_rtGeometries;
+[[vk::binding(29, 0)]] ByteAddressBuffer g_rtGeoBuffers[6]; // 0=world_vb, 1=world_ib, 2=prop_vb, 3=prop_ib, 4=skinned_vb, 5=skinned_rt_ib
 #endif
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;

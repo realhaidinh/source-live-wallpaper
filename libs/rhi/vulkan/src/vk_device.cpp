@@ -1183,7 +1183,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 23: 4 storage 2D images (RWTexture2D<float> for Hi-Z/depth/contact shadow, CS, UPDATE_AFTER_BIND)
     {
         constexpr uint32_t k_base_binding_count = 24u;
-        constexpr uint32_t k_max_binding_count = 27u;
+        constexpr uint32_t k_max_binding_count = 30u;
         const bool has_any_rt = m_impl->supports_ray_query || m_impl->supports_ray_tracing;
         const uint32_t binding_count = has_any_rt ? k_max_binding_count : k_base_binding_count;
         VkDescriptorSetLayoutBinding bindings[k_max_binding_count]{};
@@ -1318,7 +1318,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         if (has_any_rt) {
             bindings[24].binding = 24;
             bindings[24].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-            bindings[24].descriptorCount = k_rt_ring_slots;
+            bindings[24].descriptorCount = k_rt_tlas_slots;
             bindings[24].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT | rt_stages;
 
             bindings[25].binding = 25;
@@ -1329,7 +1329,22 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
             bindings[26].binding = 26;
             bindings[26].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[26].descriptorCount = k_rt_ring_slots;
-            bindings[26].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            bindings[26].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | rt_stages;
+
+            bindings[27].binding = 27;
+            bindings[27].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[27].descriptorCount = 1;
+            bindings[27].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | rt_stages;
+
+            bindings[28].binding = 28;
+            bindings[28].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[28].descriptorCount = 1;
+            bindings[28].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | rt_stages;
+
+            bindings[29].binding = 29;
+            bindings[29].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            bindings[29].descriptorCount = k_rt_geo_buffer_count;
+            bindings[29].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | rt_stages;
         }
 
         // Reserve all non-cube bindings first. Counting the entire set against
@@ -2993,7 +3008,7 @@ void VkDeviceContext::bind_global_tlas(uint32_t slot, AccelerationStructureHandl
         m_impl->bindless_set == VK_NULL_HANDLE) {
         return;
     }
-    if (slot >= k_rt_ring_slots) return;
+    if (slot >= k_rt_tlas_slots) return;
     const VkAccelerationStructureKHR vk_as = get_vk_acceleration_structure(handle);
     if (vk_as == VK_NULL_HANDLE) return;
 
@@ -3054,6 +3069,65 @@ void VkDeviceContext::bind_global_rt_skin_buffers(BufferHandle src_skinned_vb,
         writes[write_count].descriptorCount = k_rt_ring_slots;
         writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[write_count].pBufferInfo = dst_infos.data();
+        ++write_count;
+    }
+
+    if (write_count > 0) {
+        vkUpdateDescriptorSets(m_impl->device, write_count, writes, 0, nullptr);
+    }
+}
+
+void VkDeviceContext::bind_global_rt_scene_buffers(BufferHandle instances_buf, BufferHandle geoms_buf,
+                                                   std::span<const BufferHandle, k_rt_geo_buffer_count> geo_buffers) {
+    if (!m_impl || (!m_impl->supports_ray_query && !m_impl->supports_ray_tracing) || m_impl->device == VK_NULL_HANDLE ||
+        m_impl->bindless_set == VK_NULL_HANDLE) {
+        return;
+    }
+
+    VkDescriptorBufferInfo inst_info{};
+    VkDescriptorBufferInfo geom_info{};
+    std::array<VkDescriptorBufferInfo, k_rt_geo_buffer_count> geo_infos{};
+    VkWriteDescriptorSet writes[3]{};
+    uint32_t write_count = 0;
+
+    VkBuffer fallback_buf = get_vk_buffer(instances_buf);
+    if (fallback_buf == VK_NULL_HANDLE) fallback_buf = get_vk_buffer(geoms_buf);
+    for (uint32_t i = 0; i < k_rt_geo_buffer_count && fallback_buf == VK_NULL_HANDLE; ++i) {
+        fallback_buf = get_vk_buffer(geo_buffers[i]);
+    }
+
+    if (const VkBuffer b = get_vk_buffer(instances_buf); b != VK_NULL_HANDLE) {
+        inst_info = { b, 0, VK_WHOLE_SIZE };
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 27u;
+        writes[write_count].descriptorCount = 1u;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[write_count].pBufferInfo = &inst_info;
+        ++write_count;
+    }
+    if (const VkBuffer b = get_vk_buffer(geoms_buf); b != VK_NULL_HANDLE) {
+        geom_info = { b, 0, VK_WHOLE_SIZE };
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 28u;
+        writes[write_count].descriptorCount = 1u;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[write_count].pBufferInfo = &geom_info;
+        ++write_count;
+    }
+    if (fallback_buf != VK_NULL_HANDLE) {
+        for (uint32_t i = 0; i < k_rt_geo_buffer_count; ++i) {
+            const VkBuffer b = get_vk_buffer(geo_buffers[i]);
+            geo_infos[i] = { (b != VK_NULL_HANDLE) ? b : fallback_buf, 0, VK_WHOLE_SIZE };
+        }
+        writes[write_count].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[write_count].dstSet = m_impl->bindless_set;
+        writes[write_count].dstBinding = 29u;
+        writes[write_count].dstArrayElement = 0u;
+        writes[write_count].descriptorCount = k_rt_geo_buffer_count;
+        writes[write_count].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[write_count].pBufferInfo = geo_infos.data();
         ++write_count;
     }
 

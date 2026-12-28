@@ -95,5 +95,22 @@ TEST_CASE("RtScene empty scene handling (Review Focus #1)") {
 
     slw::renderer::RtFrameUpdateInput frame_input{};
     CHECK(rt_scene.record_frame_update(VK_NULL_HANDLE, 0u, frame_input) == false);
+    CHECK(!rt_scene.has_sky3d_tlas());
+}
+
+TEST_CASE("RtScene alpha-test flags, geometry metadata packing, and Sync2 RT barrier (Review Focus #3)") {
+    CHECK((slw::renderer::rt_detail::make_rt_geometry_flags(false) & VK_GEOMETRY_OPAQUE_BIT_KHR) != 0u);
+    CHECK((slw::renderer::rt_detail::make_rt_geometry_flags(true) & VK_GEOMETRY_OPAQUE_BIT_KHR) == 0u);
+
+    const auto meta = slw::renderer::rt_detail::pack_rt_geometry_meta(120u, 40u, 7u, VK_INDEX_TYPE_UINT16, true);
+    CHECK(meta.first_index == 120u);
+    CHECK(meta.vertex_offset == 40u);
+    CHECK(meta.draw_data_index == 7u);
+    CHECK((meta.flags & slw::renderer::rt_detail::k_rt_geom_flag_index_u16) != 0u);
+    CHECK((meta.flags & slw::renderer::rt_detail::k_rt_geom_flag_alpha_test) != 0u);
+
+    const VkMemoryBarrier2 b = slw::renderer::rt_detail::make_tlas_to_rt_shader_barrier();
+    CHECK((b.srcStageMask & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR) != 0u);
+    CHECK((b.dstStageMask & VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR) != 0u);
 }
 #endif

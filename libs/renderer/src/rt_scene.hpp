@@ -19,6 +19,55 @@ namespace slw::renderer {
 
 namespace rt_detail {
 
+inline constexpr uint32_t k_rt_class_world = 0u;
+inline constexpr uint32_t k_rt_class_rigid_prop = 1u;
+inline constexpr uint32_t k_rt_class_skinned_prop = 2u;
+inline constexpr uint32_t k_rt_class_sky3d_world = 3u;
+inline constexpr uint32_t k_rt_class_sky3d_prop = 4u;
+
+inline constexpr uint32_t k_rt_geom_flag_index_u16 = 1u << 0u;
+inline constexpr uint32_t k_rt_geom_flag_alpha_test = 1u << 1u;
+
+// 16 bytes exact (matches RtInstanceMeta in shaders/common/types.hlsli)
+struct RtInstanceMetaGpu {
+    uint32_t geom_base = 0u;
+    uint32_t geom_class = 0u;
+    uint32_t extra_index = 0u;
+    uint32_t flags = 0u;
+};
+static_assert(sizeof(RtInstanceMetaGpu) == 16);
+
+// 16 bytes exact (matches RtGeometryMeta in shaders/common/types.hlsli)
+struct RtGeometryMetaGpu {
+    uint32_t first_index = 0u;
+    uint32_t vertex_offset = 0u;
+    uint32_t draw_data_index = 0u;
+    uint32_t flags = 0u;
+};
+static_assert(sizeof(RtGeometryMetaGpu) == 16);
+
+[[nodiscard]] inline VkGeometryFlagsKHR make_rt_geometry_flags(bool alpha_test) noexcept {
+    return alpha_test ? VkGeometryFlagsKHR{ 0u } : VK_GEOMETRY_OPAQUE_BIT_KHR;
+}
+
+[[nodiscard]] inline RtGeometryMetaGpu pack_rt_geometry_meta(uint32_t first_index, uint32_t vertex_offset,
+                                                             uint32_t draw_data_index, VkIndexType index_type,
+                                                             bool alpha_test) noexcept {
+    uint32_t flags = 0u;
+    if (index_type == VK_INDEX_TYPE_UINT16) flags |= k_rt_geom_flag_index_u16;
+    if (alpha_test) flags |= k_rt_geom_flag_alpha_test;
+    return RtGeometryMetaGpu{ first_index, vertex_offset, draw_data_index, flags };
+}
+
+[[nodiscard]] inline VkMemoryBarrier2 make_tlas_to_rt_shader_barrier() noexcept {
+    VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    barrier.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+    barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    return barrier;
+}
+
 [[nodiscard]] inline VkTransformMatrixKHR build_tlas_transform(const glm::vec3& pos, const glm::quat& rot) noexcept {
     const glm::mat3 r = glm::mat3_cast(rot);
     VkTransformMatrixKHR out{};
@@ -117,6 +166,8 @@ struct RtBatchRange {
     uint32_t first_index = 0u;
     uint32_t index_count = 0u;
     uint32_t vertex_offset = 0u;
+    uint32_t draw_data_index = 0u;
+    bool alpha_test = false;
 };
 
 struct RtDynamicBrushInput {
@@ -139,6 +190,8 @@ struct RtSkinnedSubBatch {
     uint32_t first_index = 0u;
     uint32_t index_count = 0u;
     uint32_t vertex_offset = 0u;
+    uint32_t draw_data_index = 0u;
+    bool alpha_test = false;
     uint32_t body_part_index = UINT32_MAX;
     uint32_t sub_model_index = 0u;
     uint32_t body_part_base = 1u;
@@ -170,6 +223,10 @@ struct RtStaticSceneInput {
     rhi::BufferHandle skinned_vb{};
     uint32_t skinned_vertex_count = 0u;
     std::vector<RtSkinnedEntityInput> skinned_entities;
+
+    // Optional static 3D skybox geometry (built into static TLAS slot 3)
+    std::vector<RtBatchRange> sky3d_world_batches;
+    std::vector<RtRigidPropInstanceInput> sky3d_rigid_props;
 };
 
 struct RtDynamicBrushFrameState {
@@ -218,6 +275,7 @@ public:
     void unload_scene();
 
     [[nodiscard]] bool has_valid_tlas() const noexcept { return m_has_valid_tlas; }
+    [[nodiscard]] bool has_sky3d_tlas() const noexcept { return m_has_sky3d_tlas; }
 
     // Records rt_skin_cs, dynamic skinned BLAS builds/refits, TLAS build, and Sync2 barriers.
     // Returns false if no valid TLAS instances were built for this frame.
@@ -230,6 +288,8 @@ private:
         uint32_t first_index = 0u;
         uint32_t index_count = 0u;
         uint32_t vertex_offset = 0u;
+        uint32_t draw_data_index = 0u;
+        bool alpha_test = false;
         bool operator==(const StaticPropBlasKey&) const noexcept = default;
     };
 
@@ -238,6 +298,8 @@ private:
             uint64_t h = static_cast<uint64_t>(k.first_index) * 0x9E3779B97F4A7C15ull;
             h ^= static_cast<uint64_t>(k.index_count) * 0xBF58476D1CE4E5B9ull;
             h ^= static_cast<uint64_t>(k.vertex_offset) * 0x94D049BB133111EBull;
+            h ^= static_cast<uint64_t>(k.draw_data_index) * 0xD6E8FEB86659FD93ull;
+            h ^= k.alpha_test ? 0xA5A5A5A5A5A5A5A5ull : 0ull;
             return static_cast<size_t>(h ^ (h >> 32u));
         }
     };
@@ -246,11 +308,13 @@ private:
         uint32_t entity_id = 0u;
         rhi::AccelerationStructureHandle blas{};
         VkDeviceAddress address = 0;
+        uint32_t instance_meta_index = 0u;
     };
 
     struct DynamicRigidPropRef {
         uint32_t entity_id = 0u;
         VkDeviceAddress blas_address = 0;
+        uint32_t instance_meta_index = 0u;
         uint32_t body_part_index = UINT32_MAX;
         uint32_t sub_model_index = 0u;
         uint32_t body_part_base = 1u;
@@ -262,6 +326,7 @@ private:
         uint32_t src_vertex_offset = 0u;
         uint32_t dst_vertex_offset = 0u;
         uint32_t vertex_count = 0u;
+        uint32_t instance_meta_index = 0u;
         std::vector<RtSkinnedSubBatch> batches;
         std::array<rhi::AccelerationStructureHandle, k_ring_slots> blas{};
         std::array<VkDeviceAddress, k_ring_slots> blas_address{};
@@ -309,7 +374,17 @@ private:
     std::vector<VkAccelerationStructureBuildRangeInfoKHR> m_scratch_ranges;
     std::vector<VkAccelerationStructureInstanceKHR> m_scratch_instances;
 
+    // Static 3D skybox BLAS/TLAS (bound at g_tlas[3])
+    rhi::AccelerationStructureHandle m_sky3d_world_blas{};
+    rhi::AccelerationStructureHandle m_sky3d_tlas{};
+    rhi::BufferHandle m_sky3d_instance_buffer{};
+
+    // GPU hit-shading metadata buffers (Set 0 bindings 27..28)
+    rhi::BufferHandle m_instance_meta_buffer{};
+    rhi::BufferHandle m_geometry_meta_buffer{};
+
     bool m_has_valid_tlas = false;
+    bool m_has_sky3d_tlas = false;
 };
 
 } // namespace slw::renderer
