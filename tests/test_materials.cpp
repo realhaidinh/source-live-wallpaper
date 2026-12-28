@@ -900,7 +900,8 @@ TEST_CASE("Optional real HL2 MDL eyeball and mouth metadata parsing") {
     }
 }
 
-TEST_CASE("Synthetic EyeRefract/Teeth VMT Patch, NaN sanitization, MDL poseToBone inverse, and scene_cache v10 round-trip") {
+TEST_CASE(
+    "Synthetic EyeRefract/Teeth VMT Patch, NaN sanitization, MDL poseToBone inverse, and scene_cache v10 round-trip") {
     // 1. Patch override on EyeRefract + NaN sanitization
     TempDirGuard tmp("eye_patch_cache");
     write_text_file(tmp.path / "materials" / "eye_base.vmt", R"(
@@ -988,7 +989,8 @@ TEST_CASE("Synthetic EyeRefract/Teeth VMT Patch, NaN sanitization, MDL poseToBon
         // Bone 0: world = Rz(+90 deg) * p + (10, 20, 30) => poseToBone = Rz(-90) * (p - (10,20,30))
         // row0 = (0, 1, 0, -20), row1 = (-1, 0, 0, 10), row2 = (0, 0, 1, -30)
         const float p2b[12] = { 0.0f, 1.0f, 0.0f, -20.0f, -1.0f, 0.0f, 0.0f, 10.0f, 0.0f, 0.0f, 1.0f, -30.0f };
-        for (size_t i = 0; i < 12; ++i) write_pod(mdl, k_bone_off + 96 + i * 4, p2b[i]);
+        for (size_t i = 0; i < 12; ++i)
+            write_pod(mdl, k_bone_off + 96 + i * 4, p2b[i]);
 
         // Bodypart 0 -> Model 0
         write_pod(mdl, k_bp_off + 4, int32_t{ 1 });
@@ -1168,4 +1170,148 @@ TEST_CASE("Synthetic EyeRefract/Teeth VMT Patch, NaN sanitization, MDL poseToBon
     CHECK(lp.eye_forward_local.y == doctest::Approx(-1.0f));
     CHECK(lp.eye_radius == doctest::Approx(2.5f));
     CHECK(lp.eye_iris_scale == doctest::Approx(1.4f));
+}
+
+TEST_CASE("VMT parses Black Mesa shaders: Lightmapped_4WayBlend, DecalModulate, LightmappedReflective, SolidEnergy") {
+    // 1. 4-layer Lightmapped_4WayBlend with $BASENORMALMAP2..4, scalar and 2-component $textureN_uvscale, $ssbump, $color2
+    constexpr std::string_view k_4way_vmt = R"(
+"Lightmapped_4WayBlend"
+{
+    "$basetexture" "xen/terrain_rock01"
+    "$basetexture2" "xen/terrain_moss01"
+    "$basetexture3" "xen/terrain_crystal01"
+    "$basetexture4" "xen/terrain_dirt01"
+    "$bumpmap" "xen/terrain_rock01_ssbump"
+    "$BASENORMALMAP2" "xen/terrain_moss01_ssbump"
+    "$BASENORMALMAP3" "xen/terrain_crystal01_ssbump"
+    "$BASENORMALMAP4" "xen/terrain_dirt01_ssbump"
+    "$texture2_uvscale" "[2.0 1.5]"
+    "$texture3_uvscale" "0.5"
+    "$ssbump" "1"
+    "$color2" "[3.2 3.2 3.2]"
+}
+)";
+    auto mat4 = slw::formats::parse_vmt_raw(k_4way_vmt, "materials/xen/blend_4way.vmt");
+    REQUIRE(mat4.has_value());
+    CHECK(mat4->shader == slw::formats::ShaderKind::Lightmapped4WayBlend);
+    CHECK(slw::formats::shader_kind_name(mat4->shader) == "Lightmapped4WayBlend");
+    CHECK(mat4->used_fallback == false);
+    CHECK(mat4->base_texture == "materials/xen/terrain_rock01.vtf");
+    CHECK(mat4->base_texture2 == "materials/xen/terrain_moss01.vtf");
+    CHECK(mat4->base_texture3 == "materials/xen/terrain_crystal01.vtf");
+    CHECK(mat4->base_texture4 == "materials/xen/terrain_dirt01.vtf");
+    CHECK(mat4->bump_map == "materials/xen/terrain_rock01_ssbump.vtf");
+    CHECK(mat4->bump_map2 == "materials/xen/terrain_moss01_ssbump.vtf");
+    CHECK(mat4->bump_map3 == "materials/xen/terrain_crystal01_ssbump.vtf");
+    CHECK(mat4->bump_map4 == "materials/xen/terrain_dirt01_ssbump.vtf");
+    CHECK(mat4->layer_uv_scale[0].x == doctest::Approx(1.0f));
+    CHECK(mat4->layer_uv_scale[0].y == doctest::Approx(1.0f));
+    CHECK(mat4->layer_uv_scale[1].x == doctest::Approx(2.0f));
+    CHECK(mat4->layer_uv_scale[1].y == doctest::Approx(1.5f));
+    CHECK(mat4->layer_uv_scale[2].x == doctest::Approx(0.5f));
+    CHECK(mat4->layer_uv_scale[2].y == doctest::Approx(0.5f));
+    CHECK(mat4->layer_uv_scale[3].x == doctest::Approx(1.0f));
+    CHECK(mat4->layer_uv_scale[3].y == doctest::Approx(1.0f));
+    CHECK(mat4->ss_bump == true);
+    CHECK(mat4->color.r == doctest::Approx(3.2f));
+    CHECK(mat4->color.g == doctest::Approx(3.2f));
+    CHECK(mat4->color.b == doctest::Approx(3.2f));
+
+    // 2. 3-layer Lightmapped_4WayBlend omitting $basetexture4
+    constexpr std::string_view k_3way_vmt = R"(
+"Lightmapped_4WayBlend"
+{
+    "$basetexture" "xen/layer1"
+    "$basetexture2" "xen/layer2"
+    "$basetexture3" "xen/layer3"
+}
+)";
+    auto mat3 = slw::formats::parse_vmt_raw(k_3way_vmt, "materials/xen/blend_3way.vmt");
+    REQUIRE(mat3.has_value());
+    CHECK(mat3->shader == slw::formats::ShaderKind::Lightmapped4WayBlend);
+    CHECK(mat3->used_fallback == false);
+    CHECK(mat3->base_texture3 == "materials/xen/layer3.vtf");
+    CHECK(mat3->base_texture4.empty());
+
+    // 3. DecalModulate
+    constexpr std::string_view k_decal_vmt = R"(
+"DecalModulate"
+{
+    "$basetexture" "decals/scorch01"
+}
+)";
+    auto decal = slw::formats::parse_vmt_raw(k_decal_vmt, "materials/decals/scorch01.vmt");
+    REQUIRE(decal.has_value());
+    CHECK(decal->shader == slw::formats::ShaderKind::DecalModulate);
+    CHECK(slw::formats::shader_kind_name(decal->shader) == "DecalModulate");
+    CHECK(decal->used_fallback == false);
+    CHECK(decal->mod2x == true);
+    CHECK(decal->base_texture == "materials/decals/scorch01.vtf");
+
+    // 4. LightmappedReflective
+    constexpr std::string_view k_refl_vmt = R"(
+"LightmappedReflective"
+{
+    "$normalmap" "glass/reflective_normal"
+    "$envmapmask" "glass/reflective_mask"
+    "$reflecttint" "[0.8 0.9 1.0]"
+    "$reflectamount" "0.65"
+    "$fresnelpower" "3.5"
+    "$minreflectivity" "0.05"
+    "$maxreflectivity" "0.85"
+    "$translucent" "1"
+}
+)";
+    auto refl = slw::formats::parse_vmt_raw(k_refl_vmt, "materials/glass/reflective.vmt");
+    REQUIRE(refl.has_value());
+    CHECK(refl->shader == slw::formats::ShaderKind::LightmappedReflective);
+    CHECK(slw::formats::shader_kind_name(refl->shader) == "LightmappedReflective");
+    CHECK(refl->used_fallback == false);
+    CHECK(refl->normal_map == "materials/glass/reflective_normal.vtf");
+    CHECK(refl->env_map_mask == "materials/glass/reflective_mask.vtf");
+    CHECK(refl->water_reflect_tint.r == doctest::Approx(0.8f));
+    CHECK(refl->water_reflect_tint.g == doctest::Approx(0.9f));
+    CHECK(refl->water_reflect_tint.b == doctest::Approx(1.0f));
+    CHECK(refl->water_reflect_amount == doctest::Approx(0.65f));
+    CHECK(refl->fresnel_power == doctest::Approx(3.5f));
+    CHECK(refl->min_reflectivity == doctest::Approx(0.05f));
+    CHECK(refl->max_reflectivity == doctest::Approx(0.85f));
+    CHECK(refl->translucent == true);
+
+    // 5. SolidEnergy
+    constexpr std::string_view k_energy_vmt = R"(
+"SolidEnergy"
+{
+    "$basetexture" "effects/energy_field"
+    "$flowmap" "effects/energy_flow"
+    "$flow_color" "[.75 .025 .025]"
+    "$additive" 1
+    "$translucent" 1
+    "$nocull" 1
+    "Proxies"
+    {
+        "TextureScroll"
+        {
+            "texturescrollvar" "$basetexturetransform"
+            "texturescrollrate" "0.5"
+            "texturescrollangle" "90"
+        }
+    }
+}
+)";
+    auto energy = slw::formats::parse_vmt_raw(k_energy_vmt, "materials/effects/energy_field.vmt");
+    REQUIRE(energy.has_value());
+    CHECK(energy->shader == slw::formats::ShaderKind::SolidEnergy);
+    CHECK(slw::formats::shader_kind_name(energy->shader) == "SolidEnergy");
+    CHECK(energy->used_fallback == false);
+    CHECK(energy->base_texture == "materials/effects/energy_field.vtf");
+    CHECK(energy->flow_map == "materials/effects/energy_flow.vtf");
+    CHECK(energy->flow_color.r == doctest::Approx(0.75f));
+    CHECK(energy->flow_color.g == doctest::Approx(0.025f));
+    CHECK(energy->flow_color.b == doctest::Approx(0.025f));
+    CHECK(energy->additive == true);
+    CHECK(energy->translucent == true);
+    CHECK(energy->no_cull == true);
+    CHECK(energy->base_tex_scroll.x == doctest::Approx(0.0f).epsilon(0.001));
+    CHECK(energy->base_tex_scroll.y == doctest::Approx(0.5f).epsilon(0.001));
 }

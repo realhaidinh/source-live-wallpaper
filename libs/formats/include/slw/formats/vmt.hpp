@@ -7,6 +7,7 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -27,6 +28,10 @@ enum class ShaderKind : uint8_t {
     Eyes,
     EyeRefract,
     Teeth,
+    Lightmapped4WayBlend,
+    DecalModulate,
+    LightmappedReflective,
+    SolidEnergy,
     Patch,   // Only seen in raw unresolved parse_vmt_raw()
     Unknown, // Falls back to LightmappedGeneric rendering in M3 (Spec v3.1 Section 6.3)
 };
@@ -45,10 +50,14 @@ struct VmtMaterial {
     // Normalized texture paths (e.g. "materials/brick/brickwall001a.vtf")
     std::string base_texture;
     std::string base_texture2;
+    std::string base_texture3;
+    std::string base_texture4;
     std::string hdr_compressed_texture;
     std::string bump_map;
     std::string normal_map;
     std::string bump_map2;
+    std::string bump_map3;
+    std::string bump_map4;
     std::string env_map;
     std::string env_map_mask;
     std::string detail_texture;
@@ -58,6 +67,7 @@ struct VmtMaterial {
     std::string iris_texture;
     std::string cornea_texture;
     std::string ambient_occl_texture;
+    std::string flow_map;
     std::string surface_prop;  // Lowercase $surfaceprop (e.g. "concrete", "metal")
     std::string surface_prop2; // Lowercase $surfaceprop2 (WorldVertexTransition secondary material)
 
@@ -127,6 +137,13 @@ struct VmtMaterial {
     glm::vec2 base_tex_scroll{ 0.0f, 0.0f };
     glm::vec2 tex2_scroll{ 0.0f, 0.0f };
     glm::vec2 bump_tex_scroll{ 0.0f, 0.0f };
+
+    // Lightmapped_4WayBlend / LightmappedReflective / SolidEnergy parameters (Black Mesa)
+    std::array<glm::vec2, 4> layer_uv_scale{ glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f) };
+    float fresnel_power = 2.0f;
+    float min_reflectivity = 0.01f;
+    float max_reflectivity = 0.1f;
+    glm::vec3 flow_color{ 1.0f, 1.0f, 1.0f };
 
     // VFS mount sources consulted while loading/resolving this material (for cache invalidation on map swap).
     std::vector<vfs::MountSourceId> source_ids;

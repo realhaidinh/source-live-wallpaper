@@ -17,6 +17,36 @@ bool is_special_engine_texture(std::string_view lower_val) noexcept {
     return lower_val.empty() || lower_val == "env_cubemap" || lower_val.starts_with("_rt_");
 }
 
+glm::vec2 parse_uv_scale(const KvNode& root, std::string_view key) noexcept {
+    auto s_opt = root.find_string(key);
+    if (!s_opt) return glm::vec2(1.0f);
+
+    std::string_view s = util::trim_ascii(*s_opt);
+    if (s.empty()) return glm::vec2(1.0f);
+
+    if (s.size() >= 2 && s.front() == '[' && s.back() == ']') {
+        s = util::trim_ascii(s.substr(1, s.size() - 2));
+    }
+
+    float vals[2] = { 1.0f, 1.0f };
+    int count = 0;
+    size_t pos = 0;
+    while (count < 2 && pos < s.size()) {
+        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == ','))
+            ++pos;
+        if (pos >= s.size()) break;
+        const size_t start = pos;
+        while (pos < s.size() && s[pos] != ' ' && s[pos] != '\t' && s[pos] != ',')
+            ++pos;
+        auto f = util::parse_float(s.substr(start, pos - start));
+        if (!f || !std::isfinite(*f)) return glm::vec2(1.0f);
+        vals[count++] = *f;
+    }
+    if (count == 1) return glm::vec2(vals[0], vals[0]);
+    if (count == 2) return glm::vec2(vals[0], vals[1]);
+    return glm::vec2(1.0f);
+}
+
 // Applies DX9/HDR shader override subblocks if present (e.g. "LightmappedGeneric_HDR_dx9", ">=dx90").
 void apply_dx9_hdr_subblocks(KvNode& root) {
     const std::string shader_lower = util::to_lower_ascii(root.key);
@@ -68,6 +98,12 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     } else if (auto s2 = root.find_string("$basetexture2")) {
         mat.base_texture2 = normalize_texture_vtf_path(*s2);
     }
+    if (auto s = root.find_string("$basetexture3")) {
+        mat.base_texture3 = normalize_texture_vtf_path(*s);
+    }
+    if (auto s = root.find_string("$basetexture4")) {
+        mat.base_texture4 = normalize_texture_vtf_path(*s);
+    }
     if (auto s = root.find_string("$hdrcompressedtexture")) {
         mat.hdr_compressed_texture = normalize_texture_vtf_path(*s);
     } else if (auto s2 = root.find_string("$hdrbasetexture")) {
@@ -79,11 +115,25 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     }
     if (auto s = root.find_string("$bumpmap")) {
         mat.bump_map = normalize_texture_vtf_path(*s);
+    } else if (auto s2 = root.find_string("$basenormalmap")) {
+        mat.bump_map = normalize_texture_vtf_path(*s2);
     } else if (!mat.normal_map.empty()) {
         mat.bump_map = mat.normal_map;
     }
     if (auto s = root.find_string("$bumpmap2")) {
         mat.bump_map2 = normalize_texture_vtf_path(*s);
+    } else if (auto s2 = root.find_string("$basenormalmap2")) {
+        mat.bump_map2 = normalize_texture_vtf_path(*s2);
+    }
+    if (auto s = root.find_string("$bumpmap3")) {
+        mat.bump_map3 = normalize_texture_vtf_path(*s);
+    } else if (auto s2 = root.find_string("$basenormalmap3")) {
+        mat.bump_map3 = normalize_texture_vtf_path(*s2);
+    }
+    if (auto s = root.find_string("$bumpmap4")) {
+        mat.bump_map4 = normalize_texture_vtf_path(*s);
+    } else if (auto s2 = root.find_string("$basenormalmap4")) {
+        mat.bump_map4 = normalize_texture_vtf_path(*s2);
     }
     if (auto s = root.find_string("$envmap")) {
         mat.env_map = std::string(util::trim_ascii(*s));
@@ -112,6 +162,9 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     if (auto s = root.find_string("$ambientoccltexture")) {
         mat.ambient_occl_texture = normalize_texture_vtf_path(*s);
     }
+    if (auto s = root.find_string("$flowmap")) {
+        mat.flow_map = normalize_texture_vtf_path(*s);
+    }
     if (auto s = root.find_string("$surfaceprop")) {
         mat.surface_prop = util::to_lower_ascii(util::trim_ascii(*s));
     }
@@ -132,7 +185,7 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
         root.find_bool("%compileclip").value_or(false) || root.find_bool("%compilenpcclip").value_or(false) ||
         root.find_bool("%compileplayerclip").value_or(false) || root.find_bool("%compilehint").value_or(false) ||
         root.find_bool("%compileorigin").value_or(false) || root.find_bool("%compileinvisible").value_or(false);
-    mat.mod2x = root.find_bool("$mod2x").value_or(false);
+    mat.mod2x = root.find_bool("$mod2x").value_or(mat.shader == ShaderKind::DecalModulate);
     mat.no_srgb = root.find_bool("$nosrgb").value_or(false);
     mat.no_fog = root.find_bool("$nofog").value_or(false);
     mat.base_alpha_env_map_mask = root.find_bool("$basealphaenvmapmask").value_or(false);
@@ -180,7 +233,9 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     }
 
     // Eyes / EyeRefract parameters
-    auto finite_or = [](float v, float fallback) noexcept { return std::isfinite(v) ? v : fallback; };
+    auto finite_or = [](float v, float fallback) noexcept {
+        return std::isfinite(v) ? v : fallback;
+    };
     if (auto aoc = root.find_color_or_vec3("$ambientocclcolor")) {
         mat.ambient_occl_color = glm::vec3(std::clamp(finite_or(aoc->r, 0.33f), 0.0f, 1.0f),
                                            std::clamp(finite_or(aoc->g, 0.33f), 0.0f, 1.0f),
@@ -220,6 +275,20 @@ VmtMaterial build_material_from_kv(KvNode root, std::string material_path, bool 
     if (auto s2 = root.find_color_or_vec3("$scroll2")) {
         mat.water_scroll2 = glm::vec2(s2->x, s2->y);
         mat.has_water_scroll = true;
+    }
+
+    // Black Mesa shader parameters (Lightmapped_4WayBlend / LightmappedReflective / SolidEnergy)
+    mat.layer_uv_scale[0] = parse_uv_scale(root, "$texture1_uvscale");
+    mat.layer_uv_scale[1] = parse_uv_scale(root, "$texture2_uvscale");
+    mat.layer_uv_scale[2] = parse_uv_scale(root, "$texture3_uvscale");
+    mat.layer_uv_scale[3] = parse_uv_scale(root, "$texture4_uvscale");
+    mat.fresnel_power = std::clamp(finite_or(root.find_float("$fresnelpower").value_or(2.0f), 2.0f), 0.01f, 64.0f);
+    mat.min_reflectivity =
+        std::clamp(finite_or(root.find_float("$minreflectivity").value_or(0.01f), 0.01f), 0.0f, 1.0f);
+    mat.max_reflectivity = std::clamp(finite_or(root.find_float("$maxreflectivity").value_or(0.1f), 0.1f), 0.0f, 1.0f);
+    if (auto fc = root.find_color_or_vec3("$flow_color")) {
+        mat.flow_color = glm::vec3(std::max(0.0f, finite_or(fc->r, 1.0f)), std::max(0.0f, finite_or(fc->g, 1.0f)),
+                                   std::max(0.0f, finite_or(fc->b, 1.0f)));
     }
 
     // Parse TextureScroll and AnimatedTexture proxies for animated water / UnlitTwoTexture materials
@@ -361,6 +430,14 @@ std::string_view shader_kind_name(ShaderKind kind) noexcept {
         return "EyeRefract";
     case ShaderKind::Teeth:
         return "Teeth";
+    case ShaderKind::Lightmapped4WayBlend:
+        return "Lightmapped4WayBlend";
+    case ShaderKind::DecalModulate:
+        return "DecalModulate";
+    case ShaderKind::LightmappedReflective:
+        return "LightmappedReflective";
+    case ShaderKind::SolidEnergy:
+        return "SolidEnergy";
     case ShaderKind::Patch:
         return "Patch";
     case ShaderKind::Unknown:
@@ -388,6 +465,10 @@ ShaderKind classify_shader_name(std::string_view shader_name) noexcept {
         return ShaderKind::EyeRefract;
     }
     if (lower == "teeth" || lower == "teeth_dx9" || lower == "teeth_hdr_dx9") return ShaderKind::Teeth;
+    if (lower == "lightmapped_4wayblend") return ShaderKind::Lightmapped4WayBlend;
+    if (lower == "decalmodulate") return ShaderKind::DecalModulate;
+    if (lower == "lightmappedreflective") return ShaderKind::LightmappedReflective;
+    if (lower == "solidenergy") return ShaderKind::SolidEnergy;
     if (lower == "patch") return ShaderKind::Patch;
     return ShaderKind::Unknown;
 }
