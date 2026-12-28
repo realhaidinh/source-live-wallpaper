@@ -98,6 +98,10 @@ public:
 
     [[nodiscard]] Result<PipelineHandle> create_graphics_pipeline(const GraphicsPipelineDesc& desc);
     [[nodiscard]] Result<PipelineHandle> create_compute_pipeline(const ComputePipelineDesc& desc);
+    [[nodiscard]] Result<PipelineHandle> create_ray_tracing_pipeline(const RayTracingPipelineDesc& desc);
+    [[nodiscard]] VoidResult get_ray_tracing_shader_group_handles(PipelineHandle pipeline, uint32_t first_group,
+                                                                  uint32_t group_count,
+                                                                  std::span<std::byte> out_handles) const;
     void destroy_pipeline(PipelineHandle handle);
 
     [[nodiscard]] Result<AccelerationStructureHandle>
@@ -167,6 +171,8 @@ public:
     [[nodiscard]] bool supports_demote_to_helper_invocation() const noexcept;
     [[nodiscard]] bool supports_multi_draw_indirect() const noexcept;
     [[nodiscard]] bool supports_ray_query() const noexcept;
+    [[nodiscard]] bool supports_ray_tracing() const noexcept;
+    [[nodiscard]] RtPipelineProperties rt_pipeline_properties() const noexcept;
     [[nodiscard]] uint32_t min_as_scratch_alignment() const noexcept;
     [[nodiscard]] VkDevice raw_device() const noexcept;
     [[nodiscard]] float timestamp_period_ns() const noexcept;

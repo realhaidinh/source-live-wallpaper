@@ -133,6 +133,8 @@ VkBufferUsageFlags to_vk_buffer_usage(uint32_t usage) noexcept {
     if (usage & k_buffer_usage_device_address) flags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     if (usage & k_buffer_usage_accel_input) flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
     if (usage & k_buffer_usage_accel_storage) flags |= VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR;
+    if (usage & k_buffer_usage_shader_binding_table)
+        flags |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     return flags;
 }
 
@@ -293,6 +295,8 @@ struct VkDeviceContext::Impl {
     bool supports_multi_draw_indirect = false;
     bool supports_storage_image_write_without_format = false;
     bool supports_ray_query = false;
+    bool supports_ray_tracing = false;
+    RtPipelineProperties rt_pipeline_props{};
     uint32_t min_as_scratch_alignment = 256u;
     bool prefer_mailbox_present = false;
     uint32_t graphics_queue_family = UINT32_MAX;
@@ -843,22 +847,38 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
             }
         }
     }
-    const bool has_rt_exts =
+    const bool has_as_exts =
         has_extension(dev_ext_props, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
-        has_extension(dev_ext_props, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
         has_extension(dev_ext_props, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    const bool has_rq_ext = has_as_exts && has_extension(dev_ext_props, VK_KHR_RAY_QUERY_EXTENSION_NAME);
+    const bool has_rtp_ext = has_as_exts && has_extension(dev_ext_props, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
 
     // Enable Vulkan 1.3 features: dynamicRendering, synchronization2, descriptorIndexing, scalarBlockLayout,
-    // shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard), and optional RT ray query.
+    // shaderDemoteToHelperInvocation (emitted by DXC for HLSL discard), and optional RT extensions.
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR supported_rtp{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR
+    };
     VkPhysicalDeviceRayQueryFeaturesKHR supported_rq{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
     VkPhysicalDeviceAccelerationStructureFeaturesKHR supported_as{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
     };
-    supported_as.pNext = &supported_rq;
+    void* rt_query_chain = nullptr;
+    if (has_as_exts) {
+        rt_query_chain = &supported_as;
+        void** tail = &supported_as.pNext;
+        if (has_rq_ext) {
+            *tail = &supported_rq;
+            tail = &supported_rq.pNext;
+        }
+        if (has_rtp_ext) {
+            *tail = &supported_rtp;
+            tail = &supported_rtp.pNext;
+        }
+    }
     VkPhysicalDeviceVulkan11Features supported11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
     VkPhysicalDeviceVulkan12Features supported12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
     VkPhysicalDeviceVulkan13Features supported13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
-    supported11.pNext = has_rt_exts ? static_cast<void*>(&supported_as) : nullptr;
+    supported11.pNext = rt_query_chain;
     supported12.pNext = &supported11;
     supported13.pNext = &supported12;
     VkPhysicalDeviceFeatures2 supported2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
@@ -878,30 +898,60 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         (supported2.features.shaderStorageImageWriteWithoutFormat != VK_FALSE) &&
         (supported2.features.shaderStorageImageReadWithoutFormat != VK_FALSE);
 
-    const bool has_ray_query = has_rt_exts && (supported12.bufferDeviceAddress != VK_FALSE) &&
-                               (supported_as.accelerationStructure != VK_FALSE) &&
-                               (supported_rq.rayQuery != VK_FALSE);
+    const bool has_as =
+        has_as_exts && (supported12.bufferDeviceAddress != VK_FALSE) && (supported_as.accelerationStructure != VK_FALSE);
+    const bool has_ray_query = has_as && has_rq_ext && (supported_rq.rayQuery != VK_FALSE);
+    const bool has_ray_tracing = has_as && has_rtp_ext && (supported_rtp.rayTracingPipeline != VK_FALSE);
     m_impl->supports_ray_query = has_ray_query;
-    if (has_ray_query) {
+    m_impl->supports_ray_tracing = has_ray_tracing;
+    if (has_ray_query || has_ray_tracing) {
         VkPhysicalDeviceAccelerationStructurePropertiesKHR as_props{
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR
         };
+        VkPhysicalDeviceRayTracingPipelinePropertiesKHR rtp_props{
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR
+        };
+        if (has_ray_tracing) {
+            as_props.pNext = &rtp_props;
+        }
         VkPhysicalDeviceProperties2 props2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
         props2.pNext = &as_props;
         vkGetPhysicalDeviceProperties2(m_impl->physical_device, &props2);
         m_impl->min_as_scratch_alignment = std::max(as_props.minAccelerationStructureScratchOffsetAlignment, 16u);
+        if (has_ray_tracing) {
+            m_impl->rt_pipeline_props.shader_group_handle_size = rtp_props.shaderGroupHandleSize;
+            m_impl->rt_pipeline_props.shader_group_handle_alignment = rtp_props.shaderGroupHandleAlignment;
+            m_impl->rt_pipeline_props.shader_group_base_alignment = rtp_props.shaderGroupBaseAlignment;
+            m_impl->rt_pipeline_props.max_ray_recursion_depth = rtp_props.maxRayRecursionDepth;
+        }
     }
 
+    VkPhysicalDeviceRayTracingPipelineFeaturesKHR feat_rtp{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR
+    };
+    feat_rtp.rayTracingPipeline = VK_TRUE;
     VkPhysicalDeviceRayQueryFeaturesKHR feat_rq{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR };
     feat_rq.rayQuery = VK_TRUE;
     VkPhysicalDeviceAccelerationStructureFeaturesKHR feat_as{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR
     };
-    feat_as.pNext = &feat_rq;
     feat_as.accelerationStructure = VK_TRUE;
+    void* rt_enable_chain = nullptr;
+    if (has_ray_query || has_ray_tracing) {
+        rt_enable_chain = &feat_as;
+        void** tail = &feat_as.pNext;
+        if (has_ray_query) {
+            *tail = &feat_rq;
+            tail = &feat_rq.pNext;
+        }
+        if (has_ray_tracing) {
+            *tail = &feat_rtp;
+            tail = &feat_rtp.pNext;
+        }
+    }
 
     VkPhysicalDeviceVulkan11Features feat11{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES };
-    feat11.pNext = has_ray_query ? static_cast<void*>(&feat_as) : nullptr;
+    feat11.pNext = rt_enable_chain;
     feat11.shaderDrawParameters = supported11.shaderDrawParameters;
 
     VkPhysicalDeviceVulkan13Features feat13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
@@ -920,7 +970,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     feat12.runtimeDescriptorArray = VK_TRUE;
     feat12.scalarBlockLayout = VK_TRUE;
     feat12.timelineSemaphore = VK_TRUE;
-    feat12.bufferDeviceAddress = has_ray_query ? VK_TRUE : VK_FALSE;
+    feat12.bufferDeviceAddress = (has_ray_query || has_ray_tracing) ? VK_TRUE : VK_FALSE;
 
     VkPhysicalDeviceFeatures2 feat2{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
     feat2.pNext = &feat12;
@@ -943,10 +993,11 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     queue_info.pQueuePriorities = &queue_priority;
 
     std::vector<const char*> dev_exts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
-    if (has_ray_query) {
+    if (has_ray_query || has_ray_tracing) {
         dev_exts.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
-        dev_exts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
         dev_exts.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        if (has_ray_query) dev_exts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        if (has_ray_tracing) dev_exts.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
     }
     const char* global_prio_ext = nullptr;
     if (info.low_priority_queue) {
@@ -1004,9 +1055,12 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     vma_info.instance = m_impl->instance;
     vma_info.pVulkanFunctions = &vma_funcs;
     vma_info.preferredLargeHeapBlockSize = 32ull * 1024ull * 1024ull; // Avoid 256 MiB default slab bloat
-    if (m_impl->supports_ray_query) {
+    if (m_impl->supports_ray_query || m_impl->supports_ray_tracing) {
         vma_info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
-        log::info("Vulkan ray query: ENABLED (scratch align {} B)", m_impl->min_as_scratch_alignment);
+        log::info("Vulkan RT: ray_query={}, ray_tracing_pipeline={} (scratch align {} B, SBT handle {} B, base align {} B)",
+                  m_impl->supports_ray_query, m_impl->supports_ray_tracing, m_impl->min_as_scratch_alignment,
+                  m_impl->rt_pipeline_props.shader_group_handle_size,
+                  m_impl->rt_pipeline_props.shader_group_base_alignment);
     }
 
     res = vmaCreateAllocator(&vma_info, &m_impl->allocator);
@@ -1130,10 +1184,16 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     {
         constexpr uint32_t k_base_binding_count = 24u;
         constexpr uint32_t k_max_binding_count = 27u;
-        const uint32_t binding_count = m_impl->supports_ray_query ? k_max_binding_count : k_base_binding_count;
+        const bool has_any_rt = m_impl->supports_ray_query || m_impl->supports_ray_tracing;
+        const uint32_t binding_count = has_any_rt ? k_max_binding_count : k_base_binding_count;
         VkDescriptorSetLayoutBinding bindings[k_max_binding_count]{};
-        constexpr VkShaderStageFlags k_all_stages =
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        const VkShaderStageFlags rt_stages =
+            m_impl->supports_ray_tracing
+                ? (VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
+                   VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR)
+                : 0u;
+        const VkShaderStageFlags k_all_stages =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT | rt_stages;
 
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
@@ -1148,11 +1208,11 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[2].binding = 2;
         bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[2].descriptorCount = 1;
-        bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+        bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT | rt_stages;
 
         bindings[3].binding = 3;
         bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+        bindings[3].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT | rt_stages;
 
         bindings[4].binding = 4;
         bindings[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1203,12 +1263,12 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[13].binding = 13;
         bindings[13].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[13].descriptorCount = 1;
-        bindings[13].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[13].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | rt_stages;
 
         bindings[14].binding = 14;
         bindings[14].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[14].descriptorCount = 1;
-        bindings[14].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[14].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | rt_stages;
 
         bindings[15].binding = 15;
         bindings[15].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1243,23 +1303,23 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[21].binding = 21;
         bindings[21].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         bindings[21].descriptorCount = 8;
-        bindings[21].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[21].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | (m_impl->supports_ray_tracing ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : 0u);
 
         bindings[22].binding = 22;
         bindings[22].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[22].descriptorCount = 1;
-        bindings[22].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[22].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | rt_stages;
 
         bindings[23].binding = 23;
         bindings[23].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         bindings[23].descriptorCount = 4;
-        bindings[23].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[23].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | (m_impl->supports_ray_tracing ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : 0u);
 
-        if (m_impl->supports_ray_query) {
+        if (has_any_rt) {
             bindings[24].binding = 24;
             bindings[24].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
             bindings[24].descriptorCount = k_rt_ring_slots;
-            bindings[24].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+            bindings[24].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT | rt_stages;
 
             bindings[25].binding = 25;
             bindings[25].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1285,7 +1345,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
                                                          { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0 },
                                                          { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 0 },
                                                          { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 0 } };
-        if (m_impl->supports_ray_query) {
+        if (has_any_rt) {
             pool_sizes.push_back({ VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 0 });
         }
         uint32_t reserved = 0;
@@ -1368,6 +1428,10 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     {
         VkPushConstantRange pc_range{};
         pc_range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        if (m_impl->supports_ray_tracing) {
+            pc_range.stageFlags |= VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
+                                   VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR;
+        }
         pc_range.offset = 0;
         pc_range.size = k_max_push_constant_bytes;
 
@@ -2377,6 +2441,113 @@ Result<PipelineHandle> VkDeviceContext::create_compute_pipeline(const ComputePip
     return PipelineHandle{ idx, slot.generation };
 }
 
+Result<PipelineHandle> VkDeviceContext::create_ray_tracing_pipeline(const RayTracingPipelineDesc& desc) {
+    if (!m_impl || !m_impl->supports_ray_tracing || !vkCreateRayTracingPipelinesKHR) {
+        return make_error(ErrorCode::RhiError, "VK_KHR_ray_tracing_pipeline not supported on this device");
+    }
+    if (desc.library_spirv.empty() || desc.stages.empty() || desc.groups.empty()) {
+        return make_error(ErrorCode::InvalidFormat,
+                          "create_ray_tracing_pipeline requires non-empty SPIR-V, stages, and groups");
+    }
+
+    VkShaderModuleCreateInfo mod_info{ VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    mod_info.codeSize = desc.library_spirv.size();
+    mod_info.pCode = reinterpret_cast<const uint32_t*>(desc.library_spirv.data());
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(m_impl->device, &mod_info, nullptr, &mod) != VK_SUCCESS || mod == VK_NULL_HANDLE) {
+        return make_error(ErrorCode::RhiError, "vkCreateShaderModule (ray tracing library) failed");
+    }
+
+    std::vector<std::string> entry_names;
+    entry_names.reserve(desc.stages.size());
+    std::vector<VkPipelineShaderStageCreateInfo> vk_stages;
+    vk_stages.reserve(desc.stages.size());
+    for (const auto& st : desc.stages) {
+        entry_names.emplace_back(st.entry_name);
+        VkPipelineShaderStageCreateInfo s{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+        switch (st.kind) {
+        case RtShaderStageKind::RayGen:
+            s.stage = VK_SHADER_STAGE_RAYGEN_BIT_KHR;
+            break;
+        case RtShaderStageKind::Miss:
+            s.stage = VK_SHADER_STAGE_MISS_BIT_KHR;
+            break;
+        case RtShaderStageKind::ClosestHit:
+            s.stage = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
+            break;
+        case RtShaderStageKind::AnyHit:
+            s.stage = VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
+            break;
+        }
+        s.module = mod;
+        s.pName = entry_names.back().c_str();
+        vk_stages.push_back(s);
+    }
+
+    std::vector<VkRayTracingShaderGroupCreateInfoKHR> vk_groups;
+    vk_groups.reserve(desc.groups.size());
+    for (const auto& g : desc.groups) {
+        VkRayTracingShaderGroupCreateInfoKHR vg{ VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR };
+        vg.type = (g.kind == RtShaderGroupKind::General) ? VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR
+                                                         : VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR;
+        vg.generalShader = (g.general_shader == UINT32_MAX) ? VK_SHADER_UNUSED_KHR : g.general_shader;
+        vg.closestHitShader = (g.closest_hit_shader == UINT32_MAX) ? VK_SHADER_UNUSED_KHR : g.closest_hit_shader;
+        vg.anyHitShader = (g.any_hit_shader == UINT32_MAX) ? VK_SHADER_UNUSED_KHR : g.any_hit_shader;
+        vg.intersectionShader = VK_SHADER_UNUSED_KHR;
+        vk_groups.push_back(vg);
+    }
+
+    VkRayTracingPipelineCreateInfoKHR rtp_info{ VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR };
+    rtp_info.stageCount = static_cast<uint32_t>(vk_stages.size());
+    rtp_info.pStages = vk_stages.data();
+    rtp_info.groupCount = static_cast<uint32_t>(vk_groups.size());
+    rtp_info.pGroups = vk_groups.data();
+    rtp_info.maxPipelineRayRecursionDepth =
+        std::min(desc.max_pipeline_ray_recursion_depth, m_impl->rt_pipeline_props.max_ray_recursion_depth);
+    rtp_info.layout = m_impl->shared_pipeline_layout;
+
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    const VkResult res = vkCreateRayTracingPipelinesKHR(m_impl->device, VK_NULL_HANDLE, m_impl->pipeline_cache, 1,
+                                                        &rtp_info, nullptr, &pipeline);
+    vkDestroyShaderModule(m_impl->device, mod, nullptr);
+    if (res != VK_SUCCESS) {
+        return make_error(ErrorCode::RhiError, "vkCreateRayTracingPipelinesKHR failed (VkResult {})",
+                          static_cast<int>(res));
+    }
+
+    uint32_t idx = 0;
+    for (; idx < m_impl->pipelines.size(); ++idx) {
+        if (!m_impl->pipelines[idx].alive) break;
+    }
+    if (idx == m_impl->pipelines.size()) {
+        m_impl->pipelines.push_back(PipelineSlot{});
+    }
+    PipelineSlot& slot = m_impl->pipelines[idx];
+    slot.generation += 1u;
+    slot.alive = true;
+    slot.pipeline = pipeline;
+    return PipelineHandle{ idx, slot.generation };
+}
+
+VoidResult VkDeviceContext::get_ray_tracing_shader_group_handles(PipelineHandle pipeline, uint32_t first_group,
+                                                                 uint32_t group_count,
+                                                                 std::span<std::byte> out_handles) const {
+    if (!m_impl || !m_impl->supports_ray_tracing || !vkGetRayTracingShaderGroupHandlesKHR) {
+        return make_error(ErrorCode::RhiError, "VK_KHR_ray_tracing_pipeline not supported on this device");
+    }
+    const VkPipeline vk_pipe = get_vk_pipeline(pipeline);
+    if (vk_pipe == VK_NULL_HANDLE) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid ray tracing pipeline handle");
+    }
+    const VkResult res = vkGetRayTracingShaderGroupHandlesKHR(m_impl->device, vk_pipe, first_group, group_count,
+                                                              out_handles.size(), out_handles.data());
+    if (res != VK_SUCCESS) {
+        return make_error(ErrorCode::RhiError, "vkGetRayTracingShaderGroupHandlesKHR failed (VkResult {})",
+                          static_cast<int>(res));
+    }
+    return {};
+}
+
 void VkDeviceContext::destroy_pipeline(PipelineHandle handle) {
     if (!handle.is_valid() || handle.index >= m_impl->pipelines.size()) return;
     PipelineSlot& slot = m_impl->pipelines[handle.index];
@@ -2714,8 +2885,8 @@ void VkDeviceContext::bind_global_rw_texture_2d_float(uint32_t slot, TextureHand
 Result<AccelerationStructureHandle>
 VkDeviceContext::create_acceleration_structure(VkAccelerationStructureTypeKHR type, uint64_t size_bytes,
                                                std::string_view /*debug_name*/) {
-    if (!m_impl || !m_impl->supports_ray_query || !vkCreateAccelerationStructureKHR ||
-        !vkGetAccelerationStructureDeviceAddressKHR) {
+    if (!m_impl || (!m_impl->supports_ray_query && !m_impl->supports_ray_tracing) ||
+        !vkCreateAccelerationStructureKHR || !vkGetAccelerationStructureDeviceAddressKHR) {
         return make_error(ErrorCode::RhiError, "Ray query / acceleration structures not supported on this device");
     }
     if (size_bytes == 0u) {
@@ -2793,7 +2964,8 @@ void VkDeviceContext::destroy_acceleration_structure(AccelerationStructureHandle
 }
 
 VkDeviceAddress VkDeviceContext::get_buffer_device_address(BufferHandle handle) const noexcept {
-    if (!m_impl || !m_impl->supports_ray_query || m_impl->device == VK_NULL_HANDLE) return 0;
+    if (!m_impl || (!m_impl->supports_ray_query && !m_impl->supports_ray_tracing) || m_impl->device == VK_NULL_HANDLE)
+        return 0;
     const VkBuffer buf = get_vk_buffer(handle);
     if (buf == VK_NULL_HANDLE) return 0;
     VkBufferDeviceAddressInfo info{ VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
@@ -2817,7 +2989,7 @@ VkDeviceAddress VkDeviceContext::get_as_device_address(AccelerationStructureHand
 }
 
 void VkDeviceContext::bind_global_tlas(uint32_t slot, AccelerationStructureHandle handle) {
-    if (!m_impl || !m_impl->supports_ray_query || m_impl->device == VK_NULL_HANDLE ||
+    if (!m_impl || (!m_impl->supports_ray_query && !m_impl->supports_ray_tracing) || m_impl->device == VK_NULL_HANDLE ||
         m_impl->bindless_set == VK_NULL_HANDLE) {
         return;
     }
@@ -2843,7 +3015,7 @@ void VkDeviceContext::bind_global_tlas(uint32_t slot, AccelerationStructureHandl
 
 void VkDeviceContext::bind_global_rt_skin_buffers(BufferHandle src_skinned_vb,
                                                   std::span<const BufferHandle, k_rt_ring_slots> dst_pos_buffers) {
-    if (!m_impl || !m_impl->supports_ray_query || m_impl->device == VK_NULL_HANDLE ||
+    if (!m_impl || (!m_impl->supports_ray_query && !m_impl->supports_ray_tracing) || m_impl->device == VK_NULL_HANDLE ||
         m_impl->bindless_set == VK_NULL_HANDLE) {
         return;
     }
@@ -2942,6 +3114,14 @@ bool VkDeviceContext::supports_multi_draw_indirect() const noexcept {
 
 bool VkDeviceContext::supports_ray_query() const noexcept {
     return m_impl && m_impl->supports_ray_query;
+}
+
+bool VkDeviceContext::supports_ray_tracing() const noexcept {
+    return m_impl && m_impl->supports_ray_tracing;
+}
+
+RtPipelineProperties VkDeviceContext::rt_pipeline_properties() const noexcept {
+    return m_impl ? m_impl->rt_pipeline_props : RtPipelineProperties{};
 }
 
 uint32_t VkDeviceContext::min_as_scratch_alignment() const noexcept {

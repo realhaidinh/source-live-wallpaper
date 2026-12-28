@@ -43,6 +43,7 @@ enum BufferUsageFlags : uint32_t {
     k_buffer_usage_device_address = 1u << 7u,
     k_buffer_usage_accel_input = 1u << 8u,
     k_buffer_usage_accel_storage = 1u << 9u,
+    k_buffer_usage_shader_binding_table = 1u << 10u,
 };
 
 enum TextureUsageFlags : uint32_t {
@@ -179,5 +180,82 @@ struct ComputePipelineDesc {
     std::span<const std::byte> compute_spirv;
     std::string_view debug_name;
 };
+
+enum class RtShaderStageKind : uint8_t {
+    RayGen = 0,
+    Miss = 1,
+    ClosestHit = 2,
+    AnyHit = 3,
+};
+
+enum class RtShaderGroupKind : uint8_t {
+    General = 0,
+    TrianglesHitGroup = 1,
+};
+
+struct RtShaderStageDesc {
+    RtShaderStageKind kind = RtShaderStageKind::RayGen;
+    std::string_view entry_name;
+};
+
+struct RtShaderGroupDesc {
+    RtShaderGroupKind kind = RtShaderGroupKind::General;
+    uint32_t general_shader = UINT32_MAX;
+    uint32_t closest_hit_shader = UINT32_MAX;
+    uint32_t any_hit_shader = UINT32_MAX;
+};
+
+struct RayTracingPipelineDesc {
+    std::span<const std::byte> library_spirv;
+    std::vector<RtShaderStageDesc> stages;
+    std::vector<RtShaderGroupDesc> groups;
+    uint32_t max_pipeline_ray_recursion_depth = 1u;
+    std::string_view debug_name;
+};
+
+struct RtPipelineProperties {
+    uint32_t shader_group_handle_size = 32u;
+    uint32_t shader_group_handle_alignment = 32u;
+    uint32_t shader_group_base_alignment = 64u;
+    uint32_t max_ray_recursion_depth = 1u;
+};
+
+struct SbtLayout {
+    uint32_t handle_size = 0u;
+    uint32_t handle_stride = 0u;
+    uint32_t raygen_entry_stride = 0u;
+    uint32_t raygen_region_offset = 0u;
+    uint32_t miss_region_offset = 0u;
+    uint32_t miss_region_size = 0u;
+    uint32_t hit_region_offset = 0u;
+    uint32_t hit_region_size = 0u;
+    uint32_t total_size = 0u;
+};
+
+[[nodiscard]] inline constexpr SbtLayout compute_sbt_layout(const RtPipelineProperties& props, uint32_t raygen_count,
+                                                            uint32_t miss_count, uint32_t hit_count) noexcept {
+    auto align_up_u32 = [](uint32_t v, uint32_t a) noexcept -> uint32_t {
+        if (a <= 1u) return v;
+        return (v + a - 1u) & ~(a - 1u);
+    };
+    const uint32_t handle_size = props.shader_group_handle_size;
+    const uint32_t handle_stride = align_up_u32(handle_size, props.shader_group_handle_alignment);
+    const uint32_t base_align = props.shader_group_base_alignment > 0u ? props.shader_group_base_alignment : 1u;
+    // Align each RayGen entry to shaderGroupBaseAlignment so each RayGen can be dispatched by offset.
+    const uint32_t raygen_entry_stride = align_up_u32(handle_stride, base_align);
+
+    SbtLayout out{};
+    out.handle_size = handle_size;
+    out.handle_stride = handle_stride;
+    out.raygen_entry_stride = raygen_entry_stride;
+    out.raygen_region_offset = 0u;
+    const uint32_t raygen_total = raygen_count * raygen_entry_stride;
+    out.miss_region_offset = align_up_u32(raygen_total, base_align);
+    out.miss_region_size = miss_count * handle_stride;
+    out.hit_region_offset = align_up_u32(out.miss_region_offset + out.miss_region_size, base_align);
+    out.hit_region_size = hit_count * handle_stride;
+    out.total_size = align_up_u32(out.hit_region_offset + out.hit_region_size, base_align);
+    return out;
+}
 
 } // namespace slw::rhi

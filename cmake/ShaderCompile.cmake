@@ -57,3 +57,39 @@ function(slw_add_hlsl_shader)
 
     set_property(TARGET "${ARG_TARGET}" APPEND PROPERTY SLW_COMPILED_SHADERS "${OUT_SPV}")
 endfunction()
+
+function(slw_add_hlsl_rt_library)
+    cmake_parse_arguments(ARG "" "TARGET;SOURCE;OUT_NAME" "DEFINES" ${ARGN})
+    if(NOT ARG_TARGET OR NOT ARG_SOURCE OR NOT ARG_OUT_NAME)
+        message(FATAL_ERROR "slw_add_hlsl_rt_library requires TARGET, SOURCE, and OUT_NAME.")
+    endif()
+
+    set(OUT_SPV "${SLW_SHADER_OUTPUT_DIR}/${ARG_OUT_NAME}.spv")
+    set(DEF_FLAGS "")
+    foreach(DEF ${ARG_DEFINES})
+        list(APPEND DEF_FLAGS "-D${DEF}")
+    endforeach()
+
+    file(GLOB SLW_COMMON_SHADER_HEADERS "${CMAKE_SOURCE_DIR}/shaders/common/*.hlsli")
+
+    add_custom_command(
+        OUTPUT "${OUT_SPV}"
+        COMMAND "${SLW_DXC_EXECUTABLE}"
+            -T lib_6_6
+            -spirv
+            -fspv-target-env=vulkan1.3
+            -fvk-use-dx-layout
+            -I "${CMAKE_SOURCE_DIR}/shaders"
+            ${DEF_FLAGS}
+            $<$<CONFIG:Debug>:-Zi>
+            $<$<CONFIG:Debug>:-Od>
+            $<$<NOT:$<CONFIG:Debug>>:-O3>
+            -Fo "${OUT_SPV}"
+            "${ARG_SOURCE}"
+        DEPENDS "${ARG_SOURCE}" ${SLW_COMMON_SHADER_HEADERS}
+        COMMENT "Compiling HLSL RT library (lib_6_6) -> ${ARG_OUT_NAME}.spv"
+        VERBATIM
+    )
+
+    set_property(TARGET "${ARG_TARGET}" APPEND PROPERTY SLW_COMPILED_SHADERS "${OUT_SPV}")
+endfunction()

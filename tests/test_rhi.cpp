@@ -65,4 +65,24 @@ TEST_CASE("RHI RT handles, buffer usage flags, and Vulkan acceleration structure
     rhi.shutdown();
     DestroyWindow(hwnd);
 }
+
+TEST_CASE("SBT layout aligns strides and region bases across hardware alignments (Review Focus #2)") {
+    const slw::rhi::RtPipelineProperties nv{ 32u, 32u, 64u, 31u };
+    const auto l1 = slw::rhi::compute_sbt_layout(nv, 3u, 2u, 4u);
+    CHECK(l1.handle_stride == 32u);
+    CHECK(l1.raygen_region_offset == 0u);
+    CHECK(l1.raygen_entry_stride == 64u);
+    CHECK((l1.miss_region_offset % 64u) == 0u);
+    CHECK((l1.hit_region_offset % 64u) == 0u);
+    CHECK(l1.total_size >= l1.hit_region_offset + l1.hit_region_size);
+
+    const slw::rhi::RtPipelineProperties strict{ 32u, 64u, 128u, 1u };
+    const auto l2 = slw::rhi::compute_sbt_layout(strict, 3u, 2u, 4u);
+    CHECK(l2.handle_stride == 64u);
+    CHECK(l2.raygen_entry_stride == 128u);
+    CHECK((l2.miss_region_offset % 128u) == 0u);
+    CHECK((l2.hit_region_offset % 128u) == 0u);
+    CHECK(l2.miss_region_size == 128u);
+    CHECK(l2.hit_region_size == 256u);
+}
 #endif
