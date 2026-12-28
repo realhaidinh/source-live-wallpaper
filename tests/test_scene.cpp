@@ -2079,15 +2079,16 @@ TEST_CASE("Black Mesa dynamic lights newLight_Point, newLight_Spot, newLight_Dir
     // Positive Source pitch (45 deg) shines downward (-Z), so dir_to_sun has +Z
     CHECK(scene_res->sun_light->dir_to_sun.z > 0.5f);
 
-    // Also verify newLight_Dir alone populates sun_light when no env_cascade_light is present
+    // Also verify newLight_Dir alone populates sun_light when no env_cascade_light is present,
+    // including LightColor with 4th component = 1 (newLight_* convention, must not scale by 1/255).
     const std::string dir_only_text = R"(
 {
 "classname" "newLight_Dir"
 "origin" "0 0 900"
 "angles" "35 45 0"
-"ColorRays" "255 215 179 255"
+"LightColor" "255 215 179 1"
 "Weight" "1.0"
-"Exposure" "2.0"
+"Exposure" "1.0"
 }
 )";
     auto dir_ents = slw::formats::parse_entity_lump(dir_only_text);
@@ -2098,6 +2099,113 @@ TEST_CASE("Black Mesa dynamic lights newLight_Point, newLight_Spot, newLight_Dir
     auto dir_scene = slw::scene::build_world_scene(dir_bsp, vfs, "bms_dir_only", opt);
     REQUIRE(dir_scene.has_value());
     REQUIRE(dir_scene->sun_light.has_value());
-    CHECK(dir_scene->sun_light->intensity > 0.0f);
+    CHECK(dir_scene->sun_light->intensity > 0.5f);
     CHECK(dir_scene->sun_light->dir_to_sun.z > 0.4f);
+}
+
+TEST_CASE("4-way displacement re-normalizes blend_weights when deferred layer 4 texture decode fails") {
+    TempDirGuard tmp("disp4way_defer");
+    write_text_file(tmp.path / "materials" / "xen" / "ground4way.vmt", R"(
+        "Lightmapped_4WayBlend"
+        {
+            "$basetexture" "xen/l1"
+            "$basetexture2" "xen/l2"
+            "$basetexture3" "xen/l3"
+            "$basetexture4" "xen/l4_missing"
+        }
+    )");
+    // Write minimal valid VTF headers (no real textures needed if we use decode_textures=false,
+    // except missing l4_missing.vtf fails VFS read inside flush_pending_textures!)
+    auto make_minimal_vtf = []() {
+        std::vector<uint8_t> buf(80u + 4u, 0u);
+        buf[0] = 'V';
+        buf[1] = 'T';
+        buf[2] = 'F';
+        buf[3] = 0;
+        const uint32_t ver_major = 7u, ver_minor = 2u, hdr_size = 80u;
+        const uint16_t w = 1u, h = 1u, frames = 1u, depth = 1u;
+        const uint32_t fmt = 0u; // RGBA8888
+        const uint8_t mips = 1u;
+        std::memcpy(buf.data() + 4, &ver_major, 4);
+        std::memcpy(buf.data() + 8, &ver_minor, 4);
+        std::memcpy(buf.data() + 12, &hdr_size, 4);
+        std::memcpy(buf.data() + 16, &w, 2);
+        std::memcpy(buf.data() + 18, &h, 2);
+        std::memcpy(buf.data() + 24, &frames, 2);
+        std::memcpy(buf.data() + 52, &fmt, 4);
+        buf[56] = mips;
+        std::memcpy(buf.data() + 62, &depth, 2);
+        return buf;
+    };
+    const auto vtf_bytes = make_minimal_vtf();
+    for (const char* name : { "l1.vtf", "l2.vtf", "l3.vtf" }) {
+        const auto p = tmp.path / "materials" / "xen" / name;
+        std::filesystem::create_directories(p.parent_path());
+        std::ofstream ofs(p, std::ios::out | std::ios::binary);
+        ofs.write(reinterpret_cast<const char*>(vtf_bytes.data()), static_cast<std::streamsize>(vtf_bytes.size()));
+    }
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_game_loose_dir(tmp.path);
+
+    slw::formats::BspFile bsp{};
+    bsp.version = 20;
+    bsp.using_hdr = true;
+    bsp.planes.push_back(slw::formats::BspPlane{ glm::vec3(0.0f, 0.0f, 1.0f), 0.0f, 2 });
+    bsp.vertices = {
+        glm::vec3(0.0f, 0.0f, 0.0f),
+        glm::vec3(0.0f, 128.0f, 0.0f),
+        glm::vec3(128.0f, 128.0f, 0.0f),
+        glm::vec3(128.0f, 0.0f, 0.0f),
+    };
+    bsp.edges = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 0 } };
+    bsp.surf_edges = { 0, 1, 2, 3 };
+    bsp.tex_data_strings = { "xen/ground4way" };
+    bsp.tex_data.push_back(slw::formats::BspTexData{ glm::vec3(1.0f), 0, 128, 128, 128, 128 });
+
+    slw::formats::BspTexInfo ti{};
+    ti.texture_vecs[0] = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    ti.texture_vecs[1] = glm::vec4(0.0f, 1.0f, 0.0f, 0.0f);
+    ti.tex_data = 0;
+    bsp.tex_info.push_back(ti);
+
+    slw::formats::BspFace face{};
+    face.plane_num = 0;
+    face.first_edge = 0;
+    face.num_edges = 4;
+    face.tex_info = 0;
+    face.disp_info = 0;
+    bsp.faces.push_back(face);
+
+    slw::formats::BspModel world{};
+    world.first_face = 0;
+    world.num_faces = 1;
+    bsp.models.push_back(world);
+
+    slw::formats::BspDispInfo disp{};
+    disp.start_position = glm::vec3(0.0f, 0.0f, 0.0f);
+    disp.disp_vert_start = 0;
+    disp.power = 2; // 5x5 = 25 verts
+    disp.has_multiblend = true;
+    bsp.disp_infos.push_back(disp);
+    bsp.disp_verts.resize(25);
+    bsp.disp_multiblends.resize(25);
+    for (auto& mb : bsp.disp_multiblends) {
+        mb.multiblend = glm::vec4(1.0f, 2.0f, 1.0f, 4.0f);
+    }
+
+    slw::ThreadPool pool(2);
+    slw::scene::SceneBuildOptions opt{};
+    opt.decode_textures = false;
+    opt.thread_pool = &pool;
+    auto scene_res = slw::scene::build_world_scene(bsp, vfs, "disp4way_defer", opt);
+    REQUIRE(scene_res.has_value());
+    REQUIRE(scene_res->materials.size() == 1u);
+    CHECK(scene_res->materials[0].base_texture3_idx != slw::scene::k_invalid_index);
+    CHECK(scene_res->materials[0].base_texture4_idx == slw::scene::k_invalid_index);
+    REQUIRE(scene_res->vertices.size() == 25u);
+    CHECK(scene_res->vertices[0].blend_weights.x == doctest::Approx(0.25f));
+    CHECK(scene_res->vertices[0].blend_weights.y == doctest::Approx(0.50f));
+    CHECK(scene_res->vertices[0].blend_weights.z == doctest::Approx(0.25f));
+    CHECK(scene_res->vertices[0].blend_weights.w == doctest::Approx(0.0f));
 }

@@ -369,16 +369,25 @@ struct BuilderContext {
         }
 
         if (any_failed) {
-            auto clear_if_failed = [&](uint32_t& idx) {
+            auto clear_if_failed = [&](uint32_t& idx) -> bool {
                 if (idx != k_invalid_index && idx < failed.size() && failed[idx] != 0u) {
                     idx = k_invalid_index;
+                    return true;
                 }
+                return false;
             };
-            for (auto& mat : scene.materials) {
+            std::vector<uint8_t> mat_lost_4way_layer(scene.materials.size(), 0u);
+            bool any_4way_layer_lost = false;
+            for (size_t mi = 0; mi < scene.materials.size(); ++mi) {
+                auto& mat = scene.materials[mi];
                 clear_if_failed(mat.base_texture_idx);
                 clear_if_failed(mat.base_texture2_idx);
-                clear_if_failed(mat.base_texture3_idx);
-                clear_if_failed(mat.base_texture4_idx);
+                const bool lost3 = clear_if_failed(mat.base_texture3_idx);
+                const bool lost4 = clear_if_failed(mat.base_texture4_idx);
+                if ((lost3 || lost4) && mat.shader == formats::ShaderKind::Lightmapped4WayBlend) {
+                    mat_lost_4way_layer[mi] = 1u;
+                    any_4way_layer_lost = true;
+                }
                 clear_if_failed(mat.bump_texture_idx);
                 clear_if_failed(mat.bump_texture2_idx);
                 clear_if_failed(mat.bump_texture3_idx);
@@ -389,6 +398,28 @@ struct BuilderContext {
                 clear_if_failed(mat.blend_modulate_idx);
                 clear_if_failed(mat.phong_exponent_idx);
                 clear_if_failed(mat.detail_texture_idx);
+            }
+            if (any_4way_layer_lost) {
+                std::vector<uint8_t> visited(scene.vertices.size(), 0u);
+                for (const auto& batch : scene.batches) {
+                    if (!batch.is_displacement || batch.material_index >= scene.materials.size() ||
+                        mat_lost_4way_layer[batch.material_index] == 0u) {
+                        continue;
+                    }
+                    const auto& mat = scene.materials[batch.material_index];
+                    const bool has_l3 = (mat.base_texture3_idx != k_invalid_index);
+                    const bool has_l4 = (mat.base_texture4_idx != k_invalid_index);
+                    const uint32_t end_idx =
+                        std::min<uint32_t>(batch.first_index + batch.index_count, static_cast<uint32_t>(scene.indices.size()));
+                    for (uint32_t ii = batch.first_index; ii < end_idx; ++ii) {
+                        const uint32_t vi = scene.indices[ii];
+                        if (vi < scene.vertices.size() && visited[vi] == 0u) {
+                            visited[vi] = 1u;
+                            scene.vertices[vi].blend_weights =
+                                normalize_4way_blend_weights(scene.vertices[vi].blend_weights, has_l3, has_l4);
+                        }
+                    }
+                }
             }
             for (auto& batch : scene.batches) {
                 clear_if_failed(batch.env_map_cubemap_idx);
@@ -1471,7 +1502,9 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 if (count < 3) return false;
                 out_lin = math::srgb_to_linear(
                     glm::clamp(glm::vec3(vals[0], vals[1], vals[2]) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)));
-                out_scale = (count >= 4 && std::isfinite(vals[3]) && vals[3] > 0.0f) ? (vals[3] / 255.0f) : 1.0f;
+                out_scale = (count >= 4 && std::isfinite(vals[3]) && vals[3] > 0.0f)
+                                ? ((vals[3] > 1.0f) ? (vals[3] / 255.0f) : vals[3])
+                                : 1.0f;
                 return true;
             };
 
