@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <format>
 #include <string>
+#include <string_view>
 #include <vector>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -178,6 +179,9 @@ struct UiAppState {
     bool connected = false;
     slw::Config config{};
     slw::ipc::TelemetryPayload telemetry{};
+    std::vector<slw::ipc::GameEntry> games;
+    std::string selected_game;
+    std::string selected_game_dir;
     std::vector<std::string> maps;
     std::vector<std::string> maps_lower;
     std::vector<std::string> maps_active_label;
@@ -289,6 +293,48 @@ struct UiAppState {
         return { 1920u, 1080u };
     }
 
+    void request_games() {
+        if (!connected) return;
+        if (auto r = client.send_request(slw::ipc::MsgType::ListGames);
+            r && r->msg_type == slw::ipc::MsgType::GameList) {
+            if (auto gl = slw::ipc::deserialize_game_list(r->payload)) {
+                games = std::move(*gl);
+                dirty = true;
+            }
+        }
+    }
+
+    void request_maps_for_game(std::string_view game_id, std::string_view game_dir) {
+        if (!connected) return;
+        const auto payload =
+            slw::ipc::serialize_list_maps(slw::ipc::ListMapsPayload{ std::string(game_id), std::string(game_dir) });
+        if (auto r = client.send_request(slw::ipc::MsgType::ListMaps, payload);
+            r && r->msg_type == slw::ipc::MsgType::MapList) {
+            if (auto ml = slw::ipc::deserialize_map_list(r->payload)) {
+                maps = std::move(*ml);
+                maps_lower.clear();
+                maps_active_label.clear();
+                maps_lower.reserve(maps.size());
+                maps_active_label.reserve(maps.size());
+                for (const auto& m : maps) {
+                    maps_lower.push_back(slw::util::to_lower_ascii(m));
+                    maps_active_label.push_back(m + "  [Active]");
+                }
+                dirty = true;
+            }
+        }
+    }
+
+    std::string game_display_name(std::string_view game_id) const {
+        if (game_id.empty()) return "Auto-detect";
+        for (const auto& g : games) {
+            if (slw::util::equals_ignore_case(g.id, game_id)) {
+                return g.display_name;
+            }
+        }
+        return std::string(game_id);
+    }
+
     bool refresh_all() {
         if (!connected) return false;
 
@@ -304,20 +350,6 @@ struct UiAppState {
             return false;
         }
 
-        if (auto r = client.send_request(slw::ipc::MsgType::ListMaps); r && r->msg_type == slw::ipc::MsgType::MapList) {
-            if (auto ml = slw::ipc::deserialize_map_list(r->payload)) {
-                maps = std::move(*ml);
-                maps_lower.clear();
-                maps_active_label.clear();
-                maps_lower.reserve(maps.size());
-                maps_active_label.reserve(maps.size());
-                for (const auto& m : maps) {
-                    maps_lower.push_back(slw::util::to_lower_ascii(m));
-                    maps_active_label.push_back(m + "  [Active]");
-                }
-            }
-        }
-
         if (auto r = client.send_request(slw::ipc::MsgType::ListMonitors);
             r && r->msg_type == slw::ipc::MsgType::MonitorList) {
             if (auto mons = slw::ipc::deserialize_monitor_list(r->payload)) {
@@ -326,6 +358,33 @@ struct UiAppState {
         }
 
         poll_telemetry();
+        if (!connected) return false;
+
+        request_games();
+
+        auto find_game = [&](std::string_view id) -> const slw::ipc::GameEntry* {
+            if (id.empty()) return nullptr;
+            for (const auto& g : games) {
+                if (slw::util::equals_ignore_case(g.id, id)) return &g;
+            }
+            return nullptr;
+        };
+
+        if (const auto* cur = find_game(selected_game)) {
+            selected_game = cur->id;
+            selected_game_dir = cur->game_dir;
+        } else if (const auto* active = find_game(telemetry.current_game)) {
+            selected_game = active->id;
+            selected_game_dir = active->game_dir;
+        } else if (!games.empty()) {
+            selected_game = games.front().id;
+            selected_game_dir = games.front().game_dir;
+        } else {
+            selected_game = telemetry.current_game;
+            selected_game_dir = telemetry.current_game_dir;
+        }
+
+        request_maps_for_game(selected_game, selected_game_dir);
         dirty = true;
         return true;
     }
@@ -410,7 +469,8 @@ struct UiAppState {
     }
 
     void send_load_map(const std::string& map_name) {
-        const auto payload = slw::ipc::serialize_load_map(slw::ipc::LoadMapPayload{ map_name, true });
+        const auto payload =
+            slw::ipc::serialize_load_map(slw::ipc::LoadMapPayload{ map_name, true, selected_game, selected_game_dir });
         handle_ack_response(client.send_request(slw::ipc::MsgType::LoadMap, payload));
         poll_telemetry();
     }
@@ -437,12 +497,8 @@ struct UiAppState {
             handle_ack_response(client.send_request(slw::ipc::MsgType::SetSettings, p));
         }
         if (connected) {
-            if (auto r = client.send_request(slw::ipc::MsgType::ListMaps);
-                r && r->msg_type == slw::ipc::MsgType::MapList) {
-                if (auto ml = slw::ipc::deserialize_map_list(r->payload)) {
-                    maps = std::move(*ml);
-                }
-            }
+            request_games();
+            request_maps_for_game(selected_game, selected_game_dir);
         }
         poll_telemetry();
     }
@@ -620,13 +676,51 @@ void draw_ui(UiAppState& app) {
         if (ImGui::BeginTabBar("SettingsTabs")) {
             // --- Tab 1: Maps ---
             if (ImGui::BeginTabItem("Maps")) {
-                ImGui::Text("Active Map: %s   (Last Load: %.1f ms, Cache: %s)", app.telemetry.current_map.c_str(),
-                            app.telemetry.last_load_ms, app.telemetry.last_load_cache_hit ? "HIT" : "MISS");
+                if (!app.telemetry.current_game.empty()) {
+                    const std::string active_game_label = app.game_display_name(app.telemetry.current_game);
+                    ImGui::Text("Active Map: %s [%s]   (Last Load: %.1f ms, Cache: %s)",
+                                app.telemetry.current_map.c_str(), active_game_label.c_str(),
+                                app.telemetry.last_load_ms, app.telemetry.last_load_cache_hit ? "HIT" : "MISS");
+                } else {
+                    ImGui::Text("Active Map: %s   (Last Load: %.1f ms, Cache: %s)", app.telemetry.current_map.c_str(),
+                                app.telemetry.last_load_ms, app.telemetry.last_load_cache_hit ? "HIT" : "MISS");
+                }
                 ImGui::Spacing();
 
+                const std::string current_game_label = app.game_display_name(app.selected_game);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("Game");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::BeginCombo("##GamePicker", current_game_label.c_str())) {
+                    if (app.games.empty()) {
+                        ImGui::Selectable("Auto-detect", true);
+                    } else {
+                        for (size_t i = 0; i < app.games.size(); ++i) {
+                            const auto& g = app.games[i];
+                            const bool is_sel = slw::util::equals_ignore_case(app.selected_game, g.id) &&
+                                                app.selected_game_dir == g.game_dir;
+                            ImGui::PushID(static_cast<int>(i));
+                            if (ImGui::Selectable(g.display_name.c_str(), is_sel)) {
+                                if (!is_sel) {
+                                    app.selected_game = g.id;
+                                    app.selected_game_dir = g.game_dir;
+                                    app.selected_map.clear();
+                                    app.request_maps_for_game(app.selected_game, app.selected_game_dir);
+                                }
+                            }
+                            if (is_sel) {
+                                ImGui::SetItemDefaultFocus();
+                            }
+                            ImGui::PopID();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+
                 ImGui::SetNextItemWidth(-190.0f);
-                ImGui::InputTextWithHint("##MapFilter", "Search maps (e.g. background01, ep1_, ep2_)...", app.map_filter,
-                                         sizeof(app.map_filter));
+                ImGui::InputTextWithHint("##MapFilter", "Search maps (e.g. background01, ep1_, ep2_)...",
+                                         app.map_filter, sizeof(app.map_filter));
                 ImGui::SameLine();
                 if (ImGui::Button("Refresh", ImVec2(80, 0))) {
                     app.refresh_all();
@@ -645,20 +739,11 @@ void draw_ui(UiAppState& app) {
                 if (app.maps.empty()) {
                     ImGui::TextDisabled("No maps reported yet. Waiting for VFS mount or check game_dir.");
                 } else {
-                    auto is_bg_map = [](const std::string& ml) {
-                        return ml.starts_with("background") || ml.starts_with("ep1_background") ||
-                               ml.starts_with("ep2_background") || ml.starts_with("lostcoast:background");
-                    };
-                    auto is_ep1_map = [](const std::string& ml) {
-                        return ml.starts_with("ep1_") || ml.starts_with("episodic:");
-                    };
-                    auto is_ep2_map = [](const std::string& ml) {
-                        return ml.starts_with("ep2_") || ml.starts_with("ep2:");
-                    };
-                    auto is_lc_map = [](const std::string& ml) {
-                        return ml.starts_with("lostcoast:") || ml == "d2_lostcoast" || ml == "vst_lostcoast" ||
-                               ml == "test_hardware";
-                    };
+                    const bool is_active_game =
+                        (!app.telemetry.current_game.empty() &&
+                         slw::util::equals_ignore_case(app.selected_game, app.telemetry.current_game)) ||
+                        (app.selected_game.empty() && app.telemetry.current_game.empty());
+
                     auto draw_group = [&](const char* header, auto&& pred, bool add_sep) {
                         bool any = false;
                         for (size_t i = 0; i < app.maps.size(); ++i) {
@@ -675,7 +760,7 @@ void draw_ui(UiAppState& app) {
                                 any = true;
                             }
                             const bool is_selected = (app.selected_map == m);
-                            const bool is_active = (app.telemetry.current_map == m);
+                            const bool is_active = is_active_game && (app.telemetry.current_map == m);
                             const std::string& label = is_active ? app.maps_active_label[i] : m;
                             if (ImGui::Selectable(label.c_str(), is_selected, ImGuiSelectableFlags_AllowDoubleClick)) {
                                 app.selected_map = m;
@@ -687,19 +772,49 @@ void draw_ui(UiAppState& app) {
                         return any;
                     };
 
-                    bool shown = draw_group("Background Maps", is_bg_map, false);
-                    shown |= draw_group("Half-Life 2",
-                                        [&](const std::string& ml) {
-                                            return !is_bg_map(ml) && !is_ep1_map(ml) && !is_ep2_map(ml) &&
-                                                   !is_lc_map(ml);
-                                        },
-                                        shown);
-                    shown |= draw_group(
-                        "Episode One", [&](const std::string& ml) { return !is_bg_map(ml) && is_ep1_map(ml); }, shown);
-                    shown |= draw_group(
-                        "Episode Two", [&](const std::string& ml) { return !is_bg_map(ml) && is_ep2_map(ml); }, shown);
-                    (void)draw_group(
-                        "Lost Coast", [&](const std::string& ml) { return !is_bg_map(ml) && is_lc_map(ml); }, shown);
+                    const bool is_hl2_game =
+                        app.selected_game.empty() || slw::util::equals_ignore_case(app.selected_game, "hl2");
+                    if (is_hl2_game) {
+                        auto is_bg_map = [](const std::string& ml) {
+                            return ml.starts_with("background") || ml.starts_with("ep1_background") ||
+                                   ml.starts_with("ep2_background") || ml.starts_with("lostcoast:background");
+                        };
+                        auto is_ep1_map = [](const std::string& ml) {
+                            return ml.starts_with("ep1_") || ml.starts_with("episodic:");
+                        };
+                        auto is_ep2_map = [](const std::string& ml) {
+                            return ml.starts_with("ep2_") || ml.starts_with("ep2:");
+                        };
+                        auto is_lc_map = [](const std::string& ml) {
+                            return ml.starts_with("lostcoast:") || ml == "d2_lostcoast" || ml == "vst_lostcoast" ||
+                                   ml == "test_hardware";
+                        };
+
+                        bool shown = draw_group("Background Maps", is_bg_map, false);
+                        shown |= draw_group(
+                            "Half-Life 2",
+                            [&](const std::string& ml) {
+                                return !is_bg_map(ml) && !is_ep1_map(ml) && !is_ep2_map(ml) && !is_lc_map(ml);
+                            },
+                            shown);
+                        shown |= draw_group(
+                            "Episode One", [&](const std::string& ml) { return !is_bg_map(ml) && is_ep1_map(ml); },
+                            shown);
+                        shown |= draw_group(
+                            "Episode Two", [&](const std::string& ml) { return !is_bg_map(ml) && is_ep2_map(ml); },
+                            shown);
+                        (void)draw_group(
+                            "Lost Coast", [&](const std::string& ml) { return !is_bg_map(ml) && is_lc_map(ml); },
+                            shown);
+                    } else {
+                        auto is_bg_map = [](const std::string& ml) {
+                            return ml.starts_with("background");
+                        };
+                        const char* main_header =
+                            slw::util::equals_ignore_case(app.selected_game, "bms") ? "Black Mesa" : "Maps";
+                        bool shown = draw_group("Background Maps", is_bg_map, false);
+                        (void)draw_group(main_header, [&](const std::string& ml) { return !is_bg_map(ml); }, shown);
+                    }
                 }
                 ImGui::EndChild();
                 ImGui::EndTabItem();
@@ -829,11 +944,8 @@ void draw_ui(UiAppState& app) {
                     // Resolution
                     const std::string native_label = std::format("Native ({} x {})", mon_w, mon_h);
                     const char* res_labels[5] = {
-                        native_label.c_str(),
-                        "1440p (2560 x 1440)",
-                        "1080p (1920 x 1080)",
-                        "900p (1600 x 900)",
-                        "720p (1280 x 720)",
+                        native_label.c_str(), "1440p (2560 x 1440)", "1080p (1920 x 1080)",
+                        "900p (1600 x 900)",  "720p (1280 x 720)",
                     };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
@@ -854,7 +966,10 @@ void draw_ui(UiAppState& app) {
 
                     // Anti-Aliasing
                     static constexpr const char* k_aa_labels[] = {
-                        "None", "2x MSAA", "4x MSAA", "Edge AA (Fast 1x)",
+                        "None",
+                        "2x MSAA",
+                        "4x MSAA",
+                        "Edge AA (Fast 1x)",
                     };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
@@ -1047,13 +1162,12 @@ void draw_ui(UiAppState& app) {
                 ImGui::Spacing();
 
                 // Live internal render target readout
-                const auto [rw, rh] =
-                    slw::resolve_internal_resolution(mon_w, mon_h, app.edit_graphics.resolution);
+                const auto [rw, rh] = slw::resolve_internal_resolution(mon_w, mon_h, app.edit_graphics.resolution);
                 const char* scale_mode = (rw > mon_w || rh > mon_h)
                                              ? "Supersampling"
                                              : ((rw != mon_w || rh != mon_h) ? "Stretched" : "Native 1:1");
-                ImGui::TextColored(k_vgui_muted, "Render Target: %u x %u   ->   Display: %u x %u   (%s)", rw, rh,
-                                   mon_w, mon_h, scale_mode);
+                ImGui::TextColored(k_vgui_muted, "Render Target: %u x %u   ->   Display: %u x %u   (%s)", rw, rh, mon_w,
+                                   mon_h, scale_mode);
 
                 ImGui::Spacing();
                 ImGui::Separator();
