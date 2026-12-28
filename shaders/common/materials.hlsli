@@ -167,10 +167,19 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
     }
 
     // Half-res bilateral 4-tap upsample rejecting depth/normal discontinuities (prevents silhouette/shoreline halos).
-    float2 halfCoord = fragPosXY * 0.5f - 0.5f;
+    float2 fullSize = max(g_frame.viewportAndSkyScale.xy, float2(1.0f, 1.0f));
+    float2 halfScale = float2(g_frame.rtExtraMeta.zw) / fullSize;
+    float2 halfCoord = fragPosXY * halfScale - 0.5f;
     int2 basePx = int2(floor(halfCoord));
     float2 f = saturate(halfCoord - float2(basePx));
-    int2 fullMax = max(int2(g_frame.viewportAndSkyScale.xy) - int2(1, 1), int2(0, 0));
+    int2 fullMax = max(int2(fullSize) - int2(1, 1), int2(0, 0));
+
+    float zNear = g_frame.worldZRange.x;
+    float zFar = g_frame.worldZRange.y;
+    float worldMaxDepth = max(g_frame.worldZRange.z, 1e-3f);
+    float fragNdcZ = saturate(fragRawDepth / worldMaxDepth);
+    float linFrag = (zNear * zFar) / max(zFar - fragNdcZ * (zFar - zNear), 1e-4f);
+    float invDepthSigma = rcp(max(linFrag * 0.05f, 4.0f));
 
     float3 sumCol = float3(0.0f, 0.0f, 0.0f);
     float sumW = 0.0f;
@@ -190,13 +199,8 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
             {
                 int2 dp = (normTexIdx != 0xFFFFFFFFu) ? clamp(p * 2, int2(0, 0), fullMax) : p;
                 float tapD = g_textures[depthTexIdx].Load(int3(dp, 0)).r;
-                float zNear = g_frame.worldZRange.x;
-                float zFar = g_frame.worldZRange.y;
-                float denomF = max(zFar - fragRawDepth * (zFar - zNear), 1e-4f);
-                float denomT = max(zFar - tapD * (zFar - zNear), 1e-4f);
-                float linFrag = (zNear * zFar) / denomF;
-                float linTap = (zNear * zFar) / denomT;
-                w *= exp(-abs(linTap - linFrag) / max(linFrag * 0.05f, 4.0f));
+                float linTap = (zNear * zFar) / max(zFar - tapD * (zFar - zNear), 1e-4f);
+                w *= exp(-abs(linTap - linFrag) * invDepthSigma);
             }
             if (normTexIdx != 0xFFFFFFFFu)
             {
