@@ -1,6 +1,7 @@
 #include "common/types.hlsli"
 #include "common/clustered.hlsli"
 #include "common/materials.hlsli"
+#include "common/chemical.hlsli"
 
 [[vk::push_constant]]
 PropPushConstants g_pc;
@@ -96,7 +97,8 @@ float PropAlphaCoverage(float alpha, float alphaTestRef)
 float4 PSMain(VSOutput input) : SV_Target0
 {
     PropDrawData pd = g_propDraws[input.drawIndex];
-    float4 albedo = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+    float2 uv = input.uv + UnpackHalf2(pd.packedBaseScroll) * g_frame.camPosAndTime.w;
+    float4 albedo = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv);
     float outAlpha = PropAlphaCoverage(albedo.a * pd.tintAndAlpha.a, pd.alphaTestRef);
     if (outAlpha == 0.0f)
     {
@@ -176,7 +178,8 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 #endif
 
-    float4 albedo = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+    float2 uv = input.uv + UnpackHalf2(pd.packedBaseScroll) * g_frame.camPosAndTime.w;
+    float4 albedo = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv);
 
     float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
     float outAlpha = albedo.a * pd.tintAndAlpha.a;
@@ -184,7 +187,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     if ((pd.flags & SLW_MAT_HAS_DETAIL) != 0u)
     {
         ApplyDetailTexture(
-            baseRgb, pd.detailTexIndex, input.uv,
+            baseRgb, pd.detailTexIndex, uv,
             pd.detailScale, pd.detailBlendFactor, pd.detailBlendMode);
     }
 
@@ -227,11 +230,11 @@ float4 PSMain(VSOutput input) : SV_Target0
         {
             float3 dp1 = ddx(input.worldPos);
             float3 dp2 = ddy(input.worldPos);
-            float2 duv1 = ddx(input.uv);
-            float2 duv2 = ddy(input.uv);
+            float2 duv1 = ddx(uv);
+            float2 duv2 = ddy(uv);
             if (hasBump)
             {
-                float4 rawBump = SampleBindless2D(pd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+                float4 rawBump = SampleBindless2D(pd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv);
                 bumpAlpha = rawBump.a;
                 float3 nSample;
                 if ((pd.flags & SLW_MAT_BUMP_SNORM) != 0u)
@@ -249,7 +252,22 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
         }
 
+        const bool isChemSlime = (pd.extraFlags & SLW_PROP_CHEMICAL_SLIME) != 0u;
+        ChemicalWaveSample chem = (ChemicalWaveSample)0;
+        if (isChemSlime)
+        {
+            chem = EvalChemicalPropWaveField(input.worldPos, geomN, g_frame.camPosAndTime.w);
+            n = PerturbChemicalNormal(geomN, chem.waveSlope * 1.15f);
+            float waveMod = lerp(0.56f, 1.38f, chem.crestMask);
+            float slopeShade = saturate(dot(n, normalize(float3(0.35f, 0.25f, 0.90f))));
+            float vein = smoothstep(0.52f, 0.90f, chem.crestMask * 0.68f + chem.boilPattern * 0.50f);
+            float3 chemGlowTint = max(baseRgb, float3(0.04f, 0.14f, 0.02f));
+            baseRgb = baseRgb * (waveMod * lerp(0.84f, 1.16f, slopeShade))
+                    + chemGlowTint * (vein * 0.36f + chem.boilPattern * 0.14f);
+        }
+
         bool needViewDir =
+            isChemSlime ||
             ((pd.extraFlags & (SLW_PROP_PHONG | SLW_PROP_RIMLIGHT)) != 0u) ||
             ((pd.flags & (SLW_MAT_HAS_ENVMAP | SLW_MAT_REFRACT)) != 0u) ||
             (((pd.flags & SLW_MAT_SELF_ILLUM) != 0u) &&
@@ -267,7 +285,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         if ((pd.extraFlags & (SLW_PROP_PHONG | SLW_PROP_RIMLIGHT)) != 0u &&
             (pd.extraFlags & SLW_PROP_PHONG_EXP_TEX) != 0u)
         {
-            float4 expTex = SampleBindless2D(pd.phongExpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+            float4 expTex = SampleBindless2D(pd.phongExpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv);
             phongExp = max(expTex.r * 150.0f, 1.0f);
             albedoTintMask = expTex.g;
             rimMask = expTex.a;
@@ -332,7 +350,7 @@ float4 PSMain(VSOutput input) : SV_Target0
                     irradiance += clusteredDiff;
                     didCombinedPhongLoop = true;
                 }
-                else
+                else if (!isChemSlime)
                 {
                     irradiance += EvalClusteredPropIrradiance(
                         input.position.xy, input.viewDepth, input.worldPos, n);
@@ -412,7 +430,7 @@ float4 PSMain(VSOutput input) : SV_Target0
             float mask = 1.0f;
             if ((pd.flags & SLW_MAT_ENVMAP_MASK) != 0u)
             {
-                mask = SampleBindless2D(maskIdx, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv).r;
+                mask = SampleBindless2D(maskIdx, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv).r;
             }
             else if ((pd.flags & SLW_MAT_NORMAL_ALPHA_MASK) != 0u)
             {
@@ -446,12 +464,30 @@ float4 PSMain(VSOutput input) : SV_Target0
                 }
             }
 #endif
-            if ((pd.flags & SLW_MAT_ENV_FRESNEL) != 0u)
+            if (isChemSlime)
+            {
+                float ndotv = saturate(dot(n, V));
+                float oneMinusNdotV = 1.0f - ndotv;
+                float f2 = oneMinusNdotV * oneMinusNdotV;
+                float f5 = f2 * f2 * oneMinusNdotV;
+                mask *= saturate(0.12f + 0.68f * f5);
+            }
+            else if ((pd.flags & SLW_MAT_ENV_FRESNEL) != 0u)
             {
                 float ndotv = saturate(dot(n, V));
                 mask *= EvalEnvFresnel(ndotv, pd.packedEnvFresnelRG, pd.envFresnelExp);
             }
             finalRgb += envRgb * envTint * mask;
+        }
+
+        if (isChemSlime)
+        {
+            float ndotv = saturate(dot(n, V));
+            float oneMinusNdotV = 1.0f - ndotv;
+            float f2 = oneMinusNdotV * oneMinusNdotV;
+            float specFresnel = saturate(0.06f + 0.35f * f2 * f2 * oneMinusNdotV);
+            finalRgb += EvalClusteredWaterSpecular(
+                input.position.xy, input.viewDepth, input.worldPos, n, V, 0.38f, specFresnel) * 0.45f;
         }
 
 #ifndef SLW_PLANAR_CLIP

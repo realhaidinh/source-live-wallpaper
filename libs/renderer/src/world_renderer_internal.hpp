@@ -86,6 +86,7 @@ constexpr uint32_t k_prop_flag_eye_has_ao = 1u << 9u;
 constexpr uint32_t k_prop_flag_eye_sphere_kill = 1u << 10u;
 constexpr uint32_t k_prop_flag_eye_raytrace = 1u << 11u;
 constexpr uint32_t k_prop_flag_is_skinned = 1u << 12u;
+constexpr uint32_t k_prop_flag_chemical_slime = 1u << 13u;
 constexpr uint32_t k_tonemap_flag_supersample = 1u << 0u;
 constexpr uint32_t k_tonemap_flag_write_luma = 1u << 1u;
 constexpr uint32_t k_tonemap_flag_bloom = 1u << 2u;
@@ -725,7 +726,7 @@ struct PropDrawDataGpu {
     uint32_t packed_env_cube2_and_blend = 0xFFFFu;
     uint32_t packed_env_fresnel_rg = 0;
     float env_fresnel_exp = 5.0f;
-    float _pad_prop = 0.0f;
+    uint32_t packed_base_scroll = 0u;
 };
 static_assert(sizeof(PropDrawDataGpu) == 176);
 

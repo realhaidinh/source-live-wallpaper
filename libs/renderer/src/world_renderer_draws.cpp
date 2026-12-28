@@ -179,6 +179,7 @@ bool WorldRenderer::Impl::build_prop_draw_data(entt::entity e, const RenderPropB
     pd.packed_env_cube2_and_blend = cube2_idx | (static_cast<uint32_t>(scene::float_to_half(pb.env_map_blend)) << 16u);
     pd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
     pd.env_fresnel_exp = mat.env_fresnel_exp;
+    pd.packed_base_scroll = mat.packed_base_scroll;
 
     const bool is_eye_mat = (mat.prop_extra_flags & (k_prop_flag_shader_eyes | k_prop_flag_shader_eye_refract)) != 0u;
     const bool is_teeth_mat = (mat.prop_extra_flags & k_prop_flag_shader_teeth) != 0u;
@@ -561,13 +562,17 @@ void WorldRenderer::Impl::draw_prop_batch_list(VkCommandBuffer cmd, std::vector<
                 desired_pipe = force_no_cull ? vk_refl_prop_no_cull_pipe : vk_refl_prop_cull_back_pipe;
             } else if (pass_kind == scene::RenderPassKind::Opaque) {
                 const bool use_simple =
-                    simple_lighting && (mat.prop_extra_flags & (k_prop_flag_phong | k_prop_flag_rim_light)) == 0u;
+                    simple_lighting &&
+                    (mat.prop_extra_flags & (k_prop_flag_phong | k_prop_flag_rim_light | k_prop_flag_chemical_slime)) ==
+                        0u;
                 desired_pipe = use_simple
                                    ? (force_no_cull ? vk_prop_simple_no_cull_pipe : vk_prop_simple_cull_back_pipe)
                                    : (force_no_cull ? vk_prop_opaque_no_cull_pipe : vk_prop_opaque_cull_back_pipe);
             } else if (pass_kind == scene::RenderPassKind::AlphaTest) {
                 const bool use_simple =
-                    simple_lighting && (mat.prop_extra_flags & (k_prop_flag_phong | k_prop_flag_rim_light)) == 0u;
+                    simple_lighting &&
+                    (mat.prop_extra_flags & (k_prop_flag_phong | k_prop_flag_rim_light | k_prop_flag_chemical_slime)) ==
+                        0u;
                 desired_pipe =
                     use_simple ? (force_no_cull ? vk_prop_simple_alpha_test_no_cull_pipe
                                                 : vk_prop_simple_alpha_test_cull_back_pipe)

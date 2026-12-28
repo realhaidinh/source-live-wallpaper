@@ -98,4 +98,35 @@ ChemicalWaveSample EvalChemicalWaveField(
     return o;
 }
 
+// Variant for chemical/slime river and waterfall prop surfaces (e.g., c1a4e_slimeriver)
+// that supports both horizontal pools and vertical pouring sheets.
+ChemicalWaveSample EvalChemicalPropWaveField(
+    float3 worldPos,
+    float3 geomN,
+    float  timeSec)
+{
+    const bool isVertical = abs(geomN.z) < 0.5f;
+    float3 samplePos;
+    if (isVertical)
+    {
+        // Pouring waterfall: stretch waves vertically and advect rapidly downward along -Z.
+        float horiz = dot(worldPos.xy, float2(0.70710678f, 0.70710678f));
+        samplePos = float3(horiz * 1.65f, worldPos.z * 0.45f + timeSec * 72.0f, 0.0f);
+    }
+    else
+    {
+        // Horizontal toxic vat/river surface: drift steadily across world XY.
+        samplePos = float3(worldPos.x + timeSec * 12.0f, worldPos.y - timeSec * 8.0f, worldPos.z);
+    }
+    return EvalChemicalWaveField(samplePos, float3(0.0f, 0.0f, 1.0f), timeSec);
+}
+
+float3 PerturbChemicalNormal(float3 geomN, float2 waveSlope)
+{
+    float3 refAxis = (abs(geomN.z) < 0.9f) ? float3(0.0f, 0.0f, 1.0f) : float3(1.0f, 0.0f, 0.0f);
+    float3 tanX = normalize(cross(refAxis, geomN));
+    float3 tanY = cross(geomN, tanX);
+    return normalize(geomN + tanX * waveSlope.x + tanY * waveSlope.y);
+}
+
 #endif // SLW_CHEMICAL_HLSLI

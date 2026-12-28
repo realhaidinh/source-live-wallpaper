@@ -269,7 +269,7 @@ struct PropDrawData
     uint   packedEnvCube2AndBlend; // low16 = cubemap2 bindless idx, high16 = f16(blendWeight)
     uint   packedEnvFresnelRG;     // f16x2 (fresnelMin, fresnelMax)
     float  envFresnelExp;
-    float  _padProp;
+    uint   packedBaseScroll;       // f16x2 (baseScroll.x, baseScroll.y)
 };
 
 [[vk::binding(12, 0)]] StructuredBuffer<float4> g_boneMatrices;
@@ -453,6 +453,7 @@ static const uint SLW_PROP_EYE_HAS_AO         = 1u << 9u;
 static const uint SLW_PROP_EYE_SPHERE_KILL    = 1u << 10u;
 static const uint SLW_PROP_EYE_RAYTRACE       = 1u << 11u;
 static const uint SLW_PROP_IS_SKINNED         = 1u << 12u;
+static const uint SLW_PROP_CHEMICAL_SLIME     = 1u << 13u;
 
 static const uint SLW_TONEMAP_FLAG_SUPERSAMPLE = 1u << 0u;
 static const uint SLW_TONEMAP_FLAG_WRITE_LUMA  = 1u << 1u;

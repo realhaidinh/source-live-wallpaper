@@ -1,4 +1,5 @@
 #include "common/types.hlsli"
+#include "common/chemical.hlsli"
 #include "common/materials.hlsli"
 
 #if defined(SLW_PREPASS_WORLD)
@@ -190,10 +191,11 @@ PrepassVSOutput VSMain(PropVSInput input)
 float4 PSMain(PrepassVSOutput input) : SV_Target0
 {
     PropDrawData pd = g_propDraws[input.drawIndex];
+    float2 uv = input.uv + UnpackHalf2(pd.packedBaseScroll) * g_frame.camPosAndTime.w;
     float baseAlpha = 1.0f;
     if ((pd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_BASE_ALPHA_MASK)) != 0u)
     {
-        baseAlpha = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv).a;
+        baseAlpha = SampleBindless2D(pd.baseTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv).a;
         if ((pd.flags & SLW_MAT_ALPHA_TEST) != 0u && (baseAlpha * pd.tintAndAlpha.a) < pd.alphaTestRef)
         {
             discard;
@@ -206,9 +208,14 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
     if ((pd.flags & SLW_MAT_HAS_ENVMAP) != 0u)
     {
         float bumpAlpha = 1.0f;
-        if ((pd.flags & SLW_MAT_HAS_BUMP) != 0u)
+        if ((pd.extraFlags & SLW_PROP_CHEMICAL_SLIME) != 0u)
         {
-            float4 rawBump = SampleBindless2D(pd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv);
+            ChemicalWaveSample chem = EvalChemicalPropWaveField(input.worldPos, N, g_frame.camPosAndTime.w);
+            N = PerturbChemicalNormal(N, chem.waveSlope * 1.15f);
+        }
+        else if ((pd.flags & SLW_MAT_HAS_BUMP) != 0u)
+        {
+            float4 rawBump = SampleBindless2D(pd.bumpTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv);
             bumpAlpha = rawBump.a;
             float3 tN;
             if ((pd.flags & SLW_MAT_BUMP_SNORM) != 0u)
@@ -221,7 +228,7 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
                 float l = length(v);
                 tN = (l > 1e-4f) ? (v / l) : float3(0.0f, 0.0f, 1.0f);
             }
-            N = PerturbNormalPrepass(N, ddx(input.worldPos), ddy(input.worldPos), ddx(input.uv), ddy(input.uv), tN);
+            N = PerturbNormalPrepass(N, ddx(input.worldPos), ddy(input.worldPos), ddx(uv), ddy(uv), tN);
         }
 
         uint maskIdx = (pd.packedEnvIndices >> 16u) & 0xFFFFu;
@@ -230,7 +237,7 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
         float mask = 1.0f;
         if ((pd.flags & SLW_MAT_ENVMAP_MASK) != 0u)
         {
-            mask = SampleBindless2D(maskIdx, SLW_SAMPLER_LINEAR_WRAP_ANISO, input.uv).r;
+            mask = SampleBindless2D(maskIdx, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv).r;
         }
         else if ((pd.flags & SLW_MAT_NORMAL_ALPHA_MASK) != 0u)
         {

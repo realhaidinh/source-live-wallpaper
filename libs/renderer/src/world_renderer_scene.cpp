@@ -534,6 +534,16 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         if (m.phong_albedo_tint) gm.prop_extra_flags |= k_prop_flag_phong_albedo_tint;
         if (m.rim_light) gm.prop_extra_flags |= k_prop_flag_rim_light;
         if (m.self_illum_fresnel) gm.prop_extra_flags |= k_prop_flag_self_illum_fresnel;
+        if (m.shader != formats::ShaderKind::Water && m.pass_kind == scene::RenderPassKind::Opaque &&
+            (std::abs(m.base_tex_scroll.x) > 1e-6f || std::abs(m.base_tex_scroll.y) > 1e-6f)) {
+            const std::string lower_vmt = util::to_lower_ascii(m.vmt_path);
+            if (lower_vmt.find("slimeriver") != std::string::npos) {
+                gm.prop_extra_flags |= k_prop_flag_chemical_slime;
+                if ((gm.base_flags & k_mat_flag_has_env_map) == 0u) {
+                    gm.env_map_tint = glm::vec3(0.42f, 0.56f, 0.34f);
+                }
+            }
+        }
 
         if (m.iris_texture_idx != scene::k_invalid_index && m.iris_texture_idx < m_impl->scene_textures.size() &&
             m_impl->scene_textures[m.iris_texture_idx].is_valid()) {
@@ -1027,6 +1037,47 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             scene.textures[pb.env_map_cubemap_idx2].is_cubemap) {
             pc.env_cubemap2_bindless = tex_bindless[pb.env_map_cubemap_idx2];
             pc.env_map_blend = pb.env_map_blend;
+        }
+        if (pc.env_cubemap_bindless == rhi::k_invalid_bindless_index &&
+            pb.material_index < m_impl->gpu_materials.size() &&
+            (m_impl->gpu_materials[pb.material_index].prop_extra_flags & k_prop_flag_chemical_slime) != 0u &&
+            !scene.cubemap_probes.empty()) {
+            uint32_t best1 = rhi::k_invalid_bindless_index;
+            uint32_t best2 = rhi::k_invalid_bindless_index;
+            float dist1_sq = std::numeric_limits<float>::max();
+            float dist2_sq = std::numeric_limits<float>::max();
+            for (const scene::CubemapProbe& probe : scene.cubemap_probes) {
+                const uint32_t p_idx = probe.texture_idx;
+                if (p_idx == scene::k_invalid_index || p_idx >= m_impl->scene_textures.size() ||
+                    !m_impl->scene_textures[p_idx].is_valid() || !scene.textures[p_idx].is_cubemap) {
+                    continue;
+                }
+                const uint32_t bindless = tex_bindless[p_idx];
+                const glm::vec3 d = probe.origin - pb.sort_center;
+                const float d_sq = glm::dot(d, d);
+                if (d_sq < dist1_sq) {
+                    if (bindless != best1) {
+                        best2 = best1;
+                        dist2_sq = dist1_sq;
+                    }
+                    best1 = bindless;
+                    dist1_sq = d_sq;
+                } else if (bindless != best1 && d_sq < dist2_sq) {
+                    best2 = bindless;
+                    dist2_sq = d_sq;
+                }
+            }
+            if (best1 != rhi::k_invalid_bindless_index) {
+                pc.env_cubemap_bindless = best1;
+                if (best2 != rhi::k_invalid_bindless_index) {
+                    const float d1 = std::sqrt(std::max(dist1_sq, 0.0f));
+                    const float d2 = std::sqrt(std::max(dist2_sq, 0.0f));
+                    if ((d1 + d2) > 1e-3f) {
+                        pc.env_cubemap2_bindless = best2;
+                        pc.env_map_blend = std::clamp((d1 / (d1 + d2) - 0.25f) * 2.0f, 0.0f, 0.5f);
+                    }
+                }
+            }
         }
         m_impl->render_registry.emplace<RenderPropBatchComponent>(e, pc);
         if (pb.has_eyeball_meta || pb.eye_bone_index >= 0) {
