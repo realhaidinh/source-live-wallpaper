@@ -31,7 +31,7 @@ struct VpkEntry {
 };
 
 struct VpkReadPlan {
-    std::filesystem::path disk_path; // empty if payload is fully preloaded or in-memory
+    std::shared_ptr<IPositionalFile> disk_file; // null if payload is fully preloaded or in-memory
     uint64_t disk_offset = 0;
     uint32_t disk_length = 0;
     uint32_t expected_crc32 = 0;
@@ -66,6 +66,7 @@ public:
     void for_each_file(const std::function<void(std::string_view)>& callback) const;
 
 private:
+    [[nodiscard]] Result<std::shared_ptr<IPositionalFile>> get_or_open_chunk_file(uint16_t archive_index) const;
     [[nodiscard]] VoidResult read_archive_bytes(uint16_t archive_index, uint64_t offset,
                                                 std::span<std::byte> destination) const;
     [[nodiscard]] std::filesystem::path resolve_chunk_path(uint16_t archive_index) const;

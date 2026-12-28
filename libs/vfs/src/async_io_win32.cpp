@@ -1,6 +1,7 @@
 #include "slw/vfs/async_io.hpp"
 
 #include <algorithm>
+#include <mutex>
 #include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -43,14 +44,21 @@ HANDLE open_overlapped_read_handle(const std::filesystem::path& path) noexcept {
 
 class Win32PositionalFile final : public IPositionalFile {
 public:
-    Win32PositionalFile(HANDLE handle, std::filesystem::path path) noexcept
-        : m_handle(handle), m_path(std::move(path)) {}
+    Win32PositionalFile(HANDLE handle, std::filesystem::path path, bool bound_to_iocp,
+                        bool skip_port_on_success) noexcept
+        : m_handle(handle), m_path(std::move(path)), m_bound_to_iocp(bound_to_iocp),
+          m_skip_port_on_success(skip_port_on_success) {}
 
     ~Win32PositionalFile() noexcept override {
         if (m_handle != INVALID_HANDLE_VALUE) {
             CloseHandle(m_handle);
         }
     }
+
+    [[nodiscard]] HANDLE raw_handle() const noexcept { return m_handle; }
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return m_path; }
+    [[nodiscard]] bool is_bound_to_iocp() const noexcept { return m_bound_to_iocp; }
+    [[nodiscard]] bool skips_port_on_success() const noexcept { return m_skip_port_on_success; }
 
     VoidResult read_at(uint64_t offset, std::span<std::byte> destination) const override {
         if (destination.empty()) return {};
@@ -62,6 +70,10 @@ public:
         if (ev == nullptr) {
             return make_error(ErrorCode::IoError, "Failed to create thread-local OVERLAPPED event");
         }
+        // Setting bit 0 of OVERLAPPED.hEvent prevents Win32 from posting a completion packet
+        // to the associated IOCP, keeping single positional reads 100% lock-free and isolated.
+        const HANDLE masked_event =
+            m_bound_to_iocp ? reinterpret_cast<HANDLE>(reinterpret_cast<uintptr_t>(ev) | 1ull) : ev;
 
         size_t bytes_done = 0;
         uint64_t cur_offset = offset;
@@ -72,7 +84,7 @@ public:
             OVERLAPPED ov{};
             ov.Offset = static_cast<DWORD>(cur_offset & 0xFFFFFFFFull);
             ov.OffsetHigh = static_cast<DWORD>(cur_offset >> 32u);
-            ov.hEvent = ev;
+            ov.hEvent = masked_event;
 
             DWORD transferred = 0;
             const BOOL ok = ReadFile(m_handle, destination.data() + bytes_done, chunk, &transferred, &ov);
@@ -111,10 +123,20 @@ public:
 private:
     HANDLE m_handle = INVALID_HANDLE_VALUE;
     std::filesystem::path m_path;
+    bool m_bound_to_iocp = false;
+    bool m_skip_port_on_success = false;
 };
 
 class Win32IocpBackend final : public IAsyncIoBackend {
 public:
+    Win32IocpBackend() noexcept { m_iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1); }
+
+    ~Win32IocpBackend() noexcept override {
+        if (m_iocp != nullptr) {
+            CloseHandle(m_iocp);
+        }
+    }
+
     std::string_view backend_name() const noexcept override { return "win32-iocp"; }
 
     Result<std::shared_ptr<IPositionalFile>> open_positional(const std::filesystem::path& path) const override {
@@ -123,63 +145,42 @@ public:
             return make_error(ErrorCode::IoError, "Failed to open file '{}' (Win32 error {})", path.string(),
                               GetLastError());
         }
-        return std::static_pointer_cast<IPositionalFile>(std::make_shared<Win32PositionalFile>(h, path));
+        bool bound = false;
+        bool skip_on_success = false;
+        if (m_iocp != nullptr) {
+            if (CreateIoCompletionPort(h, m_iocp, 0, 0) != nullptr) {
+                bound = true;
+                skip_on_success =
+                    SetFileCompletionNotificationModes(h, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS |
+                                                              FILE_SKIP_SET_EVENT_ON_HANDLE) != FALSE;
+            }
+        }
+        return std::static_pointer_cast<IPositionalFile>(
+            std::make_shared<Win32PositionalFile>(h, path, bound, skip_on_success));
     }
 
-    void execute_batch_reads(std::span<const std::filesystem::path> unique_files,
+    void execute_batch_reads(std::span<const std::shared_ptr<IPositionalFile>> files,
                              std::span<const BatchDiskReadOp> ops, uint32_t max_in_flight,
                              const std::function<void(size_t op_index, VoidResult)>& on_complete) const override {
         if (ops.empty()) return;
 
-        const HANDLE iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 1);
-        if (iocp == nullptr) {
-            std::vector<std::shared_ptr<IPositionalFile>> fallback_files(unique_files.size());
-            std::vector<Error> open_errors(unique_files.size());
-            for (size_t i = 0; i < unique_files.size(); ++i) {
-                auto r = open_positional(unique_files[i]);
-                if (r) {
-                    fallback_files[i] = std::move(*r);
-                } else {
-                    open_errors[i] = std::move(r.error());
-                }
-            }
+        if (m_iocp == nullptr) {
             for (size_t i = 0; i < ops.size(); ++i) {
                 const auto& op = ops[i];
                 if (op.dst.empty()) {
                     on_complete(i, {});
-                } else if (op.file_index >= fallback_files.size() || !fallback_files[op.file_index]) {
-                    on_complete(i, std::unexpected(op.file_index < open_errors.size()
-                                                       ? open_errors[op.file_index]
-                                                       : Error{ ErrorCode::IoError, "Invalid file index in batch read" }));
+                } else if (op.file_index >= files.size() || !files[op.file_index]) {
+                    on_complete(i, make_error(ErrorCode::IoError, "Invalid file handle in batch read"));
                 } else {
-                    on_complete(i, fallback_files[op.file_index]->read_at(op.offset, op.dst));
+                    on_complete(i, files[op.file_index]->read_at(op.offset, op.dst));
                 }
             }
             return;
         }
 
-        struct OpenFile {
-            HANDLE handle = INVALID_HANDLE_VALUE;
-            bool skip_port_on_success = false;
-            DWORD open_error = 0;
-        };
-        std::vector<OpenFile> files(unique_files.size());
-        for (size_t i = 0; i < unique_files.size(); ++i) {
-            const HANDLE h = open_overlapped_read_handle(unique_files[i]);
-            if (h == INVALID_HANDLE_VALUE) {
-                files[i].open_error = GetLastError();
-                continue;
-            }
-            if (CreateIoCompletionPort(h, iocp, static_cast<ULONG_PTR>(i), 0) == nullptr) {
-                files[i].open_error = GetLastError();
-                CloseHandle(h);
-                continue;
-            }
-            files[i].handle = h;
-            files[i].skip_port_on_success =
-                SetFileCompletionNotificationModes(h, FILE_SKIP_COMPLETION_PORT_ON_SUCCESS |
-                                                          FILE_SKIP_SET_EVENT_ON_HANDLE) != FALSE;
-        }
+        // Serialize batch completion loops on the shared IOCP so concurrent batch callers never
+        // dequeue each other's completion packets. Individual read_at() calls remain lock-free.
+        std::scoped_lock iocp_lock(m_iocp_mutex);
 
         // OVERLAPPED must remain the first member so lpOverlapped casts cleanly back to Slot*.
         struct Slot {
@@ -205,7 +206,7 @@ public:
         auto issue_read = [&](uint32_t slot_idx) {
             Slot& slot = slots[slot_idx];
             const BatchDiskReadOp& op = ops[slot.op_index];
-            const OpenFile& f = files[slot.file_index];
+            const auto* wf = static_cast<const Win32PositionalFile*>(files[slot.file_index].get());
 
             while (true) {
                 const DWORD chunk = static_cast<DWORD>(
@@ -215,9 +216,9 @@ public:
                 slot.ov.OffsetHigh = static_cast<DWORD>(slot.cur_offset >> 32u);
 
                 DWORD sync_bytes = 0;
-                const BOOL ok = ReadFile(f.handle, op.dst.data() + slot.bytes_done, chunk, &sync_bytes, &slot.ov);
+                const BOOL ok = ReadFile(wf->raw_handle(), op.dst.data() + slot.bytes_done, chunk, &sync_bytes, &slot.ov);
                 if (ok) {
-                    if (!f.skip_port_on_success) {
+                    if (!wf->skips_port_on_success()) {
                         ++in_flight;
                         return;
                     }
@@ -226,7 +227,7 @@ public:
                         free_slots.push_back(slot_idx);
                         on_complete(op_i,
                                     make_error(ErrorCode::OutOfBounds, "Truncated sync IOCP read for '{}' at offset {}",
-                                               unique_files[slot.file_index].string(), slot.cur_offset));
+                                               wf->path().string(), slot.cur_offset));
                         return;
                     }
                     slot.bytes_done += sync_bytes;
@@ -247,14 +248,13 @@ public:
                 }
                 const size_t op_i = slot.op_index;
                 const uint64_t err_off = slot.cur_offset;
-                const uint32_t fi = slot.file_index;
                 free_slots.push_back(slot_idx);
                 if (err == ERROR_HANDLE_EOF) {
                     on_complete(op_i, make_error(ErrorCode::OutOfBounds, "Unexpected EOF reading '{}' at offset {}",
-                                                 unique_files[fi].string(), err_off));
+                                                 wf->path().string(), err_off));
                 } else {
                     on_complete(op_i, make_error(ErrorCode::IoError, "ReadFile (IOCP) failed for '{}' (Win32 error {})",
-                                                 unique_files[fi].string(), err));
+                                                 wf->path().string(), err));
                 }
                 return;
             }
@@ -271,12 +271,13 @@ public:
                     on_complete(op_i, {});
                     continue;
                 }
-                if (op.file_index >= files.size() || files[op.file_index].handle == INVALID_HANDLE_VALUE) {
-                    const DWORD open_err = (op.file_index < files.size()) ? files[op.file_index].open_error : 0u;
-                    const std::string path_str =
-                        (op.file_index < unique_files.size()) ? unique_files[op.file_index].string() : "<invalid>";
-                    on_complete(op_i, make_error(ErrorCode::IoError, "Failed to open '{}' for IOCP read (Win32 error {})",
-                                                 path_str, open_err));
+                if (op.file_index >= files.size() || !files[op.file_index]) {
+                    on_complete(op_i, make_error(ErrorCode::IoError, "Missing file handle in IOCP batch read"));
+                    continue;
+                }
+                const auto* wf = static_cast<const Win32PositionalFile*>(files[op.file_index].get());
+                if (!wf->is_bound_to_iocp()) {
+                    on_complete(op_i, wf->read_at(op.offset, op.dst));
                     continue;
                 }
 
@@ -293,15 +294,18 @@ public:
             if (in_flight == 0u) continue;
 
             ULONG removed = 0;
-            const BOOL got = GetQueuedCompletionStatusEx(iocp, entries, k_max_dequeue_batch, &removed, INFINITE, FALSE);
+            const BOOL got = GetQueuedCompletionStatusEx(m_iocp, entries, k_max_dequeue_batch, &removed, INFINITE, FALSE);
             if (!got) {
                 const DWORD err = GetLastError();
                 for (const auto& f : files) {
-                    if (f.handle != INVALID_HANDLE_VALUE) CancelIoEx(f.handle, nullptr);
+                    if (f) {
+                        const auto* wf = static_cast<const Win32PositionalFile*>(f.get());
+                        CancelIoEx(wf->raw_handle(), nullptr);
+                    }
                 }
                 while (in_flight > 0u) {
                     ULONG drain = 0;
-                    if (!GetQueuedCompletionStatusEx(iocp, entries, k_max_dequeue_batch, &drain, 5000u, FALSE) ||
+                    if (!GetQueuedCompletionStatusEx(m_iocp, entries, k_max_dequeue_batch, &drain, 5000u, FALSE) ||
                         drain == 0u) {
                         break;
                     }
@@ -322,22 +326,21 @@ public:
                 const uint32_t slot_idx = static_cast<uint32_t>(slot - slots.data());
                 --in_flight;
 
-                const OpenFile& f = files[slot->file_index];
+                const auto* wf = static_cast<const Win32PositionalFile*>(files[slot->file_index].get());
                 DWORD transferred = 0;
-                const BOOL res_ok = GetOverlappedResult(f.handle, &slot->ov, &transferred, FALSE);
+                const BOOL res_ok = GetOverlappedResult(wf->raw_handle(), &slot->ov, &transferred, FALSE);
                 if (!res_ok) {
                     const DWORD ov_err = GetLastError();
                     const size_t op_i = slot->op_index;
                     const uint64_t err_off = slot->cur_offset;
-                    const uint32_t fi = slot->file_index;
                     free_slots.push_back(slot_idx);
                     if (ov_err == ERROR_HANDLE_EOF) {
                         on_complete(op_i, make_error(ErrorCode::OutOfBounds, "Unexpected EOF reading '{}' at offset {}",
-                                                     unique_files[fi].string(), err_off));
+                                                     wf->path().string(), err_off));
                     } else {
                         on_complete(op_i,
                                     make_error(ErrorCode::IoError, "IOCP ReadFile failed for '{}' (Win32 error {})",
-                                               unique_files[fi].string(), ov_err));
+                                               wf->path().string(), ov_err));
                     }
                     continue;
                 }
@@ -345,10 +348,9 @@ public:
                 if (transferred == 0u) {
                     const size_t op_i = slot->op_index;
                     const uint64_t err_off = slot->cur_offset;
-                    const uint32_t fi = slot->file_index;
                     free_slots.push_back(slot_idx);
                     on_complete(op_i, make_error(ErrorCode::OutOfBounds, "Truncated IOCP read for '{}' at offset {}",
-                                                 unique_files[fi].string(), err_off));
+                                                 wf->path().string(), err_off));
                     continue;
                 }
 
@@ -364,14 +366,11 @@ public:
                 }
             }
         }
-
-        for (const auto& f : files) {
-            if (f.handle != INVALID_HANDLE_VALUE) {
-                CloseHandle(f.handle);
-            }
-        }
-        CloseHandle(iocp);
     }
+
+private:
+    HANDLE m_iocp = nullptr;
+    mutable std::mutex m_iocp_mutex;
 };
 
 } // namespace

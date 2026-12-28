@@ -45,27 +45,15 @@ public:
             std::make_shared<PortablePositionalFile>(std::move(file), path));
     }
 
-    void execute_batch_reads(std::span<const std::filesystem::path> unique_files,
+    void execute_batch_reads(std::span<const std::shared_ptr<IPositionalFile>> files,
                              std::span<const BatchDiskReadOp> ops, uint32_t /*max_in_flight*/,
                              const std::function<void(size_t op_index, VoidResult)>& on_complete) const override {
-        std::vector<std::shared_ptr<IPositionalFile>> files(unique_files.size());
-        std::vector<Error> open_errors(unique_files.size());
-        for (size_t i = 0; i < unique_files.size(); ++i) {
-            auto r = open_positional(unique_files[i]);
-            if (r) {
-                files[i] = std::move(*r);
-            } else {
-                open_errors[i] = std::move(r.error());
-            }
-        }
         for (size_t i = 0; i < ops.size(); ++i) {
             const auto& op = ops[i];
             if (op.dst.empty()) {
                 on_complete(i, {});
             } else if (op.file_index >= files.size() || !files[op.file_index]) {
-                on_complete(i, std::unexpected(op.file_index < open_errors.size()
-                                                   ? open_errors[op.file_index]
-                                                   : Error{ ErrorCode::IoError, "Invalid file index in batch read" }));
+                on_complete(i, make_error(ErrorCode::IoError, "Invalid file handle in batch read"));
             } else {
                 on_complete(i, files[op.file_index]->read_at(op.offset, op.dst));
             }

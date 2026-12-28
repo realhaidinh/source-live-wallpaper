@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -1443,8 +1444,10 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     std::vector<std::byte> vtx;
                     std::string mdl_err;
                     std::string vvd_err;
+                    std::atomic<uint32_t> remaining{ 3u };
                 };
                 std::vector<RawStaticModelFiles> raw_models(prop_n);
+                std::vector<std::string> model_errors(prop_n);
                 std::vector<std::string> batch_paths;
                 batch_paths.reserve(prop_n * 3u);
                 for (size_t i = 0; i < prop_n; ++i) {
@@ -1465,53 +1468,53 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     [&](size_t flat_idx, Result<vfs::ReadFileResult> res) {
                         const size_t mi = flat_idx / 3u;
                         const size_t kind = flat_idx % 3u;
+                        auto& rm = raw_models[mi];
                         if (res) {
                             if (kind == 0u) {
-                                raw_models[mi].mdl = std::move(res->data);
+                                rm.mdl = std::move(res->data);
                             } else if (kind == 1u) {
-                                raw_models[mi].vvd = std::move(res->data);
+                                rm.vvd = std::move(res->data);
                             } else {
-                                raw_models[mi].vtx = std::move(res->data);
+                                rm.vtx = std::move(res->data);
                             }
                         } else if (kind == 0u) {
-                            raw_models[mi].mdl_err = res.error().message;
+                            rm.mdl_err = res.error().message;
                         } else if (kind == 1u) {
-                            raw_models[mi].vvd_err = res.error().message;
+                            rm.vvd_err = res.error().message;
+                        }
+
+                        if (rm.remaining.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                            const uint16_t pt = unique_prop_types[mi];
+                            if (rm.mdl.empty() || rm.vvd.empty()) {
+                                model_errors[mi] =
+                                    !rm.mdl_err.empty()
+                                        ? std::move(rm.mdl_err)
+                                        : (!rm.vvd_err.empty() ? std::move(rm.vvd_err) : std::string("Missing .mdl or .vvd"));
+                            } else {
+                                if (rm.vtx.empty()) {
+                                    auto fallback_vtx = vfs.read_file(rm.base + ".vtx");
+                                    if (!fallback_vtx) {
+                                        model_errors[mi] = fallback_vtx.error().message;
+                                    } else {
+                                        rm.vtx = std::move(fallback_vtx->data);
+                                    }
+                                }
+                                if (!rm.vtx.empty()) {
+                                    auto loaded = formats::parse_static_model(rm.mdl_path, rm.mdl, rm.vvd, rm.vtx);
+                                    if (loaded) {
+                                        model_cache[pt] = std::move(*loaded);
+                                    } else {
+                                        model_errors[mi] = loaded.error().message;
+                                    }
+                                }
+                            }
+                            std::vector<std::byte>().swap(rm.mdl);
+                            std::vector<std::byte>().swap(rm.vvd);
+                            std::vector<std::byte>().swap(rm.vtx);
                         }
                     },
                     ctx.pool);
 
-                std::vector<std::string> model_errors(prop_n);
-                ctx.pool->parallel_for(static_cast<uint32_t>(prop_n), 1u, JobPriority::Background,
-                                       [&](uint32_t begin, uint32_t end) {
-                                           for (uint32_t i = begin; i < end; ++i) {
-                                               const uint16_t pt = unique_prop_types[i];
-                                               auto& rm = raw_models[i];
-                                               if (rm.mdl.empty() || rm.vvd.empty()) {
-                                                   model_errors[i] = !rm.mdl_err.empty()
-                                                                         ? std::move(rm.mdl_err)
-                                                                         : (!rm.vvd_err.empty()
-                                                                                ? std::move(rm.vvd_err)
-                                                                                : std::string("Missing .mdl or .vvd"));
-                                                   continue;
-                                               }
-                                               if (rm.vtx.empty()) {
-                                                   auto fallback_vtx = vfs.read_file(rm.base + ".vtx");
-                                                   if (!fallback_vtx) {
-                                                       model_errors[i] = fallback_vtx.error().message;
-                                                       continue;
-                                                   }
-                                                   rm.vtx = std::move(fallback_vtx->data);
-                                               }
-                                               auto loaded =
-                                                   formats::parse_static_model(rm.mdl_path, rm.mdl, rm.vvd, rm.vtx);
-                                               if (loaded) {
-                                                   model_cache[pt] = std::move(*loaded);
-                                               } else {
-                                                   model_errors[i] = loaded.error().message;
-                                               }
-                                           }
-                                       });
                 for (size_t i = 0; i < prop_n; ++i) {
                     const uint16_t pt = unique_prop_types[i];
                     model_tried[pt] = true;
@@ -1864,6 +1867,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     std::vector<std::byte> vtx;
                     std::string mdl_err;
                     std::string vvd_err;
+                    std::atomic<uint32_t> remaining{ 3u };
                 };
                 std::vector<RawDynFiles> raw_dyn(dyn_n);
                 std::vector<std::string> dyn_batch_paths;
@@ -1886,60 +1890,63 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     [&](size_t flat_idx, Result<vfs::ReadFileResult> res) {
                         const size_t mi = flat_idx / 3u;
                         const size_t kind = flat_idx % 3u;
+                        auto& rd = raw_dyn[mi];
                         if (res) {
                             if (kind == 0u) {
-                                raw_dyn[mi].mdl = std::move(res->data);
+                                rd.mdl = std::move(res->data);
                             } else if (kind == 1u) {
-                                raw_dyn[mi].vvd = std::move(res->data);
+                                rd.vvd = std::move(res->data);
                             } else {
-                                raw_dyn[mi].vtx = std::move(res->data);
+                                rd.vtx = std::move(res->data);
                             }
                         } else if (kind == 0u) {
-                            raw_dyn[mi].mdl_err = res.error().message;
+                            rd.mdl_err = res.error().message;
                         } else if (kind == 1u) {
-                            raw_dyn[mi].vvd_err = res.error().message;
+                            rd.vvd_err = res.error().message;
+                        }
+
+                        if (rd.remaining.fetch_sub(1u, std::memory_order_acq_rel) == 1u) {
+                            if (rd.mdl.empty() || rd.vvd.empty()) {
+                                preloaded[mi].model_err =
+                                    !rd.mdl_err.empty()
+                                        ? std::move(rd.mdl_err)
+                                        : (!rd.vvd_err.empty() ? std::move(rd.vvd_err) : std::string("Missing .mdl or .vvd"));
+                            } else {
+                                if (rd.vtx.empty()) {
+                                    auto fallback_vtx = vfs.read_file(rd.base + ".vtx");
+                                    if (!fallback_vtx) {
+                                        preloaded[mi].model_err = fallback_vtx.error().message;
+                                    } else {
+                                        rd.vtx = std::move(fallback_vtx->data);
+                                    }
+                                }
+                                if (!rd.vtx.empty()) {
+                                    auto loaded = formats::parse_static_model(rd.mdl_path, rd.mdl, rd.vvd, rd.vtx);
+                                    if (loaded) {
+                                        preloaded[mi].model = std::move(*loaded);
+                                        std::vector<std::byte> ani_storage;
+                                        if (std::string ani_path = peek_external_ani_path(rd.mdl); !ani_path.empty()) {
+                                            auto ani_file = vfs.read_file(ani_path);
+                                            if (!ani_file && ani_path.rfind("models/", 0) != 0) {
+                                                ani_file = vfs.read_file("models/" + ani_path);
+                                            }
+                                            if (ani_file) ani_storage = std::move(ani_file->data);
+                                        }
+                                        auto skel_res = formats::parse_model_skeleton(rd.mdl_path, rd.mdl, ani_storage);
+                                        if (skel_res && !skel_res->bones.empty()) {
+                                            preloaded[mi].skeleton = std::move(*skel_res);
+                                        }
+                                    } else {
+                                        preloaded[mi].model_err = loaded.error().message;
+                                    }
+                                }
+                            }
+                            std::vector<std::byte>().swap(rd.mdl);
+                            std::vector<std::byte>().swap(rd.vvd);
+                            std::vector<std::byte>().swap(rd.vtx);
                         }
                     },
                     ctx.pool);
-
-                ctx.pool->parallel_for(dyn_n, 1u, JobPriority::Background, [&](uint32_t begin, uint32_t end) {
-                    for (uint32_t i = begin; i < end; ++i) {
-                        auto& rd = raw_dyn[i];
-                        if (rd.mdl.empty() || rd.vvd.empty()) {
-                            preloaded[i].model_err =
-                                !rd.mdl_err.empty()
-                                    ? std::move(rd.mdl_err)
-                                    : (!rd.vvd_err.empty() ? std::move(rd.vvd_err) : std::string("Missing .mdl or .vvd"));
-                            continue;
-                        }
-                        if (rd.vtx.empty()) {
-                            auto fallback_vtx = vfs.read_file(rd.base + ".vtx");
-                            if (!fallback_vtx) {
-                                preloaded[i].model_err = fallback_vtx.error().message;
-                                continue;
-                            }
-                            rd.vtx = std::move(fallback_vtx->data);
-                        }
-                        auto loaded = formats::parse_static_model(rd.mdl_path, rd.mdl, rd.vvd, rd.vtx);
-                        if (loaded) {
-                            preloaded[i].model = std::move(*loaded);
-                            std::vector<std::byte> ani_storage;
-                            if (std::string ani_path = peek_external_ani_path(rd.mdl); !ani_path.empty()) {
-                                auto ani_file = vfs.read_file(ani_path);
-                                if (!ani_file && ani_path.rfind("models/", 0) != 0) {
-                                    ani_file = vfs.read_file("models/" + ani_path);
-                                }
-                                if (ani_file) ani_storage = std::move(ani_file->data);
-                            }
-                            auto skel_res = formats::parse_model_skeleton(rd.mdl_path, rd.mdl, ani_storage);
-                            if (skel_res && !skel_res->bones.empty()) {
-                                preloaded[i].skeleton = std::move(*skel_res);
-                            }
-                        } else {
-                            preloaded[i].model_err = loaded.error().message;
-                        }
-                    }
-                });
 
                 // Pass 2: Breadth-first parallel preload of all unique $includemodel libraries so shared
                 // animation banks (e.g. male_shared/male_ss/male_gestures/male_postures) are read and
@@ -1985,13 +1992,25 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                         }
                     }
                     std::vector<std::vector<std::byte>> inc_mdl_bytes(level_n);
+                    std::vector<std::string> inc_ani_needed(level_n);
                     vfs.read_files_batch(
                         inc_mdl_paths,
                         [&](size_t i, Result<vfs::ReadFileResult> res) {
-                            if (res) {
-                                inc_mdl_bytes[i] = std::move(res->data);
-                            } else {
+                            if (!res) {
                                 level_errors[i] = res.error().message;
+                                return;
+                            }
+                            std::string ani_path = peek_external_ani_path(res->data);
+                            if (ani_path.empty()) {
+                                auto inc_res = formats::parse_model_skeleton(inc_mdl_paths[i], res->data, {});
+                                if (inc_res) {
+                                    level.skeletons[i] = std::move(*inc_res);
+                                } else {
+                                    level_errors[i] = inc_res.error().message;
+                                }
+                            } else {
+                                inc_ani_needed[i] = std::move(ani_path);
+                                inc_mdl_bytes[i] = std::move(res->data);
                             }
                         },
                         ctx.pool);
@@ -1999,9 +2018,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                     std::vector<std::string> inc_ani_paths;
                     std::vector<uint32_t> inc_ani_owners;
                     for (uint32_t i = 0; i < level_n; ++i) {
-                        if (inc_mdl_bytes[i].empty()) continue;
-                        std::string ani_path = peek_external_ani_path(inc_mdl_bytes[i]);
-                        if (ani_path.empty()) continue;
+                        if (inc_ani_needed[i].empty()) continue;
+                        std::string ani_path = std::move(inc_ani_needed[i]);
                         if (!vfs.exists(ani_path) && ani_path.rfind("models/", 0) != 0 &&
                             vfs.exists("models/" + ani_path)) {
                             ani_path = "models/" + ani_path;
@@ -2010,30 +2028,24 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                         inc_ani_owners.push_back(i);
                     }
 
-                    std::vector<std::vector<std::byte>> inc_ani_bytes(level_n);
                     if (!inc_ani_paths.empty()) {
                         vfs.read_files_batch(
                             inc_ani_paths,
                             [&](size_t i, Result<vfs::ReadFileResult> res) {
-                                if (res) {
-                                    inc_ani_bytes[inc_ani_owners[i]] = std::move(res->data);
+                                const uint32_t owner = inc_ani_owners[i];
+                                std::span<const std::byte> ani_span =
+                                    res ? std::span<const std::byte>(res->data) : std::span<const std::byte>{};
+                                auto inc_res =
+                                    formats::parse_model_skeleton(inc_mdl_paths[owner], inc_mdl_bytes[owner], ani_span);
+                                if (inc_res) {
+                                    level.skeletons[owner] = std::move(*inc_res);
+                                } else {
+                                    level_errors[owner] = inc_res.error().message;
                                 }
+                                std::vector<std::byte>().swap(inc_mdl_bytes[owner]);
                             },
                             ctx.pool);
                     }
-
-                    ctx.pool->parallel_for(level_n, 1u, JobPriority::Background, [&](uint32_t begin, uint32_t end) {
-                        for (uint32_t i = begin; i < end; ++i) {
-                            if (inc_mdl_bytes[i].empty()) continue;
-                            auto inc_res =
-                                formats::parse_model_skeleton(inc_mdl_paths[i], inc_mdl_bytes[i], inc_ani_bytes[i]);
-                            if (inc_res) {
-                                level.skeletons[i] = std::move(*inc_res);
-                            } else {
-                                level_errors[i] = inc_res.error().message;
-                            }
-                        }
-                    });
 
                     for (uint32_t i = 0; i < level_n; ++i) {
                         if (level.skeletons[i].has_value()) {

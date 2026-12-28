@@ -48,10 +48,10 @@ public:
     [[nodiscard]] virtual Result<std::shared_ptr<IPositionalFile>>
     open_positional(const std::filesystem::path& path) const = 0;
 
-    // Executes a batch of positional disk reads concurrently with bounded in-flight queue depth.
+    // Executes a batch of positional disk reads concurrently using already-opened IPositionalFile handles.
     // on_complete(op_index, result) is invoked on the calling thread as each operation completes.
     // All reads are guaranteed complete (or failed) before this method returns.
-    virtual void execute_batch_reads(std::span<const std::filesystem::path> unique_files,
+    virtual void execute_batch_reads(std::span<const std::shared_ptr<IPositionalFile>> files,
                                      std::span<const BatchDiskReadOp> ops, uint32_t max_in_flight,
                                      const std::function<void(size_t op_index, VoidResult)>& on_complete) const = 0;
 

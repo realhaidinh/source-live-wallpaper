@@ -257,28 +257,31 @@ std::filesystem::path VpkArchive::resolve_chunk_path(uint16_t archive_index) con
     return std::filesystem::path(std::format("{}_{:03d}.vpk", m_chunk_base_path.string(), archive_index));
 }
 
+Result<std::shared_ptr<IPositionalFile>> VpkArchive::get_or_open_chunk_file(uint16_t archive_index) const {
+    constexpr size_t k_max_cached_streams = 32u;
+    std::scoped_lock lock(m_streams_mutex);
+    auto it = m_streams.find(archive_index);
+    if (it != m_streams.end()) {
+        return it->second;
+    }
+    const auto path = archive_index == k_embedded_archive_index ? m_dir_vpk_path : resolve_chunk_path(archive_index);
+    auto opened = default_async_io_backend().open_positional(path);
+    if (!opened) {
+        return std::unexpected(opened.error());
+    }
+    if (m_streams.size() < k_max_cached_streams) {
+        m_streams.emplace(archive_index, *opened);
+    }
+    return *opened;
+}
+
 VoidResult VpkArchive::read_archive_bytes(uint16_t archive_index, uint64_t offset,
                                           std::span<std::byte> destination) const {
-    constexpr size_t k_max_cached_streams = 32u;
-    std::shared_ptr<IPositionalFile> stream;
-    {
-        std::scoped_lock lock(m_streams_mutex);
-        auto it = m_streams.find(archive_index);
-        if (it == m_streams.end()) {
-            const auto path =
-                archive_index == k_embedded_archive_index ? m_dir_vpk_path : resolve_chunk_path(archive_index);
-            auto opened = default_async_io_backend().open_positional(path);
-            if (!opened) {
-                return std::unexpected(opened.error());
-            }
-            stream = std::move(*opened);
-            // Bound open handles even for archives with many external chunks.
-            if (m_streams.size() < k_max_cached_streams) m_streams.emplace(archive_index, stream);
-        } else {
-            stream = it->second;
-        }
+    auto stream = get_or_open_chunk_file(archive_index);
+    if (!stream) {
+        return std::unexpected(stream.error());
     }
-    return stream->read_at(offset, destination);
+    return (*stream)->read_at(offset, destination);
 }
 
 Result<VpkReadPlan> VpkArchive::plan_read(std::string_view normalized_path) const {
@@ -313,7 +316,9 @@ Result<VpkReadPlan> VpkArchive::plan_read(std::string_view normalized_path) cons
                     std::span<const std::byte>(m_in_memory_full.data() + static_cast<size_t>(offset),
                                                entry.entry_length);
             } else {
-                plan.disk_path = m_dir_vpk_path;
+                auto file_res = get_or_open_chunk_file(entry.archive_index);
+                if (!file_res) return std::unexpected(file_res.error());
+                plan.disk_file = std::move(*file_res);
                 plan.disk_offset = offset;
                 plan.disk_length = entry.entry_length;
             }
@@ -323,7 +328,9 @@ Result<VpkReadPlan> VpkArchive::plan_read(std::string_view normalized_path) cons
                                   "VPK entry '{}' references external archive {} but no disk path is set",
                                   normalized_path, entry.archive_index);
             }
-            plan.disk_path = resolve_chunk_path(entry.archive_index);
+            auto file_res = get_or_open_chunk_file(entry.archive_index);
+            if (!file_res) return std::unexpected(file_res.error());
+            plan.disk_file = std::move(*file_res);
             plan.disk_offset = entry.entry_offset;
             plan.disk_length = entry.entry_length;
         }

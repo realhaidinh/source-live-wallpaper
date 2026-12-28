@@ -456,34 +456,38 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
         MountSourceId source_id = 0;
         MountLayerKind layer_kind = MountLayerKind::GameLooseDir;
         uint32_t expected_crc32 = 0;
+        size_t total_size = 0;
+        std::span<const std::byte> preload_slice;
+        std::span<const std::byte> in_memory_body;
+        size_t disk_length = 0;
+        size_t disk_op_index = SIZE_MAX;
         std::vector<std::byte> data;
         std::shared_ptr<PakfileArchive> pak_archive;
         std::shared_ptr<VpkArchive> vpk_archive;
         std::optional<Error> immediate_error;
         bool is_pak = false;
-        bool has_disk_op = false;
         const std::function<void(size_t, Result<ReadFileResult>)>* callback = nullptr;
     };
 
     std::vector<BatchItem> items(virtual_paths.size());
-    std::vector<std::filesystem::path> unique_files;
-    std::unordered_map<std::string, uint32_t, util::TransparentStringHash, std::equal_to<>> file_index_map;
+    std::vector<std::shared_ptr<IPositionalFile>> unique_files;
+    std::unordered_map<const IPositionalFile*, uint32_t> file_index_map;
     std::vector<BatchDiskReadOp> disk_ops;
     std::vector<size_t> disk_op_item_indices;
     disk_ops.reserve(virtual_paths.size());
     disk_op_item_indices.reserve(virtual_paths.size());
 
-    auto intern_file = [&](const std::filesystem::path& p) -> uint32_t {
-        const std::string key = util::to_lower_ascii(p.lexically_normal().string());
-        auto it = file_index_map.find(key);
+    auto intern_handle = [&](std::shared_ptr<IPositionalFile> handle) -> uint32_t {
+        const IPositionalFile* raw = handle.get();
+        auto it = file_index_map.find(raw);
         if (it != file_index_map.end()) return it->second;
         const uint32_t idx = static_cast<uint32_t>(unique_files.size());
-        unique_files.push_back(p);
-        file_index_map.emplace(key, idx);
+        unique_files.push_back(std::move(handle));
+        file_index_map.emplace(raw, idx);
         return idx;
     };
 
-    // Resolve all virtual paths under one shared lock acquisition.
+    // Resolve all virtual paths under one shared lock acquisition (without allocating payload buffers).
     {
         std::shared_lock lock(m_mutex);
         for (size_t i = 0; i < virtual_paths.size(); ++i) {
@@ -510,11 +514,17 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
                     } else {
                         item.source_id = ov.source_id;
                         item.layer_kind = MountLayerKind::UserOverride;
-                        item.data.resize(static_cast<size_t>(fsize));
-                        if (!item.data.empty()) {
-                            item.has_disk_op = true;
-                            disk_ops.push_back(BatchDiskReadOp{ intern_file(full), 0u, item.data });
-                            disk_op_item_indices.push_back(i);
+                        item.total_size = static_cast<size_t>(fsize);
+                        if (item.total_size > 0u) {
+                            auto opened = default_async_io_backend().open_positional(full);
+                            if (!opened) {
+                                item.immediate_error = std::move(opened.error());
+                            } else {
+                                item.disk_length = item.total_size;
+                                item.disk_op_index = disk_ops.size();
+                                disk_ops.push_back(BatchDiskReadOp{ intern_handle(std::move(*opened)), 0u, {} });
+                                disk_op_item_indices.push_back(i);
+                            }
                         }
                     }
                     found = true;
@@ -541,21 +551,16 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
                         if (!plan_res) {
                             item.immediate_error = std::move(plan_res.error());
                         } else {
-                            const VpkReadPlan& plan = *plan_res;
+                            VpkReadPlan& plan = *plan_res;
                             item.expected_crc32 = plan.expected_crc32;
-                            item.data.resize(static_cast<size_t>(plan.total_size));
-                            if (!plan.preload_slice.empty()) {
-                                std::memcpy(item.data.data(), plan.preload_slice.data(), plan.preload_slice.size());
-                            }
-                            if (!plan.in_memory_body.empty()) {
-                                std::memcpy(item.data.data() + plan.preload_slice.size(), plan.in_memory_body.data(),
-                                            plan.in_memory_body.size());
-                            } else if (plan.disk_length > 0u) {
-                                item.has_disk_op = true;
-                                disk_ops.push_back(BatchDiskReadOp{
-                                    intern_file(plan.disk_path), plan.disk_offset,
-                                    std::span<std::byte>(item.data).subspan(plan.preload_slice.size(),
-                                                                            plan.disk_length) });
+                            item.total_size = static_cast<size_t>(plan.total_size);
+                            item.preload_slice = plan.preload_slice;
+                            item.in_memory_body = plan.in_memory_body;
+                            if (plan.in_memory_body.empty() && plan.disk_length > 0u) {
+                                item.disk_length = plan.disk_length;
+                                item.disk_op_index = disk_ops.size();
+                                disk_ops.push_back(
+                                    BatchDiskReadOp{ intern_handle(std::move(plan.disk_file)), plan.disk_offset, {} });
                                 disk_op_item_indices.push_back(i);
                             }
                         }
@@ -573,11 +578,17 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
                     } else {
                         item.source_id = gm.source_id;
                         item.layer_kind = MountLayerKind::GameLooseDir;
-                        item.data.resize(static_cast<size_t>(fsize));
-                        if (!item.data.empty()) {
-                            item.has_disk_op = true;
-                            disk_ops.push_back(BatchDiskReadOp{ intern_file(full), 0u, item.data });
-                            disk_op_item_indices.push_back(i);
+                        item.total_size = static_cast<size_t>(fsize);
+                        if (item.total_size > 0u) {
+                            auto opened = default_async_io_backend().open_positional(full);
+                            if (!opened) {
+                                item.immediate_error = std::move(opened.error());
+                            } else {
+                                item.disk_length = item.total_size;
+                                item.disk_op_index = disk_ops.size();
+                                disk_ops.push_back(BatchDiskReadOp{ intern_handle(std::move(*opened)), 0u, {} });
+                                disk_op_item_indices.push_back(i);
+                            }
                         }
                     }
                     found = true;
@@ -588,6 +599,37 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
             if (!found) {
                 item.immediate_error = Error{ ErrorCode::IoError, "File not found in VFS: " + item.norm_path };
             }
+        }
+    }
+
+    // Allocate payload buffers and copy inline preload bytes in parallel across workers to avoid
+    // single-threaded page-faulting and zero-fill overhead on large batches.
+    auto prepare_item_buffer = [&](size_t i) {
+        BatchItem& item = items[i];
+        if (item.immediate_error.has_value() || item.is_pak || item.total_size == 0u) return;
+        item.data.resize(item.total_size);
+        if (!item.preload_slice.empty()) {
+            std::memcpy(item.data.data(), item.preload_slice.data(), item.preload_slice.size());
+        }
+        if (!item.in_memory_body.empty()) {
+            std::memcpy(item.data.data() + item.preload_slice.size(), item.in_memory_body.data(),
+                        item.in_memory_body.size());
+        } else if (item.disk_op_index != SIZE_MAX) {
+            disk_ops[item.disk_op_index].dst =
+                std::span<std::byte>(item.data).subspan(item.preload_slice.size(), item.disk_length);
+        }
+    };
+
+    if (pool != nullptr && items.size() >= 8u) {
+        pool->parallel_for(static_cast<uint32_t>(items.size()), 4u, JobPriority::Background,
+                           [&](uint32_t begin, uint32_t end) {
+                               for (uint32_t i = begin; i < end; ++i) {
+                                   prepare_item_buffer(i);
+                               }
+                           });
+    } else {
+        for (size_t i = 0; i < items.size(); ++i) {
+            prepare_item_buffer(i);
         }
     }
 
@@ -631,7 +673,7 @@ void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
 
     // Dispatch items that do not need disk reads (pakfile, preloaded/in-memory VPK, 0-byte files, or errors) first.
     for (BatchItem& item : items) {
-        if (!item.has_disk_op) {
+        if (item.disk_op_index == SIZE_MAX) {
             dispatch_item(item);
         }
     }
