@@ -94,9 +94,9 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         if (sh_buf != VK_NULL_HANDLE && sh_bytes > 0) {
             VkBufferMemoryBarrier2 pre_s{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
             pre_s.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            pre_s.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            pre_s.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            pre_s.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            pre_s.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             pre_s.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             pre_s.buffer = sh_buf;
             pre_s.offset = 0;
@@ -109,10 +109,10 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             vkCmdUpdateBuffer(cmd, sh_buf, 0, sh_bytes, shadow_slots.data());
 
             VkBufferMemoryBarrier2 post_s{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            post_s.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            post_s.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             post_s.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             post_s.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;
             post_s.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
             post_s.buffer = sh_buf;
             post_s.offset = 0;

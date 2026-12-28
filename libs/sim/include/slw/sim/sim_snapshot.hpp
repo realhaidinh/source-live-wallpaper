@@ -12,6 +12,9 @@
 
 namespace slw::sim {
 
+inline constexpr double k_sim_tick_rate_hz = 20.0;
+inline constexpr double k_sim_dt = 1.0 / k_sim_tick_rate_hz; // 0.05 s (50 ms)
+
 inline constexpr uint32_t k_max_anim_pose_params = 16u;
 inline constexpr uint32_t k_max_sound_events_per_tick = 32u;
 
@@ -185,7 +188,7 @@ struct SoundscapeSnapshot {
 struct SimSnapshot {
     double prev_sim_time = 0.0;
     double sim_time = 0.0;
-    double publish_time = 0.0; // Monotonic steady-clock seconds when Sim published this snapshot
+    double tick_time = 0.0; // Steady-clock time of sim_time's tick boundary, independent of delivery jitter
     uint64_t tick_index = 0;
     CameraSnapshot camera{};
     FogSnapshot fog{};

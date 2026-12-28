@@ -5,6 +5,7 @@
 #include "slw/sim/triple_buffer.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -55,7 +56,7 @@ public:
     [[nodiscard]] bool is_running() const noexcept { return m_running.load(std::memory_order_acquire); }
 
 private:
-    void run(std::stop_token st);
+    void run(std::stop_token st, std::chrono::steady_clock::time_point initial_tick_time);
     void apply_pending_interactions();
 
     SimWorld* m_world = nullptr;

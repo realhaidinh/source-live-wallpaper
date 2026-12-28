@@ -20,6 +20,7 @@
 #include "slw/scene/scene_cache.hpp"
 #include "slw/sim/sim_thread.hpp"
 #include "slw/sim/sim_world.hpp"
+#include "slw/sim/snapshot_interpolation.hpp"
 #include "slw/sim/triple_buffer.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
@@ -689,12 +690,12 @@ struct RenderRuntime {
     slw::sim::SimWorld sim_world;
     slw::sim::TripleBuffer<slw::sim::SimSnapshot> sim_triple;
     slw::sim::SimThread sim_thread;
+    slw::sim::SnapshotInterpolationBuffer sim_interpolation;
     std::unique_ptr<AsyncMapLoader> map_loader;
     std::vector<slw::renderer::DynamicDrawTransform> dynamic_transforms;
     std::vector<slw::renderer::DynamicSpriteState> dynamic_sprites;
     std::vector<slw::renderer::DynamicLightState> dynamic_lights;
     std::vector<slw::renderer::DynamicAnimState> dynamic_anims;
-    std::chrono::steady_clock::time_point last_sim_acquire_time{};
     std::chrono::steady_clock::time_point anim_start_time = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point last_frame_time = std::chrono::steady_clock::now();
     DaemonSharedState* shared_state = nullptr;
@@ -762,7 +763,7 @@ struct RenderRuntime {
     void start_sim() {
         if (!shared_state) return;
         sim_thread.start(sim_world, sim_triple, shared_state->pause_state);
-        last_sim_acquire_time = std::chrono::steady_clock::now();
+        sim_interpolation.clear();
         {
             std::scoped_lock lock(shared_state->mutex);
             shared_state->active_sim_thread = &sim_thread;
@@ -1317,13 +1318,15 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         rtv.final_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
         // Acquire latest 20 Hz simulation snapshot from lock-free TripleBuffer.
-        // Anchor interpolation alpha to the snapshot's actual publish timestamp (not acquire time).
+        // Anchor interpolation to fixed tick boundaries, independent of snapshot delivery time.
         const auto sim_now = std::chrono::steady_clock::now();
         const double sim_now_sec = std::chrono::duration<double>(sim_now.time_since_epoch()).count();
         if (rt.sim_triple.acquire()) {
-            rt.last_sim_acquire_time = sim_now;
+            rt.sim_interpolation.push(rt.sim_triple.read_buffer());
         }
-        const slw::sim::SimSnapshot& snap = rt.sim_triple.read_buffer();
+        const auto sim_sample = rt.sim_interpolation.sample(sim_now_sec);
+        const slw::sim::SimSnapshot& snap = sim_sample.snapshot;
+        const float sim_alpha = sim_sample.alpha;
 
         // Push current desktop cursor position & interaction options into SimThread (zero work when paused).
         // Pass rt.camera as override whenever config overrides camera OR map lacks a point_viewcontrol.
@@ -1348,13 +1351,6 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             }
             rt.sim_thread.set_interaction_state(inter);
         }
-        const double ref_time =
-            (snap.publish_time > 0.0)
-                ? snap.publish_time
-                : std::chrono::duration<double>(rt.last_sim_acquire_time.time_since_epoch()).count();
-        const float sim_alpha =
-            std::clamp(static_cast<float>((sim_now_sec - ref_time) / slw::sim::k_sim_dt), 0.0f, 1.0f);
-
         rt.dynamic_transforms.resize(snap.transforms.size());
         for (size_t i = 0; i < snap.transforms.size(); ++i) {
             const auto& t = snap.transforms[i];

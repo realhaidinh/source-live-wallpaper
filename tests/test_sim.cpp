@@ -8,11 +8,13 @@
 #include "slw/sim/sim_snapshot.hpp"
 #include "slw/sim/sim_thread.hpp"
 #include "slw/sim/sim_world.hpp"
+#include "slw/sim/snapshot_interpolation.hpp"
 #include "slw/sim/triple_buffer.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <thread>
 
 TEST_CASE("TripleBuffer SPSC publish, overwrite, and acquire semantics") {
@@ -262,6 +264,109 @@ TEST_CASE("SimThread parks cleanly on PauseState and wakes on unpause") {
 
     thread.stop();
     CHECK(!thread.is_running());
+}
+
+TEST_CASE("SimThread snapshot interpolation timeline advances uniformly across ticks") {
+    slw::sim::SimWorld world;
+    world.load(slw::formats::EntityList{});
+    slw::sim::TripleBuffer<slw::sim::SimSnapshot> tb;
+    slw::PauseState pause_state;
+    slw::sim::SimThread thread;
+    thread.start(world, tb, pause_state);
+    REQUIRE(tb.acquire());
+    const double first_time = tb.read_buffer().tick_time;
+    const uint64_t first_tick = tb.read_buffer().tick_index;
+
+    uint64_t observed_ticks = 0u;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (observed_ticks < 6u && std::chrono::steady_clock::now() < deadline) {
+        if (tb.acquire()) {
+            const auto& snap = tb.read_buffer();
+            observed_ticks = snap.tick_index - first_tick;
+            // Delivery jitter must not shift the render timeline or modulate animation speed.
+            const double elapsed = snap.tick_time - first_time;
+            CHECK(std::abs(elapsed - static_cast<double>(observed_ticks) * slw::sim::k_sim_dt) < 1e-5);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    thread.stop();
+    CHECK(observed_ticks >= 6u);
+}
+
+TEST_CASE("Snapshot interpolation keeps moving uniformly despite delayed tick delivery") {
+    slw::sim::SnapshotInterpolationBuffer buffer;
+    slw::sim::SimSnapshot snapshot;
+    snapshot.transforms.resize(1u);
+    // A prop moves at 100 units/s. The second tick arrives 20 ms late.
+    snapshot.tick_index = 1u;
+    snapshot.prev_sim_time = 0.0;
+    snapshot.sim_time = 0.05;
+    snapshot.tick_time = 10.05;
+    snapshot.transforms[0].prev_pos.x = 0.0f;
+    snapshot.transforms[0].curr_pos.x = 5.0f;
+    buffer.push(snapshot);
+
+    auto position_at = [&](double now) {
+        const auto sample = buffer.sample(now);
+        return slw::sim::interpolate_transform_matrix(sample.snapshot.transforms[0], sample.alpha)[3].x;
+    };
+    CHECK(position_at(10.100) == doctest::Approx(2.5f));
+    CHECK(position_at(10.115) == doctest::Approx(4.0f));
+
+    snapshot.tick_index = 2u;
+    snapshot.prev_sim_time = 0.05;
+    snapshot.sim_time = 0.10;
+    snapshot.tick_time = 10.10;
+    snapshot.transforms[0].prev_pos.x = 5.0f;
+    snapshot.transforms[0].curr_pos.x = 10.0f;
+    buffer.push(snapshot); // delivered at 10.120
+    CHECK(position_at(10.120) == doctest::Approx(4.5f));
+    CHECK(position_at(10.125) == doctest::Approx(5.0f));
+    CHECK(position_at(10.140) == doctest::Approx(6.5f));
+}
+
+TEST_CASE("Snapshot interpolation resets history after pause or map replacement and clamps stalls") {
+    slw::sim::SnapshotInterpolationBuffer buffer;
+    CHECK(buffer.sample(10.0).snapshot.transforms.empty());
+    slw::sim::SimSnapshot snapshot;
+    snapshot.transforms.resize(1u);
+    snapshot.tick_index = 1u;
+    snapshot.prev_sim_time = 0.0;
+    snapshot.sim_time = 0.05;
+    snapshot.tick_time = 10.05;
+    buffer.push(snapshot);
+    CHECK(buffer.sample(9.0).alpha == 0.0f);
+    CHECK(buffer.sample(11.0).alpha == 1.0f);
+
+    // Resume after a pause: old wall-clock history must not be selected.
+    snapshot.tick_index = 2u;
+    snapshot.prev_sim_time = 0.05;
+    snapshot.sim_time = 0.10;
+    snapshot.tick_time = 20.10;
+    buffer.push(snapshot);
+    CHECK(buffer.sample(20.10).snapshot.tick_index == 2u);
+    CHECK(buffer.sample(20.10).alpha == 0.0f);
+    CHECK(buffer.sample(20.15).alpha == doctest::Approx(0.5f));
+
+    // A catch-up publication can skip intermediate tick pairs.
+    snapshot.tick_index = 5u;
+    snapshot.prev_sim_time = 0.20;
+    snapshot.sim_time = 0.25;
+    snapshot.tick_time = 20.25;
+    buffer.push(snapshot);
+    CHECK(buffer.sample(20.30).snapshot.tick_index == 5u);
+    CHECK(buffer.sample(20.30).alpha == doctest::Approx(0.5f));
+
+    // clear() must hide the previous map even before its first new snapshot arrives.
+    buffer.clear();
+    CHECK(buffer.sample(20.30).snapshot.transforms.empty());
+    snapshot.tick_index = 0u;
+    snapshot.sim_time = 0.0;
+    snapshot.prev_sim_time = 0.0;
+    snapshot.tick_time = 21.0;
+    buffer.push(snapshot);
+    CHECK(buffer.sample(21.0).snapshot.tick_index == 0u);
+    CHECK(buffer.sample(21.0).alpha == 1.0f);
 }
 
 TEST_CASE("Optional real HL2 M6 entity & prop_dynamic loading: background01, background03, background06") {

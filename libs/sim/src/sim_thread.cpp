@@ -16,12 +16,13 @@ void SimThread::start(SimWorld& world, TripleBuffer<SimSnapshot>& triple_buffer,
     m_running.store(true, std::memory_order_release);
 
     // Publish initial snapshot immediately so Render has valid state before first tick.
+    const auto initial_tick_time = std::chrono::steady_clock::now();
     auto& init_snap = m_triple_buffer->write_buffer();
     m_world->write_snapshot(init_snap);
-    init_snap.publish_time = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    init_snap.tick_time = std::chrono::duration<double>(initial_tick_time.time_since_epoch()).count();
     m_triple_buffer->publish();
 
-    m_thread = std::jthread([this](std::stop_token st) { run(st); });
+    m_thread = std::jthread([this, initial_tick_time](std::stop_token st) { run(st, initial_tick_time); });
 }
 
 void SimThread::stop() {
@@ -94,10 +95,11 @@ void SimThread::notify_state_changed() noexcept {
     m_wake_cv.notify_all();
 }
 
-void SimThread::run(std::stop_token st) {
+void SimThread::run(std::stop_token st, std::chrono::steady_clock::time_point initial_tick_time) {
     using Clock = std::chrono::steady_clock;
     const auto tick_duration = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(k_sim_dt));
-    auto last_time = Clock::now();
+    auto last_time = initial_tick_time;
+    auto tick_time = initial_tick_time;
     Clock::duration accumulator{ 0 };
 
     while (!st.stop_requested()) {
@@ -107,6 +109,7 @@ void SimThread::run(std::stop_token st) {
                 return st.stop_requested() || !m_running.load(std::memory_order_acquire) || !m_pause_state->is_paused();
             });
             last_time = Clock::now();
+            tick_time = last_time;
             accumulator = Clock::duration{ 0 };
             continue;
         }
@@ -118,6 +121,8 @@ void SimThread::run(std::stop_token st) {
         // Cap catch-up to 4 ticks (0.2 s) to prevent spiral of death after resume/hiccup.
         const auto max_accum = tick_duration * 4;
         if (accumulator > max_accum) {
+            // Rebase only when dropping simulation time after a long stall.
+            tick_time += accumulator - max_accum;
             accumulator = max_accum;
         }
 
@@ -128,20 +133,22 @@ void SimThread::run(std::stop_token st) {
         while (accumulator >= tick_duration && !st.stop_requested()) {
             m_world->step(k_sim_dt);
             accumulator -= tick_duration;
+            tick_time += tick_duration;
             stepped = true;
         }
 
         if (stepped) {
             auto& out_snap = m_triple_buffer->write_buffer();
             m_world->write_snapshot(out_snap);
-            out_snap.publish_time = std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
+            // The pair belongs to fixed tick boundaries, regardless of work time or scheduler jitter.
+            out_snap.tick_time = std::chrono::duration<double>(tick_time.time_since_epoch()).count();
             m_triple_buffer->publish();
         }
 
         const auto sleep_for = tick_duration - accumulator;
         if (sleep_for > Clock::duration::zero()) {
             std::unique_lock<std::mutex> lock(m_wake_mutex);
-            m_wake_cv.wait_for(lock, sleep_for, [&]() {
+            m_wake_cv.wait_until(lock, last_time + sleep_for, [&]() {
                 return st.stop_requested() || !m_running.load(std::memory_order_acquire) ||
                        (m_pause_state && m_pause_state->is_paused());
             });

@@ -1311,9 +1311,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             const VkDeviceSize byte_size =
                 static_cast<VkDeviceSize>(m_impl->scratch_water_mats_gpu.size()) * sizeof(WaterMaterialGpu);
             VkBufferMemoryBarrier2 pre_w{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            pre_w.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            pre_w.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            pre_w.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            pre_w.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                 VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            pre_w.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            // vkCmdUpdateBuffer runs in CLEAR, including frames with no intervening shader readers.
+            pre_w.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             pre_w.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             pre_w.buffer = wm_buf;
             pre_w.offset = 0;
@@ -1326,7 +1328,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             vkCmdUpdateBuffer(cmd, wm_buf, 0, byte_size, m_impl->scratch_water_mats_gpu.data());
 
             VkBufferMemoryBarrier2 post_w{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            post_w.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            post_w.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             post_w.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             post_w.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             post_w.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
@@ -1445,9 +1447,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             const VkDeviceSize byte_size = static_cast<VkDeviceSize>(total_gpu_lights) * sizeof(GpuLightDataGpu);
             VkBufferMemoryBarrier2 pre_l{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
             pre_l.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;
-            pre_l.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            pre_l.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            pre_l.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            pre_l.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             pre_l.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             pre_l.buffer = l_buf;
             pre_l.offset = 0;
@@ -1460,7 +1462,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             vkCmdUpdateBuffer(cmd, l_buf, 0, byte_size, gpu_lights.data());
 
             VkBufferMemoryBarrier2 post_l{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            post_l.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            post_l.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             post_l.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             post_l.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;

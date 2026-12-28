@@ -1779,8 +1779,8 @@ VoidResult VkDeviceContext::end_frame_and_present(const FrameContext& frame) {
 
     VkSemaphoreSubmitInfo sig_sem{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
     sig_sem.semaphore = render_finished;
-    // Wait for graphics (tonemap/present write) and compute (auto-exposure) stages before presenting.
-    sig_sem.stageMask = VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    // Include the final PRESENT layout transition, not only the shader/attachment stages.
+    sig_sem.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
 
     VkSubmitInfo2 submit{ VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
     submit.waitSemaphoreInfoCount = 1;

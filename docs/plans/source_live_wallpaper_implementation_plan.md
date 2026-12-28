@@ -170,6 +170,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
     - Visually verified with `VK_LAYER_VALIDATE_SYNC=1` (**`0` errors**) across `background01` (grounded plaza NPCs + head tracking), `background02` (water + birds), `background03` (`FlyAway` crows), and `background04` (soaring `FlyAway` seagulls in front of coastal bridge).
     - Release 1080p 4× MSAA 60-frame benchmark (`background01`, live M11 SimWorld + head tracking, AMD Radeon 780M): **`2.499 ms` avg GPU / `0.359 ms` CPU rec** (`709` draws); live Release `slw-daemon` + `slw-ui --self-test` smoke test exited cleanly (`code=0`, `250` frames, `0` recoveries, wallpaper restored).
 - [ ] **M12. Stabilization (2–3 weeks):** Profiling/optimization and 24-hour soak test.
+  - NPC animation timing: fixed tick-boundary timestamps, deadline-based simulation waits, and a shared render interpolation history with 25 ms of extra jitter buffering. Corrected presentation semaphore scope and update-buffer barriers; Debug/Release builds and tests pass, and live `background01`/`background02` runs are validation-clean with RTSS exited. See [NPC animation timing validation](npc_animation_timing.md). M12 and the 24-hour soak remain open.
 
 **v0.3 Definition of Done**
 

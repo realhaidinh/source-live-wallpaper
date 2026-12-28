@@ -25,8 +25,6 @@
 
 namespace slw::sim {
 
-inline constexpr double k_sim_tick_rate_hz = 20.0;
-inline constexpr double k_sim_dt = 1.0 / k_sim_tick_rate_hz; // 0.05 s (50 ms)
 inline constexpr uint32_t k_max_events_per_tick = 256u;
 
 struct EntityBounds {
