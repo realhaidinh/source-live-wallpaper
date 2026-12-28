@@ -19,7 +19,8 @@
 namespace {
 
 struct CliOptions {
-    std::filesystem::path hl2_dir;
+    std::string game_id;
+    std::filesystem::path game_dir;
     std::string map_name;
     bool all_backgrounds = false;
     bool verify_vtf_decode = false;
@@ -27,7 +28,9 @@ struct CliOptions {
 
 void print_usage() {
     std::print("Usage: slw-mapdump [options]\n"
-               "  --hl2-dir <path>      Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
+               "  --game <id>           Source game ID to auto-detect (e.g. hl2, bms)\n"
+               "  --game-dir <path>     Path to Source game/mod directory (auto-detected if omitted)\n"
+               "  --hl2-dir <path>      Alias for --game-dir\n"
                "  --map <name>          Map name (e.g. background01 or maps/background01.bsp)\n"
                "  --all-backgrounds     Dump background01..background07\n"
                "  --verify-vtf-decode   Fully decode every referenced VTF (not just headers)\n");
@@ -36,8 +39,10 @@ void print_usage() {
 bool parse_args(int argc, char** argv, CliOptions& opt) {
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
-        if (arg == "--hl2-dir" && i + 1 < argc) {
-            opt.hl2_dir = argv[++i];
+        if (arg == "--game" && i + 1 < argc) {
+            opt.game_id = argv[++i];
+        } else if ((arg == "--hl2-dir" || arg == "--game-dir") && i + 1 < argc) {
+            opt.game_dir = argv[++i];
         } else if (arg == "--map" && i + 1 < argc) {
             opt.map_name = argv[++i];
         } else if (arg == "--all-backgrounds") {
@@ -213,24 +218,35 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (opt.hl2_dir.empty()) {
-        auto found = slw::vfs::find_hl2_game_dir();
-        if (!found) {
-            std::println(stderr, "Unable to auto-detect HL2: {}\nPass --hl2-dir explicitly.", found.error().message);
-            return 1;
+    if (opt.game_dir.empty()) {
+        if (!opt.game_id.empty()) {
+            auto found = slw::vfs::find_game_dir(opt.game_id);
+            if (!found) {
+                std::println(stderr, "Unable to locate game '{}': {}\nPass --game-dir explicitly.", opt.game_id,
+                             found.error().message);
+                return 1;
+            }
+            opt.game_dir = *found;
+        } else {
+            auto found = slw::vfs::find_hl2_game_dir();
+            if (!found) {
+                std::println(stderr, "Unable to auto-detect HL2: {}\nPass --game or --game-dir explicitly.",
+                             found.error().message);
+                return 1;
+            }
+            opt.game_dir = *found;
         }
-        opt.hl2_dir = *found;
     }
 
-    std::filesystem::path mount_dir = opt.hl2_dir;
+    std::filesystem::path mount_dir = opt.game_dir;
     std::string resolved_map_name = opt.map_name;
     if (!opt.all_backgrounds) {
-        const auto resolved = slw::vfs::resolve_hl2_map_game_dir(opt.hl2_dir, opt.map_name);
+        const auto resolved = slw::vfs::resolve_map_game_dir(opt.game_dir, opt.map_name);
         mount_dir = resolved.game_dir;
         resolved_map_name = resolved.map_name;
     }
 
-    std::println("HL2 Game Dir: {}", mount_dir.string());
+    std::println("Game Dir: {}", mount_dir.string());
 
     slw::vfs::FileSystem vfs;
     if (auto res = vfs.mount_game_directory(mount_dir); !res) {

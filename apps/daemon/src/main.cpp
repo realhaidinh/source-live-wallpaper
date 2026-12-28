@@ -3,6 +3,7 @@
 #include "slw/core/file_util.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/log_file.hpp"
+#include "slw/core/map_override.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/pause_state.hpp"
 #include "slw/core/string_util.hpp"
@@ -84,6 +85,79 @@ std::filesystem::path resolve_cache_dir(const slw::Config& cfg) {
         return cfg.cache_dir;
     }
     return exe_directory() / "cache";
+}
+
+struct ResolvedBaseGame {
+    std::string game_id;
+    std::filesystem::path game_dir;
+    bool via_auto_detect = false;
+};
+
+std::string normalize_path_key(const std::filesystem::path& path) {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::weakly_canonical(path, ec);
+    if (ec || p.empty()) {
+        p = path.lexically_normal();
+    }
+    std::string s = slw::util::to_lower_ascii(p.generic_string());
+    while (s.size() > 1u && s.back() == '/') {
+        if (s.size() == 3u && s[1] == ':') break;
+        s.pop_back();
+    }
+    return s;
+}
+
+slw::Result<ResolvedBaseGame> resolve_base_game_dir(const slw::Config& cfg) {
+    if (!cfg.game_dir.empty()) {
+        const std::string target_key = normalize_path_key(cfg.game_dir);
+        std::string inferred_id = "custom";
+        for (const auto& g : slw::vfs::discover_installed_games()) {
+            if (normalize_path_key(g.game_dir) == target_key) {
+                inferred_id = g.id;
+                break;
+            }
+        }
+        return ResolvedBaseGame{ std::move(inferred_id), cfg.game_dir, false };
+    }
+    if (!cfg.game.empty()) {
+        auto found = slw::vfs::find_game_dir(cfg.game);
+        if (!found) return std::unexpected(found.error());
+        return ResolvedBaseGame{ slw::util::to_lower_ascii(cfg.game), std::move(*found), true };
+    }
+    const auto games = slw::vfs::discover_installed_games();
+    for (const auto& g : games) {
+        if (slw::util::equals_ignore_case(g.id, "hl2")) {
+            return ResolvedBaseGame{ g.id, g.game_dir, true };
+        }
+    }
+    if (!games.empty()) {
+        return ResolvedBaseGame{ games.front().id, games.front().game_dir, true };
+    }
+    auto fallback = slw::vfs::find_hl2_game_dir();
+    if (!fallback) return std::unexpected(fallback.error());
+    return ResolvedBaseGame{ "hl2", std::move(*fallback), true };
+}
+
+std::string sanitize_cache_token(std::string_view raw, std::string_view fallback) {
+    std::string lower = slw::util::to_lower_ascii(raw);
+    std::string out;
+    out.reserve(lower.size());
+    for (char c : lower) {
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+            out.push_back(c);
+        } else {
+            out.push_back('_');
+        }
+    }
+    if (out.empty()) out = std::string(fallback);
+    return out;
+}
+
+std::string make_namespaced_cache_key(std::string_view game_id, std::string_view map_name) {
+    std::string map_norm = slw::util::to_lower_ascii(map_name);
+    slw::util::normalize_slashes_in_place(map_norm);
+    const std::string_view map_stem = slw::util::strip_map_path_to_stem(map_norm);
+    return sanitize_cache_token(game_id, "custom") + "__" + sanitize_cache_token(map_stem, "unnamed");
 }
 
 void launch_settings_ui(slw::host::TrayWatcherWindow& tray) {
@@ -310,6 +384,8 @@ struct DaemonSharedState {
     float last_load_ms = 0.0f;
     bool last_load_cache_hit = false;
     std::string loaded_map_name;
+    std::string loaded_game_id;
+    std::string loaded_game_dir;
     std::string active_monitor_name;
     std::string desktop_mode_name;
     std::vector<std::string> available_maps;
@@ -328,6 +404,8 @@ struct AsyncLoadResult {
     std::filesystem::path pending_cache_path;
     slw::scene::SceneBuildOptions pending_cache_options{};
     std::optional<std::vector<std::string>> available_maps;
+    std::string mounted_game_id;
+    std::string mounted_cfg_game;
     std::filesystem::path mounted_game_dir;
     bool mounted_via_auto_detect = false;
     float load_ms = 0.0f;
@@ -415,23 +493,25 @@ private:
     };
 
     slw::VoidResult ensure_vfs_mounted(const slw::Config& cfg, std::optional<std::vector<std::string>>& out_maps,
-                                       std::string& out_resolved_map) {
-        const bool want_auto = cfg.game_dir.empty();
-        std::filesystem::path base_dir = cfg.game_dir;
-        if (want_auto && m_mounted_via_auto_detect && !m_base_game_dir.empty()) {
-            base_dir = m_base_game_dir;
-        } else if (want_auto) {
-            auto found = slw::vfs::find_hl2_game_dir();
-            if (!found) return std::unexpected(found.error());
-            base_dir = *found;
+                                       std::string& out_resolved_map, std::string& out_game_id) {
+        const std::string req_game = slw::util::to_lower_ascii(cfg.game);
+        const bool selection_changed = m_base_game_dir.empty() || cfg.game_dir != m_last_cfg_game_dir ||
+                                       req_game != m_last_cfg_game;
+        if (selection_changed) {
+            auto resolved_base = resolve_base_game_dir(cfg);
+            if (!resolved_base) return std::unexpected(resolved_base.error());
+            m_base_game_dir = std::move(resolved_base->game_dir);
+            m_base_game_id = std::move(resolved_base->game_id);
+            m_mounted_via_auto_detect = resolved_base->via_auto_detect;
+            m_last_cfg_game = req_game;
+            m_last_cfg_game_dir = cfg.game_dir;
         }
 
-        const auto resolved = slw::vfs::resolve_hl2_map_game_dir(base_dir, cfg.map);
+        const auto resolved = slw::vfs::resolve_map_game_dir(m_base_game_dir, cfg.map);
         out_resolved_map = resolved.map_name;
+        out_game_id = m_base_game_id;
 
-        const bool base_changed = (base_dir != m_enumerated_base_dir);
-        m_base_game_dir = base_dir;
-        m_mounted_via_auto_detect = want_auto;
+        const bool base_changed = (m_base_game_dir != m_enumerated_base_dir);
 
         if (resolved.game_dir != m_mounted_game_dir || m_vfs.game_mount_count() == 0) {
             m_vfs.clear_game_mounts();
@@ -442,8 +522,8 @@ private:
         }
 
         if (base_changed) {
-            m_enumerated_base_dir = base_dir;
-            out_maps = slw::vfs::list_hl2_available_maps(base_dir);
+            m_enumerated_base_dir = m_base_game_dir;
+            out_maps = slw::vfs::list_available_maps(m_base_game_dir);
         }
         return {};
     }
@@ -455,10 +535,12 @@ private:
 
         const auto load_start = std::chrono::steady_clock::now();
         std::string resolved_map_name;
-        if (auto r = ensure_vfs_mounted(cfg, result.available_maps, resolved_map_name); !r) {
+        std::string active_game_id;
+        if (auto r = ensure_vfs_mounted(cfg, result.available_maps, resolved_map_name, active_game_id); !r) {
             result.scene_res = std::unexpected(r.error());
             return result;
         }
+        result.mounted_game_id = active_game_id;
         result.mounted_game_dir = m_base_game_dir;
         result.mounted_via_auto_detect = m_mounted_via_auto_detect;
 
@@ -474,13 +556,14 @@ private:
         if (!m_audio) build_opts.solid_world_bvh = &result.nav_bvh;
 
         const std::filesystem::path cache_dir = cfg.enable_disk_cache ? resolve_cache_dir(cfg) : std::filesystem::path{};
+        const std::string cache_key = make_namespaced_cache_key(active_game_id, cfg.map);
         result.scene_res =
             cfg.enable_disk_cache
                 ? slw::scene::load_world_scene_cached(m_vfs, resolved_map_name, cache_dir, build_opts,
-                                                      &result.cache_stats, cfg.map, /*write_on_miss=*/false)
+                                                      &result.cache_stats, cache_key, /*write_on_miss=*/false)
                 : slw::scene::load_world_scene_from_vfs(m_vfs, resolved_map_name, build_opts);
         if (result.scene_res && cfg.enable_disk_cache && !result.cache_stats.cache_hit && !cache_dir.empty()) {
-            result.pending_cache_path = slw::scene::scene_cache_path_for_map(cache_dir, cfg.map);
+            result.pending_cache_path = slw::scene::scene_cache_path_for_map(cache_dir, cache_key);
             result.pending_cache_options = build_opts;
             result.pending_cache_options.thread_pool = nullptr;
             result.pending_cache_options.solid_world_bvh = nullptr;
@@ -663,6 +746,9 @@ private:
 
     // Owned exclusively by the Loader thread (or sync caller when stopped).
     slw::vfs::FileSystem m_vfs;
+    std::string m_base_game_id;
+    std::string m_last_cfg_game;
+    std::filesystem::path m_last_cfg_game_dir;
     std::filesystem::path m_base_game_dir;
     std::filesystem::path m_enumerated_base_dir;
     std::filesystem::path m_mounted_game_dir;
@@ -683,12 +769,15 @@ private:
 struct RenderRuntime {
     // Member order ensures reverse destruction: map_loader -> sim_thread -> renderer -> rhi -> thread_pool.
     slw::ThreadPool thread_pool;
+    std::string mounted_game_id;
+    std::string mounted_cfg_game;
     std::filesystem::path mounted_game_dir;
     bool mounted_via_auto_detect = false;
     std::string loaded_map;
     bool has_loaded_scene = false;
     bool has_in_flight_load = false;
     std::string in_flight_map;
+    std::string in_flight_game;
     std::filesystem::path in_flight_game_dir;
     bool in_flight_auto_detect = false;
     bool in_flight_disk_cache = true;
@@ -733,6 +822,7 @@ struct RenderRuntime {
     void clear_in_flight() noexcept {
         has_in_flight_load = false;
         in_flight_map.clear();
+        in_flight_game.clear();
         in_flight_game_dir.clear();
         in_flight_auto_detect = false;
         in_flight_disk_cache = true;
@@ -741,8 +831,8 @@ struct RenderRuntime {
     [[nodiscard]] bool matches_in_flight_load(const slw::Config& cfg) const {
         if (!has_in_flight_load) return false;
         const bool want_auto = cfg.game_dir.empty();
-        return cfg.map == in_flight_map && want_auto == in_flight_auto_detect &&
-               (want_auto || cfg.game_dir == in_flight_game_dir) &&
+        return cfg.map == in_flight_map && slw::util::to_lower_ascii(cfg.game) == in_flight_game &&
+               want_auto == in_flight_auto_detect && (want_auto || cfg.game_dir == in_flight_game_dir) &&
                cfg.enable_disk_cache == in_flight_disk_cache;
     }
 
@@ -754,6 +844,7 @@ struct RenderRuntime {
         }
         has_in_flight_load = true;
         in_flight_map = cfg.map;
+        in_flight_game = slw::util::to_lower_ascii(cfg.game);
         in_flight_game_dir = cfg.game_dir;
         in_flight_auto_detect = cfg.game_dir.empty();
         in_flight_disk_cache = cfg.enable_disk_cache;
@@ -820,6 +911,8 @@ struct RenderRuntime {
             return std::unexpected(loaded.scene_res.error());
         }
 
+        mounted_game_id = std::move(loaded.mounted_game_id);
+        mounted_cfg_game = slw::util::to_lower_ascii(loaded.config.game);
         mounted_game_dir = std::move(loaded.mounted_game_dir);
         mounted_via_auto_detect = loaded.mounted_via_auto_detect;
 
@@ -845,7 +938,8 @@ struct RenderRuntime {
         }
         {
             const std::filesystem::path ov_dir = resolve_config_path().parent_path() / "overrides";
-            const std::filesystem::path ov_path = slw::map_override_path(ov_dir, loaded.config.map);
+            const std::filesystem::path ov_path =
+                slw::resolve_map_override_path(ov_dir, mounted_game_id, loaded.config.map);
             if (!ov_path.empty()) {
                 auto ov = slw::load_map_override_file(ov_path);
                 if (ov && ov->has_value()) {
@@ -963,6 +1057,8 @@ struct RenderRuntime {
             shared_state->last_load_ms = total_ms;
             shared_state->last_load_cache_hit = loaded.cache_stats.cache_hit;
             shared_state->loaded_map_name = loaded_map;
+            shared_state->loaded_game_id = mounted_game_id;
+            shared_state->loaded_game_dir = mounted_game_dir.generic_string();
         }
         slw::log::info("Daemon loaded map '{}' in {:.1f} ms (loader={:.1f} ms, commit={:.1f} ms, cache={}, "
                        "dynEntities={}, RAM={:.1f} MB)",
@@ -1281,9 +1377,13 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 }
                 slw::log::error("Graphics config update failed: {}", gr.error().message);
             }
-            const bool game_dir_changed = (!cfg_copy.game_dir.empty() && cfg_copy.game_dir != rt.mounted_game_dir) ||
-                                          (cfg_copy.game_dir.empty() && !rt.mounted_via_auto_detect);
-            if (cfg_copy.map != rt.loaded_map || game_dir_changed) {
+            const std::string req_game = slw::util::to_lower_ascii(cfg_copy.game);
+            const bool game_changed =
+                !cfg_copy.game_dir.empty()
+                    ? (cfg_copy.game_dir != rt.mounted_game_dir || rt.mounted_via_auto_detect)
+                    : (!rt.mounted_via_auto_detect ||
+                       (!req_game.empty() ? (req_game != rt.mounted_game_id) : !rt.mounted_cfg_game.empty()));
+            if (cfg_copy.map != rt.loaded_map || game_changed) {
                 if (!rt.matches_in_flight_load(cfg_copy)) {
                     rt.queue_async_load(cfg_copy);
                 }
@@ -2050,6 +2150,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             slw::Config snap_cfg;
             {
                 std::scoped_lock lock(shared.mutex);
+                if (!p->game.empty() && !slw::util::equals_ignore_case(p->game, "custom")) {
+                    shared.config.game = slw::util::to_lower_ascii(p->game);
+                    shared.config.game_dir.clear();
+                } else if (!p->game_dir.empty()) {
+                    shared.config.game_dir = std::filesystem::path(p->game_dir);
+                    shared.config.game = "custom";
+                }
                 shared.config.map = p->map_name;
                 shared.config_reload_pending = true;
                 snap_cfg = shared.config;
@@ -2125,6 +2232,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 tel.total_frames = shared.total_frames_rendered;
                 tel.recoveries = shared.total_device_lost_recoveries;
                 tel.current_map = shared.loaded_map_name.empty() ? shared.config.map : shared.loaded_map_name;
+                tel.current_game = shared.loaded_game_id.empty() ? shared.config.game : shared.loaded_game_id;
+                tel.current_game_dir = shared.loaded_game_dir.empty() ? shared.config.game_dir.generic_string()
+                                                                      : shared.loaded_game_dir;
                 tel.active_monitor = shared.active_monitor_name;
                 tel.desktop_mode = shared.desktop_mode_name;
                 tel.last_load_ms = shared.last_load_ms;
@@ -2242,25 +2352,73 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             }
             return make_ack("Audio settings updated");
         }
-        case slw::ipc::MsgType::ListMaps: {
-            std::vector<std::string> maps;
-            std::filesystem::path game_dir_snap;
+        case slw::ipc::MsgType::ListGames: {
+            std::filesystem::path custom_game_dir;
             {
                 std::scoped_lock lock(shared.mutex);
-                maps = shared.available_maps;
-                game_dir_snap = shared.config.game_dir;
+                custom_game_dir = shared.config.game_dir;
             }
-            // If daemon started paused before RenderThread mounted VFS, enumerate on demand.
-            if (maps.empty()) {
-                std::filesystem::path desired_dir = game_dir_snap;
-                if (desired_dir.empty()) {
-                    if (auto found = slw::vfs::find_hl2_game_dir()) desired_dir = *found;
+            const auto discovered = slw::vfs::discover_installed_games();
+            std::vector<slw::ipc::GameEntry> entries;
+            entries.reserve(discovered.size() + 1u);
+            const std::string custom_key =
+                custom_game_dir.empty() ? std::string{} : normalize_path_key(custom_game_dir);
+            bool custom_matched = false;
+            for (const auto& g : discovered) {
+                if (!custom_key.empty() && normalize_path_key(g.game_dir) == custom_key) {
+                    custom_matched = true;
                 }
-                if (!desired_dir.empty()) {
-                    maps = slw::vfs::list_hl2_available_maps(desired_dir);
-                    if (!maps.empty()) {
-                        std::scoped_lock lock(shared.mutex);
-                        if (shared.available_maps.empty()) shared.available_maps = maps;
+                entries.push_back(
+                    slw::ipc::GameEntry{ g.id, g.display_name, g.game_dir.generic_string(), false });
+            }
+            if (!custom_game_dir.empty() && !custom_matched) {
+                std::string leaf = custom_game_dir.filename().string();
+                if (leaf.empty()) leaf = custom_game_dir.generic_string();
+                entries.push_back(slw::ipc::GameEntry{ "custom", "Custom (" + leaf + ")",
+                                                       custom_game_dir.generic_string(), true });
+            }
+            slw::ipc::Frame f{};
+            f.msg_type = slw::ipc::MsgType::GameList;
+            f.flags = slw::ipc::k_flag_response;
+            f.payload = slw::ipc::serialize_game_list(entries);
+            return f;
+        }
+        case slw::ipc::MsgType::ListMaps: {
+            auto req_payload = slw::ipc::deserialize_list_maps(req.payload);
+            if (!req_payload) {
+                return make_err(req_payload.error().code, req_payload.error().message);
+            }
+            std::vector<std::string> maps;
+            if (!req_payload->game.empty() || !req_payload->game_dir.empty()) {
+                std::filesystem::path target_dir;
+                if (!req_payload->game_dir.empty()) {
+                    target_dir = std::filesystem::path(req_payload->game_dir);
+                } else if (!slw::util::equals_ignore_case(req_payload->game, "custom")) {
+                    if (auto found = slw::vfs::find_game_dir(req_payload->game)) {
+                        target_dir = *found;
+                    }
+                } else {
+                    std::scoped_lock lock(shared.mutex);
+                    target_dir = shared.config.game_dir;
+                }
+                if (!target_dir.empty()) {
+                    maps = slw::vfs::list_available_maps(target_dir);
+                }
+            } else {
+                slw::Config cfg_snap;
+                {
+                    std::scoped_lock lock(shared.mutex);
+                    maps = shared.available_maps;
+                    cfg_snap = shared.config;
+                }
+                // If daemon started paused before RenderThread mounted VFS, enumerate on demand.
+                if (maps.empty()) {
+                    if (auto resolved = resolve_base_game_dir(cfg_snap)) {
+                        maps = slw::vfs::list_available_maps(resolved->game_dir);
+                        if (!maps.empty()) {
+                            std::scoped_lock lock(shared.mutex);
+                            if (shared.available_maps.empty()) shared.available_maps = maps;
+                        }
                     }
                 }
             }

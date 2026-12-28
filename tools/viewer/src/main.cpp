@@ -1,6 +1,7 @@
 #include "slw/audio/audio_engine.hpp"
 #include "slw/core/config.hpp"
 #include "slw/core/log.hpp"
+#include "slw/core/map_override.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/core/thread_pool.hpp"
@@ -41,7 +42,8 @@
 namespace {
 
 struct CliOptions {
-    std::filesystem::path hl2_dir;
+    std::string game_id;
+    std::filesystem::path game_dir;
     std::filesystem::path config_path;
     std::string map_name;
     std::string preview_model;
@@ -77,7 +79,9 @@ struct CliOptions {
 
 void print_usage() {
     std::print("Usage: slw-viewer [options]\n"
-               "  --hl2-dir <path>      Path to Half-Life 2 'hl2' directory (auto-detected if omitted)\n"
+               "  --game <id>           Source game ID to auto-detect (e.g. hl2, bms)\n"
+               "  --game-dir <path>     Path to Source game/mod directory (auto-detected if omitted)\n"
+               "  --hl2-dir <path>      Alias for --game-dir\n"
                "  --map <name>          Map name (default: background05)\n"
                "  --preview-model <mdl> Preview a single animated MDL (M9 GPU skinning test)\n"
                "  --seq <name>          Sequence name for --preview-model\n"
@@ -132,10 +136,14 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
 
     for (int i = 1; i < argc; ++i) {
         std::string_view arg(argv[i]);
-        if (arg == "--hl2-dir") {
+        if (arg == "--game") {
             const char* val = require_value(i, arg);
             if (!val) return false;
-            opt.hl2_dir = val;
+            opt.game_id = val;
+        } else if (arg == "--hl2-dir" || arg == "--game-dir") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            opt.game_dir = val;
         } else if (arg == "--map") {
             const char* val = require_value(i, arg);
             if (!val) return false;
@@ -633,24 +641,68 @@ int main(int argc, char** argv) {
     const std::string map_name = opt.has_map_arg ? opt.map_name : cfg.map;
     const float exposure = opt.exposure.value_or(cfg.exposure);
 
-    std::filesystem::path hl2_dir = !opt.hl2_dir.empty() ? opt.hl2_dir : cfg.game_dir;
-    if (hl2_dir.empty()) {
-        auto found = slw::vfs::find_hl2_game_dir();
-        if (!found) {
-            slw::log::error("Unable to auto-detect HL2: {} (pass --hl2-dir)", found.error().message);
-            return 1;
+    std::filesystem::path game_dir = !opt.game_dir.empty() ? opt.game_dir : cfg.game_dir;
+    std::string effective_game =
+        !opt.game_id.empty() ? slw::util::to_lower_ascii(opt.game_id) : slw::util::to_lower_ascii(cfg.game);
+    if (game_dir.empty()) {
+        if (!effective_game.empty()) {
+            auto found = slw::vfs::find_game_dir(effective_game);
+            if (!found) {
+                slw::log::error("Unable to locate game '{}': {} (pass --game-dir)", effective_game,
+                                found.error().message);
+                return 1;
+            }
+            game_dir = *found;
+        } else {
+            const auto games = slw::vfs::discover_installed_games();
+            for (const auto& g : games) {
+                if (slw::util::equals_ignore_case(g.id, "hl2")) {
+                    game_dir = g.game_dir;
+                    effective_game = g.id;
+                    break;
+                }
+            }
+            if (game_dir.empty() && !games.empty()) {
+                game_dir = games.front().game_dir;
+                effective_game = games.front().id;
+            }
+            if (game_dir.empty()) {
+                auto found = slw::vfs::find_hl2_game_dir();
+                if (!found) {
+                    slw::log::error("Unable to auto-detect game: {} (pass --game or --game-dir)",
+                                    found.error().message);
+                    return 1;
+                }
+                game_dir = *found;
+                effective_game = "hl2";
+            }
         }
-        hl2_dir = *found;
+    } else if (effective_game.empty()) {
+        effective_game = "custom";
+        std::error_code ec;
+        const std::filesystem::path norm_target = std::filesystem::weakly_canonical(game_dir, ec);
+        const std::string target_key =
+            slw::util::to_lower_ascii((ec || norm_target.empty() ? game_dir.lexically_normal() : norm_target).generic_string());
+        for (const auto& g : slw::vfs::discover_installed_games()) {
+            std::error_code gec;
+            const std::filesystem::path norm_g = std::filesystem::weakly_canonical(g.game_dir, gec);
+            const std::string g_key =
+                slw::util::to_lower_ascii((gec || norm_g.empty() ? g.game_dir.lexically_normal() : norm_g).generic_string());
+            if (g_key == target_key) {
+                effective_game = g.id;
+                break;
+            }
+        }
     }
 
     const auto resolved_map = opt.preview_model.empty()
-                                  ? slw::vfs::resolve_hl2_map_game_dir(hl2_dir, map_name)
-                                  : slw::vfs::ResolvedMapMount{ hl2_dir, map_name };
+                                  ? slw::vfs::resolve_map_game_dir(game_dir, map_name)
+                                  : slw::vfs::ResolvedMapMount{ game_dir, map_name };
     const std::filesystem::path mount_dir = resolved_map.game_dir;
     const std::string& resolved_map_name = resolved_map.map_name;
 
-    slw::log::info("slw-viewer (M3) | map='{}' | {}x{} | exposure={:.2f} | game='{}'", map_name, opt.width, opt.height,
-                   exposure, mount_dir.string());
+    slw::log::info("slw-viewer (M3) | game='{}' | map='{}' | {}x{} | exposure={:.2f} | dir='{}'", effective_game,
+                   map_name, opt.width, opt.height, exposure, mount_dir.string());
 
     // Load WorldScene from VFS before opening Vulkan window
     slw::vfs::FileSystem vfs;
@@ -1237,6 +1289,17 @@ int main(int argc, char** argv) {
             return 1;
         }
         renderer.set_map_override(*ov);
+    } else if (opt.preview_model.empty()) {
+        const std::filesystem::path ov_base =
+            !opt.config_path.empty() ? opt.config_path.parent_path() : std::filesystem::current_path();
+        const std::filesystem::path ov_path =
+            slw::resolve_map_override_path(ov_base / "overrides", effective_game, map_name);
+        if (!ov_path.empty()) {
+            if (auto ov = slw::load_map_override_file(ov_path); ov && ov->has_value()) {
+                renderer.set_map_override(*ov);
+                slw::log::info("Loaded map visual override '{}'", ov_path.string());
+            }
+        }
     }
 
     // Offscreen screenshot verification mode
