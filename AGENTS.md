@@ -9,7 +9,7 @@ A **C++23 / Vulkan 1.3** live desktop wallpaper engine that renders Source Engin
 - **Specs & Roadmap:**
   - Technical Spec: `docs/specs/source_live_wallpaper_technical_specification.md`
   - Clustered Forward & ECS Spec: `docs/specs/clustered_forward_and_ecs_specification.md`
-  - Implementation Plan: `docs/plans/source_live_wallpaper_implementation_plan.md` (currently **M1–M11 completed**, next: **M12 Stabilization**)
+  - Implementation Plan: `docs/plans/source_live_wallpaper_implementation_plan.md` (currently **M1–M11, M13, Audio, Graphics Upgrades & RT Pipeline completed**, next: **M12 Stabilization**)
 - **Assets & Licensing:** Never bundle, copy, or commit Valve game assets (`.bsp`, `.vpk`, `.mdl`, `.vtf`, etc.). Always read from the user's local HL2 installation via `slw::vfs`.
 
 ---
@@ -23,16 +23,17 @@ apps/
 libs/
   core/          Error/std::expected, logging, TOML config, math (QAngle), thread pool, PauseState, slw::util (binary_reader, string_util, hash)
   vfs/           Steam discovery, gameinfo.txt, VPK v1/v2, BSP Pakfile (Stored/Deflate/LZMA), loose files
-  formats/       Bounds-checked binary parsers: bsp, vmt (recursive Patch, Refract/$detail/$halflambert/$envmapfresnel), vtf, entity, mdl, vhv, ani, ain
-  audio/         Portable miniaudio engine (soundscripts, soundscapes, streaming LRU, equal-power panning)
+  formats/       Bounds-checked binary parsers: bsp, vmt (recursive Patch, Refract/$detail/$halflambert/$envmapfresnel), vtf, entity, mdl, vhv, ani, ain, phy, vcd, audio_scripts
+  audio/         Portable miniaudio + dynamically loaded Steam Audio (Embree) engine (soundscripts, soundscapes, acoustics pathing, streaming LRU, equal-power/HRTF)
   ecs/           Shared EnTT (ENTT_NOEXCEPTION) components & Source lightstyle evaluator
-  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v9), skeleton_pose
+  physics/       Portable Jolt Physics 5.3.0 rigid-body & constraint simulation (LUMP_PHYSCOLLIDE, .phy, buoyancy, rotor wash)
+  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v16), skeleton_pose
   sim/           Portable 20 Hz SimWorld (pure EnTT SimRegistry), EntityIoQueue, TripleBuffer, SimThread
   ipc/           Framed Named Pipe protocol (\\.\pipe\slw_ipc, user-SID restricted)
-  rhi/           interface/ (handles/types) + vulkan/ (Vulkan 1.3 dynamic rendering, Sync2, bindless Set 0)
-  renderer/      WorldRenderer (pure EnTT RenderRegistry, clustered forward 16x9x24, water, GPU skinning)
-  host/win32/    IDesktopHost (Classic WorkerW & Raised Progman), TrayWatcher, AutoPauseWatcher
-shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, skybox, water, sprite, shadow, contact_shadow, froxel_*, godray_screen, volumetric_composite, cluster_*, exposure, bloom, tonemap, post_aa; common/materials.hlsli)
+  rhi/           interface/ (handles/types) + vulkan/ (Vulkan 1.3 dynamic rendering, Sync2, bindless Set 0, optional VK_KHR_ray_tracing_pipeline / AS)
+  renderer/      Modular WorldRenderer (world_renderer*.cpp, pure EnTT RenderRegistry, clustered forward 16x9x24, water, GPU skinning, rt_scene + rt_pipeline)
+  host/win32/    IDesktopHost (Classic WorkerW & Raised Progman), TrayWatcher, AutoPauseWatcher, DesktopInteractionWatcher, AudioMuteWatcher
+shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, eyes, teeth, skybox, water, sprite, shadow, depth_pyramid, froxel_*, godray_screen, volumetric_composite, cluster_*, exposure, bloom, tonemap, post_aa, rt_pipeline [lib_6_6], rt_prepass, rt_water_prepass, rt_skin; common/materials.hlsli)
 tools/
   mapdump/       CLI BSP/VMT/VTF inspection tool
   mdldump/       CLI MDL/.ani/$includemodel skeleton & math verification tool
@@ -113,12 +114,12 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
    - Every parser in `libs/formats`, `libs/vfs`, `libs/scene/src/scene_cache.cpp`, and `libs/ipc` MUST use `std::span<const std::byte>` with overflow-safe bounds checks on every offset, count, and stride (prefer `slw::util::read_le_checked`, `has_range`, `has_array_range`, and `BinaryReader`).
    - When changing `WorldScene` serialized fields, bump `k_scene_cache_version` in `libs/scene/include/slw/scene/scene_cache.hpp`.
 3. **Architecture & Threading:**
-   - `libs/core`, `libs/vfs`, `libs/formats`, `libs/ecs`, `libs/scene`, `libs/sim`, and `libs/ipc` are portable (zero Win32/Vulkan headers).
+   - `libs/core`, `libs/vfs`, `libs/formats`, `libs/ecs`, `libs/physics`, `libs/scene`, `libs/sim`, and `libs/ipc` are portable (zero Win32/Vulkan headers).
    - `SimRegistry` (Sim thread, 20 Hz) and `RenderRegistry` (Render thread) are strictly thread-isolated; communicate only via `TripleBuffer<SimSnapshot>` (carrying prev/curr transforms, lights, sprites, and `AnimState`—never bone matrices).
    - Worker pool jobs must **never** call `wait()` (deadlock-free rule).
 4. **Vulkan 1.3 / Shaders:**
    - Single graphics queue with explicit Synchronization2 barriers (`VkBufferMemoryBarrier2` / `VkImageMemoryBarrier2`); no async compute queue.
-   - Bindless Set 0 bindings `0..22` are defined in `shaders/common/types.hlsli` and `libs/rhi/vulkan/src/vk_device.cpp`—keep both in lockstep (`binding 1` 2D textures, `binding 3` cubemaps, `binding 22` O(1) `CubemapProbeData[]` indexed by cubemap slot).
+   - Bindless Set 0 bindings `0..23` (plus `24..29` when hardware ray tracing is enabled: TLASes, RT skinning buffers, RT instance/geometry metadata, and read-only VB/IB buffers) are defined in `shaders/common/types.hlsli` and `libs/rhi/vulkan/src/vk_device.cpp`—keep both in lockstep (`binding 1` 2D textures, `binding 3` cubemaps, `binding 22` O(1) `CubemapProbeData[]` indexed by cubemap slot).
    - Keep push constants `<= 128` bytes and `static_assert(sizeof(...))` every GPU struct against its HLSL layout.
    - Use negative-height viewport for Y-flip and Source right-handed Z-up coordinates (`QAngle` = `Rz(yaw) * Ry(pitch) * Rx(roll)`).
 5. **SIMD Optimization Guidelines (Apply Where Profiling Warrants):**

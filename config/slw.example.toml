@@ -1,4 +1,4 @@
-# Source Live Wallpaper Engine configuration (v0.2)
+# Source Live Wallpaper Engine configuration
 
 # Optional: leave empty to auto-detect Half-Life 2 via Steam registry + libraryfolders.vdf
 game_dir = ""
@@ -77,18 +77,20 @@ texture_filtering = "aniso8x"
 model_detail = "high"
 # low | medium | high
 lighting_detail = "high"
-# simple | reflect_world | reflect_all
+# simple | reflect_world | reflect_all | ray_traced (falls back to reflect_all on non-RT GPUs)
 water_detail = "reflect_all"
 # medium (half-res) | high (full-res)
 water_reflection_quality = "high"
 # low | medium | high
 particle_detail = "high"
-# off | contact | dynamic | high
+# off | contact | dynamic | high | rt_contact (falls back to contact on non-RT GPUs)
 shadows = "off"
 # off | screen_space | froxel
 volumetrics = "off"
 # Enable lightweight HDR bloom
 bloom = false
+# Enable ray-traced reflections on shiny $envmap materials (falls back to cubemaps on non-RT GPUs)
+rt_material_reflections = false
 # none | warm_cinematic | cold_teal | high_contrast | vintage_film
 color_grade = "none"
 # Optional external .cube or 32^3 Source .raw LUT file path
