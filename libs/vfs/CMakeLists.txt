@@ -7,6 +7,14 @@ add_library(slw_vfs STATIC
     src/vfs.cpp
 )
 
+if(WIN32)
+    target_sources(slw_vfs PRIVATE src/async_io_win32.cpp)
+elseif(UNIX)
+    target_sources(slw_vfs PRIVATE src/async_io_posix.cpp)
+else()
+    target_sources(slw_vfs PRIVATE src/async_io_portable.cpp)
+endif()
+
 target_include_directories(slw_vfs PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )

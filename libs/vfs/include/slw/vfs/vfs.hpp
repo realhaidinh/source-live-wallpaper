@@ -8,11 +8,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <shared_mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace slw {
+class ThreadPool;
+}
 
 namespace slw::vfs {
 
@@ -67,6 +73,13 @@ public:
     // Concurrent-safe queries (virtual_path is normalized internally)
     [[nodiscard]] bool exists(std::string_view virtual_path) const;
     [[nodiscard]] Result<ReadFileResult> read_file(std::string_view virtual_path) const;
+
+    // Batch-reads multiple virtual paths using async OS I/O (Win32 IOCP on Windows) to overlap
+    // disk reads with CRC verification and caller processing on optional ThreadPool.
+    // Must be called from a non-worker thread when pool != nullptr.
+    void read_files_batch(std::span<const std::string> virtual_paths,
+                          const std::function<void(size_t index, Result<ReadFileResult>)>& on_complete,
+                          ThreadPool* pool = nullptr) const;
 
     // Enumerates sorted, deduplicated normalized virtual paths matching prefix and optional extension
     // (e.g. list_files("maps/", ".bsp")). Scans override dirs and game mounts (VPK + loose dirs).

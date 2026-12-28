@@ -6,7 +6,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -18,6 +17,8 @@
 
 namespace slw::vfs {
 
+class IPositionalFile;
+
 using TransparentStringHash = slw::util::TransparentStringHash;
 
 struct VpkEntry {
@@ -27,6 +28,16 @@ struct VpkEntry {
     uint32_t entry_offset = 0;
     uint32_t entry_length = 0;
     size_t preload_offset_in_tree = 0;
+};
+
+struct VpkReadPlan {
+    std::filesystem::path disk_path; // empty if payload is fully preloaded or in-memory
+    uint64_t disk_offset = 0;
+    uint32_t disk_length = 0;
+    uint32_t expected_crc32 = 0;
+    uint64_t total_size = 0;
+    std::span<const std::byte> preload_slice;
+    std::span<const std::byte> in_memory_body;
 };
 
 class VpkArchive {
@@ -49,17 +60,12 @@ public:
 
     // Expects an already normalized virtual path (lowercase, '/'-separated).
     [[nodiscard]] bool contains(std::string_view normalized_path) const noexcept;
+    [[nodiscard]] Result<VpkReadPlan> plan_read(std::string_view normalized_path) const;
     [[nodiscard]] Result<std::vector<std::byte>> read_file(std::string_view normalized_path) const;
 
     void for_each_file(const std::function<void(std::string_view)>& callback) const;
 
 private:
-    struct ArchiveStream {
-        explicit ArchiveStream(const std::filesystem::path& path) : file(path, std::ios::in | std::ios::binary) {}
-        std::ifstream file;
-        std::mutex mutex;
-    };
-
     [[nodiscard]] VoidResult read_archive_bytes(uint16_t archive_index, uint64_t offset,
                                                 std::span<std::byte> destination) const;
     [[nodiscard]] std::filesystem::path resolve_chunk_path(uint16_t archive_index) const;
@@ -72,10 +78,10 @@ private:
     std::vector<std::byte> m_tree_buffer;    // holds directory tree + inline preload bytes
     std::vector<std::byte> m_in_memory_full; // populated only by parse_from_memory()
     std::unordered_map<std::string, VpkEntry, TransparentStringHash, std::equal_to<>> m_entries;
-    // Keep archive handles open for this mount. Serialize seek/read per chunk, while
-    // checksums and parsing run concurrently outside the stream lock.
+    // Keep chunk handles open for this mount. Platform IPositionalFile uses lock-free
+    // positional reads (FILE_FLAG_OVERLAPPED on Windows, pread on POSIX).
     mutable std::mutex m_streams_mutex;
-    mutable std::unordered_map<uint16_t, std::shared_ptr<ArchiveStream>> m_streams;
+    mutable std::unordered_map<uint16_t, std::shared_ptr<IPositionalFile>> m_streams;
 };
 
 } // namespace slw::vfs

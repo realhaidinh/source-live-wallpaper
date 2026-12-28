@@ -2,6 +2,7 @@
 
 #include "slw/core/crc32.hpp"
 #include "slw/core/thread_pool.hpp"
+#include "slw/vfs/async_io.hpp"
 #include "slw/vfs/gameinfo.hpp"
 #include "slw/vfs/lzma.hpp"
 #include "slw/vfs/pakfile.hpp"
@@ -498,6 +499,121 @@ TEST_CASE("VPK disk reads preserve offsets and recover after failed concurrent r
         }
     });
     CHECK(ok.load());
+}
+
+TEST_CASE("FileSystem::read_files_batch async I/O across VPK, loose, pakfile, and errors") {
+#ifdef _WIN32
+    CHECK(slw::vfs::default_async_io_backend().backend_name() == "win32-iocp");
+#else
+    CHECK(!slw::vfs::default_async_io_backend().backend_name().empty());
+#endif
+
+    TempDirGuard tmp("vfs_batch_iocp");
+    const auto override_dir = tmp.path / "override";
+    const auto game_dir = tmp.path / "game";
+    const auto dir_path = tmp.path / "pack_dir.vpk";
+    const auto chunk_path = tmp.path / "pack_000.vpk";
+
+    write_text_file(override_dir / "override.txt", "OVERRIDE_PAYLOAD");
+    write_text_file(game_dir / "loose.txt", "LOOSE_PAYLOAD");
+
+    const auto preload_part = str_to_bytes("PRELOAD_");
+    const auto ext_body = str_to_bytes("EXTERNAL_CHUNK_DATA_0123456789");
+    std::vector<std::byte> combined = preload_part;
+    append_bytes(combined, ext_body);
+    const std::vector<std::byte> embedded_body(8192u, std::byte{ 0xA5 });
+
+    std::vector<std::byte> tree;
+    append_c_string(tree, "txt");
+    append_c_string(tree, " ");
+    // Preload + external chunk
+    append_c_string(tree, "vpk_ext");
+    append_u32_le(tree, calc_crc32(combined));
+    append_u16_le(tree, static_cast<uint16_t>(preload_part.size()));
+    append_u16_le(tree, 0u);
+    append_u32_le(tree, 0u);
+    append_u32_le(tree, static_cast<uint32_t>(ext_body.size()));
+    append_u16_le(tree, 0xFFFFu);
+    append_bytes(tree, preload_part);
+    // Embedded in _dir.vpk
+    append_c_string(tree, "vpk_emb");
+    append_u32_le(tree, calc_crc32(embedded_body));
+    append_u16_le(tree, 0u);
+    append_u16_le(tree, slw::vfs::VpkArchive::k_embedded_archive_index);
+    append_u32_le(tree, 0u);
+    append_u32_le(tree, static_cast<uint32_t>(embedded_body.size()));
+    append_u16_le(tree, 0xFFFFu);
+    // Bad CRC
+    append_c_string(tree, "vpk_bad_crc");
+    append_u32_le(tree, calc_crc32(ext_body) ^ 0xFFu);
+    append_u16_le(tree, 0u);
+    append_u16_le(tree, 0u);
+    append_u32_le(tree, 0u);
+    append_u32_le(tree, static_cast<uint32_t>(ext_body.size()));
+    append_u16_le(tree, 0xFFFFu);
+    // Truncated past EOF
+    append_c_string(tree, "vpk_trunc");
+    append_u32_le(tree, 0u);
+    append_u16_le(tree, 0u);
+    append_u16_le(tree, 0u);
+    append_u32_le(tree, static_cast<uint32_t>(ext_body.size() - 2u));
+    append_u32_le(tree, 16u);
+    append_u16_le(tree, 0xFFFFu);
+    append_c_string(tree, "");
+    append_c_string(tree, "");
+    append_c_string(tree, "");
+
+    std::vector<std::byte> directory;
+    append_u32_le(directory, slw::vfs::VpkArchive::k_signature);
+    append_u32_le(directory, 1u);
+    append_u32_le(directory, static_cast<uint32_t>(tree.size()));
+    append_bytes(directory, tree);
+    append_bytes(directory, embedded_body);
+    write_binary_file(dir_path, directory);
+    write_binary_file(chunk_path, ext_body);
+
+    const auto pak_val = str_to_bytes("PAKFILE_VALUE");
+    const auto pak_zip = build_single_entry_zip("pak_entry.txt", 0u, pak_val, static_cast<uint32_t>(pak_val.size()),
+                                                calc_crc32(pak_val));
+
+    slw::vfs::FileSystem vfs;
+    vfs.add_user_override_dir(override_dir);
+    REQUIRE(vfs.mount_pakfile(pak_zip).has_value());
+    REQUIRE(vfs.add_game_vpk(dir_path).has_value());
+    vfs.add_game_loose_dir(game_dir);
+
+    const std::vector<std::string> batch_paths = {
+        "override.txt", "loose.txt",    "pak_entry.txt", "vpk_ext.txt",
+        "vpk_emb.txt",  "vpk_bad_crc.txt", "vpk_trunc.txt", "does_not_exist.txt",
+    };
+
+    auto verify_batch = [&](slw::ThreadPool* pool) {
+        std::vector<std::optional<slw::Result<slw::vfs::ReadFileResult>>> results(batch_paths.size());
+        vfs.read_files_batch(
+            batch_paths,
+            [&](size_t idx, slw::Result<slw::vfs::ReadFileResult> res) { results[idx] = std::move(res); }, pool);
+
+        for (size_t i = 0; i < batch_paths.size(); ++i) {
+            REQUIRE(results[i].has_value());
+        }
+        REQUIRE(results[0]->has_value());
+        CHECK(bytes_to_str((*results[0])->data) == "OVERRIDE_PAYLOAD");
+        REQUIRE(results[1]->has_value());
+        CHECK(bytes_to_str((*results[1])->data) == "LOOSE_PAYLOAD");
+        REQUIRE(results[2]->has_value());
+        CHECK(bytes_to_str((*results[2])->data) == "PAKFILE_VALUE");
+        REQUIRE(results[3]->has_value());
+        CHECK((*results[3])->data == combined);
+        REQUIRE(results[4]->has_value());
+        CHECK((*results[4])->data == embedded_body);
+        CHECK(!results[5]->has_value());
+        CHECK(!results[6]->has_value());
+        CHECK(!results[7]->has_value());
+    };
+
+    verify_batch(nullptr);
+    slw::ThreadPool pool(4u);
+    verify_batch(&pool);
 }
 
 TEST_CASE("Multi-layer FileSystem priority, pakfile unmount isolation, and concurrent reads") {

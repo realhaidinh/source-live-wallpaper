@@ -2,6 +2,7 @@
 #include "slw/core/binary_reader.hpp"
 #include "slw/core/crc32.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/vfs/async_io.hpp"
 #include "slw/vfs/vfs.hpp"
 
 #include <cstring>
@@ -258,36 +259,77 @@ std::filesystem::path VpkArchive::resolve_chunk_path(uint16_t archive_index) con
 
 VoidResult VpkArchive::read_archive_bytes(uint16_t archive_index, uint64_t offset,
                                           std::span<std::byte> destination) const {
-    constexpr size_t k_max_cached_streams = 16u;
-    std::shared_ptr<ArchiveStream> stream;
+    constexpr size_t k_max_cached_streams = 32u;
+    std::shared_ptr<IPositionalFile> stream;
     {
         std::scoped_lock lock(m_streams_mutex);
         auto it = m_streams.find(archive_index);
         if (it == m_streams.end()) {
             const auto path =
                 archive_index == k_embedded_archive_index ? m_dir_vpk_path : resolve_chunk_path(archive_index);
-            auto opened = std::make_shared<ArchiveStream>(path);
-            if (!opened->file.is_open()) {
-                return make_error(ErrorCode::IoError, "Failed to open VPK archive: {}", path.string());
+            auto opened = default_async_io_backend().open_positional(path);
+            if (!opened) {
+                return std::unexpected(opened.error());
             }
-            stream = std::move(opened);
+            stream = std::move(*opened);
             // Bound open handles even for archives with many external chunks.
             if (m_streams.size() < k_max_cached_streams) m_streams.emplace(archive_index, stream);
         } else {
             stream = it->second;
         }
     }
-    std::scoped_lock lock(stream->mutex);
-    auto& file = stream->file;
-    // A truncated entry must not poison subsequent reads on the shared stream.
-    file.clear();
-    file.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
-    file.read(reinterpret_cast<char*>(destination.data()), static_cast<std::streamsize>(destination.size()));
-    if (!file || static_cast<size_t>(file.gcount()) != destination.size()) {
-        return make_error(ErrorCode::OutOfBounds, "VPK archive read truncated (archive={}, offset={}, bytes={})",
-                          archive_index, offset, destination.size());
+    return stream->read_at(offset, destination);
+}
+
+Result<VpkReadPlan> VpkArchive::plan_read(std::string_view normalized_path) const {
+    auto it = m_entries.find(normalized_path);
+    if (it == m_entries.end()) {
+        return make_error(ErrorCode::IoError, "File not found in VPK: {}", normalized_path);
     }
-    return {};
+
+    const VpkEntry& entry = it->second;
+    const uint64_t total_size = static_cast<uint64_t>(entry.preload_bytes) + static_cast<uint64_t>(entry.entry_length);
+    if (total_size > k_max_vpk_file_size) {
+        return make_error(ErrorCode::OutOfBounds, "VPK entry '{}' exceeds max file size ({} bytes)", normalized_path,
+                          total_size);
+    }
+
+    VpkReadPlan plan{};
+    plan.expected_crc32 = entry.crc32;
+    plan.total_size = total_size;
+    if (entry.preload_bytes > 0) {
+        plan.preload_slice =
+            std::span<const std::byte>(m_tree_buffer.data() + entry.preload_offset_in_tree, entry.preload_bytes);
+    }
+
+    if (entry.entry_length > 0) {
+        if (entry.archive_index == k_embedded_archive_index) {
+            const uint64_t offset = m_embedded_data_offset + static_cast<uint64_t>(entry.entry_offset);
+            if (!m_in_memory_full.empty()) {
+                if (offset > m_in_memory_full.size() || entry.entry_length > m_in_memory_full.size() - offset) {
+                    return make_error(ErrorCode::OutOfBounds, "VPK embedded entry '{}' out of bounds", normalized_path);
+                }
+                plan.in_memory_body =
+                    std::span<const std::byte>(m_in_memory_full.data() + static_cast<size_t>(offset),
+                                               entry.entry_length);
+            } else {
+                plan.disk_path = m_dir_vpk_path;
+                plan.disk_offset = offset;
+                plan.disk_length = entry.entry_length;
+            }
+        } else {
+            if (m_chunk_base_path.empty()) {
+                return make_error(ErrorCode::IoError,
+                                  "VPK entry '{}' references external archive {} but no disk path is set",
+                                  normalized_path, entry.archive_index);
+            }
+            plan.disk_path = resolve_chunk_path(entry.archive_index);
+            plan.disk_offset = entry.entry_offset;
+            plan.disk_length = entry.entry_length;
+        }
+    }
+
+    return plan;
 }
 
 Result<std::vector<std::byte>> VpkArchive::read_file(std::string_view normalized_path) const {

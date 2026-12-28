@@ -1,10 +1,14 @@
 #include "slw/vfs/vfs.hpp"
+#include "slw/core/crc32.hpp"
 #include "slw/core/hash.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/core/thread_pool.hpp"
+#include "slw/vfs/async_io.hpp"
 #include "slw/vfs/gameinfo.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 #include <mutex>
 #include <span>
@@ -439,6 +443,216 @@ Result<ReadFileResult> FileSystem::read_file(std::string_view virtual_path) cons
     }
 
     return make_error(ErrorCode::IoError, "File not found in VFS: {}", norm);
+}
+
+void FileSystem::read_files_batch(std::span<const std::string> virtual_paths,
+                                  const std::function<void(size_t index, Result<ReadFileResult>)>& on_complete,
+                                  ThreadPool* pool) const {
+    if (virtual_paths.empty()) return;
+
+    struct BatchItem {
+        size_t index = 0;
+        std::string norm_path;
+        MountSourceId source_id = 0;
+        MountLayerKind layer_kind = MountLayerKind::GameLooseDir;
+        uint32_t expected_crc32 = 0;
+        std::vector<std::byte> data;
+        std::shared_ptr<PakfileArchive> pak_archive;
+        std::shared_ptr<VpkArchive> vpk_archive;
+        std::optional<Error> immediate_error;
+        bool is_pak = false;
+        bool has_disk_op = false;
+        const std::function<void(size_t, Result<ReadFileResult>)>* callback = nullptr;
+    };
+
+    std::vector<BatchItem> items(virtual_paths.size());
+    std::vector<std::filesystem::path> unique_files;
+    std::unordered_map<std::string, uint32_t, util::TransparentStringHash, std::equal_to<>> file_index_map;
+    std::vector<BatchDiskReadOp> disk_ops;
+    std::vector<size_t> disk_op_item_indices;
+    disk_ops.reserve(virtual_paths.size());
+    disk_op_item_indices.reserve(virtual_paths.size());
+
+    auto intern_file = [&](const std::filesystem::path& p) -> uint32_t {
+        const std::string key = util::to_lower_ascii(p.lexically_normal().string());
+        auto it = file_index_map.find(key);
+        if (it != file_index_map.end()) return it->second;
+        const uint32_t idx = static_cast<uint32_t>(unique_files.size());
+        unique_files.push_back(p);
+        file_index_map.emplace(key, idx);
+        return idx;
+    };
+
+    // Resolve all virtual paths under one shared lock acquisition.
+    {
+        std::shared_lock lock(m_mutex);
+        for (size_t i = 0; i < virtual_paths.size(); ++i) {
+            BatchItem& item = items[i];
+            item.index = i;
+            item.callback = &on_complete;
+
+            auto norm_res = normalize_virtual_path(virtual_paths[i]);
+            if (!norm_res) {
+                item.immediate_error = std::move(norm_res.error());
+                continue;
+            }
+            item.norm_path = std::move(*norm_res);
+
+            bool found = false;
+            for (const auto& ov : m_override_dirs) {
+                if (loose_file_exists(ov.root, item.norm_path)) {
+                    const auto full = ov.root / std::filesystem::path(item.norm_path);
+                    std::error_code ec;
+                    const auto fsize = std::filesystem::file_size(full, ec);
+                    if (ec || fsize > k_max_loose_file_bytes) {
+                        item.immediate_error =
+                            Error{ ErrorCode::OutOfBounds, "Loose file size invalid or exceeds cap: " + full.string() };
+                    } else {
+                        item.source_id = ov.source_id;
+                        item.layer_kind = MountLayerKind::UserOverride;
+                        item.data.resize(static_cast<size_t>(fsize));
+                        if (!item.data.empty()) {
+                            item.has_disk_op = true;
+                            disk_ops.push_back(BatchDiskReadOp{ intern_file(full), 0u, item.data });
+                            disk_op_item_indices.push_back(i);
+                        }
+                    }
+                    found = true;
+                    break;
+                }
+            }
+            if (found) continue;
+
+            if (m_active_pak.archive && m_active_pak.archive->contains(item.norm_path)) {
+                item.source_id = m_active_pak.source_id;
+                item.layer_kind = MountLayerKind::BspPakfile;
+                item.pak_archive = m_active_pak.archive;
+                item.is_pak = true;
+                continue;
+            }
+
+            for (const auto& gm : m_game_mounts) {
+                if (gm.kind == MountLayerKind::GameVpk) {
+                    if (gm.vpk && gm.vpk->contains(item.norm_path)) {
+                        item.source_id = gm.source_id;
+                        item.layer_kind = MountLayerKind::GameVpk;
+                        item.vpk_archive = gm.vpk;
+                        auto plan_res = gm.vpk->plan_read(item.norm_path);
+                        if (!plan_res) {
+                            item.immediate_error = std::move(plan_res.error());
+                        } else {
+                            const VpkReadPlan& plan = *plan_res;
+                            item.expected_crc32 = plan.expected_crc32;
+                            item.data.resize(static_cast<size_t>(plan.total_size));
+                            if (!plan.preload_slice.empty()) {
+                                std::memcpy(item.data.data(), plan.preload_slice.data(), plan.preload_slice.size());
+                            }
+                            if (!plan.in_memory_body.empty()) {
+                                std::memcpy(item.data.data() + plan.preload_slice.size(), plan.in_memory_body.data(),
+                                            plan.in_memory_body.size());
+                            } else if (plan.disk_length > 0u) {
+                                item.has_disk_op = true;
+                                disk_ops.push_back(BatchDiskReadOp{
+                                    intern_file(plan.disk_path), plan.disk_offset,
+                                    std::span<std::byte>(item.data).subspan(plan.preload_slice.size(),
+                                                                            plan.disk_length) });
+                                disk_op_item_indices.push_back(i);
+                            }
+                        }
+                        found = true;
+                        break;
+                    }
+                } else if (gm.dir_index ? gm.dir_index->contains(item.norm_path)
+                                        : loose_file_exists(gm.dir_root, item.norm_path)) {
+                    const auto full = gm.dir_root / std::filesystem::path(item.norm_path);
+                    std::error_code ec;
+                    const auto fsize = std::filesystem::file_size(full, ec);
+                    if (ec || fsize > k_max_loose_file_bytes) {
+                        item.immediate_error =
+                            Error{ ErrorCode::OutOfBounds, "Loose file size invalid or exceeds cap: " + full.string() };
+                    } else {
+                        item.source_id = gm.source_id;
+                        item.layer_kind = MountLayerKind::GameLooseDir;
+                        item.data.resize(static_cast<size_t>(fsize));
+                        if (!item.data.empty()) {
+                            item.has_disk_op = true;
+                            disk_ops.push_back(BatchDiskReadOp{ intern_file(full), 0u, item.data });
+                            disk_op_item_indices.push_back(i);
+                        }
+                    }
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found) {
+                item.immediate_error = Error{ ErrorCode::IoError, "File not found in VFS: " + item.norm_path };
+            }
+        }
+    }
+
+    auto finish_item = [](void* raw) {
+        auto* item = static_cast<BatchItem*>(raw);
+        if (item->immediate_error.has_value()) {
+            (*item->callback)(item->index, std::unexpected(std::move(*item->immediate_error)));
+            return;
+        }
+        if (item->is_pak) {
+            auto data = item->pak_archive->read_file(item->norm_path);
+            if (!data) {
+                (*item->callback)(item->index, std::unexpected(data.error()));
+            } else {
+                (*item->callback)(item->index, ReadFileResult{ std::move(*data), item->source_id, item->layer_kind });
+            }
+            return;
+        }
+        if (item->expected_crc32 != 0u && !item->data.empty()) {
+            const uint32_t computed = util::crc32_ieee(item->data);
+            if (computed != item->expected_crc32) {
+                (*item->callback)(
+                    item->index,
+                    make_error(ErrorCode::InvalidFormat, "VPK CRC32 mismatch for '{}': got 0x{:08X}, expected 0x{:08X}",
+                               item->norm_path, computed, item->expected_crc32));
+                return;
+            }
+        }
+        (*item->callback)(item->index, ReadFileResult{ std::move(item->data), item->source_id, item->layer_kind });
+    };
+
+    JobCounter counter{};
+    auto dispatch_item = [&](BatchItem& item) {
+        if (pool != nullptr) {
+            counter.increment(1u);
+            pool->submit(Job{ finish_item, &item, &counter }, JobPriority::Background);
+        } else {
+            finish_item(&item);
+        }
+    };
+
+    // Dispatch items that do not need disk reads (pakfile, preloaded/in-memory VPK, 0-byte files, or errors) first.
+    for (BatchItem& item : items) {
+        if (!item.has_disk_op) {
+            dispatch_item(item);
+        }
+    }
+
+    // Pump all disk reads via the platform async I/O backend (Win32 IOCP on Windows) and
+    // dispatch each completed item to ThreadPool as soon as its bytes arrive.
+    if (!disk_ops.empty()) {
+        default_async_io_backend().execute_batch_reads(
+            unique_files, disk_ops, 64u, [&](size_t op_idx, VoidResult io_res) {
+                BatchItem& item = items[disk_op_item_indices[op_idx]];
+                if (!io_res) {
+                    item.immediate_error = std::move(io_res.error());
+                    item.data.clear();
+                }
+                dispatch_item(item);
+            });
+    }
+
+    if (pool != nullptr) {
+        pool->wait(counter, JobPriority::Background);
+    }
 }
 
 namespace {
