@@ -45,8 +45,10 @@ static const uint SLW_FROXEL_X                = 160u;
 static const uint SLW_FROXEL_Y                = 90u;
 static const uint SLW_FROXEL_Z                = 64u;
 static const uint SLW_FRAME_META_CONTACT                = 1u << 1u;
+static const uint SLW_FRAME_META_RT_CONTACT             = 1u << 2u;
 static const uint SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE = 1u << 5u;
 static const uint SLW_FRAME_META_HAS_NONBAKED_DIR       = 1u << 6u;
+static const uint SLW_FRAME_META_TLAS_SLOT_SHIFT        = 8u;
 
 float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)
 {
@@ -260,6 +262,26 @@ struct PropDrawData
 [[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[8];
 [[vk::binding(22, 0)]] StructuredBuffer<CubemapProbeData> g_cubemapProbes;
 [[vk::binding(23, 0)]] RWTexture2D<float> g_rwTex2DFloat[4];
+#ifdef SLW_RT_CONTACT
+[[vk::binding(24, 0)]] RaytracingAccelerationStructure g_tlas[3];
+#endif
+#ifdef SLW_RT_SKIN
+[[vk::binding(25, 0)]] ByteAddressBuffer g_rtSkinnedSrc;
+[[vk::binding(26, 0)]] RWByteAddressBuffer g_rtSkinnedDst[3];
+
+// 32 bytes (matches RtSkinPushConstantsGpu in rt_scene.cpp)
+struct RtSkinPushConstants
+{
+    uint srcVertexOffset;
+    uint dstVertexOffset;
+    uint vertexCount;
+    uint boneOffset;
+    uint ringSlot;
+    uint _pad0;
+    uint _pad1;
+    uint _pad2;
+};
+#endif
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;
 static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;

@@ -153,8 +153,40 @@ float ContactVisibility(float3 worldPos, float3 N, float viewDepth)
     return 1.0f;
 }
 
+#if defined(SLW_RT_CONTACT) && !defined(SLW_MONITOR_CAMERA) && !defined(SLW_PLANAR_CLIP)
+float RtContactVisibility(float3 worldPos, float3 N, float viewDepth)
+{
+    float3 sunDir = g_frame.sunDirAndIntensity.xyz;
+    float facing = dot(N, sunDir);
+    if (facing <= 0.0f || viewDepth >= 2560.0f) return 1.0f;
+
+    uint tlasSlot = (g_frame.shadowAndVolMeta.w >> SLW_FRAME_META_TLAS_SLOT_SHIFT) & 3u;
+    RayDesc ray;
+    ray.Origin = worldPos + N * max(0.35f, viewDepth * 0.0008f);
+    ray.Direction = sunDir;
+    ray.TMin = max(0.25f, viewDepth * 0.0005f);
+    ray.TMax = 56.0f;
+
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    q.TraceRayInline(g_tlas[tlasSlot], 0u, 0xFFu, ray);
+    q.Proceed();
+
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    {
+        float tNorm = saturate(q.CommittedRayT() / 56.0f);
+        float fade = (1.0f - smoothstep(1024.0f, 2560.0f, viewDepth)) * smoothstep(0.0f, 0.25f, facing);
+        return 1.0f - 0.45f * fade * (1.0f - tNorm) * (1.0f - tNorm);
+    }
+    return 1.0f;
+}
+#endif
+
 float SampleSunVisibility(float3 worldPos, float3 N, float viewDepth, bool baked = false)
 {
+#if defined(SLW_RT_CONTACT) && !defined(SLW_MONITOR_CAMERA) && !defined(SLW_PLANAR_CLIP)
+    if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_CONTACT) != 0u)
+        return RtContactVisibility(worldPos, N, viewDepth);
+#endif
 #if !defined(SLW_MONITOR_CAMERA) && !defined(SLW_PLANAR_CLIP)
     if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_CONTACT) != 0u)
         return ContactVisibility(worldPos, N, viewDepth);
@@ -203,7 +235,7 @@ float3 ShadowBakedDiffuse(float3 baked, float3 worldPos, float3 N, float viewDep
 {
 #if !defined(SLW_PLANAR_CLIP) && !defined(SLW_MONITOR_CAMERA)
     if ((flags & SLW_MAT_SKY3D) != 0u || (g_frame.shadowAndVolMeta.x == 0u &&
-        (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_CONTACT) == 0u)) return baked;
+        (g_frame.shadowAndVolMeta.w & (SLW_FRAME_META_CONTACT | SLW_FRAME_META_RT_CONTACT)) == 0u)) return baked;
     float facing = saturate(dot(N, g_frame.sunDirAndIntensity.xyz));
     if (facing <= 0.0f) return baked;
     // BSP/VHV do not separate sunlight from ambient. Limit the estimated direct term

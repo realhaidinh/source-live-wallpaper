@@ -569,6 +569,151 @@ slw_add_hlsl_shader(
     DEFINES SLW_DEPTH_1X=1
 )
 
+# Inline ray-query RT contact shadow shaders (loaded only when VkDeviceContext::supports_ray_query())
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/rt_skin.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME rt_skin_cs
+    DEFINES SLW_RT_SKIN=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_rt_ps
+    DEFINES SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_baked_rt_ps
+    DEFINES SLW_WORLD_BAKED=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_local_rt_ps
+    DEFINES SLW_WORLD_LOCAL=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_terrain_rt_ps
+    DEFINES SLW_WORLD_BAKED=1 SLW_WORLD_TERRAIN=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_local_terrain_rt_ps
+    DEFINES SLW_WORLD_LOCAL=1 SLW_WORLD_TERRAIN=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_simple_rt_ps
+    DEFINES SLW_WORLD_SIMPLE=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_simple_baked_rt_ps
+    DEFINES SLW_WORLD_SIMPLE=1 SLW_WORLD_BAKED=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_simple_local_rt_ps
+    DEFINES SLW_WORLD_SIMPLE=1 SLW_WORLD_LOCAL=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME world_alphatest_rt_ps
+    DEFINES SLW_ALPHA_TEST_DISCARD=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_rt_ps
+    DEFINES SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_simple_rt_ps
+    DEFINES SLW_PROP_SIMPLE=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_alphatest_rt_ps
+    DEFINES SLW_ALPHA_TEST_DISCARD=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_simple_alphatest_rt_ps
+    DEFINES SLW_PROP_SIMPLE=1 SLW_ALPHA_TEST_DISCARD=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_coverage_rt_ps
+    DEFINES SLW_PROP_ZERO_COVERAGE=1 SLW_RT_CONTACT=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/prop.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME prop_simple_coverage_rt_ps
+    DEFINES SLW_PROP_SIMPLE=1 SLW_PROP_ZERO_COVERAGE=1 SLW_RT_CONTACT=1
+)
+
 get_target_property(ALL_SPV slw_shaders SLW_COMPILED_SHADERS)
 add_custom_target(slw_shaders_build DEPENDS ${ALL_SPV})
 add_dependencies(slw_shaders slw_shaders_build)
