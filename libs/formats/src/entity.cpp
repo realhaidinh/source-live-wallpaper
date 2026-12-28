@@ -454,7 +454,110 @@ std::vector<MapLightInfo> extract_map_lights(const EntityList& list) {
         const bool is_spot = util::equals_ignore_case(cls, "light_spot");
         const bool is_dyn = util::equals_ignore_case(cls, "light_dynamic");
         const bool is_point_spot = util::equals_ignore_case(cls, "point_spotlight");
-        if (!is_point && !is_spot && !is_dyn && !is_point_spot) {
+        const bool is_bms_point = util::equals_ignore_case(cls, "newLight_Point");
+        const bool is_bms_spot = util::equals_ignore_case(cls, "newLight_Spot");
+        if (!is_point && !is_spot && !is_dyn && !is_point_spot && !is_bms_point && !is_bms_spot) {
+            continue;
+        }
+
+        // Black Mesa newLight_Point / newLight_Spot (never baked into BSP lightmaps).
+        if (is_bms_point || is_bms_spot) {
+            if (ent.find_int("bNegLight").value_or(0) != 0) {
+                continue;
+            }
+            MapLightInfo info{};
+            info.entity_index = static_cast<uint32_t>(i);
+            info.class_name = std::string(cls);
+            info.target_name = std::string(ent.target_name());
+            info.origin = ent.origin();
+            info.style_index = ent.find_int("style").value_or(0);
+            if (auto pat = ent.find_string("pattern")) {
+                info.custom_pattern = std::string(*pat);
+            }
+            const bool enabled = ent.find_int("Enabled").value_or(1) != 0;
+            const bool start_disabled = ent.find_int("StartDisabled").value_or(0) != 0;
+            info.starts_on = enabled && !start_disabled;
+
+            float color_scale = 1.0f;
+            if (auto lc = ent.find_string("LightColor")) {
+                float vals[4] = { 255.0f, 255.0f, 255.0f, 1.0f };
+                size_t p = 0;
+                int parsed_count = 0;
+                for (int k = 0; k < 4; ++k) {
+                    while (p < lc->size() && ((*lc)[p] == ' ' || (*lc)[p] == '\t' || (*lc)[p] == ','))
+                        ++p;
+                    if (p >= lc->size()) break;
+                    size_t end = p;
+                    while (end < lc->size() && (*lc)[end] != ' ' && (*lc)[end] != '\t' && (*lc)[end] != ',')
+                        ++end;
+                    if (auto parsed = util::parse_float(lc->substr(p, end - p))) {
+                        vals[k] = *parsed;
+                        ++parsed_count;
+                    }
+                    p = end;
+                }
+                info.linear_color = math::srgb_to_linear(glm::clamp(glm::vec3(vals[0], vals[1], vals[2]) / 255.0f,
+                                                                    glm::vec3(0.0f), glm::vec3(1.0f)));
+                if (parsed_count >= 4 && std::isfinite(vals[3]) && vals[3] > 0.0f) {
+                    color_scale = (vals[3] > 1.0f) ? (vals[3] / 255.0f) : vals[3];
+                }
+            }
+
+            info.constant_attn = std::max(0.0f, ent.find_float("falloffConstant").value_or(0.0f));
+            info.linear_attn = std::max(0.0f, ent.find_float("falloffLinear").value_or(0.0f));
+            info.quadratic_attn = std::max(0.0f, ent.find_float("falloffQuadratic").value_or(0.0f));
+            if (info.constant_attn <= 1e-6f && info.linear_attn <= 1e-6f && info.quadratic_attn <= 1e-6f) {
+                info.quadratic_attn = 1.0f;
+            }
+
+            const float weight = std::max(0.0f, ent.find_float("Weight").value_or(1.0f));
+            if (auto raw_i = ent.find_float("Intensity"); raw_i && std::isfinite(*raw_i) && *raw_i > 0.0f) {
+                info.intensity = std::clamp((*raw_i) * weight * color_scale / 255.0f, 0.0f, 50000.0f);
+            } else {
+                info.intensity = std::clamp(weight * color_scale, 0.0f, 50000.0f);
+            }
+
+            const float range = ent.find_float("Range").value_or(512.0f);
+            info.radius = (std::isfinite(range) && range > 1.0f) ? std::clamp(range, 16.0f, 8192.0f) : 512.0f;
+
+            if (is_bms_spot) {
+                info.kind = 1; // Spot
+                const math::BasisVectors basis = math::qangle_to_basis(ent.angles());
+                glm::vec3 fwd = basis.forward;
+                if (ent.find_int("ReverseDir").value_or(0) != 0) {
+                    fwd = -fwd;
+                }
+                const float len = glm::length(fwd);
+                info.dir = (len > 1e-4f) ? (fwd / len) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+                // Black Mesa newLight_Spot uses full-cone phi (outer) and theta (inner) in degrees.
+                float outer_half = 45.0f;
+                if (auto phi = ent.find_float("phi"); phi && std::isfinite(*phi) && *phi > 0.0f) {
+                    outer_half = (*phi) * 0.5f;
+                } else if (auto oa = ent.find_float("OuterAngle"); oa && std::isfinite(*oa) && *oa > 0.0f) {
+                    outer_half = (*oa) * 0.5f;
+                } else if (auto ang = ent.find_float("Angle"); ang && std::isfinite(*ang) && *ang > 0.0f) {
+                    outer_half = (*ang) * 0.5f;
+                }
+                outer_half = std::clamp(outer_half, 1.0f, 89.0f);
+
+                float inner_half = outer_half * 0.7f;
+                if (auto theta = ent.find_float("theta"); theta && std::isfinite(*theta) && *theta > 0.0f) {
+                    inner_half = (*theta) * 0.5f;
+                } else if (auto ia = ent.find_float("InnerAngle"); ia && std::isfinite(*ia) && *ia > 0.0f) {
+                    inner_half = (*ia) * 0.5f;
+                }
+                inner_half = std::clamp(inner_half, 0.5f, outer_half - 0.1f);
+
+                info.stop_dot = std::cos(glm::radians(inner_half));
+                info.stop_dot2 = std::cos(glm::radians(outer_half));
+                info.spot_exponent = std::max(0.0f, ent.find_float("angularFallOff").value_or(1.0f));
+            } else {
+                info.kind = 0; // Point
+            }
+
+            info.baked_in_lightmap = false;
+            out.push_back(std::move(info));
             continue;
         }
 

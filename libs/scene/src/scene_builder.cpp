@@ -91,11 +91,24 @@ struct BuilderContext {
     std::unordered_map<std::string, uint32_t> texture_cache;
     std::unordered_map<std::string, uint32_t> material_cache;
     std::map<BatchKey, BatchAccumulator> batch_map;
+    std::vector<uint32_t> disp_multiblend_offsets;
     uint32_t next_translucent_group = 1;
 
     BuilderContext(const formats::BspFile& b, const vfs::FileSystem& v, const SceneBuildOptions& o, WorldScene& s)
         : bsp(b), vfs(v), options(o), scene(s), lm_packer(o.initial_lightmap_atlas_size, o.max_lightmap_atlas_size),
-          pool((o.thread_pool != nullptr && !ThreadPool::is_current_thread_worker()) ? o.thread_pool : nullptr) {}
+          pool((o.thread_pool != nullptr && !ThreadPool::is_current_thread_worker()) ? o.thread_pool : nullptr),
+          disp_multiblend_offsets(b.disp_infos.size(), k_invalid_index) {
+        // Precompute running cursor into bsp.disp_multiblends in disp_infos index order for flagged displacements.
+        uint64_t mb_cursor = 0;
+        for (size_t di = 0; di < b.disp_infos.size(); ++di) {
+            if (!b.disp_infos[di].has_multiblend) continue;
+            const uint32_t vcount = b.disp_infos[di].vertex_count();
+            if (vcount > 0u && mb_cursor + vcount <= b.disp_multiblends.size()) {
+                disp_multiblend_offsets[di] = static_cast<uint32_t>(mb_cursor);
+            }
+            mb_cursor += vcount;
+        }
+    }
 
     uint32_t get_or_load_texture(const std::string& vtf_path, bool want_srgb, bool decode_all_frames = false) {
         if (vtf_path.empty()) return k_invalid_index;
@@ -364,7 +377,12 @@ struct BuilderContext {
             for (auto& mat : scene.materials) {
                 clear_if_failed(mat.base_texture_idx);
                 clear_if_failed(mat.base_texture2_idx);
+                clear_if_failed(mat.base_texture3_idx);
+                clear_if_failed(mat.base_texture4_idx);
                 clear_if_failed(mat.bump_texture_idx);
+                clear_if_failed(mat.bump_texture2_idx);
+                clear_if_failed(mat.bump_texture3_idx);
+                clear_if_failed(mat.bump_texture4_idx);
                 clear_if_failed(mat.normal_texture_idx);
                 clear_if_failed(mat.env_map_mask_idx);
                 clear_if_failed(mat.env_map_cubemap_idx);
@@ -564,11 +582,20 @@ struct BuilderContext {
         sm.base_tex_scroll = vmt.base_tex_scroll;
         sm.tex2_scroll = vmt.tex2_scroll;
         sm.bump_tex_scroll = vmt.bump_tex_scroll;
+        sm.layer_uv_scale = vmt.layer_uv_scale;
+        sm.fresnel_power = vmt.fresnel_power;
+        sm.min_reflectivity = vmt.min_reflectivity;
+        sm.max_reflectivity = vmt.max_reflectivity;
+        sm.reflect_amount = vmt.water_reflect_amount;
+        sm.reflect_tint = vmt.water_reflect_tint;
+        sm.flow_color = vmt.flow_color;
         sm.source_ids = vmt.source_ids;
 
         const bool is_translucent = vmt.translucent || vmt.additive || vmt.alpha < 0.999f ||
                                     vmt.shader == formats::ShaderKind::Water ||
                                     vmt.shader == formats::ShaderKind::Refract ||
+                                    vmt.shader == formats::ShaderKind::DecalModulate ||
+                                    vmt.shader == formats::ShaderKind::SolidEnergy ||
                                     (tex_info_flags & formats::k_surf_trans) != 0u;
 
         if (is_translucent) {
@@ -583,6 +610,8 @@ struct BuilderContext {
         const std::string& primary_tex = (!vmt.base_texture.empty()) ? vmt.base_texture : vmt.hdr_compressed_texture;
         sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo);
         sm.base_texture2_idx = get_or_load_texture(vmt.base_texture2, want_srgb_albedo);
+        sm.base_texture3_idx = get_or_load_texture(vmt.base_texture3, want_srgb_albedo);
+        sm.base_texture4_idx = get_or_load_texture(vmt.base_texture4, want_srgb_albedo);
         // background01's camera_tv_breen looks at brush_breen_combineslate. Use its poster
         // for the three curved monitor layers until the renderer supports live camera targets.
         if (vmt.shader == formats::ShaderKind::UnlitTwoTexture && primary_tex.empty() && vmt.additive &&
@@ -598,7 +627,14 @@ struct BuilderContext {
         }
         const bool anim_water_normal = (vmt.shader == formats::ShaderKind::Water && vmt.water_normal_fps > 0.0f);
         sm.bump_texture_idx = get_or_load_texture(vmt.bump_map, false, anim_water_normal);
+        sm.bump_texture2_idx = get_or_load_texture(vmt.bump_map2, false);
+        sm.bump_texture3_idx = get_or_load_texture(vmt.bump_map3, false);
+        sm.bump_texture4_idx = get_or_load_texture(vmt.bump_map4, false);
         sm.normal_texture_idx = get_or_load_texture(vmt.normal_map, false, anim_water_normal);
+        if (vmt.shader == formats::ShaderKind::SolidEnergy && sm.normal_texture_idx == k_invalid_index &&
+            !vmt.flow_map.empty()) {
+            sm.normal_texture_idx = get_or_load_texture(vmt.flow_map, false);
+        }
         sm.env_map_mask_idx = get_or_load_texture(vmt.env_map_mask, false);
         sm.blend_modulate_idx = get_or_load_texture(vmt.blend_modulate_texture, false);
         sm.phong_exponent_idx = get_or_load_texture(vmt.phong_exponent_texture, false);
@@ -839,6 +875,13 @@ struct BuilderContext {
                 const float lm_span_x = lm_rect ? static_cast<float>(lm_rect->w - 1u) : 0.0f;
                 const float lm_span_y = lm_rect ? static_cast<float>(lm_rect->h - 1u) : 0.0f;
 
+                const uint32_t mb_offset = disp_multiblend_offsets[static_cast<size_t>(face.disp_info)];
+                const SceneMaterial& disp_mat = scene.materials[mat_idx];
+                const bool use_4way_multiblend = (disp_mat.shader == formats::ShaderKind::Lightmapped4WayBlend) &&
+                                                 disp.has_multiblend && (mb_offset != k_invalid_index);
+                const bool has_layer3 = (disp_mat.base_texture3_idx != k_invalid_index);
+                const bool has_layer4 = (disp_mat.base_texture4_idx != k_invalid_index);
+
                 for (uint32_t y = 0; y < dim; ++y) {
                     const float fy = static_cast<float>(y) * inv_steps;
                     const glm::vec3 left_edge = glm::mix(c0, c1, fy);
@@ -858,7 +901,14 @@ struct BuilderContext {
                         v.normal = world_normal;
                         v.tangent = world_tangent;
                         v.base_uv = compute_base_uv(base_pos);
-                        v.blend_alpha = std::clamp(dv.alpha / 255.0f, 0.0f, 1.0f);
+                        if (use_4way_multiblend) {
+                            const formats::BspDispMultiBlend& mb =
+                                bsp.disp_multiblends[static_cast<size_t>(mb_offset) + local_idx];
+                            v.blend_weights = normalize_4way_blend_weights(mb.multiblend, has_layer3, has_layer4);
+                        } else {
+                            const float alpha = std::clamp(dv.alpha / 255.0f, 0.0f, 1.0f);
+                            v.blend_weights = glm::vec4(1.0f - alpha, alpha, 0.0f, 0.0f);
+                        }
 
                         fixup.local_luxel_coords[local_idx] = glm::vec2(fx * lm_span_x, fy * lm_span_y);
                     }
@@ -954,7 +1004,7 @@ struct BuilderContext {
             v.normal = world_normal;
             v.tangent = world_tangent;
             v.base_uv = compute_base_uv(local_pos);
-            v.blend_alpha = 0.0f;
+            v.blend_weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
 
             if (lm_rect) {
                 const float lu = glm::dot(local_pos, glm::vec3(ti.lightmap_vecs[0])) + ti.lightmap_vecs[0].w -
@@ -1398,6 +1448,87 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             dl.flags = (ml.starts_on ? ecs::k_light_flag_enabled : 0u) | ecs::k_light_flag_dynamic;
             scene.dynamic_lights.push_back(std::move(dl));
         }
+
+        // Black Mesa directional sun fallback: env_cascade_light (preferred) or newLight_Dir when no BSP Skylight.
+        if (!scene.sun_light.has_value()) {
+            auto parse_rgb_opt_scale = [](std::string_view text, glm::vec3& out_lin, float& out_scale) -> bool {
+                float vals[4] = { 255.0f, 255.0f, 255.0f, 255.0f };
+                size_t p = 0;
+                int count = 0;
+                for (int k = 0; k < 4; ++k) {
+                    while (p < text.size() && (text[p] == ' ' || text[p] == '\t' || text[p] == ','))
+                        ++p;
+                    if (p >= text.size()) break;
+                    size_t end = p;
+                    while (end < text.size() && text[end] != ' ' && text[end] != '\t' && text[end] != ',')
+                        ++end;
+                    if (auto parsed = util::parse_float(text.substr(p, end - p))) {
+                        vals[k] = *parsed;
+                        ++count;
+                    }
+                    p = end;
+                }
+                if (count < 3) return false;
+                out_lin = math::srgb_to_linear(
+                    glm::clamp(glm::vec3(vals[0], vals[1], vals[2]) / 255.0f, glm::vec3(0.0f), glm::vec3(1.0f)));
+                out_scale = (count >= 4 && std::isfinite(vals[3]) && vals[3] > 0.0f) ? (vals[3] / 255.0f) : 1.0f;
+                return true;
+            };
+
+            std::optional<SunLightInfo> cascade_sun;
+            std::optional<SunLightInfo> dir_sun;
+            for (const formats::Entity& ent : bsp.entities.entities) {
+                const std::string_view cls = ent.class_name();
+                if (!cascade_sun && util::equals_ignore_case(cls, "env_cascade_light")) {
+                    if (ent.find_int("StartDisabled").value_or(0) != 0) continue;
+                    const glm::vec3 fwd = math::qangle_to_basis(ent.angles()).forward;
+                    const float len = glm::length(fwd);
+                    if (len <= 1e-4f) continue;
+                    SunLightInfo sun{};
+                    sun.dir_to_sun = -fwd / len;
+                    glm::vec3 col(1.0f);
+                    float scale = 1.0f;
+                    if (auto c = ent.find_string("color")) {
+                        parse_rgb_opt_scale(*c, col, scale);
+                    }
+                    const float lum = 0.2126f * col.r + 0.7152f * col.g + 0.0722f * col.b;
+                    sun.linear_color = (lum > 1e-4f) ? (col / lum) : glm::vec3(1.0f);
+                    sun.intensity = std::clamp(std::max(lum, 0.25f) * scale, 0.05f, 8.0f);
+                    cascade_sun = sun;
+                } else if (!dir_sun && util::equals_ignore_case(cls, "newLight_Dir")) {
+                    if (ent.find_int("Enabled").value_or(1) == 0 || ent.find_int("StartDisabled").value_or(0) != 0) {
+                        continue;
+                    }
+                    const glm::vec3 fwd = math::qangle_to_basis(ent.angles()).forward;
+                    const float len = glm::length(fwd);
+                    if (len <= 1e-4f) continue;
+                    SunLightInfo sun{};
+                    sun.dir_to_sun = -fwd / len;
+                    glm::vec3 col(1.0f);
+                    float scale = 1.0f;
+                    if (auto c = ent.find_string("LightColor")) {
+                        parse_rgb_opt_scale(*c, col, scale);
+                    } else if (auto c2 = ent.find_string("ColorRays")) {
+                        parse_rgb_opt_scale(*c2, col, scale);
+                    } else if (auto c3 = ent.find_string("ColorOuter")) {
+                        parse_rgb_opt_scale(*c3, col, scale);
+                    } else if (auto c4 = ent.find_string("ColorInner")) {
+                        parse_rgb_opt_scale(*c4, col, scale);
+                    }
+                    const float weight = std::max(0.0f, ent.find_float("Weight").value_or(1.0f));
+                    const float exposure = std::max(0.0f, ent.find_float("Exposure").value_or(1.0f));
+                    const float lum = 0.2126f * col.r + 0.7152f * col.g + 0.0722f * col.b;
+                    sun.linear_color = (lum > 1e-4f) ? (col / lum) : glm::vec3(1.0f);
+                    sun.intensity = std::clamp(std::max(lum, 0.25f) * scale * weight * exposure, 0.05f, 8.0f);
+                    dir_sun = sun;
+                }
+            }
+            if (cascade_sun) {
+                scene.sun_light = cascade_sun;
+            } else if (dir_sun) {
+                scene.sun_light = dir_sun;
+            }
+        }
     }
 
     // 4b. Extract env_projectedtexture spotlights (clustered forward + bindless cookie)
@@ -1744,6 +1875,26 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 }
                 return "models/antlion.mdl";
             }
+            // Black Mesa NPCs (verified against bms_models_dir.vpk)
+            if (util::equals_ignore_case(cls, "npc_human_scientist")) return "models/humans/scientist.mdl";
+            if (util::equals_ignore_case(cls, "npc_human_scientist_female")) return "models/humans/scientist_female.mdl";
+            if (util::equals_ignore_case(cls, "npc_human_security")) return "models/humans/guard.mdl";
+            if (util::equals_ignore_case(cls, "npc_human_grunt")) return "models/humans/marine.mdl";
+            if (util::equals_ignore_case(cls, "npc_human_medic")) return "models/humans/marine.mdl";
+            if (util::equals_ignore_case(cls, "npc_human_commander")) return "models/humans/marine.mdl";
+            if (util::equals_ignore_case(cls, "npc_human_assassin")) return "models/humans/hassassin.mdl";
+            if (util::equals_ignore_case(cls, "npc_xort") || util::equals_ignore_case(cls, "npc_alien_slave")) {
+                return "models/vortigaunt_slave.mdl";
+            }
+            if (util::equals_ignore_case(cls, "npc_headcrab")) {
+                return vfs.exists("models/xenians/headcrab.mdl") ? "models/xenians/headcrab.mdl"
+                                                                 : "models/headcrabclassic.mdl";
+            }
+            if (util::equals_ignore_case(cls, "npc_bullsquid")) return "models/xenians/bullsquid.mdl";
+            if (util::equals_ignore_case(cls, "npc_houndeye")) return "models/xenians/houndeye.mdl";
+            if (util::equals_ignore_case(cls, "npc_protozoan")) return "models/xenians/protozoan.mdl";
+            if (util::equals_ignore_case(cls, "npc_apache")) return "models/props_vehicles/apache.mdl";
+            if (util::equals_ignore_case(cls, "npc_abrams")) return "models/props_vehicles/abrams.mdl";
             return {};
         };
 
@@ -1816,7 +1967,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 const bool is_dyn_prop = is_dynamic_or_physics_prop_class(cls);
                 const std::string_view fallback_npc_mdl =
                     default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
-                const bool is_npc = !fallback_npc_mdl.empty();
+                const bool is_npc = !fallback_npc_mdl.empty() || util::equals_ignore_case(cls, "npc_furniture");
                 if (!is_dyn_prop && !is_npc) continue;
                 const std::string_view ent_mdl = ent.model();
                 enqueue_path(ent_mdl);
@@ -2122,7 +2273,7 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             const std::string_view cls = ent.class_name();
             const bool is_dyn_prop = is_dynamic_or_physics_prop_class(cls);
             const std::string_view fallback_npc_mdl = default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
-            const bool is_npc = !fallback_npc_mdl.empty();
+            const bool is_npc = !fallback_npc_mdl.empty() || util::equals_ignore_case(cls, "npc_furniture");
             if (!is_dyn_prop && !is_npc) continue;
 
             std::string mdl_path(ent.model());

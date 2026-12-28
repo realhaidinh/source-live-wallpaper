@@ -31,7 +31,7 @@ namespace slw::scene {
 inline constexpr uint32_t k_invalid_index = UINT32_MAX;
 inline constexpr float k_rope_vertex_tint = 0.03f;
 
-// Interleaved world/displacement/brush vertex (64 bytes, 16-byte aligned).
+// Interleaved world/displacement/brush vertex (76 bytes).
 // Winding convention: standard mathematical CCW when viewed from the front face
 // (dot(cross(p1 - p0, p2 - p0), normal) > 0) in Source right-handed Z-up world space.
 struct WorldVertex {
@@ -39,10 +39,25 @@ struct WorldVertex {
     glm::vec3 normal{ 0.0f, 0.0f, 1.0f };
     glm::vec2 base_uv{ 0.0f };
     glm::vec2 lightmap_uv{ 0.0f };
-    float blend_alpha = 0.0f;                    // Displacement texture blend factor [0, 1] for WorldVertexTransition
-    glm::vec4 tangent{ 1.0f, 0.0f, 0.0f, 1.0f }; // Reserved for M7 world-space normal mapping (xyz=S, w=sign)
-    float bump_lm_stride_u = 0.0f;               // > 0 for bumped RNM lightmap (step between [flat][b1][b2][b3])
+    glm::vec4 blend_weights{ 1.0f, 0.0f, 0.0f, 0.0f }; // 4-way blend weights (2-way maps to {1-a, a, 0, 0})
+    glm::vec4 tangent{ 1.0f, 0.0f, 0.0f, 1.0f };       // Reserved for M7 world-space normal mapping (xyz=S, w=sign)
+    float bump_lm_stride_u = 0.0f;                     // > 0 for bumped RNM lightmap (step between [flat][b1][b2][b3])
 };
+
+// Normalizes raw 4-way displacement blend weights, clamping missing layers 3/4 to 0 before renormalizing.
+// Falls back to {1, 0, 0, 0} when the remaining sum is <= 1e-6f or non-finite.
+[[nodiscard]] inline glm::vec4 normalize_4way_blend_weights(const glm::vec4& raw, bool has_layer3,
+                                                            bool has_layer4) noexcept {
+    glm::vec4 w(std::isfinite(raw.x) ? std::max(0.0f, raw.x) : 0.0f,
+                std::isfinite(raw.y) ? std::max(0.0f, raw.y) : 0.0f,
+                (has_layer3 && std::isfinite(raw.z)) ? std::max(0.0f, raw.z) : 0.0f,
+                (has_layer4 && std::isfinite(raw.w)) ? std::max(0.0f, raw.w) : 0.0f);
+    const float sum = w.x + w.y + w.z + w.w;
+    if (sum <= 1e-6f || !std::isfinite(sum)) {
+        return glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return w / sum;
+}
 
 // Interleaved static prop vertex (44 bytes).
 struct PropVertex {
@@ -128,7 +143,12 @@ struct SceneMaterial {
 
     uint32_t base_texture_idx = k_invalid_index;
     uint32_t base_texture2_idx = k_invalid_index;
+    uint32_t base_texture3_idx = k_invalid_index;
+    uint32_t base_texture4_idx = k_invalid_index;
     uint32_t bump_texture_idx = k_invalid_index;
+    uint32_t bump_texture2_idx = k_invalid_index;
+    uint32_t bump_texture3_idx = k_invalid_index;
+    uint32_t bump_texture4_idx = k_invalid_index;
     uint32_t normal_texture_idx = k_invalid_index;
     uint32_t env_map_cubemap_idx = k_invalid_index;
     uint32_t env_map_mask_idx = k_invalid_index;
@@ -205,6 +225,15 @@ struct SceneMaterial {
     glm::vec2 base_tex_scroll{ 0.0f, 0.0f };
     glm::vec2 tex2_scroll{ 0.0f, 0.0f };
     glm::vec2 bump_tex_scroll{ 0.0f, 0.0f };
+
+    // Lightmapped_4WayBlend / LightmappedReflective / SolidEnergy parameters (Black Mesa)
+    std::array<glm::vec2, 4> layer_uv_scale{ glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f), glm::vec2(1.0f) };
+    float fresnel_power = 2.0f;
+    float min_reflectivity = 0.01f;
+    float max_reflectivity = 0.1f;
+    float reflect_amount = 0.08f;
+    glm::vec3 reflect_tint{ 1.0f, 1.0f, 1.0f };
+    glm::vec3 flow_color{ 1.0f, 1.0f, 1.0f };
 
     std::vector<vfs::MountSourceId> source_ids;
 };

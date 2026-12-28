@@ -316,7 +316,12 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_bool(m.used_fallback);
     w.write_pod(m.base_texture_idx);
     w.write_pod(m.base_texture2_idx);
+    w.write_pod(m.base_texture3_idx);
+    w.write_pod(m.base_texture4_idx);
     w.write_pod(m.bump_texture_idx);
+    w.write_pod(m.bump_texture2_idx);
+    w.write_pod(m.bump_texture3_idx);
+    w.write_pod(m.bump_texture4_idx);
     w.write_pod(m.normal_texture_idx);
     w.write_pod(m.env_map_cubemap_idx);
     w.write_pod(m.env_map_mask_idx);
@@ -386,13 +391,22 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_pod(m.base_tex_scroll);
     w.write_pod(m.tex2_scroll);
     w.write_pod(m.bump_tex_scroll);
+    w.write_pod(m.layer_uv_scale);
+    w.write_pod(m.fresnel_power);
+    w.write_pod(m.min_reflectivity);
+    w.write_pod(m.max_reflectivity);
+    w.write_pod(m.reflect_amount);
+    w.write_pod(m.reflect_tint);
+    w.write_pod(m.flow_color);
     w.write_pod_vector(m.source_ids);
 }
 
 bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
     const bool ok = r.read_string(m.vmt_path) && r.read_pod(m.shader) && r.read_pod(m.pass_kind) &&
            r.read_bool(m.used_fallback) && r.read_pod(m.base_texture_idx) && r.read_pod(m.base_texture2_idx) &&
-           r.read_pod(m.bump_texture_idx) && r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
+           r.read_pod(m.base_texture3_idx) && r.read_pod(m.base_texture4_idx) && r.read_pod(m.bump_texture_idx) &&
+           r.read_pod(m.bump_texture2_idx) && r.read_pod(m.bump_texture3_idx) && r.read_pod(m.bump_texture4_idx) &&
+           r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
            r.read_pod(m.env_map_mask_idx) && r.read_pod(m.blend_modulate_idx) && r.read_pod(m.phong_exponent_idx) &&
            r.read_pod(m.detail_texture_idx) && r.read_pod(m.iris_texture_idx) && r.read_pod(m.cornea_texture_idx) &&
            r.read_pod(m.ambient_occl_texture_idx) &&
@@ -425,7 +439,10 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
         m.water_normal_fps = 120.0f;
     }
     return r.read_pod(m.base_tex_scroll) &&
-           r.read_pod(m.tex2_scroll) && r.read_pod(m.bump_tex_scroll) && r.read_pod_vector(m.source_ids);
+           r.read_pod(m.tex2_scroll) && r.read_pod(m.bump_tex_scroll) && r.read_pod(m.layer_uv_scale) &&
+           r.read_pod(m.fresnel_power) && r.read_pod(m.min_reflectivity) && r.read_pod(m.max_reflectivity) &&
+           r.read_pod(m.reflect_amount) && r.read_pod(m.reflect_tint) && r.read_pod(m.flow_color) &&
+           r.read_pod_vector(m.source_ids);
 }
 
 void write_texture(StreamBinaryWriter& w, const SceneTexture& t) {

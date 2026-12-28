@@ -156,7 +156,10 @@ TEST_CASE("Synthetic displacement tessellation (power=2) and CCW outward winding
     CHECK(scene_res->vertices.size() == 25);
     CHECK(scene_res->indices.size() == 32 * 3);
     CHECK(scene_res->vertices[12].position.z == doctest::Approx(24.0f));
-    CHECK(scene_res->vertices[12].blend_alpha == doctest::Approx(1.0f));
+    CHECK(scene_res->vertices[12].blend_weights.x == doctest::Approx(0.0f));
+    CHECK(scene_res->vertices[12].blend_weights.y == doctest::Approx(1.0f));
+    CHECK(scene_res->vertices[12].blend_weights.z == doctest::Approx(0.0f));
+    CHECK(scene_res->vertices[12].blend_weights.w == doctest::Approx(0.0f));
 
     // Verify every triangle has positive Z cross product (outward CCW winding)
     for (size_t t = 0; t < scene_res->indices.size(); t += 3) {
@@ -1040,7 +1043,8 @@ TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejectio
     orig.using_hdr = true;
     orig.has_water = true;
     orig.vertices.push_back(slw::scene::WorldVertex{ glm::vec3(1.0f, 2.0f, 3.0f), glm::vec3(0.0f, 0.0f, 1.0f),
-                                                     glm::vec2(0.25f, 0.75f), glm::vec2(0.5f, 0.5f), 0.4f,
+                                                     glm::vec2(0.25f, 0.75f), glm::vec2(0.5f, 0.5f),
+                                                     glm::vec4(0.6f, 0.4f, 0.0f, 0.0f),
                                                      glm::vec4(1.0f, 0.0f, 0.0f, 1.0f), 0.01f });
     orig.indices = { 0u, 0u, 0u };
     orig.lightmap_atlas.width = 2;
@@ -1873,4 +1877,227 @@ TEST_CASE("FrustumCullSoa matches FrustumPlanes::intersects_aabb across sizes, b
             CHECK((bits.back() & static_cast<uint8_t>(~((1u << tail) - 1u))) == 0u);
         }
     }
+}
+
+TEST_CASE("SLWC v18 round-trip preserves 4-way blend weights and Black Mesa material fields and rejects v17") {
+    TempDirGuard tmp("slwc_v18");
+    CHECK(slw::scene::k_scene_cache_version == 18u);
+
+    slw::scene::WorldScene src{};
+    src.map_name = "bms_test_v18";
+    src.using_hdr = true;
+
+    slw::scene::WorldVertex v{};
+    v.position = glm::vec3(10.0f, 20.0f, 30.0f);
+    v.blend_weights = glm::vec4(0.1f, 0.2f, 0.3f, 0.4f);
+    src.vertices.push_back(v);
+
+    slw::scene::SceneMaterial mat{};
+    mat.vmt_path = "materials/bms/xen_4way.vmt";
+    mat.shader = slw::formats::ShaderKind::Lightmapped4WayBlend;
+    mat.base_texture_idx = 0u;
+    mat.base_texture2_idx = 1u;
+    mat.base_texture3_idx = 2u;
+    mat.base_texture4_idx = 3u;
+    mat.bump_texture_idx = 4u;
+    mat.bump_texture2_idx = 5u;
+    mat.bump_texture3_idx = 6u;
+    mat.bump_texture4_idx = 7u;
+    mat.layer_uv_scale = { glm::vec2(1.0f, 1.0f), glm::vec2(2.0f, 2.5f), glm::vec2(0.5f, 0.75f),
+                           glm::vec2(4.0f, 3.0f) };
+    mat.fresnel_power = 3.5f;
+    mat.min_reflectivity = 0.05f;
+    mat.max_reflectivity = 0.45f;
+    mat.reflect_amount = 0.25f;
+    mat.reflect_tint = glm::vec3(0.8f, 0.9f, 1.0f);
+    mat.flow_color = glm::vec3(0.2f, 0.95f, 0.7f);
+    src.materials.push_back(mat);
+
+    const std::filesystem::path cache_path = tmp.path / "v18.slwcache";
+    constexpr uint64_t k_fp = 0x123456789ABCDEF0ull;
+    REQUIRE(slw::scene::save_scene_cache(cache_path, src, k_fp).has_value());
+
+    auto loaded = slw::scene::load_scene_cache(cache_path, k_fp);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->vertices.size() == 1u);
+    CHECK(loaded->vertices[0].blend_weights.x == doctest::Approx(0.1f));
+    CHECK(loaded->vertices[0].blend_weights.y == doctest::Approx(0.2f));
+    CHECK(loaded->vertices[0].blend_weights.z == doctest::Approx(0.3f));
+    CHECK(loaded->vertices[0].blend_weights.w == doctest::Approx(0.4f));
+
+    REQUIRE(loaded->materials.size() == 1u);
+    const auto& lm = loaded->materials[0];
+    CHECK(lm.base_texture3_idx == 2u);
+    CHECK(lm.base_texture4_idx == 3u);
+    CHECK(lm.bump_texture2_idx == 5u);
+    CHECK(lm.bump_texture3_idx == 6u);
+    CHECK(lm.bump_texture4_idx == 7u);
+    CHECK(lm.layer_uv_scale[1].x == doctest::Approx(2.0f));
+    CHECK(lm.layer_uv_scale[1].y == doctest::Approx(2.5f));
+    CHECK(lm.layer_uv_scale[2].x == doctest::Approx(0.5f));
+    CHECK(lm.layer_uv_scale[3].y == doctest::Approx(3.0f));
+    CHECK(lm.fresnel_power == doctest::Approx(3.5f));
+    CHECK(lm.min_reflectivity == doctest::Approx(0.05f));
+    CHECK(lm.max_reflectivity == doctest::Approx(0.45f));
+    CHECK(lm.reflect_amount == doctest::Approx(0.25f));
+    CHECK(lm.reflect_tint.x == doctest::Approx(0.8f));
+    CHECK(lm.reflect_tint.y == doctest::Approx(0.9f));
+    CHECK(lm.reflect_tint.z == doctest::Approx(1.0f));
+    CHECK(lm.flow_color.x == doctest::Approx(0.2f));
+    CHECK(lm.flow_color.y == doctest::Approx(0.95f));
+    CHECK(lm.flow_color.z == doctest::Approx(0.7f));
+
+    // Patch version field in header from 18 to 17 and confirm rejection
+    {
+        std::fstream fs(cache_path, std::ios::in | std::ios::out | std::ios::binary);
+        REQUIRE(fs.is_open());
+        const uint32_t v17 = 17u;
+        fs.seekp(4, std::ios::beg);
+        fs.write(reinterpret_cast<const char*>(&v17), sizeof(v17));
+    }
+    auto rejected = slw::scene::load_scene_cache(cache_path, k_fp);
+    CHECK(!rejected.has_value());
+}
+
+TEST_CASE("4-way blend weight normalization clamps missing layers and handles zero-sum") {
+    // Arbitrary weights normalize to sum 1.0
+    const glm::vec4 norm = slw::scene::normalize_4way_blend_weights(glm::vec4(2.0f, 3.0f, 1.0f, 4.0f), true, true);
+    CHECK(norm.x == doctest::Approx(0.2f));
+    CHECK(norm.y == doctest::Approx(0.3f));
+    CHECK(norm.z == doctest::Approx(0.1f));
+    CHECK(norm.w == doctest::Approx(0.4f));
+
+    // Missing layer 4 clamps w to 0 before renormalizing
+    const glm::vec4 no_l4 = slw::scene::normalize_4way_blend_weights(glm::vec4(1.0f, 2.0f, 1.0f, 4.0f), true, false);
+    CHECK(no_l4.x == doctest::Approx(0.25f));
+    CHECK(no_l4.y == doctest::Approx(0.50f));
+    CHECK(no_l4.z == doctest::Approx(0.25f));
+    CHECK(no_l4.w == doctest::Approx(0.0f));
+
+    // Zero-sum (or all weights on missing layers) falls back to {1, 0, 0, 0}
+    const glm::vec4 zero = slw::scene::normalize_4way_blend_weights(glm::vec4(0.0f, 0.0f, 0.0f, 0.0f), true, true);
+    CHECK(zero.x == doctest::Approx(1.0f));
+    CHECK(zero.y == doctest::Approx(0.0f));
+    CHECK(zero.z == doctest::Approx(0.0f));
+    CHECK(zero.w == doctest::Approx(0.0f));
+
+    const glm::vec4 only_missing =
+        slw::scene::normalize_4way_blend_weights(glm::vec4(0.0f, 0.0f, 0.0f, 1.0f), true, false);
+    CHECK(only_missing.x == doctest::Approx(1.0f));
+    CHECK(only_missing.w == doctest::Approx(0.0f));
+}
+
+TEST_CASE("Black Mesa dynamic lights newLight_Point, newLight_Spot, newLight_Dir, and env_cascade_light ingestion") {
+    TempDirGuard tmp("bms_lights");
+    slw::vfs::FileSystem vfs;
+    vfs.add_game_loose_dir(tmp.path);
+
+    const std::string ent_text = R"(
+{
+"classname" "newLight_Point"
+"targetname" "pt_lamp"
+"origin" "100 200 300"
+"LightColor" "184 200 226 1"
+"Intensity" "250"
+"Range" "500"
+"Weight" "1.0"
+"style" "2"
+"Enabled" "1"
+}
+{
+"classname" "newLight_Spot"
+"targetname" "sp_lamp"
+"origin" "10 20 30"
+"angles" "-45 90 0"
+"LightColor" "255 128 0 1"
+"Intensity" "6500"
+"Range" "400"
+"Weight" "1.0"
+"theta" "30"
+"phi" "60"
+"angularFallOff" "2"
+"style" "0"
+"Enabled" "1"
+}
+{
+"classname" "env_cascade_light"
+"origin" "0 0 1000"
+"angles" "45 180 0"
+"color" "247 203 138 325"
+"StartDisabled" "0"
+}
+{
+"classname" "newLight_Dir"
+"origin" "0 0 900"
+"angles" "30 90 0"
+"ColorRays" "255 215 179 255"
+"Weight" "1.0"
+"Exposure" "2.0"
+}
+)";
+    auto ents = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(ents.has_value());
+
+    slw::formats::BspFile bsp{};
+    bsp.version = 20;
+    bsp.using_hdr = true;
+    bsp.entities = std::move(*ents);
+
+    slw::scene::SceneBuildOptions opt{};
+    opt.decode_textures = false;
+    auto scene_res = slw::scene::build_world_scene(bsp, vfs, "bms_lights_test", opt);
+    REQUIRE(scene_res.has_value());
+
+    // Both newLight_Point and newLight_Spot must appear in dynamic_lights as non-baked dynamic lights
+    REQUIRE(scene_res->dynamic_lights.size() == 2u);
+    const auto& pt = scene_res->dynamic_lights[0];
+    CHECK(pt.kind == slw::ecs::LightKind::Point);
+    CHECK(pt.origin.x == doctest::Approx(100.0f));
+    CHECK(pt.origin.y == doctest::Approx(200.0f));
+    CHECK(pt.origin.z == doctest::Approx(300.0f));
+    CHECK(pt.radius == doctest::Approx(500.0f));
+    CHECK(pt.style_index == 2);
+    CHECK(pt.intensity > 0.0f);
+    CHECK((pt.flags & slw::ecs::k_light_flag_dynamic) != 0u);
+    CHECK((pt.flags & slw::ecs::k_light_flag_baked_in_lightmap) == 0u);
+    CHECK((pt.flags & slw::ecs::k_light_flag_enabled) != 0u);
+
+    const auto& sp = scene_res->dynamic_lights[1];
+    CHECK(sp.kind == slw::ecs::LightKind::Spot);
+    CHECK(sp.origin.x == doctest::Approx(10.0f));
+    CHECK(sp.radius == doctest::Approx(400.0f));
+    CHECK(sp.stop_dot == doctest::Approx(std::cos(glm::radians(15.0f))).epsilon(0.01));
+    CHECK(sp.stop_dot2 == doctest::Approx(std::cos(glm::radians(30.0f))).epsilon(0.01));
+    CHECK(sp.spot_exponent == doctest::Approx(2.0f));
+    CHECK((sp.flags & slw::ecs::k_light_flag_dynamic) != 0u);
+    CHECK((sp.flags & slw::ecs::k_light_flag_baked_in_lightmap) == 0u);
+
+    // env_cascade_light populates sun_light when no BSP Skylight is present
+    REQUIRE(scene_res->sun_light.has_value());
+    CHECK(scene_res->sun_light->intensity > 0.0f);
+    CHECK(glm::length(scene_res->sun_light->dir_to_sun) == doctest::Approx(1.0f));
+    // Positive Source pitch (45 deg) shines downward (-Z), so dir_to_sun has +Z
+    CHECK(scene_res->sun_light->dir_to_sun.z > 0.5f);
+
+    // Also verify newLight_Dir alone populates sun_light when no env_cascade_light is present
+    const std::string dir_only_text = R"(
+{
+"classname" "newLight_Dir"
+"origin" "0 0 900"
+"angles" "35 45 0"
+"ColorRays" "255 215 179 255"
+"Weight" "1.0"
+"Exposure" "2.0"
+}
+)";
+    auto dir_ents = slw::formats::parse_entity_lump(dir_only_text);
+    REQUIRE(dir_ents.has_value());
+    slw::formats::BspFile dir_bsp{};
+    dir_bsp.version = 20;
+    dir_bsp.entities = std::move(*dir_ents);
+    auto dir_scene = slw::scene::build_world_scene(dir_bsp, vfs, "bms_dir_only", opt);
+    REQUIRE(dir_scene.has_value());
+    REQUIRE(dir_scene->sun_light.has_value());
+    CHECK(dir_scene->sun_light->intensity > 0.0f);
+    CHECK(dir_scene->sun_light->dir_to_sun.z > 0.4f);
 }

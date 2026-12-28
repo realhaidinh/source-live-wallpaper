@@ -471,7 +471,7 @@ inline GpuWorldVertex pack_world_vertex(const scene::WorldVertex& v) noexcept {
     g.base_uv = v.base_uv;
     g.lightmap_uv[0] = pack_unorm16(v.lightmap_uv.x);
     g.lightmap_uv[1] = pack_unorm16(v.lightmap_uv.y);
-    g.blend_alpha = pack_unorm16(v.blend_alpha);
+    g.blend_alpha = pack_unorm16(v.blend_weights.y);
     g.bump_lm_stride_u = scene::float_to_half(v.bump_lm_stride_u);
     return g;
 }

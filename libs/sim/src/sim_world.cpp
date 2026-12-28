@@ -33,7 +33,8 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "env_sprite")) return SimEntityKind::EnvSprite;
     if (util::equals_ignore_case(cls, "env_physimpact")) return SimEntityKind::EnvPhysImpact;
     if (util::equals_ignore_case(cls, "light") || util::equals_ignore_case(cls, "light_spot") ||
-        util::equals_ignore_case(cls, "light_dynamic") || util::equals_ignore_case(cls, "point_spotlight")) {
+        util::equals_ignore_case(cls, "light_dynamic") || util::equals_ignore_case(cls, "point_spotlight") ||
+        util::equals_ignore_case(cls, "newLight_Point") || util::equals_ignore_case(cls, "newLight_Spot")) {
         return SimEntityKind::Light;
     }
     if (util::equals_ignore_case(cls, "path_track")) return SimEntityKind::PathTrack;
@@ -462,15 +463,19 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             const bool is_bird = util::equals_ignore_case(class_name, "npc_crow") ||
                                  util::equals_ignore_case(class_name, "npc_pigeon") ||
                                  util::equals_ignore_case(class_name, "npc_seagull");
-            const bool is_heli = util::equals_ignore_case(class_name, "npc_helicopter");
+            const bool is_heli = util::equals_ignore_case(class_name, "npc_helicopter") ||
+                                 util::equals_ignore_case(class_name, "npc_apache");
             const bool is_flyer = is_bird || util::equals_ignore_case(class_name, "npc_cscanner") || is_heli ||
-                                  util::equals_ignore_case(class_name, "npc_combinegunship");
+                                  util::equals_ignore_case(class_name, "npc_combinegunship") ||
+                                  util::equals_ignore_case(class_name, "npc_protozoan");
             const bool is_antlion = util::equals_ignore_case(class_name, "npc_antlion");
             npc.hull = is_flyer ? NpcHullKind::Air : NpcHullKind::Ground;
             npc.is_helicopter = is_heli;
             npc.is_stationary = util::equals_ignore_case(class_name, "npc_combine_camera") ||
                                 util::equals_ignore_case(class_name, "npc_turret_floor") ||
-                                util::equals_ignore_case(class_name, "npc_antlion_grub");
+                                util::equals_ignore_case(class_name, "npc_antlion_grub") ||
+                                util::equals_ignore_case(class_name, "npc_furniture") ||
+                                util::equals_ignore_case(class_name, "npc_abrams");
             npc.walk_speed = is_heli ? 480.0f : (is_flyer ? 130.0f : (is_antlion ? 110.0f : 68.0f));
             npc.run_speed = is_heli ? 850.0f : (is_flyer ? 220.0f : (is_antlion ? 260.0f : 160.0f));
             npc.walk_ref_speed = npc.walk_speed;

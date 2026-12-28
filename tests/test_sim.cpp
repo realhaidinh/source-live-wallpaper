@@ -1587,3 +1587,112 @@ TEST_CASE("SimWorld stress motion analytical quaternion matches direction_to_qan
     }
     CHECK(checked == 8u);
 }
+
+TEST_CASE("SimWorld Black Mesa NPCs and creature skeletons without head pose params spawn and tick cleanly") {
+    const std::string ent_text = R"(
+{
+"classname" "npc_human_scientist"
+"targetname" "sci_1"
+"origin" "0 0 0"
+"angles" "0 0 0"
+}
+{
+"classname" "npc_xort"
+"targetname" "vort_1"
+"origin" "100 0 0"
+"angles" "0 180 0"
+}
+{
+"classname" "npc_headcrab"
+"targetname" "crab_1"
+"origin" "200 0 0"
+"angles" "0 90 0"
+}
+{
+"classname" "npc_apache"
+"targetname" "heli_1"
+"origin" "0 0 500"
+"angles" "0 0 0"
+}
+{
+"classname" "npc_furniture"
+"targetname" "phone_1"
+"origin" "50 50 0"
+"model" "models/props_office/office_phone.mdl"
+}
+{
+"classname" "newLight_Point"
+"targetname" "bms_pt"
+"origin" "0 0 120"
+"LightColor" "200 220 255 1"
+"Intensity" "200"
+"Range" "400"
+"Enabled" "1"
+}
+)";
+    auto list_res = slw::formats::parse_entity_lump(ent_text);
+    REQUIRE(list_res.has_value());
+
+    // Minimal creature skeleton with 1 bone, 1 idle sequence, and NO pose parameters at all.
+    slw::formats::ParsedSkeleton minimal_skel{};
+    minimal_skel.model_path = "models/xenians/headcrab.mdl";
+    slw::formats::BoneDesc root_bone{};
+    root_bone.name = "root";
+    root_bone.parent = -1;
+    minimal_skel.bones.push_back(root_bone);
+    slw::formats::SequenceDesc idle_seq{};
+    idle_seq.name = "Idle01";
+    minimal_skel.sequences.push_back(idle_seq);
+    // pose_params intentionally empty!
+
+    std::vector<slw::formats::ParsedSkeleton> skels;
+    skels.push_back(minimal_skel);
+
+    std::vector<slw::sim::EntitySkeletonBinding> bindings;
+    for (uint32_t i = 0; i < 5u; ++i) {
+        slw::sim::EntitySkeletonBinding b{};
+        b.entity_id = i;
+        b.skeleton_index = 0u;
+        b.initial_sequence = 0;
+        bindings.push_back(b);
+    }
+
+    slw::sim::SimWorld world;
+    world.load(*list_res);
+    world.set_skeleton_data(skels, bindings);
+
+    const entt::entity sci = world.find_first_handle_by_target("sci_1");
+    const entt::entity vort = world.find_first_handle_by_target("vort_1");
+    const entt::entity crab = world.find_first_handle_by_target("crab_1");
+    const entt::entity heli = world.find_first_handle_by_target("heli_1");
+    const entt::entity phone = world.find_first_handle_by_target("phone_1");
+    const entt::entity bms_pt = world.find_first_handle_by_target("bms_pt");
+    REQUIRE((sci != entt::null));
+    REQUIRE((vort != entt::null));
+    REQUIRE((crab != entt::null));
+    REQUIRE((heli != entt::null));
+    REQUIRE((phone != entt::null));
+    REQUIRE((bms_pt != entt::null));
+
+    CHECK(world.registry().any_of<slw::sim::NpcComponent>(sci));
+    CHECK(world.registry().any_of<slw::sim::NpcComponent>(vort));
+    CHECK(world.registry().any_of<slw::sim::NpcComponent>(crab));
+    CHECK(world.registry().get<slw::sim::NpcComponent>(heli).hull == slw::sim::NpcHullKind::Air);
+    CHECK(world.registry().get<slw::sim::NpcComponent>(heli).is_helicopter);
+    CHECK(world.registry().get<slw::sim::NpcComponent>(phone).is_stationary);
+    REQUIRE(world.registry().any_of<slw::ecs::LightComponent>(bms_pt));
+    CHECK((world.registry().get<slw::ecs::LightComponent>(bms_pt).flags & slw::ecs::k_light_flag_dynamic) != 0u);
+    CHECK((world.registry().get<slw::ecs::LightComponent>(bms_pt).flags & slw::ecs::k_light_flag_baked_in_lightmap) ==
+          0u);
+
+    // Enable head tracking cursor stimulus and tick 10 steps cleanly without crashing
+    slw::sim::CursorLookInput cursor{};
+    cursor.active = true;
+    cursor.norm_pos = glm::vec2(0.6f, 0.4f);
+    cursor.viewport_aspect = 16.0f / 9.0f;
+    world.set_cursor_look(cursor);
+    for (int step = 0; step < 10; ++step) {
+        world.step(0.05);
+    }
+    CHECK(world.active_npc_count() == 5u);
+}
