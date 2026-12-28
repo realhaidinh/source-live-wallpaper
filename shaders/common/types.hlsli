@@ -45,9 +45,9 @@ static const uint SLW_FROXEL_X                = 160u;
 static const uint SLW_FROXEL_Y                = 90u;
 static const uint SLW_FROXEL_Z                = 64u;
 static const uint SLW_FRAME_META_CONTACT                = 1u << 1u;
-static const uint SLW_FRAME_META_RT_CONTACT             = 1u << 2u;
 static const uint SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE = 1u << 5u;
 static const uint SLW_FRAME_META_HAS_NONBAKED_DIR       = 1u << 6u;
+static const uint SLW_FRAME_META_RT_CONTACT             = 1u << 7u;
 static const uint SLW_FRAME_META_TLAS_SLOT_SHIFT        = 8u;
 
 float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)

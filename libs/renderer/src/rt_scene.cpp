@@ -138,6 +138,10 @@ void RtScene::unload_scene() {
         }
     }
 
+    if (m_skinned_rt_ib.is_valid()) {
+        m_rhi->destroy_buffer(m_skinned_rt_ib);
+        m_skinned_rt_ib = {};
+    }
     m_skinned_ib_addr = 0;
     m_total_rt_skinned_vertices = 0u;
     m_max_tlas_instances = 0u;
@@ -371,27 +375,45 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
 
     // 4. Allocate 3-slot ring buffers & dynamic BLASes for animated skinned characters
     uint64_t total_skinned_scratch_per_frame = 0u;
-    if (!input.skinned_entities.empty() && input.skinned_vb.is_valid() && input.skinned_ib.is_valid() &&
-        input.skinned_vertex_count > 0u) {
-        m_skinned_ib_addr = m_rhi->get_buffer_device_address(input.skinned_ib);
-        m_skinned_index_type = input.skinned_index_type;
-
+    if (!input.skinned_entities.empty() && input.skinned_vb.is_valid() && input.skinned_vertex_count > 0u) {
+        std::vector<uint32_t> merged_skinned_indices;
         uint32_t dst_cursor = 0u;
         for (const auto& se : input.skinned_entities) {
-            if (se.vertex_count == 0u || se.batches.empty()) continue;
+            if (se.vertex_count == 0u || se.batches.empty() || se.local_indices.empty()) continue;
+            const uint32_t idx_base = static_cast<uint32_t>(merged_skinned_indices.size());
+            merged_skinned_indices.insert(merged_skinned_indices.end(), se.local_indices.begin(),
+                                          se.local_indices.end());
+
             SkinnedEntityRt entry{};
             entry.entity_id = se.entity_id;
             entry.src_vertex_offset = se.src_vertex_offset;
             entry.dst_vertex_offset = dst_cursor;
             entry.vertex_count = se.vertex_count;
             entry.batches = se.batches;
+            for (auto& b : entry.batches) {
+                b.first_index += idx_base;
+                b.vertex_offset = dst_cursor;
+            }
             dst_cursor += se.vertex_count;
             m_skinned_lookup[se.entity_id] = m_skinned_entities.size();
             m_skinned_entities.push_back(std::move(entry));
         }
         m_total_rt_skinned_vertices = dst_cursor;
 
-        if (m_total_rt_skinned_vertices > 0u) {
+        if (m_total_rt_skinned_vertices > 0u && !merged_skinned_indices.empty()) {
+            rhi::BufferDesc sib_desc{};
+            sib_desc.size_bytes = static_cast<uint64_t>(merged_skinned_indices.size()) * sizeof(uint32_t);
+            sib_desc.usage = rhi::k_buffer_usage_index | rhi::k_buffer_usage_device_address |
+                             rhi::k_buffer_usage_accel_input;
+            sib_desc.debug_name = "rt_skinned_ib";
+            auto sib_res = m_rhi->create_buffer(sib_desc, std::as_bytes(std::span<const uint32_t>(merged_skinned_indices)));
+            if (!sib_res) {
+                unload_scene();
+                return std::unexpected(sib_res.error());
+            }
+            m_skinned_rt_ib = *sib_res;
+            m_skinned_ib_addr = m_rhi->get_buffer_device_address(m_skinned_rt_ib);
+
             const uint64_t pos_buf_bytes =
                 static_cast<uint64_t>(m_total_rt_skinned_vertices) * k_rt_skinned_pos_stride;
             for (uint32_t s = 0; s < k_ring_slots; ++s) {
@@ -426,7 +448,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
                     g.geometry.triangles.vertexData.deviceAddress = m_skinned_rt_pos_addrs[0];
                     g.geometry.triangles.vertexStride = k_rt_skinned_pos_stride;
                     g.geometry.triangles.maxVertex = m_total_rt_skinned_vertices - 1u;
-                    g.geometry.triangles.indexType = m_skinned_index_type;
+                    g.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
                     g.geometry.triangles.indexData.deviceAddress = m_skinned_ib_addr;
                     geoms.push_back(g);
                     max_prims.push_back(b.index_count / 3u);
@@ -648,8 +670,6 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
 
                 for (const auto& b : se.batches) {
                     if (b.index_count < 3u || !is_sub_batch_active(b, sf.body_group)) continue;
-                    const uint32_t local_first_v =
-                        se.dst_vertex_offset + (b.vertex_offset - se.src_vertex_offset);
 
                     VkAccelerationStructureGeometryKHR g{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
                     g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
@@ -659,15 +679,15 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
                     g.geometry.triangles.vertexData.deviceAddress = pos_addr;
                     g.geometry.triangles.vertexStride = k_rt_skinned_pos_stride;
                     g.geometry.triangles.maxVertex = m_total_rt_skinned_vertices - 1u;
-                    g.geometry.triangles.indexType = m_skinned_index_type;
+                    g.geometry.triangles.indexType = VK_INDEX_TYPE_UINT32;
                     g.geometry.triangles.indexData.deviceAddress = m_skinned_ib_addr;
                     m_scratch_geoms.push_back(g);
 
-                    m_scratch_ranges.push_back(rt_detail::compute_as_range_info(b.first_index, b.index_count,
-                                                                                local_first_v, m_skinned_index_type));
+                    m_scratch_ranges.push_back(rt_detail::compute_as_range_info(
+                        b.first_index, b.index_count, se.dst_vertex_offset, VK_INDEX_TYPE_UINT32));
                     topo_hash = util::fnv1a_64_update_u64(
                         topo_hash, (static_cast<uint64_t>(b.first_index) << 32u) | b.index_count);
-                    topo_hash = util::fnv1a_64_update_u64(topo_hash, local_first_v);
+                    topo_hash = util::fnv1a_64_update_u64(topo_hash, se.dst_vertex_offset);
                 }
                 if (m_scratch_geoms.empty()) continue;
 

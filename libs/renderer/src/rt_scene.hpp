@@ -107,7 +107,8 @@ struct RtSkinnedEntityInput {
     uint32_t entity_id = 0u;
     uint32_t src_vertex_offset = 0u;
     uint32_t vertex_count = 0u;
-    std::vector<RtSkinnedSubBatch> batches;
+    std::vector<RtSkinnedSubBatch> batches; // first_index indexes into local_indices; vertex_offset ignored
+    std::vector<uint32_t> local_indices;    // 0-based vertex indices in [0, vertex_count)
 };
 
 struct RtStaticSceneInput {
@@ -125,9 +126,7 @@ struct RtStaticSceneInput {
     std::vector<RtRigidPropInstanceInput> rigid_props;
 
     rhi::BufferHandle skinned_vb{};
-    rhi::BufferHandle skinned_ib{};
     uint32_t skinned_vertex_count = 0u;
-    VkIndexType skinned_index_type = VK_INDEX_TYPE_UINT32;
     std::vector<RtSkinnedEntityInput> skinned_entities;
 };
 
@@ -240,8 +239,8 @@ private:
     std::vector<VkAccelerationStructureInstanceKHR> m_static_instances;
 
     // Skinned character RT state (3-slot ring buffered)
+    rhi::BufferHandle m_skinned_rt_ib{};
     VkDeviceAddress m_skinned_ib_addr = 0;
-    VkIndexType m_skinned_index_type = VK_INDEX_TYPE_UINT32;
     uint32_t m_total_rt_skinned_vertices = 0u;
     std::array<rhi::BufferHandle, k_ring_slots> m_skinned_rt_pos_buffers{};
     std::array<VkDeviceAddress, k_ring_slots> m_skinned_rt_pos_addrs{};
