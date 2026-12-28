@@ -113,4 +113,18 @@ TEST_CASE("RtScene alpha-test flags, geometry metadata packing, and Sync2 RT bar
     CHECK((b.srcStageMask & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR) != 0u);
     CHECK((b.dstStageMask & VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR) != 0u);
 }
+
+TEST_CASE("RtPipeline half-res extent rounds up for odd viewports (Review Focus #5)") {
+    const auto e1 = slw::renderer::rt_detail::compute_half_res_extent(1920u, 1080u);
+    CHECK(e1.first == 960u);
+    CHECK(e1.second == 540u);
+
+    const auto e2 = slw::renderer::rt_detail::compute_half_res_extent(1281u, 721u);
+    CHECK(e2.first == 641u);
+    CHECK(e2.second == 361u);
+
+    const auto e3 = slw::renderer::rt_detail::compute_half_res_extent(1u, 1u);
+    CHECK(e3.first == 1u);
+    CHECK(e3.second == 1u);
+}
 #endif

@@ -122,6 +122,10 @@ compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t verte
     return (value + alignment - 1u) & ~(alignment - 1u);
 }
 
+[[nodiscard]] inline std::pair<uint32_t, uint32_t> compute_half_res_extent(uint32_t width, uint32_t height) noexcept {
+    return { width > 1u ? ((width + 1u) / 2u) : 1u, height > 1u ? ((height + 1u) / 2u) : 1u };
+}
+
 [[nodiscard]] inline VkMemoryBarrier2 make_skin_to_blas_barrier() noexcept {
     VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;

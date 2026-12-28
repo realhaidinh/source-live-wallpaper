@@ -1,0 +1,701 @@
+#define SLW_RT_PIPELINE 1
+#define SLW_WATER_DEPTH_1X 1
+#include "common/types.hlsli"
+
+[[vk::push_constant]]
+RtTracePushConstants g_pc;
+
+struct ReflectPayload
+{
+    float3 color;
+    uint   hit; // 0 = miss, 1 = hit
+};
+
+struct ShadowPayload
+{
+    float hitT; // < 0 = miss, >= 0 = hit distance
+};
+
+// -----------------------------------------------------------------------------
+// Helpers: vertex/index fetch, skybox sampling, lighting, fog
+// -----------------------------------------------------------------------------
+uint FetchIndex(uint bufSlot, uint indexPos, bool isU16)
+{
+    if (isU16)
+    {
+        uint byteOff = indexPos * 2u;
+        uint word = g_rtGeoBuffers[bufSlot].Load(byteOff & ~3u);
+        return ((byteOff & 2u) != 0u) ? (word >> 16u) : (word & 0xFFFFu);
+    }
+    return g_rtGeoBuffers[bufSlot].Load(indexPos * 4u);
+}
+
+uint3 FetchTriangleIndices(uint bufSlot, RtGeometryMeta geom, uint primIdx)
+{
+    bool isU16 = (geom.flags & SLW_RT_GEOM_FLAG_INDEX_U16) != 0u;
+    uint base = geom.firstIndex + primIdx * 3u;
+    uint i0 = FetchIndex(bufSlot, base + 0u, isU16) + geom.vertexOffset;
+    uint i1 = FetchIndex(bufSlot, base + 1u, isU16) + geom.vertexOffset;
+    uint i2 = FetchIndex(bufSlot, base + 2u, isU16) + geom.vertexOffset;
+    return uint3(i0, i1, i2);
+}
+
+float2 DecodeSnorm16x2(uint packed)
+{
+    int x = int(packed << 16u) >> 16;
+    int y = int(packed) >> 16;
+    return clamp(float2(float(x), float(y)) / 32767.0f, -1.0f, 1.0f);
+}
+
+float2 DecodeUnorm16x2(uint packed)
+{
+    return float2(float(packed & 0xFFFFu), float(packed >> 16u)) / 65535.0f;
+}
+
+float3 DecodeRgb9E5Rt(uint packed)
+{
+    float r = float(packed & 0x1FFu);
+    float g = float((packed >> 9u) & 0x1FFu);
+    float b = float((packed >> 18u) & 0x1FFu);
+    int e = int((packed >> 27u) & 0x1Fu) - 24;
+    return float3(r, g, b) * exp2(float(e));
+}
+
+float3 EvalAmbientCubeRt(float3 n, PropLightingEntry entry)
+{
+    float3 n2 = n * n;
+    float3 x = (n.x >= 0.0f) ? entry.ambientCube[0].rgb : entry.ambientCube[1].rgb;
+    float3 y = (n.y >= 0.0f) ? entry.ambientCube[2].rgb : entry.ambientCube[3].rgb;
+    float3 z = (n.z >= 0.0f) ? entry.ambientCube[4].rgb : entry.ambientCube[5].rgb;
+    return n2.x * x + n2.y * y + n2.z * z;
+}
+
+float3 EvalDynamicLightsRt(float3 worldPos, float3 N)
+{
+    float3 accum = float3(0.0f, 0.0f, 0.0f);
+    // Directional non-baked lights
+    uint dirCount = g_frame.lightCountsAndFlags.y;
+    uint dirOffset = g_frame.lightCountsAndFlags.z;
+    for (uint d = 0u; d < dirCount; ++d)
+    {
+        GpuLightData L = g_lights[dirOffset + d];
+        if ((L.flags & SLW_LIGHT_FLAG_ENABLED) == 0u || (L.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+        float ndl = saturate(dot(N, L.position));
+        accum += L.color * ndl;
+    }
+
+    // Non-baked point/spot lights (outside screen-space cluster frustum, so cull by sphere directly)
+    uint totalLights = min(g_frame.lightCountsAndFlags.x, 128u);
+    for (uint i = 0u; i < totalLights; ++i)
+    {
+        GpuLightData L = g_lights[i];
+        if ((L.flags & SLW_LIGHT_FLAG_ENABLED) == 0u || (L.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+        if (L.type == SLW_LIGHT_DIRECTIONAL) continue;
+
+        float3 toLight = L.position - worldPos;
+        float distSq = dot(toLight, toLight);
+        float maxR = max(L.radius, 1.0f);
+        if (distSq >= maxR * maxR || distSq < 1e-6f) continue;
+
+        float invDist = rsqrt(distSq);
+        float dist = distSq * invDist;
+        float3 dir = toLight * invDist;
+        float ndl = saturate(dot(N, dir));
+        if (ndl <= 0.0f) continue;
+
+        float denom = L.constantAttn + L.linearAttn * dist + L.quadraticAttn * distSq;
+        float atten = (denom > 1e-4f) ? rcp(denom) : 0.0f;
+        float r2 = saturate(distSq / (maxR * maxR));
+        float win = saturate(1.0f - r2 * r2);
+        atten *= (win * win);
+
+        if (L.type == SLW_LIGHT_SPOT)
+        {
+            float2 dots = UnpackHalf2(L.packedSpotDots);
+            float cosAng = dot(-dir, L.spotDir);
+            atten *= smoothstep(dots.y, max(dots.x, dots.y + 1e-4f), cosAng);
+        }
+        accum += L.color * (ndl * atten);
+    }
+    return accum;
+}
+
+float3 Sample2DSkyboxRt(float3 dir)
+{
+    float3 d = normalize(dir);
+    float3 ad = abs(d);
+    uint faceTex = g_frame.skyFaceTex03.x;
+    float2 st = float2(0.0f, 0.0f);
+
+    // Matches skybox.hlsl Source Z-up face orientation:
+    // 0: bk (+Y) right=+X, up=+Z
+    // 1: dn (-Z) right=-Y, up=+X
+    // 2: ft (-Y) right=-X, up=+Z
+    // 3: lf (-X) right=+Y, up=+Z
+    // 4: rt (+X) right=-Y, up=+Z
+    // 5: up (+Z) right=-Y, up=-X
+    if (ad.y >= ad.x && ad.y >= ad.z)
+    {
+        if (d.y >= 0.0f)
+        {
+            faceTex = g_frame.skyFaceTex03.x; // bk
+            st = float2(d.x, d.z) / max(ad.y, 1e-5f);
+        }
+        else
+        {
+            faceTex = g_frame.skyFaceTex03.z; // ft
+            st = float2(-d.x, d.z) / max(ad.y, 1e-5f);
+        }
+    }
+    else if (ad.x >= ad.y && ad.x >= ad.z)
+    {
+        if (d.x >= 0.0f)
+        {
+            faceTex = g_frame.skyFaceTex45AndHdr.x; // rt
+            st = float2(-d.y, d.z) / max(ad.x, 1e-5f);
+        }
+        else
+        {
+            faceTex = g_frame.skyFaceTex03.w; // lf
+            st = float2(d.y, d.z) / max(ad.x, 1e-5f);
+        }
+    }
+    else
+    {
+        if (d.z >= 0.0f)
+        {
+            faceTex = g_frame.skyFaceTex45AndHdr.y; // up
+            st = float2(-d.y, -d.x) / max(ad.z, 1e-5f);
+        }
+        else
+        {
+            faceTex = g_frame.skyFaceTex03.y; // dn
+            st = float2(-d.y, d.x) / max(ad.z, 1e-5f);
+        }
+    }
+
+    float2 uv = float2(st.x * 0.5f + 0.5f, 0.5f - st.y * 0.5f);
+    float vScale = asfloat(g_frame.skyFaceTex45AndHdr.w);
+    // Side faces (bk, ft, lf, rt) use vScale; up/dn stay 1.0
+    bool isSide = !(ad.z > ad.x && ad.z > ad.y);
+    float2 sampleUv = float2(saturate(uv.x), saturate(uv.y * (isSide ? vScale : 1.0f)));
+    float4 tex = g_textures[NonUniformResourceIndex(faceTex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_CLAMP], sampleUv, 0.0f);
+    float3 sky = tex.rgb;
+    if (g_frame.skyFaceTex45AndHdr.z == 2u)
+    {
+        sky = pow(max(tex.rgb, 0.0f), 2.2f) * (tex.a * 16.0f);
+    }
+    return sky;
+}
+
+float3 ReconstructWorldPos(float2 uv, float rawDepth)
+{
+    // Vulkan negative-height viewport: +Y clip maps to v=0 (top), -Y clip maps to v=1 (bottom).
+    float4 clip = float4(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f, rawDepth, 1.0f);
+    float4 wp = mul(g_frame.invViewProj, clip);
+    return wp.xyz / max(wp.w, 1e-5f);
+}
+
+float LinearizeDepthRt(float ndcDepth, float zNear, float zFar)
+{
+    return (zNear * zFar) / max(zFar - ndcDepth * (zFar - zNear), 1e-4f);
+}
+
+float3 TraceReflectionRay(float3 origin, float3 reflDir, float viewDepth)
+{
+    ReflectPayload payload;
+    payload.color = float3(0.0f, 0.0f, 0.0f);
+    payload.hit = 0u;
+
+    RayDesc ray;
+    ray.Origin = origin;
+    ray.Direction = reflDir;
+    ray.TMin = max(0.5f, viewDepth * 0.001f);
+    ray.TMax = g_pc.maxReflectDist;
+
+    TraceRay(
+        g_tlas[g_pc.tlasSlot],
+        RAY_FLAG_NONE,
+        0xFFu,
+        0u, // RayContributionToHitGroupIndex = 0 (reflection hit groups 0..2)
+        0u, // MultiplierForGeometryContributionToHitGroupIndex = 0
+        0u, // MissShaderIndex = 0 (MissReflect)
+        ray,
+        payload);
+
+    if (payload.hit != 0u)
+    {
+        return payload.color;
+    }
+
+    // Main-world miss -> optional 3D skybox TLAS (slot 3), then 6-face 2D skybox fallback
+    if ((g_pc.flags & 1u) != 0u)
+    {
+        float skyScale = max(g_frame.viewportAndSkyScale.z, 1e-3f);
+        RayDesc skyRay;
+        skyRay.Origin = g_frame.skyCamPosAndFlags.xyz + (origin - g_frame.camPosAndTime.xyz) / skyScale;
+        skyRay.Direction = reflDir;
+        skyRay.TMin = 0.05f;
+        skyRay.TMax = g_pc.maxReflectDist;
+
+        TraceRay(
+            g_tlas[3],
+            RAY_FLAG_NONE,
+            0xFFu,
+            0u,
+            0u,
+            0u,
+            skyRay,
+            payload);
+        if (payload.hit != 0u)
+        {
+            return payload.color;
+        }
+    }
+
+    return Sample2DSkyboxRt(reflDir);
+}
+
+// -----------------------------------------------------------------------------
+// RayGen Shaders (SBT RayGen indices 0, 1, 2)
+// -----------------------------------------------------------------------------
+[shader("raygeneration")]
+void RayGenContactShadow()
+{
+    uint2 px = DispatchRaysIndex().xy;
+    if (px.x >= g_pc.traceExtent.x || px.y >= g_pc.traceExtent.y) return;
+
+    float rawD = g_textures[g_pc.depthTexIdx].Load(int3(px, 0)).r;
+    if (rawD >= 0.99999f)
+    {
+        g_rwTex2DFloat[g_pc.outRwSlot][px] = 1.0f;
+        return;
+    }
+
+    float3 N = g_textures[g_pc.normalMaskTexIdx].Load(int3(px, 0)).xyz;
+    float nLenSq = dot(N, N);
+    if (nLenSq < 1e-4f)
+    {
+        g_rwTex2DFloat[g_pc.outRwSlot][px] = 1.0f;
+        return;
+    }
+    N *= rsqrt(nLenSq);
+
+    float3 sunDir = g_frame.sunDirAndIntensity.xyz;
+    float facing = dot(N, sunDir);
+    float viewDepth = LinearizeDepthRt(rawD, g_pc.zNear, g_pc.zFar);
+    if (facing <= 0.0f || viewDepth >= 2560.0f)
+    {
+        g_rwTex2DFloat[g_pc.outRwSlot][px] = 1.0f;
+        return;
+    }
+
+    float2 uv = (float2(px) + 0.5f) / float2(g_pc.traceExtent);
+    float3 worldPos = ReconstructWorldPos(uv, rawD);
+
+    ShadowPayload sp;
+    sp.hitT = -1.0f;
+
+    RayDesc ray;
+    ray.Origin = worldPos + N * max(0.35f, viewDepth * 0.0008f);
+    ray.Direction = sunDir;
+    ray.TMin = max(0.25f, viewDepth * 0.0005f);
+    ray.TMax = 56.0f;
+
+    TraceRay(
+        g_tlas[g_pc.tlasSlot],
+        RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+        0xFFu,
+        3u, // RayContributionToHitGroupIndex = 3 (shadow hit groups 3..5)
+        0u,
+        1u, // MissShaderIndex = 1 (MissShadow)
+        ray,
+        sp);
+
+    float vis = 1.0f;
+    if (sp.hitT >= 0.0f)
+    {
+        float tNorm = saturate(sp.hitT / 56.0f);
+        float fade = (1.0f - smoothstep(1024.0f, 2560.0f, viewDepth)) * smoothstep(0.0f, 0.25f, facing);
+        vis = 1.0f - 0.45f * fade * (1.0f - tNorm) * (1.0f - tNorm);
+    }
+    g_rwTex2DFloat[g_pc.outRwSlot][px] = vis;
+}
+
+[shader("raygeneration")]
+void RayGenOpaqueReflect()
+{
+    uint2 px = DispatchRaysIndex().xy;
+    if (px.x >= g_pc.traceExtent.x || px.y >= g_pc.traceExtent.y) return;
+
+    bool halfRes = (g_pc.flags & 2u) != 0u;
+    uint2 srcPx = halfRes ? min(px * 2u, g_pc.fullExtent - 1u) : px;
+
+    float4 nMask = g_textures[g_pc.normalMaskTexIdx].Load(int3(srcPx, 0));
+    if (nMask.w <= 1e-3f)
+    {
+        g_rwTex2D[g_pc.outRwSlot][px] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    float rawD = g_textures[g_pc.depthTexIdx].Load(int3(srcPx, 0)).r;
+    if (rawD >= 0.99999f)
+    {
+        g_rwTex2D[g_pc.outRwSlot][px] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    float2 uv = (float2(srcPx) + 0.5f) / float2(g_pc.fullExtent);
+    float3 worldPos = ReconstructWorldPos(uv, rawD);
+    float3 N = normalize(nMask.xyz);
+    float3 viewVec = worldPos - g_frame.camPosAndTime.xyz;
+    float viewDist = max(length(viewVec), 1e-4f);
+    float3 V = viewVec / viewDist;
+    float3 R = reflect(V, N);
+
+    float3 origin = worldPos + N * max(0.5f, viewDist * 0.001f);
+    float3 col = TraceReflectionRay(origin, R, viewDist);
+    g_rwTex2D[g_pc.outRwSlot][px] = float4(col, 1.0f);
+}
+
+[shader("raygeneration")]
+void RayGenWaterReflect()
+{
+    uint2 px = DispatchRaysIndex().xy;
+    if (px.x >= g_pc.traceExtent.x || px.y >= g_pc.traceExtent.y) return;
+
+    float4 nMask = g_textures[g_pc.normalMaskTexIdx].Load(int3(px, 0));
+    if (nMask.w <= 1e-3f)
+    {
+        g_rwTex2D[g_pc.outRwSlot][px] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    float rawD = g_textures[g_pc.depthTexIdx].Load(int3(px, 0)).r;
+    if (rawD >= 0.99999f)
+    {
+        g_rwTex2D[g_pc.outRwSlot][px] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        return;
+    }
+
+    float2 uv = (float2(px) + 0.5f) / float2(g_pc.traceExtent);
+    float3 worldPos = ReconstructWorldPos(uv, rawD);
+    float3 waveN = normalize(nMask.xyz);
+    float3 viewVec = worldPos - g_frame.camPosAndTime.xyz;
+    float viewDist = max(length(viewVec), 1e-4f);
+    float3 V = viewVec / viewDist;
+    float3 R = reflect(V, waveN);
+    // Keep reflected ray above horizontal water plane to avoid grazing self-hits into submerged geometry.
+    if (R.z < 0.01f)
+    {
+        R = normalize(float3(R.xy, 0.01f));
+    }
+
+    float3 origin = worldPos + float3(0.0f, 0.0f, max(0.75f, viewDist * 0.0015f));
+    float3 col = TraceReflectionRay(origin, R, viewDist);
+    g_rwTex2D[g_pc.outRwSlot][px] = float4(col, 1.0f);
+}
+
+// -----------------------------------------------------------------------------
+// Miss Shaders (SBT Miss indices 0, 1)
+// -----------------------------------------------------------------------------
+[shader("miss")]
+void MissReflect(inout ReflectPayload payload)
+{
+    payload.hit = 0u;
+}
+
+[shader("miss")]
+void MissShadow(inout ShadowPayload payload)
+{
+    payload.hitT = -1.0f;
+}
+
+// -----------------------------------------------------------------------------
+// AnyHit Shaders (Alpha-tested grates, fences, foliage — Reflect & Shadow payloads)
+// -----------------------------------------------------------------------------
+bool ShouldIgnoreWorldAlpha(BuiltInTriangleIntersectionAttributes attr)
+{
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    if ((geom.flags & SLW_RT_GEOM_FLAG_ALPHA_TEST) == 0u) return false;
+
+    WorldDrawData wd = g_worldDraws[geom.drawDataIndex];
+    uint3 idx = FetchTriangleIndices(1u, geom, PrimitiveIndex());
+    float2 uv0 = asfloat(g_rtGeoBuffers[0].Load2(idx.x * 32u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[0].Load2(idx.y * 32u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[0].Load2(idx.z * 32u + 16u));
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float2 uv = uv0 * w0 + uv1 * attr.barycentrics.x + uv2 * attr.barycentrics.y;
+
+    float alpha = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f).a * wd.tintAndAlpha.a;
+    return alpha < wd.alphaTestRef;
+}
+
+bool ShouldIgnoreRigidPropAlpha(BuiltInTriangleIntersectionAttributes attr)
+{
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    if ((geom.flags & SLW_RT_GEOM_FLAG_ALPHA_TEST) == 0u) return false;
+
+    PropDrawData pd = g_propDraws[geom.drawDataIndex];
+    uint3 idx = FetchTriangleIndices(3u, geom, PrimitiveIndex());
+    float2 uv0 = asfloat(g_rtGeoBuffers[2].Load2(idx.x * 28u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[2].Load2(idx.y * 28u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[2].Load2(idx.z * 28u + 16u));
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float2 uv = uv0 * w0 + uv1 * attr.barycentrics.x + uv2 * attr.barycentrics.y;
+
+    float alpha = g_textures[NonUniformResourceIndex(pd.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f).a * pd.tintAndAlpha.a;
+    return alpha < pd.alphaTestRef;
+}
+
+bool ShouldIgnoreSkinnedPropAlpha(BuiltInTriangleIntersectionAttributes attr)
+{
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    if ((geom.flags & SLW_RT_GEOM_FLAG_ALPHA_TEST) == 0u) return false;
+
+    PropDrawData pd = g_propDraws[geom.drawDataIndex];
+    uint3 idx = FetchTriangleIndices(5u, geom, PrimitiveIndex());
+    float2 uv0 = asfloat(g_rtGeoBuffers[4].Load2(idx.x * 32u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[4].Load2(idx.y * 32u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[4].Load2(idx.z * 32u + 16u));
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float2 uv = uv0 * w0 + uv1 * attr.barycentrics.x + uv2 * attr.barycentrics.y;
+
+    float alpha = g_textures[NonUniformResourceIndex(pd.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f).a * pd.tintAndAlpha.a;
+    return alpha < pd.alphaTestRef;
+}
+
+[shader("anyhit")]
+void AnyHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreWorldAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitRigidProp(inout ReflectPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreRigidPropAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreSkinnedPropAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitShadowWorld(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreWorldAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitShadowRigidProp(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreRigidPropAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitShadowSkinnedProp(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreSkinnedPropAlpha(attr)) IgnoreHit();
+}
+
+// -----------------------------------------------------------------------------
+// ClosestHit Shaders (World, RigidProp, SkinnedProp, Shadow)
+// -----------------------------------------------------------------------------
+[shader("closesthit")]
+void ClosestHitShadow(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    payload.hitT = RayTCurrent();
+}
+
+[shader("closesthit")]
+void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    WorldDrawData wd = g_worldDraws[geom.drawDataIndex];
+    uint3 idx = FetchTriangleIndices(1u, geom, PrimitiveIndex());
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float w1 = attr.barycentrics.x;
+    float w2 = attr.barycentrics.y;
+
+    float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 12u)));
+    float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 12u)));
+    float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 12u)));
+    float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
+    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
+
+    float2 uv0 = asfloat(g_rtGeoBuffers[0].Load2(idx.x * 32u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[0].Load2(idx.y * 32u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[0].Load2(idx.z * 32u + 16u));
+    float2 baseUv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+
+    float2 lm0 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 24u));
+    float2 lm1 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 24u));
+    float2 lm2 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 24u));
+    float2 lmUv = lm0 * w0 + lm1 * w1 + lm2 * w2;
+
+    float4 albedo = g_textures[NonUniformResourceIndex(wd.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+
+    if ((wd.flags & SLW_MAT_DISPLACEMENT) != 0u && (wd.flags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float b0 = float(g_rtGeoBuffers[0].Load(idx.x * 32u + 28u) & 0xFFFFu) / 65535.0f;
+        float b1 = float(g_rtGeoBuffers[0].Load(idx.y * 32u + 28u) & 0xFFFFu) / 65535.0f;
+        float b2 = float(g_rtGeoBuffers[0].Load(idx.z * 32u + 28u) & 0xFFFFu) / 65535.0f;
+        float blend = saturate(b0 * w0 + b1 * w1 + b2 * w2);
+        float4 albedo2 = g_textures[NonUniformResourceIndex(wd.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+        albedo = lerp(albedo, albedo2, blend);
+    }
+
+    float3 baseRgb = albedo.rgb * wd.tintAndAlpha.rgb;
+    float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+    bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_WORLD) || ((wd.flags & SLW_MAT_SKY3D) != 0u);
+
+    float3 rgb;
+    if ((wd.flags & SLW_MAT_UNLIT) != 0u)
+    {
+        rgb = baseRgb;
+    }
+    else
+    {
+        float3 lm = g_textures[NonUniformResourceIndex(wd.lightmapTexIndex)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], lmUv, 0.0f).rgb;
+        if (!isSky3D)
+        {
+            lm += EvalDynamicLightsRt(hitPos, worldN);
+        }
+        rgb = baseRgb * lm;
+        if ((wd.flags & SLW_MAT_SELF_ILLUM) != 0u &&
+            (wd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+        {
+            rgb = lerp(rgb, baseRgb, albedo.a);
+        }
+    }
+
+    uint fogFlags = wd.flags | (isSky3D ? SLW_MAT_SKY3D : 0u);
+    payload.color = EvalFog(hitPos, RayTCurrent(), rgb, fogFlags);
+    payload.hit = 1u;
+}
+
+[shader("closesthit")]
+void ClosestHitRigidProp(inout ReflectPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    PropDrawData pd = g_propDraws[geom.drawDataIndex];
+    uint3 idx = FetchTriangleIndices(3u, geom, PrimitiveIndex());
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float w1 = attr.barycentrics.x;
+    float w2 = attr.barycentrics.y;
+
+    float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.x * 28u + 12u)));
+    float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.y * 28u + 12u)));
+    float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.z * 28u + 12u)));
+    float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
+    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
+
+    float2 uv0 = asfloat(g_rtGeoBuffers[2].Load2(idx.x * 28u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[2].Load2(idx.y * 28u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[2].Load2(idx.z * 28u + 16u));
+    float2 uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+
+    float4 albedo = g_textures[NonUniformResourceIndex(pd.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+    float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
+    float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+    bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_PROP) || ((pd.flags & SLW_MAT_SKY3D) != 0u);
+
+    float3 rgb;
+    if ((pd.flags & SLW_MAT_UNLIT) != 0u)
+    {
+        rgb = baseRgb;
+    }
+    else
+    {
+        float3 irr;
+        if ((pd.flags & SLW_MAT_PROP_VHV) != 0u)
+        {
+            float3 c0 = DecodeRgb9E5Rt(g_rtGeoBuffers[2].Load(idx.x * 28u + 24u));
+            float3 c1 = DecodeRgb9E5Rt(g_rtGeoBuffers[2].Load(idx.y * 28u + 24u));
+            float3 c2 = DecodeRgb9E5Rt(g_rtGeoBuffers[2].Load(idx.z * 28u + 24u));
+            irr = c0 * w0 + c1 * w1 + c2 * w2;
+        }
+        else
+        {
+            PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
+            irr = EvalAmbientCubeRt(worldN, entry);
+        }
+        if (isSky3D)
+        {
+            if (g_frame.sunDirAndIntensity.w > 0.0f)
+            {
+                irr += g_frame.sunColorAndRoughness.rgb *
+                    (g_frame.sunDirAndIntensity.w * saturate(dot(worldN, normalize(g_frame.sunDirAndIntensity.xyz))));
+            }
+        }
+        else
+        {
+            irr += EvalDynamicLightsRt(hitPos, worldN);
+        }
+        rgb = baseRgb * irr;
+        if ((pd.flags & SLW_MAT_SELF_ILLUM) != 0u &&
+            (pd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+        {
+            rgb = lerp(rgb, baseRgb * pd.selfIllumTintAndMax.rgb, albedo.a);
+        }
+    }
+
+    uint fogFlags = pd.flags | (isSky3D ? SLW_MAT_SKY3D : 0u);
+    payload.color = EvalFog(hitPos, RayTCurrent(), rgb, fogFlags);
+    payload.hit = 1u;
+}
+
+[shader("closesthit")]
+void ClosestHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    PropDrawData pd = g_propDraws[geom.drawDataIndex];
+    uint3 idx = FetchTriangleIndices(5u, geom, PrimitiveIndex());
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float w1 = attr.barycentrics.x;
+    float w2 = attr.barycentrics.y;
+
+    float2 uv0 = asfloat(g_rtGeoBuffers[4].Load2(idx.x * 32u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[4].Load2(idx.y * 32u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[4].Load2(idx.z * 32u + 16u));
+    float2 uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+
+    float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.x * 32u + 12u)));
+    float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.y * 32u + 12u)));
+    float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.z * 32u + 12u)));
+    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), normalize(n0 * w0 + n1 * w1 + n2 * w2)));
+
+    float4 albedo = g_textures[NonUniformResourceIndex(pd.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+    float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
+    float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+
+    PropLightingEntry entry = g_propLights[pd.lightEntryIndex];
+    float3 irr = EvalAmbientCubeRt(worldN, entry) + EvalDynamicLightsRt(hitPos, worldN);
+    float3 rgb = baseRgb * irr;
+    if ((pd.flags & SLW_MAT_SELF_ILLUM) != 0u &&
+        (pd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+    {
+        rgb = lerp(rgb, baseRgb * pd.selfIllumTintAndMax.rgb, albedo.a);
+    }
+
+    payload.color = EvalFog(hitPos, RayTCurrent(), rgb, pd.flags);
+    payload.hit = 1u;
+}

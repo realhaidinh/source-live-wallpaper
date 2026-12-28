@@ -49,6 +49,9 @@ static const uint SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE = 1u << 5u;
 static const uint SLW_FRAME_META_HAS_NONBAKED_DIR       = 1u << 6u;
 static const uint SLW_FRAME_META_RT_CONTACT             = 1u << 7u;
 static const uint SLW_FRAME_META_TLAS_SLOT_SHIFT        = 8u;
+static const uint SLW_FRAME_META_RT_REFLECT             = 1u << 10u;
+static const uint SLW_FRAME_META_RT_WATER               = 1u << 11u;
+static const uint SLW_FRAME_META_RT_HALF_RES            = 1u << 12u;
 
 float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)
 {
@@ -127,7 +130,7 @@ struct CubemapProbeData
     float4 boxMax;          // xyz = proxy box max
 };
 
-// 704 bytes (exact 16-byte aligned)
+// 768 bytes (exact 16-byte aligned)
 struct FrameGlobalsData
 {
     float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
@@ -165,6 +168,10 @@ struct FrameGlobalsData
     float4   colorGradeParams;     // x = lutStrength, y = vignetteStrength, z = rcasStrength, w = lutSize
     float4   rotorWashPosAndRadius;// xyz = helicopter water hit point, w = downwash radius
     float4   rotorWashParams;      // x = strength [0..1], y = unused, zw = horizontal velocity
+    uint4    rtTexMeta;            // x = rtContactVisTexIdx, y = rtReflectTexIdx, z = rtWaterReflectTexIdx, w = rtOpaqueDepthTexIdx
+    uint4    rtExtraMeta;          // x = rtNormalMaskTexIdx, y = rtWaterDepthTexIdx, z = rtReflectWidth, w = rtReflectHeight
+    uint4    skyFaceTex03;         // x = bk(0), y = dn(1), z = ft(2), w = lf(3) bindless 2D texture indices
+    uint4    skyFaceTex45AndHdr;   // x = rt(4), y = up(5), z = hdrMode (0/1/2), w = asuint(vScale)
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[4];
@@ -314,6 +321,21 @@ static const uint SLW_RT_GEOM_FLAG_ALPHA_TEST = 1u << 1u;
 [[vk::binding(27, 0)]] StructuredBuffer<RtInstanceMeta> g_rtInstances;
 [[vk::binding(28, 0)]] StructuredBuffer<RtGeometryMeta> g_rtGeometries;
 [[vk::binding(29, 0)]] ByteAddressBuffer g_rtGeoBuffers[6]; // 0=world_vb, 1=world_ib, 2=prop_vb, 3=prop_ib, 4=skinned_vb, 5=skinned_rt_ib
+
+// 48 bytes exact (matches RtTracePushConstantsGpu in rt_pipeline.hpp)
+struct RtTracePushConstants
+{
+    uint2  traceExtent;
+    uint2  fullExtent;
+    uint   depthTexIdx;
+    uint   normalMaskTexIdx;
+    uint   outRwSlot;
+    uint   tlasSlot;
+    uint   flags; // bit 0 = hasSky3D, bit 1 = halfRes
+    float  maxReflectDist;
+    float  zNear;
+    float  zFar;
+};
 #endif
 
 static const uint SLW_SAMPLER_LINEAR_WRAP_ANISO = 0u;

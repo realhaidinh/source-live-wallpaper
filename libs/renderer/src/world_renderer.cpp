@@ -604,8 +604,12 @@ struct FrameGlobalsGpu {
     glm::vec4 color_grade_params{ 0.0f, 0.0f, 0.25f, 0.0f };
     glm::vec4 rotor_wash_pos_and_radius{ 0.0f };
     glm::vec4 rotor_wash_params{ 0.0f };
+    glm::uvec4 rt_tex_meta{ 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    glm::uvec4 rt_extra_meta{ 0xFFFFFFFFu, 0xFFFFFFFFu, 1u, 1u };
+    glm::uvec4 sky_face_tex_03{ 0u, 0u, 0u, 0u };
+    glm::uvec4 sky_face_tex_45_and_hdr{ 0u, 0u, 0u, 0x3F800000u };
 };
-static_assert(sizeof(FrameGlobalsGpu) == 704);
+static_assert(sizeof(FrameGlobalsGpu) == 768);
 
 // 96 bytes (matches WorldDrawData in shaders/common/types.hlsli)
 struct WorldDrawDataGpu {

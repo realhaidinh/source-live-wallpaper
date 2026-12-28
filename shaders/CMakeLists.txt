@@ -579,6 +579,13 @@ slw_add_hlsl_shader(
     DEFINES SLW_RT_SKIN=1
 )
 
+slw_add_hlsl_rt_library(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/rt_pipeline.hlsl"
+    OUT_NAME rt_pipeline_lib
+    DEFINES SLW_RT_PIPELINE=1
+)
+
 slw_add_hlsl_shader(
     TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/world.hlsl"
