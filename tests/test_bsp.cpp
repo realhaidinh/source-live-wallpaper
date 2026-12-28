@@ -122,6 +122,27 @@ std::vector<std::byte> make_face_bytes(int32_t light_offset, int16_t tex_info = 
 
 } // namespace
 
+TEST_CASE("Initial camera follows immediate map spawn Enable instead of a transition camera") {
+    auto list = slw::formats::parse_entity_lump(R"(
+        { "classname" "point_viewcontrol" "targetname" "transition" "origin" "1 2 3" }
+        { "classname" "logic_auto"
+          "OnMapSpawn" "transition,Enable,,5,-1"
+          "OnMapSpawn" "lamp,Enable,,0,-1"
+          "OnMapSpawn" "MAIN,Enable,,0,-1" }
+        { "classname" "light" "targetname" "lamp" }
+        { "classname" "point_viewcontrol" "targetname" "main" "origin" "4 5 6" "angles" "-17 64 0" }
+    )");
+    REQUIRE(list.has_value());
+    auto camera = slw::formats::resolve_initial_camera(*list);
+    REQUIRE(camera.has_value());
+    CHECK(camera->origin == glm::vec3(4, 5, 6));
+    CHECK(camera->angles == glm::vec3(-17, 64, 0));
+    list->entities[1].outputs.clear();
+    camera = slw::formats::resolve_initial_camera(*list);
+    REQUIRE(camera.has_value());
+    CHECK(camera->origin == glm::vec3(1, 2, 3));
+}
+
 TEST_CASE("Entity lump parsing: ESC & comma I/O outputs, camera + env_zoom, sky_camera, brush entities") {
     // Mix ESC (0x1B) output syntax (HL2 OB/20th) and comma syntax (classic)
     const std::string ent_text = "{\n"

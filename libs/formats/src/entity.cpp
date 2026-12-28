@@ -259,11 +259,17 @@ Result<EntityList> parse_entity_lump(std::string_view entity_text) {
 }
 
 std::optional<ResolvedCamera> resolve_initial_camera(const EntityList& list) noexcept {
+    // A transition camera may precede the actual background camera in the entity lump.
     const Entity* cam_ent = nullptr;
     for (const auto& ent : list.entities) {
-        if (util::equals_ignore_case(ent.class_name(), "point_viewcontrol")) {
-            cam_ent = &ent;
-            break;
+        if (!cam_ent && util::equals_ignore_case(ent.class_name(), "point_viewcontrol")) cam_ent = &ent;
+        if (!util::equals_ignore_case(ent.class_name(), "logic_auto")) continue;
+        for (const auto& out : ent.outputs) {
+            if (out.delay != 0.0f || !util::equals_ignore_case(out.output_name, "OnMapSpawn") ||
+                !util::equals_ignore_case(out.input, "Enable"))
+                continue;
+            const auto* target = list.find_by_target_name(out.target);
+            if (target && util::equals_ignore_case(target->class_name(), "point_viewcontrol")) cam_ent = target;
         }
     }
     if (!cam_ent) {
