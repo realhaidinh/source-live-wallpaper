@@ -432,8 +432,9 @@ Both Clang presets passed both CTest targets. Release mapdump completed all 19
 Black Mesa backgrounds. Debug synchronization validation produced no errors on
 the six views above or HL2 background02. Visual inspection caught an opaque gray
 floor in the Black Mesa lobby. The corrected reflection overlay preserves the
-underlying floor texture. Black Mesa background17 still logs a missing
-`materials/models/props_xen/power_socket_emissive.vtf` during prop loading.
+underlying floor texture. On Black Mesa background17, the powered socket skins
+now resolve the installed `xen_power_socket_emissive.vtf` when their unprefixed
+path is missing. The validated capture uploaded 180 textures without warnings.
 
 The UI and daemon use IPC v2 and must be updated together. Interactive switching
 in the running desktop host and visual parity with the original game remain

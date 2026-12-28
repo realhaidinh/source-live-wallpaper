@@ -757,8 +757,8 @@ bool read_skeleton(StreamBinaryReader& r, formats::ParsedSkeleton& s,
 
 uint32_t hash_build_options(const SceneBuildOptions& options) noexcept {
     uint32_t h = util::k_fnv1a_32_basis;
-    // Invalidate pre-merge v18 scenes built without clustered suns and linear modulation textures.
-    constexpr uint32_t k_scene_builder_revision = 1u;
+    // Invalidate scenes built before the Xen socket exponent texture was resolved.
+    constexpr uint32_t k_scene_builder_revision = 2u;
     h = util::fnv1a_32_update(h, k_scene_builder_revision);
     h = util::fnv1a_32_update(h, options.decode_textures ? 1u : 0u);
     h = util::fnv1a_32_update(h, options.initial_lightmap_atlas_size);

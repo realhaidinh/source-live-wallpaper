@@ -539,6 +539,16 @@ Result<VmtMaterial> load_and_resolve_vmt(const vfs::FileSystem& vfs, std::string
     VmtMaterial mat =
         build_material_from_kv(std::move(*kv_res), *path_res, was_patched, max_depth_reached, std::move(source_ids));
 
+    // Black Mesa's two powered socket skins omit the xen_ prefix on the exponent map.
+    // Prefer the authored path so a mod or a corrected game install takes precedence.
+    constexpr std::string_view k_socket_texture = "materials/models/props_xen/xen_power_socket_emissive.vtf";
+    if (mat.phong_exponent_texture == "materials/models/props_xen/power_socket_emissive.vtf" &&
+        (mat.material_path == "materials/models/props_xen/xen_power_socket_on.vmt" ||
+         mat.material_path == "materials/models/props_xen/xen_power_socket_error.vmt") &&
+        !vfs.exists(mat.phong_exponent_texture) && vfs.exists(k_socket_texture)) {
+        mat.phong_exponent_texture = k_socket_texture;
+    }
+
     if (mat.used_fallback) {
         log::warn("VMT '{}' uses unsupported shader '{}'; falling back to LightmappedGeneric", mat.material_path,
                   mat.raw_shader_name);

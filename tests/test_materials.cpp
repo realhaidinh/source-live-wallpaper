@@ -1315,3 +1315,46 @@ TEST_CASE("VMT parses Black Mesa shaders: Lightmapped_4WayBlend, DecalModulate, 
     CHECK(energy->base_tex_scroll.x == doctest::Approx(0.0f).epsilon(0.001));
     CHECK(energy->base_tex_scroll.y == doctest::Approx(0.5f).epsilon(0.001));
 }
+
+TEST_CASE("Xen socket variants resolve the shipped exponent texture only when the authored path is missing") {
+    TempDirGuard tmp("xen_socket");
+    constexpr std::string_view k_authored = "materials/models/props_xen/power_socket_emissive.vtf";
+    constexpr std::string_view k_shipped = "materials/models/props_xen/xen_power_socket_emissive.vtf";
+    constexpr std::string_view k_material = R"(
+        "VertexLitGeneric" { "$phongexponenttexture" "models/props_xen/power_socket_emissive" }
+    )";
+    const auto dir = tmp.path / "materials/models/props_xen";
+    write_text_file(dir / "xen_power_socket_on.vmt", k_material);
+    write_text_file(dir / "xen_power_socket_error.vmt", k_material);
+    write_text_file(dir / "other.vmt", k_material);
+
+    SUBCASE("both socket variants use the installed texture") {
+        write_text_file(tmp.path / k_shipped, "shipped");
+        slw::vfs::FileSystem vfs;
+        vfs.add_game_loose_dir(tmp.path);
+        for (const auto* name : { "models/props_xen/xen_power_socket_on", "models/props_xen/xen_power_socket_error" }) {
+            auto mat = slw::formats::load_and_resolve_vmt(vfs, name);
+            REQUIRE(mat.has_value());
+            CHECK(mat->phong_exponent_texture == k_shipped);
+        }
+        auto other = slw::formats::load_and_resolve_vmt(vfs, "models/props_xen/other");
+        REQUIRE(other.has_value());
+        CHECK(other->phong_exponent_texture == k_authored);
+    }
+    SUBCASE("an existing authored path wins") {
+        write_text_file(tmp.path / k_shipped, "shipped");
+        write_text_file(tmp.path / k_authored, "override");
+        slw::vfs::FileSystem vfs;
+        vfs.add_game_loose_dir(tmp.path);
+        auto mat = slw::formats::load_and_resolve_vmt(vfs, "models/props_xen/xen_power_socket_on");
+        REQUIRE(mat.has_value());
+        CHECK(mat->phong_exponent_texture == k_authored);
+    }
+    SUBCASE("keep the original diagnostic path when neither exists") {
+        slw::vfs::FileSystem vfs;
+        vfs.add_game_loose_dir(tmp.path);
+        auto mat = slw::formats::load_and_resolve_vmt(vfs, "models/props_xen/xen_power_socket_error");
+        REQUIRE(mat.has_value());
+        CHECK(mat->phong_exponent_texture == k_authored);
+    }
+}
