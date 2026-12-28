@@ -44,10 +44,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float ratioLog2 = log2(max(zFar / max(zNear, 1e-3f), 1.001f));
     float depthMult = exp2(ratioLog2 * invZ);
 
-    uint froxelMaxDepthIdx = asuint(g_frame.viewportAndSkyScale.w);
-    float tileMaxDepth = (froxelMaxDepthIdx != 0u)
-        ? (g_textures[froxelMaxDepthIdx].Load(int3(id.xy, 0)).r * 1.08f)
-        : zFar;
+    float tileMaxDepth = SlwFroxelMaxDepth(int2(id.xy), zFar);
 
     float2 uv = (float2(id.xy) + 0.5f) / float2(SLW_FROXEL_X, SLW_FROXEL_Y);
     float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
@@ -150,6 +147,11 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                         float atten = ComputeLightAttenuationSimpleR2(distSq, r2, invDist, light) * cone;
                         if (atten <= 1e-4f) continue;
 
+                        float3 cookieTint = float3(1.0f, 1.0f, 1.0f);
+                        if (hasSpecial && (light.flags & SLW_LIGHT_FLAG_PROJECTED_TEX) != 0u)
+                        {
+                            cookieTint = SampleProjectedCookie(light.flags, worldPos);
+                        }
                         float shadow = 1.0f;
                         if (hasSpecial && (light.flags & SLW_LIGHT_FLAG_CASTS_SHADOW) != 0u)
                         {
@@ -160,7 +162,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
                             }
                         }
                         float phase = HenyeyGreenstein(dot(rayDir, L), aniso);
-                        scatter += light.color * (atten * phase * shadow * 0.65f);
+                        scatter += light.color * cookieTint * (atten * phase * shadow * 0.65f);
                     }
                     break;
                 }

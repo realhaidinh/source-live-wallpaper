@@ -519,6 +519,15 @@ slw_add_hlsl_shader(
 
 slw_add_hlsl_shader(
     TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/godray_screen.hlsl"
+    STAGE ps
+    ENTRY PSMain
+    OUT_NAME godray_screen_1x_ps
+    DEFINES SLW_WATER_DEPTH_1X=1
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
     SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/volumetric_composite.hlsl"
     STAGE ps
     ENTRY PSMain
@@ -532,31 +541,6 @@ slw_add_hlsl_shader(
     ENTRY PSMain
     OUT_NAME volumetric_composite_1x_ps
     DEFINES SLW_WATER_DEPTH_1X=1
-)
-
-slw_add_hlsl_shader(
-    TARGET slw_shaders
-    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/contact_shadow.hlsl"
-    STAGE ps
-    ENTRY PSMain
-    OUT_NAME contact_shadow_ps
-)
-
-slw_add_hlsl_shader(
-    TARGET slw_shaders
-    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/contact_shadow.hlsl"
-    STAGE ps
-    ENTRY PSMain
-    OUT_NAME contact_shadow_1x_ps
-    DEFINES SLW_WATER_DEPTH_1X=1
-)
-
-slw_add_hlsl_shader(
-    TARGET slw_shaders
-    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/contact_shadow.hlsl"
-    STAGE cs
-    ENTRY CSMain
-    OUT_NAME contact_shadow_cs
 )
 
 slw_add_hlsl_shader(

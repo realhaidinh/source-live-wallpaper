@@ -78,14 +78,8 @@ float3 SrgbToLinearExact(float3 c)
     return select(c <= 0.04045f, lo, hi);
 }
 
-static const uint SLW_TONEMAP_FLAG_CONTACT_SHADOW = 1u << 3u;
 static const uint SLW_TONEMAP_FLAG_FROXEL_VOL     = 1u << 4u;
 static const uint SLW_TONEMAP_FLAG_LINEAR_DEPTH   = 1u << 5u;
-
-float ToneIgn(float2 p)
-{
-    return frac(52.9829189f * frac(dot(p, float2(0.06711056f, 0.00583715f))));
-}
 
 float ToneLinearizeDepth(float ndcZ, float zNear, float zFar)
 {
@@ -108,63 +102,6 @@ float ToneLoadLinearDepth(int2 px, bool isLinearTex, float worldMaxDepth, float 
     return (rawD >= worldMaxDepth - 1e-4f)
         ? zFar
         : ToneLinearizeDepth(saturate(rawD * invWorldMax), zNear, zFar);
-}
-
-float EvalFusedContactShadow(int2 px, float2 uv, float2 vpSize, int2 maxPx, float viewDepth,
-                             bool isLinearTex, float worldMaxDepth, float invWorldMax, float zNear, float zFar)
-{
-    bool skip = (g_frame.sunDirAndIntensity.w <= 1e-4f) || (viewDepth >= 2560.0f);
-    if (WaveActiveAllTrue(skip)) return 0.0f;
-    if (skip) return 0.0f;
-
-    float distFade = 1.0f - smoothstep(1024.0f, 2560.0f, viewDepth);
-    float2 ndc = float2(uv.x * 2.0f - 1.0f, 1.0f - uv.y * 2.0f);
-
-    // Direct clipStart reconstruction from (ndc, viewDepth) under perspectiveRH_ZO (eliminates 3 mat4 multiplies/px):
-    // clip.z = worldNdcZ * viewDepth = (viewDepth - zNear) * (zFar / (zFar - zNear))
-    float clipZ = (viewDepth - zNear) * (zFar / max(zFar - zNear, 1e-4f));
-    float4 clipStart = float4(ndc.x * viewDepth, ndc.y * viewDepth, clipZ, viewDepth);
-    float4 clipDelta = g_pc.sunClipDelta;
-
-    static const int kSteps = 12;
-    const float maxDist = 56.0f;
-    const float thickness = 14.0f;
-    const float strength = 0.45f;
-    const float invSteps = 1.0f / float(kSteps);
-    float startFrac = (6.0f + ToneIgn(float2(px)) * (maxDist * invSteps) * 0.5f) / maxDist;
-    float bias = max(2.0f, viewDepth * 0.005f);
-
-    float occlusion = 0.0f;
-    [unroll]
-    for (int i = 0; i < kSteps; ++i)
-    {
-        float fracStep = startFrac + float(i) * invSteps;
-        if (fracStep > 1.0f) break;
-
-        float4 clip = clipStart + clipDelta * fracStep;
-        if (clip.w <= 1e-3f) continue;
-
-        float invW = 1.0f / clip.w;
-        float3 rNdc = clip.xyz * invW;
-        if (rNdc.x < -1.0f || rNdc.x > 1.0f || rNdc.y < -1.0f || rNdc.y > 1.0f || rNdc.z < 0.0f || rNdc.z > 1.0f)
-        {
-            continue;
-        }
-
-        float2 rUv = float2(rNdc.x * 0.5f + 0.5f, 0.5f - rNdc.y * 0.5f);
-        int2 rPx = clamp(int2(rUv * vpSize), int2(0, 0), maxPx);
-        float sceneLinear = ToneLoadLinearDepth(rPx, isLinearTex, worldMaxDepth, invWorldMax, zNear, zFar);
-        if (sceneLinear >= zFar - 0.5f) continue;
-
-        float depthDiff = clip.w - sceneLinear;
-        if (depthDiff > bias && depthDiff < thickness)
-        {
-            float hitFade = 1.0f - fracStep;
-            occlusion = max(occlusion, hitFade * hitFade);
-            break;
-        }
-    }
-    return saturate(occlusion * strength * distFade);
 }
 
 float4 PSMain(VSOutput input) : SV_Target0
@@ -201,11 +138,8 @@ float4 PSMain(VSOutput input) : SV_Target0
         hdr = float3(input.uv.x, input.uv.y, 0.25f);
     }
 
-    // Fused full-resolution contact shadows + froxel volumetric composite directly from scene depth
-    // (100% native resolution, 32-bit depth precision, zero intermediate depth/shadow textures or extra HDR passes).
-    bool wantContact = ((g_pc.flags & SLW_TONEMAP_FLAG_CONTACT_SHADOW) != 0u);
     bool wantFroxel = ((g_pc.flags & SLW_TONEMAP_FLAG_FROXEL_VOL) != 0u);
-    if (wantContact || wantFroxel)
+    if (wantFroxel)
     {
         float2 vpSize = max(g_frame.viewportAndSkyScale.xy, float2(1.0f, 1.0f));
         int2 maxPx = int2(vpSize) - int2(1, 1);
@@ -220,26 +154,14 @@ float4 PSMain(VSOutput input) : SV_Target0
         float viewDepth = ToneLoadLinearDepth(px, isLinearTex, worldMaxDepth, invWorldMax, zNear, zFarFull);
         bool isSkyOrSky3D = (viewDepth >= zFarFull - 0.5f);
 
-        if (wantContact && !isSkyOrSky3D)
-        {
-            float csDarken = EvalFusedContactShadow(px, input.uv, vpSize, maxPx, viewDepth,
-                                                    isLinearTex, worldMaxDepth, invWorldMax, zNear, zFarFull);
-            hdr *= (1.0f - csDarken);
-        }
-
-        if (wantFroxel)
-        {
-            float maxDist = max(g_frame.volumetricParams.z, 128.0f);
-            float zFarVol = min(zFarFull, maxDist);
-            float zNorm = isSkyOrSky3D ? 1.0f : SlwFroxelDepthToSlice(viewDepth, zNear, zFarVol);
-
-            float4 vol = g_froxelIntegratedSampled.SampleLevel(
-                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], float3(input.uv, zNorm), 0.0f);
-            float skyScale = isSkyOrSky3D ? 0.25f : 1.0f;
-            float3 inScatter = min(max(vol.rgb, 0.0f) * skyScale, float3(2.0f, 2.0f, 2.0f));
-            float transmittance = lerp(1.0f, saturate(vol.a), skyScale);
-            hdr = max(hdr, 0.0f) * transmittance + inScatter;
-        }
+        float maxDist = max(g_frame.volumetricParams.z, 128.0f);
+        float zFarVol = min(zFarFull, maxDist);
+        float zNorm = isSkyOrSky3D ? 1.0f : SlwFroxelDepthToSlice(viewDepth, zNear, zFarVol);
+        float4 vol = SlwSampleIntegratedFroxel(input.uv, zNorm);
+        float skyScale = isSkyOrSky3D ? 0.25f : 1.0f;
+        float3 inScatter = min(max(vol.rgb, 0.0f) * skyScale, float3(2.0f, 2.0f, 2.0f));
+        float transmittance = lerp(1.0f, saturate(vol.a), skyScale);
+        hdr = max(hdr, 0.0f) * transmittance + inScatter;
     }
 
     float3 exposed = max(hdr, 0.0f) * expMult;

@@ -121,8 +121,44 @@ float SampleShadowSlotPcf(uint slotIdx, float3 worldPos, float3 N)
     return sum * 0.125f;
 }
 
-float SampleSunCsmShadow(float3 worldPos, float3 N, float viewDepth)
+// Contact mode stores camera depth in the shadow binding. Test visibility while shading
+// the receiver, before adding local lights, emission, reflections or atmospheric scattering.
+float ContactVisibility(float3 worldPos, float3 N, float viewDepth)
 {
+    float facing = dot(N, g_frame.sunDirAndIntensity.xyz);
+    if (facing <= 0.0f || viewDepth >= 2560.0f) return 1.0f;
+    ShadowSlotData camera = g_shadowSlots[0];
+    float4 start = mul(camera.lightViewProj, float4(worldPos, 1.0f));
+    float2 size = g_frame.viewportAndSkyScale.xy;
+    float2 pixel = (start.xy / max(start.w, 1e-4f) * float2(0.5f, -0.5f) + 0.5f) * size;
+    float jitter = ShadowIgn(floor(pixel));
+    float bias = max(1.0f, viewDepth * 0.002f);
+    float2 planes = g_frame.clusterZParams.xy;
+    [loop]
+    for (int i = 0; i < 12; ++i)
+    {
+        float t = (float(i) + 0.5f + jitter * 0.5f) / 12.0f;
+        float4 clip = start + camera.params * t;
+        if (clip.w <= planes.x || any(abs(clip.xy) >= clip.w)) break;
+        int2 px = min(int2((clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f) * size), int2(size) - 1);
+        float raw = g_shadowAtlas.Load(int3(px, 0));
+        float sceneZ = planes.x * planes.y / max(planes.y - raw * (planes.y - planes.x), 1e-4f);
+        float gap = clip.w - sceneZ;
+        if (gap > bias && gap < 14.0f)
+        {
+            float fade = (1.0f - smoothstep(1024.0f, 2560.0f, viewDepth)) * smoothstep(0.0f, 0.25f, facing);
+            return 1.0f - 0.45f * fade * (1.0f - t) * (1.0f - t);
+        }
+    }
+    return 1.0f;
+}
+
+float SampleSunVisibility(float3 worldPos, float3 N, float viewDepth, bool baked = false)
+{
+#if !defined(SLW_MONITOR_CAMERA) && !defined(SLW_PLANAR_CLIP)
+    if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_CONTACT) != 0u)
+        return ContactVisibility(worldPos, N, viewDepth);
+#endif
 #ifdef SLW_PROP_SIMPLE
     const uint cascadeCount = 0u;
 #else
@@ -132,7 +168,7 @@ float SampleSunCsmShadow(float3 worldPos, float3 N, float viewDepth)
     {
         return 1.0f;
     }
-    uint slotOffset = g_frame.shadowAndVolMeta.y;
+    uint slotOffset = g_frame.shadowAndVolMeta.y + (baked ? cascadeCount : 0u);
     uint c = 0u;
     if (cascadeCount > 1u && viewDepth > g_frame.csmSplits.x) c = 1u;
     if (cascadeCount > 2u && viewDepth > g_frame.csmSplits.y) c = 2u;
@@ -161,6 +197,22 @@ float SampleSunCsmShadow(float3 worldPos, float3 N, float viewDepth)
         }
     }
     return s0;
+}
+
+float3 ShadowBakedDiffuse(float3 baked, float3 worldPos, float3 N, float viewDepth, uint flags)
+{
+#if !defined(SLW_PLANAR_CLIP) && !defined(SLW_MONITOR_CAMERA)
+    if ((flags & SLW_MAT_SKY3D) != 0u || (g_frame.shadowAndVolMeta.x == 0u &&
+        (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_CONTACT) == 0u)) return baked;
+    float facing = saturate(dot(N, g_frame.sunDirAndIntensity.xyz));
+    if (facing <= 0.0f) return baked;
+    // BSP/VHV do not separate sunlight from ambient. Limit the estimated direct term
+    // by incident sunlight and reserve at least half of the baked indirect illumination.
+    float3 direct = min(baked * 0.5f, g_frame.sunColorAndRoughness.rgb * (g_frame.sunDirAndIntensity.w * facing));
+    return baked - direct * (1.0f - SampleSunVisibility(worldPos, N, viewDepth, true));
+#else
+    return baked;
+#endif
 }
 
 // Fast 1-tap shadow lookup with zero surface normal offset (for air/froxel volumetric scattering).
@@ -278,6 +330,30 @@ void EvalClusterLightDiffSpecSimple(
     outSpec += rad * spec;
 }
 
+float3 SampleProjectedCookie(uint flags, float3 worldPos)
+{
+    uint slotIdx = UnpackLightShadowSlot(flags);
+    if (slotIdx >= SLW_MAX_SHADOW_SLOTS || slotIdx == SLW_INVALID_SHADOW_SLOT)
+        return float3(1.0f, 1.0f, 1.0f);
+
+    ShadowSlotData slot = g_shadowSlots[slotIdx];
+    float4 lp = mul(slot.lightViewProj, float4(worldPos, 1.0f));
+    if (lp.w <= 1e-4f) return float3(0.0f, 0.0f, 0.0f);
+    float3 ndc = lp.xyz / lp.w;
+    if (any(abs(ndc.xy) > 1.0f) || ndc.z < 0.0f || ndc.z > 1.0f)
+        return float3(0.0f, 0.0f, 0.0f);
+
+    float2 projUv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
+    uint cookieIdx = (asuint(slot.params.w) >> 16u) & 0xFFFFu;
+    if (cookieIdx != 0xFFFFu)
+    {
+        return g_textures[NonUniformResourceIndex(cookieIdx)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], projUv, 0.0f).rgb;
+    }
+    // Soft radial flashlight fallback when no VTF was provided.
+    return saturate(1.0f - dot(ndc.xy, ndc.xy)).xxx;
+}
+
 float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
 {
     if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) return float3(0.0f, 0.0f, 0.0f);
@@ -312,31 +388,7 @@ float3 EvalClusterLightDiffuse(GpuLightData light, float3 worldPos, float3 N)
     float3 cookieTint = float3(1.0f, 1.0f, 1.0f);
     if ((light.flags & SLW_LIGHT_FLAG_PROJECTED_TEX) != 0u)
     {
-        uint slotIdx = UnpackLightShadowSlot(light.flags);
-        if (slotIdx < SLW_MAX_SHADOW_SLOTS && slotIdx != SLW_INVALID_SHADOW_SLOT)
-        {
-            ShadowSlotData slot = g_shadowSlots[slotIdx];
-            float4 lp = mul(slot.lightViewProj, float4(worldPos, 1.0f));
-            if (lp.w <= 1e-4f) return float3(0.0f, 0.0f, 0.0f);
-            float3 ndc = lp.xyz / lp.w;
-            if (ndc.x < -1.0f || ndc.x > 1.0f || ndc.y < -1.0f || ndc.y > 1.0f || ndc.z < 0.0f || ndc.z > 1.0f)
-            {
-                return float3(0.0f, 0.0f, 0.0f);
-            }
-            float2 projUv = float2(ndc.x * 0.5f + 0.5f, 0.5f - ndc.y * 0.5f);
-            uint cookieIdx = (asuint(slot.params.w) >> 16u) & 0xFFFFu;
-            if (cookieIdx != 0xFFFFu)
-            {
-                cookieTint = g_textures[NonUniformResourceIndex(cookieIdx)].SampleLevel(
-                    g_samplers[SLW_SAMPLER_LINEAR_CLAMP], projUv, 0.0f).rgb;
-            }
-            else
-            {
-                // Soft radial flashlight fallback cookie when no VTF was provided.
-                float r = length(projUv * 2.0f - 1.0f);
-                cookieTint = saturate(1.0f - r * r).xxx;
-            }
-        }
+        cookieTint = SampleProjectedCookie(light.flags, worldPos);
     }
     float shadow = 1.0f;
     if ((light.flags & SLW_LIGHT_FLAG_CASTS_SHADOW) != 0u)
@@ -478,7 +530,7 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
         if ((dLight.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
         float ndotl = saturate(dot(N, dLight.position));
         if (ndotl <= 1e-4f) continue;
-        float s = (d == 0u) ? SampleSunCsmShadow(worldPos, N, viewDepth) : 1.0f;
+        float s = (d == 0u) ? SampleSunVisibility(worldPos, N, viewDepth) : 1.0f;
         accum += dLight.color * (ndotl * s);
     }
 
@@ -534,43 +586,20 @@ float3 EvalClusteredPropIrradiance(float2 fragCoordXY, float viewDepth, float3 w
     return accum;
 }
 
-float3 EvalClusterLightSpecular(GpuLightData light, float3 worldPos, float3 N, float3 V, float phongExp)
+// Reuse incident radiance including the projected cookie and visibility for both Phong paths.
+float3 PhongFromDiffuse(float3 diffuse, GpuLightData light, float3 worldPos, float3 N, float3 V, float phongExp)
 {
-    if ((light.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) return float3(0.0f, 0.0f, 0.0f);
-
-    float3 L;
-    float atten = 1.0f;
-    if (light.type == SLW_LIGHT_DIRECTIONAL)
-    {
-        L = light.position;
-    }
-    else
-    {
-        float3 toLight = light.position - worldPos;
-        float distSq = max(dot(toLight, toLight), 1.0f);
-        if (light.radius > 0.0f && distSq >= light.radius * light.radius) return float3(0.0f, 0.0f, 0.0f);
-        float invDist = rsqrt(distSq);
-        L = toLight * invDist;
-        float cone = 1.0f;
-        if (light.type == SLW_LIGHT_SPOT)
-        {
-            float stopDot = f16tof32(light.packedSpotDots & 0xFFFFu);
-            float stopDot2 = f16tof32((light.packedSpotDots >> 16u) & 0xFFFFu);
-            float coneCos = dot(-L, light.spotDir);
-            cone = smoothstep(stopDot2, max(stopDot, stopDot2 + 1e-4f), coneCos);
-            if (cone <= 0.0f) return float3(0.0f, 0.0f, 0.0f);
-        }
-        atten = ComputeLightAttenuation(distSq * invDist, distSq, light) * cone;
-    }
-
-    float ndotl = saturate(dot(N, L));
-    if (ndotl <= 1e-4f) return float3(0.0f, 0.0f, 0.0f);
-
+    float3 toLight = light.position - worldPos;
+    float3 L = light.type == SLW_LIGHT_DIRECTIONAL ? light.position : toLight * rsqrt(max(dot(toLight, toLight), 1.0f));
     float3 hSum = L + V;
     float hLenSq = dot(hSum, hSum);
     float3 H = (hLenSq > 1e-8f) ? (hSum * rsqrt(hLenSq)) : N;
-    float spec = pow(saturate(dot(N, H)), max(phongExp, 1.0f));
-    return light.color * (spec * ndotl * atten);
+    return diffuse * pow(saturate(dot(N, H)), max(phongExp, 1.0f));
+}
+
+float3 EvalClusterLightSpecular(GpuLightData light, float3 worldPos, float3 N, float3 V, float phongExp)
+{
+    return PhongFromDiffuse(EvalClusterLightDiffuse(light, worldPos, N), light, worldPos, N, V, phongExp);
 }
 
 // Single-pass clustered diffuse + Phong specular for VertexLitGeneric props with $phong.
@@ -612,13 +641,13 @@ void EvalClusteredPropDiffuseAndSpecular(
         if ((dLight.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
         float ndotl = saturate(dot(N, dLight.position));
         if (ndotl <= 1e-4f) continue;
-        float s = (d == 0u) ? SampleSunCsmShadow(worldPos, N, viewDepth) : 1.0f;
+        float s = (d == 0u) ? SampleSunVisibility(worldPos, N, viewDepth) : 1.0f;
         outDiffuse += dLight.color * (ndotl * s);
 
         float3 hSum = dLight.position + V;
         float hLenSq = dot(hSum, hSum);
         float3 H = (hLenSq > 1e-8f) ? (hSum * rsqrt(hLenSq)) : N;
-        outSpec += dLight.color * (pow(saturate(dot(N, H)), safePhongExp) * ndotl);
+        outSpec += dLight.color * (pow(saturate(dot(N, H)), safePhongExp) * ndotl * s);
     }
 
     if (dirOffset > 0u)
@@ -645,8 +674,9 @@ void EvalClusteredPropDiffuseAndSpecular(
                 {
                     uint lightIdx = WaveReadLaneFirst(g_clusterIndices[entry.offset + i]);
                     GpuLightData light = g_lights[lightIdx];
-                    outDiffuse += EvalClusterLightDiffuse(light, worldPos, N);
-                    outSpec += EvalClusterLightSpecular(light, worldPos, N, V, safePhongExp);
+                    float3 diffuse = EvalClusterLightDiffuse(light, worldPos, N);
+                    outDiffuse += diffuse;
+                    outSpec += PhongFromDiffuse(diffuse, light, worldPos, N, V, safePhongExp);
                 }
             }
         }
@@ -669,8 +699,9 @@ void EvalClusteredPropDiffuseAndSpecular(
                 {
                     uint lightIdx = g_clusterIndices[entry.offset + i];
                     GpuLightData light = g_lights[lightIdx];
-                    outDiffuse += EvalClusterLightDiffuse(light, worldPos, N);
-                    outSpec += EvalClusterLightSpecular(light, worldPos, N, V, safePhongExp);
+                    float3 diffuse = EvalClusterLightDiffuse(light, worldPos, N);
+                    outDiffuse += diffuse;
+                    outSpec += PhongFromDiffuse(diffuse, light, worldPos, N, V, safePhongExp);
                 }
             }
         }
@@ -696,7 +727,8 @@ float3 EvalClusteredPropSpecular(float2 fragCoordXY, float viewDepth, float3 wor
     uint dirCount = min(g_frame.lightCountsAndFlags.y, SLW_MAX_DIRECTIONAL_LIGHTS);
     for (uint d = 0u; d < dirCount; ++d)
     {
-        accum += EvalClusterLightSpecular(g_lights[dirOffset + d], worldPos, N, V, phongExp);
+        float visibility = d == 0u ? SampleSunVisibility(worldPos, N, viewDepth) : 1.0f;
+        accum += EvalClusterLightSpecular(g_lights[dirOffset + d], worldPos, N, V, phongExp) * visibility;
     }
 
     if (dirOffset > 0u)

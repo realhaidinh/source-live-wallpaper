@@ -26,10 +26,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     uint curSlot = (g_frame.shadowAndVolMeta.w >> 3u) & 1u;
 
     // Exact [sliceStart, sliceEnd] Beer-Lambert optical integration over temporally filtered scatter volume.
-    uint froxelMaxDepthIdx = asuint(g_frame.viewportAndSkyScale.w);
-    float tileMaxDepth = (froxelMaxDepthIdx != 0u)
-        ? (g_textures[froxelMaxDepthIdx].Load(int3(id.xy, 0)).r * 1.08f)
-        : zFar;
+    float tileMaxDepth = SlwFroxelMaxDepth(int2(id.xy), zFar);
 
     float zStart = zNear;
     float ratioLog2 = log2(max(zFar / max(zNear, 1e-3f), 1.001f)) * invZ;

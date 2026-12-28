@@ -256,7 +256,7 @@ float4 PSMain(VSOutput input) : SV_Target0
         if ((pd.flags & SLW_MAT_PROP_VHV) != 0u)
         {
             // Static prop pre-baked vertex lighting (.vhv) + bumped modulation & dynamic clustered lights.
-            float3 vhvIrradiance = input.vertexColor;
+            float3 vhvIrradiance = ShadowBakedDiffuse(input.vertexColor, input.worldPos, geomN, input.viewDepth, pd.flags);
 #ifndef SLW_PLANAR_CLIP
             if ((pd.flags & SLW_MAT_SKY3D) == 0u)
             {

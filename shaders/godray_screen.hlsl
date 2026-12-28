@@ -10,7 +10,8 @@ struct VSOutput
 };
 
 // Lightweight screen-space radial sun-shaft pass (VolumetricQuality::ScreenSpace).
-// Uses Additive blend over the resolved 1x HDR buffer.
+// Only the 2D sky leaves depth at its clear value. Distant 3D skybox geometry
+// still occludes the sun, even though it lies beyond the main world's depth range.
 float4 PSMain(VSOutput input) : SV_Target0
 {
     float inFront = g_frame.screenGodrayParams.z;
@@ -21,8 +22,13 @@ float4 PSMain(VSOutput input) : SV_Target0
     }
 
     float2 sunUv = g_frame.screenGodrayParams.xy;
+    float2 size = g_frame.viewportAndSkyScale.xy;
     float2 delta = (input.uv - sunUv) * (0.85f / 24.0f);
     float2 uv = input.uv;
+#ifndef SLW_WATER_DEPTH_1X
+    uint width, height, samples;
+    g_depthMsaa.GetDimensions(width, height, samples);
+#endif
     float illumDecay = 1.0f;
     float3 accum = float3(0.0f, 0.0f, 0.0f);
 
@@ -32,11 +38,20 @@ float4 PSMain(VSOutput input) : SV_Target0
         uv -= delta;
         if (all(uv >= 0.0f) && all(uv <= 1.0f))
         {
-            float3 s = g_textures[g_pc.hdrTextureIndex].Sample(
-                g_samplers[SLW_SAMPLER_LINEAR_CLAMP], uv).rgb;
+            int2 px = min(int2(uv * size), int2(size) - 1);
+#ifdef SLW_WATER_DEPTH_1X
+            float sky = step(1.0f, g_textures[g_pc.depthTexIndex].Load(int3(px, 0)).r);
+#else
+            float sky = 0.0f;
+            for (uint sampleIdx = 0; sampleIdx < samples; ++sampleIdx)
+                sky += step(1.0f, g_depthMsaa.Load(px, sampleIdx));
+            sky /= float(samples);
+#endif
+            // Match the depth tap exactly so adjacent bright walls cannot bleed into the sky.
+            float3 s = g_textures[g_pc.hdrTextureIndex].Load(int3(px, 0)).rgb;
             float luma = dot(s, float3(0.2126f, 0.7152f, 0.0722f));
             float bright = smoothstep(0.45f, 1.5f, luma);
-            accum += s * (bright * illumDecay * 0.055f);
+            accum += s * (sky * bright * illumDecay * 0.055f);
         }
         illumDecay *= 0.94f;
     }

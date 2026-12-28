@@ -44,6 +44,7 @@ static const uint SLW_SHADOW_FLAG_DYNAMIC_ONLY = 1u << 0u;
 static const uint SLW_FROXEL_X                = 160u;
 static const uint SLW_FROXEL_Y                = 90u;
 static const uint SLW_FROXEL_Z                = 64u;
+static const uint SLW_FRAME_META_CONTACT                = 1u << 1u;
 static const uint SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE = 1u << 5u;
 static const uint SLW_FRAME_META_HAS_NONBAKED_DIR       = 1u << 6u;
 
@@ -62,7 +63,7 @@ struct ShadowSlotData
 {
     float4x4 lightViewProj;
     float4   uvRect; // xy = atlas offset [0,1], zw = atlas size [0,1]
-    float4   params; // x = bias, y = normalOffset, z = texelSize, w = asfloat(flags)
+    float4   params; // bias, normalOffset, texelSize, asfloat(flags). Contact uses the clip-space ray delta.
 };
 
 // 96 bytes (shrunk from 352 B; point/spot lights now come from clustered forward grid)
@@ -265,6 +266,36 @@ static const uint SLW_SAMPLER_LINEAR_CLAMP      = 1u;
 static const uint SLW_SAMPLER_POINT_CLAMP       = 2u;
 static const uint SLW_SAMPLER_SHADOW_COMPARE    = 3u;
 
+float SlwFroxelMaxDepth(int2 column, float zFar)
+{
+    uint depthIdx = asuint(g_frame.viewportAndSkyScale.w);
+    if (depthIdx == 0u) return zFar;
+
+    // Bilinear XY filtering lets pixels in all eight adjacent tiles sample this column.
+    float maxDepth = 0.0f;
+    [unroll]
+    for (int y = -1; y <= 1; ++y)
+    {
+        [unroll]
+        for (int x = -1; x <= 1; ++x)
+        {
+            int2 tile = clamp(column + int2(x, y), int2(0, 0), int2(SLW_FROXEL_X - 1u, SLW_FROXEL_Y - 1u));
+            maxDepth = max(maxDepth, g_textures[depthIdx].Load(int3(tile, 0)).r);
+        }
+    }
+    return maxDepth;
+}
+
+float4 SlwSampleIntegratedFroxel(float2 uv, float zNorm)
+{
+    // Texel i stores the integral through boundary i+1. Boundary zero is clear air.
+    float slice = zNorm * float(SLW_FROXEL_Z);
+    float sampleZ = (max(slice, 1.0f) - 0.5f) / float(SLW_FROXEL_Z);
+    float4 integrated = g_froxelIntegratedSampled.SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_CLAMP], float3(uv, sampleZ), 0.0f);
+    return lerp(float4(0.0f, 0.0f, 0.0f, 1.0f), integrated, saturate(slice));
+}
+
 // Material / draw flags
 static const uint SLW_MAT_UNLIT             = 1u << 0u;
 static const uint SLW_MAT_DISPLACEMENT      = 1u << 1u;
@@ -461,13 +492,13 @@ struct SkyPushConstants
     float vScale;   // 2.0 for half-height (2:1) side skybox textures, 1.0 otherwise
 };
 
-// 72 bytes (<= 128 byte budget; full-res tonemap + bloom + fused full-res contact shadow & froxel volumetric + 3D LUT)
+// 56 bytes (tonemap, bloom, froxel volumetrics and 3D LUT)
 struct TonemapPushConstants
 {
     uint   hdrTextureIndex;
     float  exposure;
     uint   mode;              // 0 = sample HDR texture (manual exposure), 1 = debug gradient, 2 = auto-exposure * exposure
-    uint   flags;             // SLW_TONEMAP_FLAG_* (bit 3 = contact shadow, bit 4 = froxel vol, bit 5 = 1x linear depth)
+    uint   flags;             // SLW_TONEMAP_FLAG_* (bit 4 = froxel vol, bit 5 = 1x linear depth)
     float2 invSrcSize;        // 1.0 / internal HDR target dimensions
     uint   bloomTextureIndex; // Bindless index of bloom mip 0 when SLW_TONEMAP_FLAG_BLOOM is set
     float  bloomStrength;     // Final bloom multiplier (already incorporates env_tonemap_controller bloomScale)
@@ -477,7 +508,6 @@ struct TonemapPushConstants
     float  vignetteStrength;  // Subtle edge vignette [0, 1]
     uint   depthTexIndex;     // 1x linear depth (or 1x raw depth) bindless index (0 when MSAA fallback)
     uint   _padTone;
-    float4 sunClipDelta;      // Precomputed worldViewProj * float4(sunDir * 56.0, 0.0) for 0-matmul contact shadows
 };
 
 // 48 bytes
@@ -519,13 +549,6 @@ struct ClusterBuildPushConstants
 struct ShadowPushConstants
 {
     float4x4 lightViewProj;
-};
-
-// 80 bytes (screen-space contact shadow push constant)
-struct ContactShadowPushConstants
-{
-    float4x4 viewProj;
-    float4   params; // x = maxDist (world units), y = thickness, z = strength, w = asfloat(depthTexIdx)
 };
 
 // 16 bytes (froxel volumetric composite push constant)

@@ -94,6 +94,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     {
         float3 lm = g_textures[wd.lightmapTexIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv).rgb;
+        lm = ShadowBakedDiffuse(lm, input.worldPos, normalize(input.worldNormal), input.viewDepth, wd.flags);
 #ifndef SLW_WORLD_BAKED
         if ((wd.flags & SLW_MAT_SKY3D) == 0u &&
             (g_frame.lightCountsAndFlags.w > 0u || (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_HAS_NONBAKED_DIR) != 0u))
@@ -381,6 +382,8 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
         }
 
+        if (!monitor)
+            lm = ShadowBakedDiffuse(lm, input.worldPos, geomNormal, input.viewDepth, wd.flags);
 #if !defined(SLW_PLANAR_CLIP) && !defined(SLW_WORLD_BAKED)
         // Clustered forward: layer non-baked dynamic lights cleanly on top of baked BSP lightmaps.
         if ((wd.flags & SLW_MAT_SKY3D) == 0u)

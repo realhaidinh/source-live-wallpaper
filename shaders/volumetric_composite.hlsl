@@ -41,8 +41,7 @@ float4 PSMain(VSOutput input) : SV_Target0
     float viewDepth = LinearizeDepth(worldNdcZ, zNear, zFarFull);
     float zNorm = isSkyOrSky3D ? 1.0f : SlwFroxelDepthToSlice(viewDepth, zNear, zFarVol);
 
-    float4 vol = g_froxelIntegratedSampled.SampleLevel(
-        g_samplers[SLW_SAMPLER_LINEAR_CLAMP], float3(input.uv, zNorm), 0.0f);
+    float4 vol = SlwSampleIntegratedFroxel(input.uv, zNorm);
 
     // Keep distant sky/3D skybox silhouettes (e.g. Citadel) crisp with a gentle halo instead of over-attenuating.
     float skyScale = isSkyOrSky3D ? 0.25f : 1.0f;

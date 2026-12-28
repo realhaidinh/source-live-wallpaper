@@ -147,6 +147,7 @@ struct RendererStats {
     uint32_t uploaded_textures = 0;
     uint32_t uploaded_cubemaps = 0;
     double cpu_cull_ms = 0.0;
+    double cpu_shadow_ms = 0.0; // Subset of pass 1, collected for GPU profiling.
     double cpu_pass1_ms = 0.0;
     double cpu_pass2_ms = 0.0;
     double cpu_pass3_ms = 0.0;
@@ -155,19 +156,20 @@ struct RendererStats {
 
 struct FrameGpuQuery {
     VkQueryPool pool = VK_NULL_HANDLE;
-    // Needs 11 consecutive timestamp slots:
+    // Needs 12 consecutive timestamp slots:
     //   [0]  start (before light upload + cluster build/cull)
     //   [1]  after_cluster_cull
-    //   [2]  after_planar_refl
-    //   [3]  after_pass_a_world_opq (intra-pass split)
-    //   [4]  after_pass_a_sky (3D + 2D skybox, intra-pass split)
-    //   [5]  after_pass_a_trans (Pass A translucent + sprites when no water, before resolve)
-    //   [6]  after_pass_a_resolve (after vkCmdEndRendering MSAA resolve)
-    //   [7]  after_pass_b_water_trans_resolve
-    //   [8]  before_bloom (after exposure + depth/volumetrics + godray composite)
-    //   [9]  after_bloom (Pass 2c compute bloom)
-    //   [10] after_tonemap (Pass 3 tonemap + fused contact shadow/froxel/LUT + post_aa)
-    static constexpr uint32_t k_query_count = 11u;
+    //   [2]  after_shadow_depth (including slot upload)
+    //   [3]  after_planar_refl
+    //   [4]  after_pass_a_world_opq (intra-pass split)
+    //   [5]  after_pass_a_sky (3D + 2D skybox, intra-pass split)
+    //   [6]  after_pass_a_trans (Pass A translucent + sprites when no water, before resolve)
+    //   [7]  after_pass_a_resolve (after vkCmdEndRendering MSAA resolve)
+    //   [8]  after_pass_b_water_trans_resolve
+    //   [9]  before_bloom (after exposure + depth/volumetrics + godray composite)
+    //   [10] after_bloom (Pass 2c compute bloom)
+    //   [11] after_tonemap (Pass 3 tonemap + fused froxel/LUT + post_aa)
+    static constexpr uint32_t k_query_count = 12u;
     uint32_t first_query = 0;
     // Optional pipeline statistics for reflection, opaque props, world (opaque + alpha-test), and alpha-tested props.
     static constexpr uint32_t k_statistics_count = 4;

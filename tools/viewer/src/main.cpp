@@ -92,7 +92,7 @@ void print_usage() {
                "  --screenshot <path>   Render offscreen frame to 24-bit BMP and exit\n"
                "  --gpu-counters        Report last benchmark frame pipeline statistics per pass\n"
                "  --bench <n>           Benchmark N offscreen frames with GPU timestamps and exit\n"
-               "  --frames <n>          Exit cleanly after N presented frames\n"
+               "  --frames <n>          Exit after N frames or capture frame N with --screenshot\n"
                "  --no-cull             Disable backface culling (debug)\n"
                "  --no-pvs              Bypass PVS visibility check (debug)\n"
                "  --no-sky3d            Disable 3D skybox pass (debug)\n"
@@ -1147,11 +1147,23 @@ int main(int argc, char** argv) {
         c_ssaa.resolution = slw::ResolutionTarget::P1440;
         c_ssaa.texture_filtering = slw::TextureFilterMode::Aniso16x;
 
-        const std::array<std::pair<const char*, slw::GraphicsConfig>, 5> stages = { {
+        auto contact = c_1x_refl_low;
+        contact.shadow_quality = slw::ShadowQuality::Contact;
+        contact.volumetric_quality = slw::VolumetricQuality::ScreenSpace;
+        auto cascades = slw::graphics_preset_config(slw::QualityPreset::High);
+        cascades.shadow_quality = slw::ShadowQuality::High;
+        cascades.volumetric_quality = slw::VolumetricQuality::Froxel;
+        auto contact_ssaa = c_ssaa;
+        contact_ssaa.shadow_quality = slw::ShadowQuality::Contact;
+        contact_ssaa.volumetric_quality = slw::VolumetricQuality::ScreenSpace;
+        const std::array<std::pair<const char*, slw::GraphicsConfig>, 8> stages = { {
             { "High (4x, Native)", slw::graphics_preset_config(slw::QualityPreset::High) },
             { "Low (1x, 720p, Simple, Bilinear)", slw::graphics_preset_config(slw::QualityPreset::Low) },
             { "Custom (1x, ReflectAll, LowLighting)", c_1x_refl_low },
             { "Medium (2x, 900p, ReflectWorld, Aniso4x)", slw::graphics_preset_config(slw::QualityPreset::Medium) },
+            { "Contact and screen-space rays (1x)", contact },
+            { "High CSM and froxels (4x)", cascades },
+            { "Contact and screen-space rays (2x, 1440p)", contact_ssaa },
             { "Supersample (2x, 1440p, Aniso16x)", c_ssaa },
         } };
 
@@ -1235,43 +1247,51 @@ int main(int argc, char** argv) {
         }
         const auto cap_info = rhi.get_vk_texture(*cap_tex);
 
-        slw::renderer::AtmosphereParams atmo{};
-        atmo.time_seconds = opt.anim_time > 0.0f ? opt.anim_time : opt.sim_time;
-        atmo.debug_clusters = opt.debug_clusters;
-        if (use_local_sim) {
-            fill_from_snapshot(sim_snap);
-            atmo.sprites = dynamic_sprites;
-            atmo.has_lights_override = true;
-            atmo.lights = dynamic_lights;
-            atmo.anims = dynamic_anims;
-            apply_sim_atmosphere(atmo, sim_snap, true);
-        }
+        for (uint32_t frame = 0; frame < std::max(1u, opt.max_frames); ++frame) {
+            slw::renderer::AtmosphereParams atmo{};
+            atmo.time_seconds = opt.anim_time > 0.0f ? opt.anim_time : opt.sim_time;
+            atmo.time_seconds += static_cast<float>(frame * slw::sim::k_sim_dt);
+            if (frame > 0) atmo.delta_time_seconds = static_cast<float>(slw::sim::k_sim_dt);
+            atmo.debug_clusters = opt.debug_clusters;
+            if (use_local_sim) {
+                if (frame > 0) {
+                    sim_world.step(slw::sim::k_sim_dt);
+                    sim_world.write_snapshot(sim_snap);
+                }
+                fill_from_snapshot(sim_snap);
+                atmo.sprites = dynamic_sprites;
+                atmo.has_lights_override = true;
+                atmo.lights = dynamic_lights;
+                atmo.anims = dynamic_anims;
+                apply_sim_atmosphere(atmo, sim_snap, frame == 0);
+            }
 
-        if (auto pr = renderer.prepare_output_target(opt.width, opt.height); !pr) {
-            slw::log::error("prepare_output_target({}x{}) failed: {}", opt.width, opt.height, pr.error().message);
-            rhi.destroy_texture(*cap_tex);
-            return 1;
-        }
-        slw::VoidResult record_status{};
-        auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
-            slw::renderer::RenderTargetView rtv{};
-            rtv.image = cap_info.image;
-            rtv.view = cap_info.view;
-            rtv.width = opt.width;
-            rtv.height = opt.height;
-            rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-            rtv.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-            record_status = renderer.record_frame(
-                cmd, rtv, camera, exposure,
-                use_local_sim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamic_transforms)
-                              : std::span<const slw::renderer::DynamicDrawTransform>{},
-                nullptr, &atmo);
-        });
-        if (!draw_res || !record_status) {
-            slw::log::error("Offscreen render failed: {}",
-                            !draw_res ? draw_res.error().message : record_status.error().message);
-            rhi.destroy_texture(*cap_tex);
-            return 1;
+            if (auto pr = renderer.prepare_output_target(opt.width, opt.height); !pr) {
+                slw::log::error("prepare_output_target({}x{}) failed: {}", opt.width, opt.height, pr.error().message);
+                rhi.destroy_texture(*cap_tex);
+                return 1;
+            }
+            slw::VoidResult record_status{};
+            auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
+                slw::renderer::RenderTargetView rtv{};
+                rtv.image = cap_info.image;
+                rtv.view = cap_info.view;
+                rtv.width = opt.width;
+                rtv.height = opt.height;
+                rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+                rtv.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                record_status = renderer.record_frame(
+                    cmd, rtv, camera, exposure,
+                    use_local_sim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamic_transforms)
+                                  : std::span<const slw::renderer::DynamicDrawTransform>{},
+                    nullptr, &atmo);
+            });
+            if (!draw_res || !record_status) {
+                slw::log::error("Offscreen render failed: {}",
+                                !draw_res ? draw_res.error().message : record_status.error().message);
+                rhi.destroy_texture(*cap_tex);
+                return 1;
+            }
         }
 
         std::vector<uint8_t> pixels;
@@ -1343,10 +1363,10 @@ int main(int argc, char** argv) {
 
         const uint32_t warmup = 10;
         const uint32_t total = warmup + opt.bench_frames;
-        double gpu_cull_l = 0.0, gpu_refl = 0.0, gpu_p1_opq = 0.0, gpu_p1_sky = 0.0, gpu_p1_trans = 0.0,
-               gpu_p1_res = 0.0, gpu_p2 = 0.0, gpu_pre_bloom = 0.0, gpu_bloom = 0.0, gpu_p3_tone = 0.0, gpu_tot = 0.0,
-               gpu_max = 0.0;
-        double cpu_cull = 0.0, cpu_p1 = 0.0, cpu_p2 = 0.0, cpu_p3 = 0.0, cpu_tot = 0.0, cpu_max = 0.0;
+        double gpu_cull_l = 0.0, gpu_shadow = 0.0, gpu_refl = 0.0, gpu_p1_opq = 0.0, gpu_p1_sky = 0.0,
+               gpu_p1_trans = 0.0, gpu_p1_res = 0.0, gpu_p2 = 0.0, gpu_pre_bloom = 0.0, gpu_bloom = 0.0,
+               gpu_p3_tone = 0.0, gpu_tot = 0.0, gpu_max = 0.0;
+        double cpu_cull = 0.0, cpu_shadow = 0.0, cpu_p1 = 0.0, cpu_p2 = 0.0, cpu_p3 = 0.0, cpu_tot = 0.0, cpu_max = 0.0;
         double wall_ms_sum = 0.0;
         uint32_t valid_gpu = 0;
         uint32_t completed_frames = 0;
@@ -1411,6 +1431,7 @@ int main(int argc, char** argv) {
 
             const auto& st = renderer.last_stats();
             cpu_cull += st.cpu_cull_ms;
+            cpu_shadow += st.cpu_shadow_ms;
             cpu_p1 += st.cpu_pass1_ms;
             cpu_p2 += st.cpu_pass2_ms;
             cpu_p3 += st.cpu_pass3_ms;
@@ -1426,18 +1447,20 @@ int main(int argc, char** argv) {
                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
                     const double to_ms = static_cast<double>(period_ns) * 1e-6;
                     const double cull_l = static_cast<double>((ts[1] - ts[0]) & ts_mask) * to_ms;
-                    const double refl = static_cast<double>((ts[2] - ts[1]) & ts_mask) * to_ms;
-                    const double p1_opq = static_cast<double>((ts[3] - ts[2]) & ts_mask) * to_ms;
-                    const double p1_sky = static_cast<double>((ts[4] - ts[3]) & ts_mask) * to_ms;
-                    const double p1_trans = static_cast<double>((ts[5] - ts[4]) & ts_mask) * to_ms;
-                    const double p1_res = static_cast<double>((ts[6] - ts[5]) & ts_mask) * to_ms;
-                    const double p2 = static_cast<double>((ts[7] - ts[6]) & ts_mask) * to_ms;
-                    const double pre_bloom = static_cast<double>((ts[8] - ts[7]) & ts_mask) * to_ms;
-                    const double bloom = static_cast<double>((ts[9] - ts[8]) & ts_mask) * to_ms;
-                    const double p3_tone = static_cast<double>((ts[10] - ts[9]) & ts_mask) * to_ms;
-                    const double tot = cull_l + refl + p1_opq + p1_sky + p1_trans + p1_res + p2 + pre_bloom + bloom +
-                                       p3_tone;
+                    const double shadow = static_cast<double>((ts[2] - ts[1]) & ts_mask) * to_ms;
+                    const double refl = static_cast<double>((ts[3] - ts[2]) & ts_mask) * to_ms;
+                    const double p1_opq = static_cast<double>((ts[4] - ts[3]) & ts_mask) * to_ms;
+                    const double p1_sky = static_cast<double>((ts[5] - ts[4]) & ts_mask) * to_ms;
+                    const double p1_trans = static_cast<double>((ts[6] - ts[5]) & ts_mask) * to_ms;
+                    const double p1_res = static_cast<double>((ts[7] - ts[6]) & ts_mask) * to_ms;
+                    const double p2 = static_cast<double>((ts[8] - ts[7]) & ts_mask) * to_ms;
+                    const double pre_bloom = static_cast<double>((ts[9] - ts[8]) & ts_mask) * to_ms;
+                    const double bloom = static_cast<double>((ts[10] - ts[9]) & ts_mask) * to_ms;
+                    const double p3_tone = static_cast<double>((ts[11] - ts[10]) & ts_mask) * to_ms;
+                    const double tot =
+                        cull_l + shadow + refl + p1_opq + p1_sky + p1_trans + p1_res + p2 + pre_bloom + bloom + p3_tone;
                     gpu_cull_l += cull_l;
+                    gpu_shadow += shadow;
                     gpu_refl += refl;
                     gpu_p1_opq += p1_opq;
                     gpu_p1_sky += p1_sky;
@@ -1461,23 +1484,27 @@ int main(int argc, char** argv) {
                 const double gn = static_cast<double>(valid_gpu);
                 slw::log::info(
                     "BENCH '{}' ({}x{}, {} frames, stressL={}, stressE={}) | draws={} (pipeBinds={}, push={} B) | "
-                    "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
-                    "GPU avg={:.3f}ms max={:.3f}ms (cull_l={:.3f}, refl={:.3f}, p1_opq={:.3f}, p1_sky={:.3f}, "
+                    "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, shadow_cpu={:.4f}, p2={:.3f}, "
+                    "p3={:.3f}) | "
+                    "GPU avg={:.3f}ms max={:.3f}ms (cull_l={:.3f}, shadow={:.3f}, refl={:.3f}, p1_opq={:.3f}, "
+                    "p1_sky={:.3f}, "
                     "p1_trans={:.3f}, p1_res={:.3f}, p2_water_trans={:.3f}, p2b_exp_vol={:.3f}, p2c_bloom={:.3f}, "
                     "p3_tone={:.3f}) | sync_wall={:.3f}ms",
                     map_name, opt.width, opt.height, completed_frames, opt.stress_lights, opt.stress_entities,
                     st.draw_calls, st.pipeline_binds, st.push_constant_bytes, cpu_tot / n, cpu_max, cpu_cull / n,
-                    cpu_p1 / n, cpu_p2 / n, cpu_p3 / n, gpu_tot / gn, gpu_max, gpu_cull_l / gn, gpu_refl / gn,
-                    gpu_p1_opq / gn, gpu_p1_sky / gn, gpu_p1_trans / gn, gpu_p1_res / gn, gpu_p2 / gn,
-                    gpu_pre_bloom / gn, gpu_bloom / gn, gpu_p3_tone / gn, wall_ms_sum / n);
+                    cpu_p1 / n, cpu_shadow / n, cpu_p2 / n, cpu_p3 / n, gpu_tot / gn, gpu_max, gpu_cull_l / gn,
+                    gpu_shadow / gn, gpu_refl / gn, gpu_p1_opq / gn, gpu_p1_sky / gn, gpu_p1_trans / gn,
+                    gpu_p1_res / gn, gpu_p2 / gn, gpu_pre_bloom / gn, gpu_bloom / gn, gpu_p3_tone / gn,
+                    wall_ms_sum / n);
             } else {
                 slw::log::info(
                     "BENCH '{}' ({}x{}, {} frames, stressL={}, stressE={}) | draws={} (pipeBinds={}, push={} B) | "
-                    "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, p2={:.3f}, p3={:.3f}) | "
+                    "CPU rec avg={:.3f}ms max={:.3f}ms (cull={:.3f}, p1={:.3f}, shadow_cpu={:.4f}, p2={:.3f}, "
+                    "p3={:.3f}) | "
                     "GPU n/a | sync_wall={:.3f}ms",
                     map_name, opt.width, opt.height, completed_frames, opt.stress_lights, opt.stress_entities,
                     st.draw_calls, st.pipeline_binds, st.push_constant_bytes, cpu_tot / n, cpu_max, cpu_cull / n,
-                    cpu_p1 / n, cpu_p2 / n, cpu_p3 / n, wall_ms_sum / n);
+                    cpu_p1 / n, cpu_shadow / n, cpu_p2 / n, cpu_p3 / n, wall_ms_sum / n);
             }
         }
 
