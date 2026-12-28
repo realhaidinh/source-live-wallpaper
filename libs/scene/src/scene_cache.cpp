@@ -400,6 +400,8 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_pod(m.reflect_amount);
     w.write_pod(m.reflect_tint);
     w.write_pod(m.flow_color);
+    w.write_pod(m.overbright_factor);
+    w.write_pod(m.add_self);
     w.write_pod_vector(m.source_ids);
 }
 
@@ -450,10 +452,23 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
     } else if (m.base_tex_fps > 120.0f) {
         m.base_tex_fps = 120.0f;
     }
-    return r.read_pod(m.layer_uv_scale) &&
-           r.read_pod(m.fresnel_power) && r.read_pod(m.min_reflectivity) && r.read_pod(m.max_reflectivity) &&
-           r.read_pod(m.reflect_amount) && r.read_pod(m.reflect_tint) && r.read_pod(m.flow_color) &&
-           r.read_pod_vector(m.source_ids);
+    if (!r.read_pod(m.layer_uv_scale) || !r.read_pod(m.fresnel_power) || !r.read_pod(m.min_reflectivity) ||
+        !r.read_pod(m.max_reflectivity) || !r.read_pod(m.reflect_amount) || !r.read_pod(m.reflect_tint) ||
+        !r.read_pod(m.flow_color) || !r.read_pod(m.overbright_factor) || !r.read_pod(m.add_self) ||
+        !r.read_pod_vector(m.source_ids)) {
+        return false;
+    }
+    if (!std::isfinite(m.overbright_factor) || m.overbright_factor < 0.0f) {
+        m.overbright_factor = 1.0f;
+    } else if (m.overbright_factor > 64.0f) {
+        m.overbright_factor = 64.0f;
+    }
+    if (!std::isfinite(m.add_self) || m.add_self < 0.0f) {
+        m.add_self = 0.0f;
+    } else if (m.add_self > 64.0f) {
+        m.add_self = 64.0f;
+    }
+    return true;
 }
 
 void write_texture(StreamBinaryWriter& w, const SceneTexture& t) {
@@ -467,6 +482,13 @@ void write_texture(StreamBinaryWriter& w, const SceneTexture& t) {
     w.write_bool(t.texture.is_hdr_linear);
     w.write_pod_vector(t.texture.slices);
     w.write_pod_vector(t.texture.pixel_data);
+    const uint32_t seq_count = static_cast<uint32_t>(t.sheet_sequences.size());
+    w.write_pod(seq_count);
+    for (const auto& seq : t.sheet_sequences) {
+        w.write_pod(seq.sequence_id);
+        w.write_bool(seq.clamp);
+        w.write_pod_vector(seq.frames);
+    }
 }
 
 bool read_texture(StreamBinaryReader& r, SceneTexture& t) {
@@ -481,6 +503,143 @@ bool read_texture(StreamBinaryReader& r, SceneTexture& t) {
         if (s.data_offset > t.texture.pixel_data.size() || s.data_size > t.texture.pixel_data.size() - s.data_offset) {
             return false;
         }
+    }
+    uint32_t seq_count = 0;
+    if (!r.read_pod(seq_count) || seq_count > 1024u || seq_count > r.remaining() / (sizeof(uint32_t) * 2u + 1u)) {
+        return false;
+    }
+    t.sheet_sequences.resize(seq_count);
+    for (auto& seq : t.sheet_sequences) {
+        if (!r.read_pod(seq.sequence_id) || !r.read_bool(seq.clamp) || !r.read_pod_vector(seq.frames, 4096u)) {
+            return false;
+        }
+        for (auto& f : seq.frames) {
+            if (!std::isfinite(f.uv_min_max.x) || !std::isfinite(f.uv_min_max.y) || !std::isfinite(f.uv_min_max.z) ||
+                !std::isfinite(f.uv_min_max.w)) {
+                f.uv_min_max = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
+            }
+            if (!std::isfinite(f.duration) || f.duration < 0.0f) {
+                f.duration = 0.0f;
+            }
+        }
+    }
+    return true;
+}
+
+float sanitize_float(float v, float fallback) noexcept {
+    return std::isfinite(v) ? v : fallback;
+}
+
+glm::vec3 sanitize_vec3(const glm::vec3& v, const glm::vec3& fallback) noexcept {
+    return glm::vec3(sanitize_float(v.x, fallback.x), sanitize_float(v.y, fallback.y),
+                     sanitize_float(v.z, fallback.z));
+}
+
+glm::vec4 sanitize_vec4(const glm::vec4& v, const glm::vec4& fallback) noexcept {
+    return glm::vec4(sanitize_float(v.x, fallback.x), sanitize_float(v.y, fallback.y),
+                     sanitize_float(v.z, fallback.z), sanitize_float(v.w, fallback.w));
+}
+
+void write_particle_system(StreamBinaryWriter& w, const SceneParticleSystem& ps) {
+    w.write_pod(ps.material_index);
+    w.write_pod(ps.frame_count);
+    w.write_string(ps.def.name);
+    w.write_string(ps.def.material);
+    w.write_pod(ps.def.max_particles);
+    w.write_pod(ps.def.initial_particles);
+    w.write_pod(ps.def.base_color);
+    w.write_pod(ps.def.base_radius);
+    w.write_pod(ps.def.bbox_min);
+    w.write_pod(ps.def.bbox_max);
+    w.write_bool(ps.def.view_model_effect);
+
+    const uint32_t child_count = static_cast<uint32_t>(ps.def.children.size());
+    w.write_pod(child_count);
+    for (const auto& c : ps.def.children) {
+        w.write_string(c.name);
+        w.write_pod(c.delay);
+        w.write_bool(c.end_cap);
+    }
+
+    w.write_pod_vector(ps.def.emitters);
+    w.write_pod_vector(ps.def.initializers);
+    w.write_pod_vector(ps.def.operators);
+    w.write_pod_vector(ps.def.forces);
+    w.write_pod_vector(ps.def.renderers);
+}
+
+bool read_particle_system(StreamBinaryReader& r, SceneParticleSystem& ps) {
+    if (!r.read_pod(ps.material_index) || !r.read_pod(ps.frame_count) || !r.read_string(ps.def.name) ||
+        !r.read_string(ps.def.material) || !r.read_pod(ps.def.max_particles) ||
+        !r.read_pod(ps.def.initial_particles) || !r.read_pod(ps.def.base_color) || !r.read_pod(ps.def.base_radius) ||
+        !r.read_pod(ps.def.bbox_min) || !r.read_pod(ps.def.bbox_max) || !r.read_bool(ps.def.view_model_effect)) {
+        return false;
+    }
+
+    ps.frame_count = std::max(1u, ps.frame_count);
+    ps.def.max_particles = std::clamp(ps.def.max_particles, 1, 4096);
+    ps.def.initial_particles = std::clamp(ps.def.initial_particles, 0, 4096);
+    ps.def.base_color = sanitize_vec4(ps.def.base_color, glm::vec4(1.0f));
+    ps.def.base_radius = std::max(0.0f, sanitize_float(ps.def.base_radius, 5.0f));
+    ps.def.bbox_min = sanitize_vec3(ps.def.bbox_min, glm::vec3(-10.0f));
+    ps.def.bbox_max = sanitize_vec3(ps.def.bbox_max, glm::vec3(10.0f));
+
+    uint32_t child_count = 0;
+    if (!r.read_pod(child_count) || child_count > 1024u ||
+        child_count > r.remaining() / (sizeof(uint32_t) + sizeof(float) + 1u)) {
+        return false;
+    }
+    ps.def.children.resize(child_count);
+    for (auto& c : ps.def.children) {
+        if (!r.read_string(c.name) || !r.read_pod(c.delay) || !r.read_bool(c.end_cap)) {
+            return false;
+        }
+        c.delay = std::max(0.0f, sanitize_float(c.delay, 0.0f));
+    }
+
+    if (!r.read_pod_vector(ps.def.emitters, 256u) || !r.read_pod_vector(ps.def.initializers, 256u) ||
+        !r.read_pod_vector(ps.def.operators, 256u) || !r.read_pod_vector(ps.def.forces, 256u) ||
+        !r.read_pod_vector(ps.def.renderers, 64u)) {
+        return false;
+    }
+
+    for (auto& em : ps.def.emitters) {
+        em.emit_rate = std::max(0.0f, sanitize_float(em.emit_rate, 0.0f));
+        em.start_time = std::max(0.0f, sanitize_float(em.start_time, 0.0f));
+        em.duration = std::max(0.0f, sanitize_float(em.duration, 0.0f));
+    }
+    for (auto& init : ps.def.initializers) {
+        init.min_f = sanitize_float(init.min_f, 0.0f);
+        init.max_f = sanitize_float(init.max_f, 0.0f);
+        init.min_v = sanitize_vec3(init.min_v, glm::vec3(0.0f));
+        init.max_v = sanitize_vec3(init.max_v, glm::vec3(0.0f));
+        init.color1 = sanitize_vec4(init.color1, glm::vec4(1.0f));
+        init.color2 = sanitize_vec4(init.color2, glm::vec4(1.0f));
+    }
+    for (auto& op : ps.def.operators) {
+        op.gravity = sanitize_vec3(op.gravity, glm::vec3(0.0f));
+        op.drag = sanitize_float(op.drag, 0.0f);
+        op.start_time = sanitize_float(op.start_time, 0.0f);
+        op.end_time = sanitize_float(op.end_time, 1.0f);
+        op.start_scale = sanitize_float(op.start_scale, 1.0f);
+        op.end_scale = sanitize_float(op.end_scale, 1.0f);
+        op.color_fade = sanitize_vec4(op.color_fade, glm::vec4(1.0f));
+        op.spin_rate_deg = sanitize_float(op.spin_rate_deg, 0.0f);
+        op.rate_min = sanitize_float(op.rate_min, 0.0f);
+        op.rate_max = sanitize_float(op.rate_max, 0.0f);
+        op.freq_min = sanitize_float(op.freq_min, 0.0f);
+        op.freq_max = sanitize_float(op.freq_max, 0.0f);
+    }
+    for (auto& f : ps.def.forces) {
+        f.min_force = sanitize_vec3(f.min_force, glm::vec3(0.0f));
+        f.max_force = sanitize_vec3(f.max_force, glm::vec3(0.0f));
+        f.amount = sanitize_float(f.amount, 0.0f);
+    }
+    for (auto& rd : ps.def.renderers) {
+        rd.animation_rate = sanitize_float(rd.animation_rate, 0.1f);
+        rd.max_length = sanitize_float(rd.max_length, 2000.0f);
+        rd.min_length = sanitize_float(rd.min_length, 0.0f);
+        rd.radius_scale = sanitize_float(rd.radius_scale, 1.0f);
     }
     return true;
 }
@@ -929,6 +1088,15 @@ VoidResult save_scene_cache(const std::filesystem::path& cache_path, const World
             w.write_pod(pt.cookie_texture_idx);
         }
 
+        const uint32_t ps_count = static_cast<uint32_t>(scene.particle_systems.size());
+        w.write_pod(ps_count);
+        for (const auto& ps : scene.particle_systems) {
+            write_particle_system(w, ps);
+        }
+        w.write_pod(scene.effect_defaults);
+        w.write_pod_vector(scene.effect_ambients);
+        w.write_pod_vector(scene.tesla_entity_materials);
+
         w.write_bool(scene.has_water);
         w.write_bool(scene.has_refract);
         w.write_pod_vector(scene.color_correction_raw_lut);
@@ -1197,6 +1365,25 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
             !r.read_bool(pt.info.starts_on) || !r.read_pod(pt.cookie_texture_idx)) {
             return make_error(ErrorCode::InvalidFormat, "Corrupt projected_texture in cache");
         }
+    }
+
+    uint32_t ps_count = 0;
+    if (!r.read_pod(ps_count) || ps_count > 4096u || ps_count > r.remaining() / 32u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid particle_system count in cache");
+    }
+    scene.particle_systems.resize(ps_count);
+    for (auto& ps : scene.particle_systems) {
+        if (!read_particle_system(r, ps)) {
+            return make_error(ErrorCode::InvalidFormat, "Corrupt particle_system in cache");
+        }
+    }
+    if (!r.read_pod(scene.effect_defaults) || !r.read_pod_vector(scene.effect_ambients, 65536u) ||
+        !r.read_pod_vector(scene.tesla_entity_materials, 65536u)) {
+        return make_error(ErrorCode::InvalidFormat, "Corrupt effect metadata in cache");
+    }
+    for (auto& amb : scene.effect_ambients) {
+        amb.ambient_rgb = glm::clamp(sanitize_vec3(amb.ambient_rgb, glm::vec3(0.5f)), glm::vec3(0.08f),
+                                     glm::vec3(2.0f));
     }
 
     if (!r.read_bool(scene.has_water) || !r.read_bool(scene.has_refract) ||

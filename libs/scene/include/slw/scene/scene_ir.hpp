@@ -5,6 +5,7 @@
 #include "slw/formats/ani.hpp"
 #include "slw/formats/bsp.hpp"
 #include "slw/formats/entity.hpp"
+#include "slw/formats/pcf.hpp"
 #include "slw/formats/phy.hpp"
 #include "slw/formats/vmt.hpp"
 #include "slw/formats/vtf.hpp"
@@ -133,6 +134,7 @@ struct SceneTexture {
     bool decoded = false;
     vfs::MountSourceId source_id = 0;
     formats::VtfTexture texture;
+    std::vector<formats::VtfSheetSequence> sheet_sequences;
 };
 
 struct SceneMaterial {
@@ -236,6 +238,10 @@ struct SceneMaterial {
     float reflect_amount = 0.08f;
     glm::vec3 reflect_tint{ 1.0f, 1.0f, 1.0f };
     glm::vec3 flow_color{ 1.0f, 1.0f, 1.0f };
+
+    // SpriteCard parameters
+    float overbright_factor = 1.0f;
+    float add_self = 0.0f;
 
     std::vector<vfs::MountSourceId> source_ids;
 };
@@ -428,6 +434,29 @@ struct ProjectedTextureScene {
     uint32_t cookie_texture_idx = k_invalid_index;
 };
 
+struct SceneParticleSystem {
+    formats::PcfSystemDef def;
+    uint32_t material_index = k_invalid_index;
+    uint32_t frame_count = 1u;
+};
+
+struct SceneEffectDefaults {
+    uint32_t tesla_mat = k_invalid_index;
+    uint32_t fire_mat = k_invalid_index;
+    uint32_t steam_mat = k_invalid_index;
+    uint32_t spark_mat = k_invalid_index;
+};
+
+struct SceneEffectAmbient {
+    uint32_t entity_id = k_invalid_index;
+    glm::vec3 ambient_rgb{ 1.0f };
+};
+
+struct SceneEntityMaterial {
+    uint32_t entity_id = k_invalid_index;
+    uint32_t material_index = k_invalid_index;
+};
+
 struct WorldScene {
     std::string map_name;
     bool using_hdr = false;
@@ -458,6 +487,10 @@ struct WorldScene {
     std::vector<formats::ColorCorrectionInfo> color_corrections;
     std::vector<uint8_t> color_correction_raw_lut; // Optional VFS-loaded Source 32^3 RGB8 LUT (98304 B)
     std::vector<ProjectedTextureScene> projected_textures;
+    std::vector<SceneParticleSystem> particle_systems;
+    SceneEffectDefaults effect_defaults;
+    std::vector<SceneEffectAmbient> effect_ambients;
+    std::vector<SceneEntityMaterial> tesla_entity_materials;
     bool has_water = false;
     bool has_refract = false;
 

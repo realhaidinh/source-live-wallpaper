@@ -1882,7 +1882,7 @@ TEST_CASE("FrustumCullSoa matches FrustumPlanes::intersects_aabb across sizes, b
 
 TEST_CASE("SLWC v18 round-trip preserves 4-way blend weights and Black Mesa material fields and rejects v17") {
     TempDirGuard tmp("slwc_v18");
-    CHECK(slw::scene::k_scene_cache_version == 19u);
+    CHECK(slw::scene::k_scene_cache_version == 20u);
 
     slw::scene::WorldScene src{};
     src.map_name = "bms_test_v18";
@@ -2435,4 +2435,230 @@ TEST_CASE("SceneCache v19 round-trips base_tex_fps and is_chemical_water") {
     CHECK(loaded->materials[2].base_tex_fps == doctest::Approx(120.0f));
 
     std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST_CASE("SLWC v20 round-trips particle systems, sheet sequences, effect metadata, and rejects v19") {
+    TempDirGuard tmp("slwc_v20");
+    CHECK(slw::scene::k_scene_cache_version == 20u);
+
+    slw::scene::WorldScene src{};
+    src.map_name = "maps/test_effects_v20.bsp";
+
+    slw::scene::SceneMaterial sm{};
+    sm.vmt_path = "materials/particle/smoke.vmt";
+    sm.shader = slw::formats::ShaderKind::SpriteCard;
+    sm.pass_kind = slw::scene::RenderPassKind::Translucent;
+    sm.overbright_factor = 2.5f;
+    sm.add_self = 0.75f;
+    src.materials.push_back(sm);
+
+    slw::scene::SceneMaterial bad_sm{};
+    bad_sm.vmt_path = "materials/particle/bad.vmt";
+    bad_sm.overbright_factor = std::numeric_limits<float>::quiet_NaN();
+    bad_sm.add_self = std::numeric_limits<float>::infinity();
+    src.materials.push_back(bad_sm);
+
+    slw::scene::SceneTexture st{};
+    st.vtf_path = "materials/particle/smoke.vtf";
+    st.is_srgb = true;
+    st.decoded = false;
+    slw::formats::VtfSheetSequence seq0{};
+    seq0.sequence_id = 0u;
+    seq0.clamp = true;
+    seq0.frames.push_back({ glm::vec4(0.0f, 0.0f, 0.5f, 0.5f), 0.1f });
+    seq0.frames.push_back({ glm::vec4(0.5f, 0.0f, 1.0f, 0.5f), 0.2f });
+    st.sheet_sequences.push_back(seq0);
+    src.textures.push_back(st);
+
+    slw::scene::SceneParticleSystem ps{};
+    ps.material_index = 0u;
+    ps.frame_count = 4u;
+    ps.def.name = "test_fog_system";
+    ps.def.material = "particle/smoke";
+    ps.def.max_particles = 512;
+    ps.def.initial_particles = 16;
+    ps.def.base_color = glm::vec4(0.8f, 0.9f, 1.0f, 0.6f);
+    ps.def.base_radius = 18.0f;
+    ps.def.bbox_min = glm::vec3(-64.0f, -64.0f, -32.0f);
+    ps.def.bbox_max = glm::vec3(64.0f, 64.0f, 32.0f);
+    ps.def.view_model_effect = false;
+    ps.def.children.push_back({ "test_fog_child", 0.5f, true });
+
+    slw::formats::PcfEmitter em{};
+    em.kind = slw::formats::PcfEmitterKind::Continuously;
+    em.emit_rate = 25.0f;
+    em.num_to_emit = 50;
+    em.start_time = 0.1f;
+    em.duration = 10.0f;
+    ps.def.emitters.push_back(em);
+
+    slw::formats::PcfInitializer init{};
+    init.kind = slw::formats::PcfInitKind::LifetimeRandom;
+    init.min_f = 1.0f;
+    init.max_f = 3.0f;
+    init.min_v = glm::vec3(-5.0f);
+    init.max_v = glm::vec3(5.0f);
+    init.color1 = glm::vec4(1.0f, 0.5f, 0.25f, 1.0f);
+    init.color2 = glm::vec4(0.25f, 0.5f, 1.0f, 0.8f);
+    init.int_min = 0;
+    init.int_max = 3;
+    init.cp_index = 1;
+    ps.def.initializers.push_back(init);
+
+    slw::formats::PcfOperator op{};
+    op.kind = slw::formats::PcfOpKind::MovementBasic;
+    op.gravity = glm::vec3(0.0f, 0.0f, -200.0f);
+    op.drag = 0.05f;
+    op.start_time = 0.2f;
+    op.end_time = 0.9f;
+    op.start_scale = 1.0f;
+    op.end_scale = 2.0f;
+    op.color_fade = glm::vec4(0.1f, 0.2f, 0.3f, 0.4f);
+    op.spin_rate_deg = 45.0f;
+    op.cp_index = 2;
+    op.field_id = 3;
+    op.rate_min = 0.5f;
+    op.rate_max = 1.5f;
+    op.freq_min = 1.0f;
+    op.freq_max = 2.0f;
+    ps.def.operators.push_back(op);
+
+    slw::formats::PcfForce force{};
+    force.kind = slw::formats::PcfForceKind::PullTowardsCp;
+    force.min_force = glm::vec3(-1.0f);
+    force.max_force = glm::vec3(1.0f);
+    force.amount = 150.0f;
+    force.cp_index = 0;
+    ps.def.forces.push_back(force);
+
+    slw::formats::PcfRenderer rend{};
+    rend.kind = slw::formats::PcfRendererKind::AnimatedSprites;
+    rend.orientation_type = 2;
+    rend.animation_rate = 0.25f;
+    rend.max_length = 1000.0f;
+    rend.min_length = 10.0f;
+    rend.radius_scale = 1.5f;
+    rend.subdivision_count = 4;
+    ps.def.renderers.push_back(rend);
+    src.particle_systems.push_back(ps);
+
+    src.effect_defaults.tesla_mat = 0u;
+    src.effect_defaults.fire_mat = 1u;
+    src.effect_defaults.steam_mat = slw::scene::k_invalid_index;
+    src.effect_defaults.spark_mat = 0u;
+
+    src.effect_ambients.push_back({ 7u, glm::vec3(0.35f, 0.45f, 0.55f) });
+    src.tesla_entity_materials.push_back({ 12u, 0u });
+
+    const auto cache_path = tmp.path / "v20.slwcache";
+    constexpr uint64_t k_fp = 0x20202020AABBCCDDull;
+    REQUIRE(slw::scene::save_scene_cache(cache_path, src, k_fp).has_value());
+
+    auto loaded = slw::scene::load_scene_cache(cache_path, k_fp);
+    REQUIRE(loaded.has_value());
+
+    REQUIRE(loaded->materials.size() == 2u);
+    CHECK(loaded->materials[0].overbright_factor == doctest::Approx(2.5f));
+    CHECK(loaded->materials[0].add_self == doctest::Approx(0.75f));
+    CHECK(std::isfinite(loaded->materials[1].overbright_factor));
+    CHECK(loaded->materials[1].overbright_factor == doctest::Approx(1.0f));
+    CHECK(std::isfinite(loaded->materials[1].add_self));
+    CHECK(loaded->materials[1].add_self == doctest::Approx(0.0f));
+
+    REQUIRE(loaded->textures.size() == 1u);
+    REQUIRE(loaded->textures[0].sheet_sequences.size() == 1u);
+    CHECK(loaded->textures[0].sheet_sequences[0].sequence_id == 0u);
+    CHECK(loaded->textures[0].sheet_sequences[0].clamp == true);
+    REQUIRE(loaded->textures[0].sheet_sequences[0].frames.size() == 2u);
+    CHECK(loaded->textures[0].sheet_sequences[0].frames[1].uv_min_max.x == doctest::Approx(0.5f));
+    CHECK(loaded->textures[0].sheet_sequences[0].frames[1].duration == doctest::Approx(0.2f));
+
+    REQUIRE(loaded->particle_systems.size() == 1u);
+    const auto& lps = loaded->particle_systems[0];
+    CHECK(lps.material_index == 0u);
+    CHECK(lps.frame_count == 4u);
+    CHECK(lps.def.name == "test_fog_system");
+    CHECK(lps.def.material == "particle/smoke");
+    CHECK(lps.def.max_particles == 512);
+    CHECK(lps.def.initial_particles == 16);
+    CHECK(lps.def.base_radius == doctest::Approx(18.0f));
+    REQUIRE(lps.def.children.size() == 1u);
+    CHECK(lps.def.children[0].name == "test_fog_child");
+    CHECK(lps.def.children[0].delay == doctest::Approx(0.5f));
+    CHECK(lps.def.children[0].end_cap == true);
+    REQUIRE(lps.def.emitters.size() == 1u);
+    CHECK(lps.def.emitters[0].kind == slw::formats::PcfEmitterKind::Continuously);
+    CHECK(lps.def.emitters[0].emit_rate == doctest::Approx(25.0f));
+    REQUIRE(lps.def.initializers.size() == 1u);
+    CHECK(lps.def.initializers[0].kind == slw::formats::PcfInitKind::LifetimeRandom);
+    CHECK(lps.def.initializers[0].max_f == doctest::Approx(3.0f));
+    REQUIRE(lps.def.operators.size() == 1u);
+    CHECK(lps.def.operators[0].kind == slw::formats::PcfOpKind::MovementBasic);
+    CHECK(lps.def.operators[0].gravity.z == doctest::Approx(-200.0f));
+    REQUIRE(lps.def.forces.size() == 1u);
+    CHECK(lps.def.forces[0].kind == slw::formats::PcfForceKind::PullTowardsCp);
+    CHECK(lps.def.forces[0].amount == doctest::Approx(150.0f));
+    REQUIRE(lps.def.renderers.size() == 1u);
+    CHECK(lps.def.renderers[0].kind == slw::formats::PcfRendererKind::AnimatedSprites);
+    CHECK(lps.def.renderers[0].orientation_type == 2);
+
+    CHECK(loaded->effect_defaults.tesla_mat == 0u);
+    CHECK(loaded->effect_defaults.fire_mat == 1u);
+    CHECK(loaded->effect_defaults.steam_mat == slw::scene::k_invalid_index);
+    CHECK(loaded->effect_defaults.spark_mat == 0u);
+
+    REQUIRE(loaded->effect_ambients.size() == 1u);
+    CHECK(loaded->effect_ambients[0].entity_id == 7u);
+    CHECK(loaded->effect_ambients[0].ambient_rgb.y == doctest::Approx(0.45f));
+
+    REQUIRE(loaded->tesla_entity_materials.size() == 1u);
+    CHECK(loaded->tesla_entity_materials[0].entity_id == 12u);
+    CHECK(loaded->tesla_entity_materials[0].material_index == 0u);
+
+    // Patch version field in header from 20 to 19 and confirm rejection
+    {
+        std::fstream fs(cache_path, std::ios::in | std::ios::out | std::ios::binary);
+        REQUIRE(fs.is_open());
+        const uint32_t v19 = 19u;
+        fs.seekp(4, std::ios::beg);
+        fs.write(reinterpret_cast<const char*>(&v19), sizeof(v19));
+    }
+    auto rejected = slw::scene::load_scene_cache(cache_path, k_fp);
+    CHECK(!rejected.has_value());
+}
+
+TEST_CASE("Optional real Black Mesa background03 resolves .pcf particle systems and effect metadata") {
+    auto game_dir = slw::vfs::find_game_dir("bms");
+    if (!game_dir) return;
+
+    slw::vfs::FileSystem vfs;
+    REQUIRE(vfs.mount_game_directory(*game_dir).has_value());
+
+    slw::scene::SceneBuildOptions options{};
+    options.decode_textures = false;
+    auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background03", options);
+    REQUIRE(scene.has_value());
+
+    bool found_fog = false;
+    for (const auto& ps : scene->particle_systems) {
+        if (ps.def.name == "c1a1a_testroom_fog") {
+            found_fog = true;
+            CHECK(ps.material_index != slw::scene::k_invalid_index);
+            CHECK(ps.frame_count >= 1u);
+        }
+    }
+    CHECK(found_fog);
+    CHECK(scene->effect_defaults.tesla_mat != slw::scene::k_invalid_index);
+    CHECK(!scene->tesla_entity_materials.empty());
+    CHECK(!scene->effect_ambients.empty());
+    for (const auto& amb : scene->effect_ambients) {
+        CHECK(amb.ambient_rgb.r >= 0.08f);
+        CHECK(amb.ambient_rgb.r <= 2.0f);
+        CHECK(amb.ambient_rgb.g >= 0.08f);
+        CHECK(amb.ambient_rgb.g <= 2.0f);
+        CHECK(amb.ambient_rgb.b >= 0.08f);
+        CHECK(amb.ambient_rgb.b <= 2.0f);
+    }
+
+    vfs.unmount_pakfile();
 }

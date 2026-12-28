@@ -6,6 +6,7 @@
 #include "slw/core/thread_pool.hpp"
 #include "slw/formats/ain.hpp"
 #include "slw/formats/mdl.hpp"
+#include "slw/formats/pcf.hpp"
 #include "slw/physics/rope.hpp"
 
 #include <glm/geometric.hpp>
@@ -162,6 +163,7 @@ struct BuilderContext {
                          parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
                          parsed->gpu_format != formats::GpuTextureFormat::Bc5;
             st.decoded = true;
+            st.sheet_sequences = parsed->sheet_sequences;
             st.texture = std::move(*parsed);
         } else {
             auto hdr = formats::inspect_vtf_header(raw_res->data);
@@ -246,6 +248,7 @@ struct BuilderContext {
             st.is_srgb = !parsed->is_hdr_linear && parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
                          parsed->gpu_format != formats::GpuTextureFormat::Bc5;
             st.decoded = true;
+            st.sheet_sequences = parsed->sheet_sequences;
             st.texture = std::move(*parsed);
         } else {
             auto hdr = formats::inspect_vtf_header(raw_res->data);
@@ -325,6 +328,9 @@ struct BuilderContext {
                                      parsed->gpu_format != formats::GpuTextureFormat::Bc5;
                     }
                     st.decoded = true;
+                    if (!req.is_cubemap) {
+                        st.sheet_sequences = parsed->sheet_sequences;
+                    }
                     st.texture = std::move(*parsed);
                 } else {
                     auto hdr = formats::inspect_vtf_header(raw_res->data);
@@ -510,7 +516,8 @@ struct BuilderContext {
         return i1;
     }
 
-    uint32_t get_or_load_material(std::string_view raw_mat_name, uint32_t tex_info_flags, bool& out_skip_face) {
+    uint32_t get_or_load_material(std::string_view raw_mat_name, uint32_t tex_info_flags, bool& out_skip_face,
+                                  bool quiet_missing = false, bool force_all_frames = false) {
         out_skip_face = false;
         if (raw_mat_name.empty()) {
             out_skip_face = true;
@@ -534,7 +541,9 @@ struct BuilderContext {
 
         auto vmt_res = formats::load_and_resolve_vmt(vfs, vmt_path);
         if (!vmt_res) {
-            log::warn("Missing VMT '{}': {}", vmt_path, vmt_res.error().message);
+            if (!quiet_missing) {
+                log::warn("Missing VMT '{}': {}", vmt_path, vmt_res.error().message);
+            }
             material_cache.emplace(vmt_path, k_invalid_index);
             out_skip_face = true;
             return k_invalid_index;
@@ -630,6 +639,8 @@ struct BuilderContext {
         sm.reflect_amount = vmt.water_reflect_amount;
         sm.reflect_tint = vmt.water_reflect_tint;
         sm.flow_color = vmt.flow_color;
+        sm.overbright_factor = vmt.overbright_factor;
+        sm.add_self = vmt.add_self;
         sm.source_ids = vmt.source_ids;
 
         const bool is_translucent = vmt.translucent || vmt.additive || vmt.alpha < 0.999f ||
@@ -637,6 +648,7 @@ struct BuilderContext {
                                     vmt.shader == formats::ShaderKind::Refract ||
                                     vmt.shader == formats::ShaderKind::DecalModulate ||
                                     vmt.shader == formats::ShaderKind::SolidEnergy ||
+                                    vmt.shader == formats::ShaderKind::SpriteCard ||
                                     (tex_info_flags & formats::k_surf_trans) != 0u;
 
         if (is_translucent) {
@@ -650,7 +662,8 @@ struct BuilderContext {
         // Modulate2x consumes a multiplier with a neutral midpoint of 0.5.
         const bool want_srgb_albedo = !vmt.no_srgb && vmt.shader != formats::ShaderKind::DecalModulate;
         const std::string& primary_tex = (!vmt.base_texture.empty()) ? vmt.base_texture : vmt.hdr_compressed_texture;
-        const bool anim_base_tex = (vmt.base_tex_fps > 0.0f);
+        const bool anim_base_tex =
+            (vmt.base_tex_fps > 0.0f) || (vmt.shader == formats::ShaderKind::SpriteCard) || force_all_frames;
         sm.base_texture_idx = get_or_load_texture(primary_tex, want_srgb_albedo, anim_base_tex);
         sm.base_texture2_idx = get_or_load_texture(vmt.base_texture2, want_srgb_albedo);
         sm.base_texture3_idx = get_or_load_texture(vmt.base_texture3, want_srgb_albedo);
@@ -3236,8 +3249,185 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
         }
     }
 
+    // 7c2. Resolve native Source effect entities (point_tesla, env_fire, env_steam, env_spark)
+    // and map-referenced .pcf particle systems (info_particle_system).
+    {
+        bool has_any_effect = false;
+        std::vector<std::string> requested_effects;
+        std::unordered_set<std::string> requested_effect_set;
+
+        for (const formats::Entity& ent : bsp.entities.entities) {
+            const std::string_view cls = ent.class_name();
+            if (util::equals_ignore_case(cls, "point_tesla") || util::equals_ignore_case(cls, "env_fire") ||
+                util::equals_ignore_case(cls, "env_steam") || util::equals_ignore_case(cls, "env_spark")) {
+                has_any_effect = true;
+            } else if (util::equals_ignore_case(cls, "info_particle_system")) {
+                has_any_effect = true;
+                if (auto eff_sv = ent.find_string("effect_name"); eff_sv && !eff_sv->empty()) {
+                    std::string lower_name = util::to_lower_ascii(*eff_sv);
+                    if (requested_effect_set.insert(lower_name).second) {
+                        requested_effects.push_back(std::move(lower_name));
+                    }
+                }
+            }
+        }
+
+        if (has_any_effect) {
+            auto try_load_effect_mat = [&](std::string_view path, bool all_frames = false) -> uint32_t {
+                bool skip = false;
+                const uint32_t idx = ctx.get_or_load_material(path, 0u, skip, /*quiet_missing=*/true, all_frames);
+                return skip ? k_invalid_index : idx;
+            };
+
+            scene.effect_defaults.tesla_mat = try_load_effect_mat("materials/sprites/lgtning.vmt");
+            scene.effect_defaults.fire_mat = try_load_effect_mat("materials/effects/fire_cloud1.vmt", true);
+            if (scene.effect_defaults.fire_mat == k_invalid_index) {
+                scene.effect_defaults.fire_mat = try_load_effect_mat("materials/sprites/flamelet1.vmt", true);
+            }
+            scene.effect_defaults.steam_mat = try_load_effect_mat("materials/particle/particle_smokegrenade.vmt", true);
+            scene.effect_defaults.spark_mat = try_load_effect_mat("materials/effects/spark.vmt");
+
+            for (size_t ent_idx = 0; ent_idx < bsp.entities.entities.size(); ++ent_idx) {
+                const formats::Entity& ent = bsp.entities.entities[ent_idx];
+                const std::string_view cls = ent.class_name();
+
+                if (util::equals_ignore_case(cls, "point_tesla")) {
+                    if (auto tex_sv = ent.find_string("texture"); tex_sv && !tex_sv->empty()) {
+                        std::string mat_str = util::to_lower_ascii(*tex_sv);
+                        util::normalize_slashes_in_place(mat_str);
+                        if (mat_str.ends_with(".spr")) {
+                            mat_str.resize(mat_str.size() - 4u);
+                            mat_str.append(".vmt");
+                        }
+                        const uint32_t mat_idx = try_load_effect_mat(mat_str);
+                        if (mat_idx != k_invalid_index) {
+                            scene.tesla_entity_materials.push_back(
+                                SceneEntityMaterial{ static_cast<uint32_t>(ent_idx), mat_idx });
+                        }
+                    }
+                } else if (util::equals_ignore_case(cls, "env_steam") ||
+                           util::equals_ignore_case(cls, "info_particle_system")) {
+                    const glm::vec3 origin = ent.origin();
+                    const std::array<glm::vec3, 6> cube = bsp.sample_ambient_cube(origin);
+                    glm::vec3 avg(0.0f);
+                    for (const glm::vec3& c : cube) {
+                        avg += c;
+                    }
+                    avg /= 6.0f;
+                    for (int ch = 0; ch < 3; ++ch) {
+                        if (!std::isfinite(avg[ch])) avg[ch] = 0.5f;
+                    }
+                    avg = glm::clamp(avg, glm::vec3(0.08f), glm::vec3(2.0f));
+                    scene.effect_ambients.push_back(SceneEffectAmbient{ static_cast<uint32_t>(ent_idx), avg });
+                }
+            }
+
+            if (!requested_effects.empty()) {
+                if (auto manifest_raw = vfs.read_file("particles/particles_manifest.txt"); manifest_raw) {
+                    const std::string_view manifest_text(
+                        reinterpret_cast<const char*>(manifest_raw->data.data()), manifest_raw->data.size());
+                    if (auto manifest_res = formats::parse_particles_manifest(manifest_text); manifest_res) {
+                        const auto& manifest_paths = *manifest_res;
+                        std::vector<uint8_t> pcf_parsed(manifest_paths.size(), 0u);
+                        std::unordered_map<std::string, formats::PcfSystemDef> parsed_defs;
+                        std::unordered_set<std::string> visited_names;
+                        std::vector<std::string> pending_names = std::move(requested_effects);
+
+                        constexpr size_t k_max_resolved_systems = 512u;
+                        auto emit_system = [&](const std::string& lower_key, std::vector<std::string>& next_pending) {
+                            if (scene.particle_systems.size() >= k_max_resolved_systems) return;
+                            auto def_it = parsed_defs.find(lower_key);
+                            if (def_it == parsed_defs.end()) return;
+                            if (!visited_names.insert(lower_key).second) return;
+
+                            SceneParticleSystem sps{};
+                            sps.def = def_it->second;
+                            if (!sps.def.material.empty()) {
+                                sps.material_index = try_load_effect_mat(sps.def.material, /*all_frames=*/true);
+                            }
+                            for (const auto& child : sps.def.children) {
+                                if (child.name.empty()) continue;
+                                std::string lower_child = util::to_lower_ascii(child.name);
+                                if (visited_names.find(lower_child) == visited_names.end()) {
+                                    next_pending.push_back(std::move(lower_child));
+                                }
+                            }
+                            scene.particle_systems.push_back(std::move(sps));
+                        };
+
+                        while (!pending_names.empty() && scene.particle_systems.size() < k_max_resolved_systems) {
+                            std::vector<std::string> next_pending;
+                            std::vector<std::string> unresolved;
+                            std::unordered_set<std::string> unresolved_set;
+
+                            for (const std::string& name : pending_names) {
+                                if (visited_names.find(name) != visited_names.end()) continue;
+                                if (parsed_defs.find(name) != parsed_defs.end()) {
+                                    emit_system(name, next_pending);
+                                } else if (unresolved_set.insert(name).second) {
+                                    unresolved.push_back(name);
+                                }
+                            }
+
+                            if (!unresolved.empty()) {
+                                for (size_t pi = 0; pi < manifest_paths.size(); ++pi) {
+                                    if (pcf_parsed[pi] != 0u) continue;
+                                    auto pcf_raw = vfs.read_file(manifest_paths[pi]);
+                                    if (!pcf_raw) {
+                                        pcf_parsed[pi] = 1u;
+                                        continue;
+                                    }
+                                    if (!formats::pcf_buffer_contains_any_name(pcf_raw->data, unresolved)) {
+                                        continue;
+                                    }
+                                    pcf_parsed[pi] = 1u;
+                                    auto parsed = formats::parse_pcf(pcf_raw->data);
+                                    if (!parsed) {
+                                        log::warn("Failed to parse PCF '{}': {}", manifest_paths[pi],
+                                                  parsed.error().message);
+                                        continue;
+                                    }
+                                    for (auto& sys : parsed->systems) {
+                                        std::string lower_sys = util::to_lower_ascii(sys.name);
+                                        if (!lower_sys.empty()) {
+                                            parsed_defs.emplace(std::move(lower_sys), std::move(sys));
+                                        }
+                                    }
+                                }
+
+                                for (const std::string& name : unresolved) {
+                                    if (parsed_defs.find(name) != parsed_defs.end()) {
+                                        emit_system(name, next_pending);
+                                    } else {
+                                        visited_names.insert(name);
+                                    }
+                                }
+                            }
+
+                            pending_names = std::move(next_pending);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 7d. Finish any deferred parallel VTF/cubemap reads & decodes (also populates sprite base sizes).
     ctx.flush_pending_textures();
+
+    // Populate particle system frame counts from decoded/inspected VTF headers.
+    for (auto& ps : scene.particle_systems) {
+        ps.frame_count = 1u;
+        if (ps.material_index != k_invalid_index && ps.material_index < scene.materials.size()) {
+            const uint32_t base_idx = scene.materials[ps.material_index].base_texture_idx;
+            if (base_idx != k_invalid_index && base_idx < scene.textures.size()) {
+                const uint16_t frames = scene.textures[base_idx].texture.header.frames;
+                if (frames > 0u) {
+                    ps.frame_count = static_cast<uint32_t>(frames);
+                }
+            }
+        }
+    }
     build_collision(bsp, vfs, scene, ctx.pool);
     build_cubemap_probes(scene, options.solid_world_bvh);
 
