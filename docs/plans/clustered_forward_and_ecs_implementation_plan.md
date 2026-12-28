@@ -33,6 +33,10 @@
 
 ## File Structure
 
+These paths describe the original implementation baseline. For the current
+renderer, RHI, and simulation source split, see the
+[project structure guide](../project_structure.md#source-ownership).
+
 - **Create:**
   - `libs/ecs/CMakeLists.txt`
   - `libs/ecs/include/slw/ecs/components.hpp`

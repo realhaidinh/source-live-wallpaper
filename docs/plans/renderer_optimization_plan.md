@@ -1,5 +1,10 @@
 # Renderer & GPU Performance Optimization Plan
 
+File paths and measurements below refer to each optimization's original baseline.
+The renderer, Vulkan RHI, and simulation now span multiple translation units; see
+the [project structure guide](../project_structure.md#source-ownership) to locate
+the current implementation.
+
 **Target Hardware Baseline:** AMD Radeon 780M iGPU (RDNA3, shared DDR5/LPDDR5 bandwidth), Windows 11, Vulkan 1.3  
 **Baseline Release Measurements (`--bench 60`, 1920×1080 High, 4x MSAA):**
 - `background01`: **2.469 ms GPU** (`p1_opq=1.466`, `p1_sky=0.710`, `p3_tone=0.279`), **0.199 ms CPU**, 697 draws (~405 FPS ceiling)

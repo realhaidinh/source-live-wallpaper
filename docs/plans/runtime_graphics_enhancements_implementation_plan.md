@@ -1,5 +1,9 @@
 # Runtime Graphics Enhancements Implementation Plan
 
+This task plan retains its original source paths and proposed layouts. For current
+file ownership, see the [project structure guide](../project_structure.md#source-ownership);
+for milestone status, see the [implementation roadmap](source_live_wallpaper_implementation_plan.md).
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add runtime dynamic shadows (local light shadow atlas + sun CSM), froxel volumetric lighting, godrays, optional bloom, and per-map sidecar TOML overrides / derived disk caching to the Source Live Wallpaper Engine without modifying any original HL2 `.bsp` or game assets.

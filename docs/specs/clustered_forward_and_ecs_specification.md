@@ -2,6 +2,11 @@
 
 **Status:** Implemented & verified (`master` @ `21ec84a`)  
 **Target Branch / Baseline:** `master` @ `a788fdd` → `21ec84a`  
+**Reading this baseline today:** This specification records the original clustered
+forward/ECS implementation. Later shadow, animation, audio, physics, and RT work
+extends it. For current file ownership, target boundaries, and descriptor layout
+locations, see the [project structure guide](../project_structure.md).
+
 **Related Docs:**
 - Engine spec: [source_live_wallpaper_technical_specification.md](source_live_wallpaper_technical_specification.md)
 - Roadmap: [source_live_wallpaper_implementation_plan.md](../plans/source_live_wallpaper_implementation_plan.md)

@@ -11,7 +11,7 @@ A live desktop wallpaper engine that directly renders Source Engine maps (e.g. H
 - **Simulation, Animation, AI & Rigid-Body Physics:** Fixed 20 Hz simulation (`logic_*`, `func_door`, `func_rotating`, `func_tracktrain`, `env_fog_controller`, `env_tonemap_controller`, `env_sprite`, dynamic light styles, scripted `point_viewcontrol` + `env_zoom` camera); StudioMDL v44–v49 skeletal animation (`.ani`, `$includemodel`, `STUDIO_AUTOPLAY` pose layers, GPU skinning); `.ain` nodegraph A\* navigation, BVH grounding, scripted & ambient NPC AI (`npc_template_maker`, `ai_goal_actbusy`, `scripted_sequence`, `FlyAway` birds, mouse head tracking, and UIA empty-desktop click interaction); and Jolt Physics 5.3.0 single-rigid-body simulation (`LUMP_PHYSCOLLIDE` & `.phy`, constraints, motors, thrusters, buoyancy, rotor wash).
 - **Spatial Map Audio:** Portable `miniaudio` mixer with Source soundscripts, soundscapes, `.vcd` choreographed scenes, MDL animation sound events, dynamically loaded Steam Audio (`phonon.dll` + Embree) binaural HRTF & cached pathing acoustics, 4-category volume controls, and WASAPI auto-mute when other apps play audio.
 - **Desktop Integration:** Classic (`WorkerW`) and Raised (`Progman` Win11 24H2+) desktop attachment, multi-monitor selection (primary, specific display, or span all), event-driven auto-pause (fullscreen/maximized/lock/sleep/battery), clean wallpaper restore on exit.
-- **Disk Cache:** Persistent Scene IR cache (`*.slwcache`, `SLWC v16`), acoustics pathing cache (`*.iplp`), and `VkPipelineCache` (`vk_pipeline_cache.bin`) under `<exe_dir>/cache`, invalidated automatically on BSP/VPK/override changes.
+- **Disk Cache:** Persistent Scene IR cache (`*.slwcache`, `SLWC v17`), acoustics pathing cache (`*.iplp`), and `VkPipelineCache` (`vk_pipeline_cache.bin`) under `<exe_dir>/cache`, invalidated automatically on BSP/VPK/override changes.
 - **Settings UI (`slw-ui`) & IPC:** On-demand ImGui settings app communicating with `slw-daemon` over a current-user-restricted Named Pipe (`\\.\pipe\slw_ipc`). Launch via the system tray menu (**Settings...**); closes completely to free 100% of UI RAM.
 
 ### Known Limitations
@@ -28,6 +28,10 @@ Extract the portable package (`source-live-wallpaper-v0.2.0-win64.zip`) to any w
 
 ## Building from Source
 
+See the [project structure guide](docs/project_structure.md) for directory layout,
+build targets, source ownership, and links to specifications and implementation plans.
+Dependencies are fetched by CMake; no vcpkg setup is required.
+
 ### Prerequisites
 
 - **CMake 3.28+**, **Ninja**, **Git** (optional: **ccache** for fast warm rebuilds, auto-detected in `PATH` and `C:/ccache`)
@@ -35,6 +39,11 @@ Extract the portable package (`source-live-wallpaper-v0.2.0-win64.zip`) to any w
 - **Linux (core libs + tests):** GCC 13+ or Clang 19+
 
 ### Windows (Clang GNU driver + LLD, recommended)
+
+Run Windows CMake/Ninja commands from an **x64 Visual Studio developer shell**
+(or initialize `vcvars64.bat` first), including when using Clang. Both toolchains
+need the Windows SDK and MSVC standard library environment. Use the corresponding
+`win-*-debug` preset for Debug builds; release presets use `RelWithDebInfo`.
 
 ```powershell
 cmake --preset win-clang-release

@@ -12,10 +12,10 @@ A live desktop wallpaper engine that directly renders Source Engine maps from th
 | :------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------- |
 | **v0.1**      | Windows 10/11, Vulkan 1.3, HL2 static map (`background05` → `background01`), static camera (`point_viewcontrol` + `env_zoom`), world brushes + static brush entities + displacements + HDR lightmaps + 2D/3D skybox, auto-pause, clean wallpaper restore                                                                | Props, animation, NPCs, audio, settings UI           |
 | **v0.2**      | Static props & model lighting (Ambient Cubes + `.vhv`), `prop_dynamic` (bind pose + `SetBodyGroup`), Entity I/O, scripted camera, water (planar reflection + `Texture2DMS` depth), fog, **EnTT ECS (`SimRegistry` + `RenderRegistry`)**, **clustered forward lighting (`16×9×24`, 1,024 lights)**, disk cache, `slw-ui` | NPC AI, skeletal animation, physics (`prop_physics`) |
-| **v0.3**      | Skeletal animation, NPC navigation & ambient AI, mouse interaction                                                                                                                                                                                                                                                      |                                                      |
-| **Post-v0.3** | Linux, ambient audio, DX12, Source 2 (re-evaluate each separately)                                                                                                                                                                                                                                                      |                                                      |
+| **v0.3 + implemented extensions** | Skeletal animation, NPC navigation & ambient AI, mouse interaction, Jolt rigid bodies and ropes, spatial map audio, graphics quality upgrades, optional hardware RT reflections/contact shadows | Articulated ragdolls; automatic force/torque constraint breaking |
+| **Post-v0.3** | Linux desktop runtime, DX12, Source 2 (re-evaluate each separately) | |
 
-**Guiding Principle:** Add architectural complexity only when profiling proves it necessary. GPU-driven culling, Hi-Z, async compute, and work-stealing schedulers are excluded from v0.1–v0.3. _(Clustered forward + pure EnTT ECS were added in v0.2 on top of the single graphics queue with Sync2 barriers; see [clustered_forward_and_ecs_specification.md](clustered_forward_and_ecs_specification.md).)_
+**Guiding Principle:** Add architectural complexity only when profiling proves it necessary. CPU PVS/frustum culling and a single graphics queue with Sync2 remain the baseline; depth-pyramid compute supports screen-space effects. Clustered forward + pure EnTT ECS were added in v0.2; see [clustered_forward_and_ecs_specification.md](clustered_forward_and_ecs_specification.md). M12 stabilization remains pending; milestone details live in the [implementation roadmap](../plans/source_live_wallpaper_implementation_plan.md).
 
 **Assets & Licensing:** Read strictly from the user's installed game. Never bundle or redistribute Valve assets. Disk caches stay local. Review the Source SDK 2013 license before referencing any SDK code.
 
@@ -47,13 +47,13 @@ The daemon maintains a **hidden top-level window** (not `HWND_MESSAGE`) to recei
 ## 3. Toolchain & Conventions
 
 - **C++23**, `CXX_EXTENSIONS OFF`, CMake 3.28+.
-- **Compilers:** MSVC 19.38+, `clang-cl` 19+; Linux (core libs + tests): GCC 13+ or **Clang 19+** (Clang 18 lacks libstdc++ `std::expected` support).
-- **Error Handling:** `std::expected<T, Error>` across VFS, formats, RHI, and IPC. Exceptions disabled in `slw-daemon` (with `TOML_EXCEPTIONS=0`); enabled in unit tests.
+- **Compilers:** Windows presets use Clang 19+ (GNU driver + LLD, recommended) or MSVC 19.38+; initialize the x64 Visual Studio developer environment for either. Linux (portable libraries + tests): GCC 13+ or **Clang 19+**.
+- **Error Handling:** `slw::Result<T>` / `slw::VoidResult` (`std::expected<T, Error>`) across fallible APIs. Runtime targets link `slw_no_exceptions` (`TOML_EXCEPTIONS=0`, `ENTT_NOEXCEPTION`); exceptions remain enabled in unit tests.
 - **Untrusted Input:** All binary parsers use `std::span`, `std::byte`, and `std::string_view` with strict bounds checks on every offset/length.
 
 ---
 
-## 4. Dependencies (`vcpkg` Manifest)
+## 4. Dependencies (CMake FetchContent)
 
 | Version       | Libraries                                                                                   | Purpose                        |
 | :------------ | :------------------------------------------------------------------------------------------ | :----------------------------- |
@@ -62,7 +62,12 @@ The daemon maintains a **hidden top-level window** (not `HWND_MESSAGE`) to recei
 | **v0.1**      | `glm`, `miniz`, `liblzma`                                                                   | Math; ZIP stored/deflate; LZMA |
 | **v0.1**      | `tomlplusplus`, `doctest`                                                                   | Config; unit tests             |
 | **v0.2**      | `imgui`                                                                                     | `slw-ui` settings window       |
-| **Post-v0.3** | `miniaudio`, `directx-headers`, `d3d12-memory-allocator`, `zstd`, `lz4`, `recastnavigation` | Added only when needed         |
+| **Implemented extensions** | `EnTT`, `LZ4`, `Jolt`, `miniaudio`, optional Steam Audio SDK | ECS; scene cache compression; physics; spatial audio |
+
+Pins and configuration live in `cmake/Dependencies.cmake`, with Jolt isolated in
+`libs/physics/CMakeLists.txt`. There is no vcpkg manifest. Steam Audio is loaded
+dynamically; DXC is an external build-time tool. See the
+[project structure guide](../project_structure.md#build-boundaries-and-targets).
 
 ---
 
@@ -125,8 +130,8 @@ Mount priority: `User Override Dir` → `BSP Pakfile (Lump 40)` → `gameinfo.tx
 
 ### 6.5. Scene IR & Disk Cache
 
-- **Scene IR:** `WorldGeometry`, `Texture`, `Material`, `SceneLogic` (v0.1); `Model`, `Skeleton`, `AnimClip`, `NavGraph` (v0.2–v0.3). Scoped strictly to Source 1.
-- **Disk Cache (v0.2):** Stores processed IR and `VkPipelineCache`, keyed by cache format version, source file sizes/mtimes (BSP, VPKs), and overrides.
+- **Scene IR:** `WorldScene` in `libs/scene/include/slw/scene/scene_ir.hpp` owns world/prop geometry, textures/materials, lighting/cubemap data, entities, animation/navigation data, physics and rope metadata. Scene construction, visibility, lightmap packing, cache serialization, and pose evaluation have separate source files.
+- **Disk Cache:** Processed IR uses `SLWC v17` (`k_scene_cache_version` in `scene_cache.hpp`), keyed by format version, VFS mount fingerprint, and build options. Vulkan pipeline state uses a separate `vk_pipeline_cache.bin`; Steam Audio pathing uses `acoustics/*.iplp`.
 
 ---
 
@@ -134,11 +139,15 @@ Mount priority: `User Override Dir` → `BSP Pakfile (Lump 40)` → `gameinfo.tx
 
 ### 7.1. RHI & Vulkan 1.3
 
-Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) hiding Vulkan types.
+`libs/rhi/interface` defines shared types and generational handles. The renderer
+currently links the concrete `slw_rhi_vulkan` backend and uses `VkDeviceContext`
+directly. Device lifecycle, resources/descriptors, and pipeline creation are split
+across `vk_device.cpp`, `vk_resources.cpp`, and `vk_pipelines.cpp`, with private
+state in `vk_device_internal.hpp`.
 
 - **Required Vulkan 1.3 Features:** `dynamicRendering`, `synchronization2`, `timelineSemaphore`, descriptor indexing (`runtimeDescriptorArray`, non-uniform indexing, partially bound), `scalarBlockLayout`.
 - **Swapchain Sync (P0 Lesson):** Allocate `renderFinished` semaphores **per swapchain image** (indexed by `imgIdx`), or use `VK_KHR_swapchain_maintenance1`.
-- **Bindless (`Set 0`, bindings `0..11`):** Explicit unbounded texture/cubemap arrays in HLSL (do not use `ResourceDescriptorHeap` to avoid `VK_EXT_mutable_descriptor_type`), plus global SSBO/UBO bindings for `g_propLights` (`96 B`), `g_frame` (`448 B`), `g_exposure`, `g_waterMats` (`80 B`), `g_depthMsaa` (`Texture2DMS<float>`), `g_lights` (`1024 × 64 B`), `g_clusterAabbs`, `g_clusterGrid`, and `g_clusterIndices`.
+- **Bindless (`Set 0`, bindings `0..23`, optional RT `24..29`):** Explicit unbounded texture/cubemap arrays in HLSL, global lighting/frame/material buffers, clustered-light grids, bone/draw buffers, shadow resources, froxel textures, storage images, and cubemap probes. RT adds TLASes, skinning buffers, instance/geometry metadata, and read-only geometry buffers. Layouts live in `shaders/common/types.hlsli` and `vk_device.cpp`; descriptor updates live in `vk_resources.cpp`, and matching renderer GPU structs/static assertions live in `world_renderer_internal.hpp`.
 - **Queues:** Single `graphicsQueue` (graphics + compute + transfer) with explicit `VkBufferMemoryBarrier2` / `VkImageMemoryBarrier2` Synchronization2 barriers (no async compute queue).
 
 ### 7.2. Shader Conventions
@@ -150,11 +159,11 @@ Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) h
 ### 7.3. Render Pipeline (v0.1–v0.3)
 
 - **CPU Culling:** Pure EnTT `RenderRegistry` PVS by camera leaf → frustum culling → precomputed `SortDrawKey` front-to-back sort → batch by pipeline/material.
-- **Pass Order:** Light Upload + `cluster_build_cs` (on resize/FOV/`zNear`/`zFar` change) + `cluster_cull_cs` (`16×9×24` log-Z, single queue) → Half-Res Planar Reflection (when water present, `SLW_PLANAR_CLIP`) → Pass A (World/Props Opaque + Alpha-Test + 3D/2D Skybox) → Pass B (Water with `Texture2DMS<float>` depth read & `STORE_OP_NONE` + optional depth stamp + Translucent back-to-front + Sprites) → Auto-Exposure Compute → ACES Tonemap.
+- **Pass Organization:** `world_renderer_frame.cpp` prepares frame state, culling, lighting, and animation. `world_renderer_passes.cpp` records scene passes (shadows, monitor camera, planar or RT reflections, opaque/skybox, water, translucent geometry, sprites, and volumetrics as enabled). `world_renderer_post.cpp` records exposure, bloom, Source-style tonemap/color grading, and post AA. `world_renderer_draws.cpp` holds shared draw helpers; resource lifecycle and scene upload live in their own translation units. RT acceleration structures and SBT/pipeline management live in `rt_scene.*` and `rt_pipeline.*`.
 - **Static Brush Entities (v0.1):** Render visible `func_brush` / `func_door` / `func_illusionary` sub-models statically at their entity `origin`/`angles`, skipping `StartDisabled=1`, triggers, and tool faces.
 - **Target:** HDR render target, 4x MSAA, 30 or 60 FPS cap. Fixed exposure in v0.1; `env_tonemap_controller` in v0.2.
 - **Cubemaps** use a direct lookup by bindless slot in `StructuredBuffer<CubemapProbeData>` (Set 0, binding 22). The table ends at the highest populated slot. Binding 3 uses the available Vulkan descriptor budget up to 65,535 slots because packed materials reserve `0xffff` for a missing texture.
-  - Scene construction reads capture coordinates from map-local `cX_Y_Z[.hdr].vtf` paths, including direct material references on maps without `env_cubemap` entities. Each axis-aligned proxy face uses the median of at least three hits from five rays against solid static world geometry within 4,096 Source units. Open faces use probe spacing. SLWC v15 invalidates older estimates.
+  - Scene construction reads capture coordinates from map-local `cX_Y_Z[.hdr].vtf` paths, including direct material references on maps without `env_cubemap` entities. Each axis-aligned proxy face uses the median of at least three hits from five rays against solid static world geometry within 4,096 Source units. Open faces use probe spacing. Geometry-fitted estimates were introduced in SLWC v15 and remain part of the current v17 cache.
   - World, prop, eye and fallback water reflections use the same box projection. Outside the box, the projection starts at the closest boundary point and fades to the raw direction over 12.5% of the box width per axis, clamped to 16–192 units. Planar water reflections retain priority. Generic cubemaps without capture coordinates remain unprojected.
 
 ---
@@ -183,7 +192,7 @@ Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) h
   - Logic: `logic_auto`, `logic_timer`, `logic_relay`, `logic_case`, `math_counter`, `point_template`.
   - Camera & Motion: `point_viewcontrol`, `info_target`, `env_zoom`, `path_track`, `func_tracktrain`, `func_rotating`, `func_door`.
   - Visuals: `sky_camera`, `func_brush`, `func_illusionary`, `prop_dynamic` (bind pose + parent + `Enable`/`Disable` + `SetBodyGroup`), `env_sprite`, `env_fog_controller`, `env_tonemap_controller`.
-  - **M13 rigid bodies.** The simulation thread runs Jolt at 60 Hz inside the 20 Hz `SimWorld` tick. Unparented `prop_physics` variants and `func_physbox` use single-solid model PHY files and BSP collision hulls respectively. Scene cache v16 stores hulls, mass, instances and displacement triangles. The renderer continues to interpolate snapshot transforms.
+  - **M13 rigid bodies.** The simulation thread runs Jolt at 60 Hz inside the 20 Hz `SimWorld` tick. Unparented `prop_physics` variants and `func_physbox` use single-solid model PHY files and BSP collision hulls respectively. The current v17 scene cache stores hulls, mass, instances, displacement triangles, and updated rope geometry. The renderer continues to interpolate snapshot transforms.
   - **Map-authored behavior.** Motors respect start flags and entity I/O. In `background02` the barrel blocks the gear until released and moved clear. The suspended crate responds to its pulley, slider, lid hinge, upright limit, timed thruster and impacts. Floating bodies use submerged volume, water drag and rotor wash. Unsupported model solids retain the previous static or buoyancy behavior.
   - **Limits.** Jolt computes inertia from the hulls and uses approximate friction, damping and water forces. Multi-solid ragdolls, automatic breakage by force or torque, and player pickup are outside this implementation.
 - **v0.3 Entities & NPCs:**
@@ -203,26 +212,35 @@ Thin interface (`IDevice`, `ICommandList`, `ISwapChain`, generational handles) h
 
 ## 11. Build, Repo Layout & Performance SLOs
 
+The [project structure guide](../project_structure.md) lists module targets and
+source-file ownership. The current top-level layout is:
+
 ```text
 source-live-wallpaper/
-├── CMakeLists.txt, CMakePresets.json, vcpkg.json
-├── cmake/        CompilerOptions.cmake, ShaderCompile.cmake
-├── shaders/      common/, world.hlsl, skybox.hlsl, tonemap.hlsl
+├── CMakeLists.txt, CMakePresets.json, AGENTS.md, README.md
+├── cmake/        Dependencies, CompilerOptions, PchHeaders, ShaderCompile, PackagePortable
+├── config/       slw.example.toml
+├── docs/         project_structure.md, specs/, plans/, superpowers/{specs,plans}/
+├── shaders/      common/, raster, compute, and SM 6.6 ray-tracing shaders
 ├── libs/
-│   ├── core/     logging, error, math, jobs
+│   ├── core/     utilities, config/map overrides, jobs, triangle BVH
 │   ├── vfs/      pakfile, VPK, loose, gameinfo
-│   ├── formats/  bsp, vtf, vmt, entity; (v0.2) mdl, vhv; (v0.3) ani, ain
-│   ├── scene/    Scene IR, disk cache
+│   ├── formats/  BSP, VTF, VMT, entities, MDL/VHV, ANI, AIN, PHY, VCD, audio scripts
+│   ├── ecs/      shared EnTT components and lightstyle evaluator
+│   ├── physics/  Jolt rigid bodies/constraints and Verlet ropes
+│   ├── scene/    Scene IR, SLWC v17 cache, lightmaps, skeleton poses
 │   ├── rhi/      interface/, vulkan/
-│   ├── renderer/
-│   ├── sim/      (v0.2+)
+│   ├── renderer/ modular WorldRenderer, render ECS, RT scene/pipeline
+│   ├── sim/      SimWorld, systems/I/O, AI, ropes, navigation, SimThread
+│   ├── audio/    miniaudio mixer and dynamic Steam Audio acoustics
+│   ├── ipc/      portable protocol and Win32 named pipes
 │   └── host/     win32/
-├── apps/         daemon/, ui/ (v0.2)
-├── tools/        mapdump
-└── tests/
+├── apps/         daemon/, ui/
+├── tools/        mapdump/, mdldump/, viewer/
+└── tests/        doctest suites, fuzz/
 ```
 
-- **CI & Fuzzing:** Windows builds full project + tests. Linux builds `core`, `vfs`, `formats`, `scene` + tests under TSan and ASan/UBSan, plus time-bounded `libFuzzer` runs on BSP/VPK/VTF/ZIP/LZMA parsers (`linux-clang-fuzz`).
+- **Build & Test Presets:** Windows presets build the runtime, tools, and tests. Linux presets build portable libraries and inspection tools, with ASan/UBSan (`linux-gcc-debug`), TSan (`linux-clang-tsan`), or parser fuzzing (`linux-clang-fuzz`). CTest runs `slw_tests` and, on Windows, `slw_rhi_tests`.
 - **Performance SLOs (1080p, 30 FPS, 4x MSAA, single monitor):**
   - **Paused:** `0%` GPU, `< 0.2%` CPU.
   - **Active:** `< 3%` total CPU; GPU frame time `< 4 ms` (iGPU) / `< 1.5 ms` (dGPU); RAM `< 400 MB` target (relaxed on unified-memory iGPUs where GPU heaps and Vulkan driver DLLs share process working set); VRAM `< 600 MB`.

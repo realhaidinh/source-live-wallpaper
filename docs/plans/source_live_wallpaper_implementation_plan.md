@@ -9,7 +9,14 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 | **v0.2: Living Scene**          | 11–16 weeks   | **M5–M8 DONE** (Props, Sim, Atmosphere, Clustered Forward + Pure EnTT ECS, Disk Cache, `slw-ui`, IPC, Multi-Monitor, Portable Package) |
 | **v0.3: NPCs**                  | 16–24 weeks   | **M9–M11 DONE** (Skeletal Animation, GPU Skinning, `.ain` Navigation, BVH Grounding, Scripted AI, Ambient FSM, `FlyAway` Birds, Head Tracking, UIA Desktop Click); M12 remaining |
 
-**Remaining estimate (v0.1–v0.3, Windows):** ~37–54 weeks.
+**Current status:** M1–M11, M13 physics/ropes, map audio, graphics upgrades, and
+the hardware RT pipeline are implemented. **M12 Stabilization** remains pending.
+Durations above are original planning estimates, not a current remaining estimate.
+
+See the [project structure guide](../project_structure.md) for current targets
+and source ownership. Milestone records below retain their original API names,
+cache versions, measurements, and file paths; many references to
+`world_renderer.cpp`, `vk_device.cpp`, and `sim_world.cpp` now span multiple files.
 
 ---
 
