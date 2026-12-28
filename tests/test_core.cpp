@@ -633,6 +633,16 @@ TEST_CASE("GraphicsConfig shadows, volumetrics, and bloom defaults, round-trip, 
     CHECK(dynamic_s->graphics.shadow_quality == slw::ShadowQuality::Dynamic);
     CHECK(dynamic_s->graphics.volumetric_quality == slw::VolumetricQuality::Off);
 
+    auto rt_contact = slw::parse_config("[graphics]\nshadows = \"rt_contact\"\n");
+    REQUIRE(rt_contact.has_value());
+    CHECK(rt_contact->graphics.shadow_quality == slw::ShadowQuality::RtContact);
+    CHECK(slw::is_valid_graphics_config(rt_contact->graphics));
+    const std::string rt_text = slw::serialize_config(*rt_contact);
+    CHECK(rt_text.find("rt_contact") != std::string::npos);
+    auto rt_reparsed = slw::parse_config(rt_text);
+    REQUIRE(rt_reparsed.has_value());
+    CHECK(rt_reparsed->graphics.shadow_quality == slw::ShadowQuality::RtContact);
+
     const std::string_view bad_configs[] = {
         "[graphics]\nshadows = \"raytraced\"\n",
         "[graphics]\nvolumetrics = \"raymarch\"\n",

@@ -161,6 +161,7 @@ Result<ShadowQuality> parse_shadow_quality(std::string_view v) {
     if (util::equals_ignore_case(v, "contact")) return ShadowQuality::Contact;
     if (util::equals_ignore_case(v, "dynamic")) return ShadowQuality::Dynamic;
     if (util::equals_ignore_case(v, "high")) return ShadowQuality::High;
+    if (util::equals_ignore_case(v, "rt_contact")) return ShadowQuality::RtContact;
     return make_error(ErrorCode::ConfigError, "Invalid graphics.shadows '{}'", v);
 }
 
@@ -174,6 +175,8 @@ std::string_view to_toml_string(ShadowQuality v) noexcept {
         return "dynamic";
     case ShadowQuality::High:
         return "high";
+    case ShadowQuality::RtContact:
+        return "rt_contact";
     }
     return "off";
 }
@@ -329,7 +332,7 @@ bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept {
            static_cast<uint8_t>(cfg.water_detail) <= static_cast<uint8_t>(WaterDetail::ReflectAll) &&
            static_cast<uint8_t>(cfg.particle_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.water_reflection_quality) <= static_cast<uint8_t>(WaterReflectionQuality::High) &&
-           static_cast<uint8_t>(cfg.shadow_quality) <= static_cast<uint8_t>(ShadowQuality::High) &&
+           static_cast<uint8_t>(cfg.shadow_quality) <= static_cast<uint8_t>(ShadowQuality::RtContact) &&
            static_cast<uint8_t>(cfg.volumetric_quality) <= static_cast<uint8_t>(VolumetricQuality::Froxel);
 }
 

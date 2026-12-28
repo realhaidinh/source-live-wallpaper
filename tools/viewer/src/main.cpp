@@ -408,6 +408,8 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 opt.graphics.shadow_quality = slw::ShadowQuality::Dynamic;
             else if (slw::util::equals_ignore_case(val, "high"))
                 opt.graphics.shadow_quality = slw::ShadowQuality::High;
+            else if (slw::util::equals_ignore_case(val, "rt_contact") || slw::util::equals_ignore_case(val, "rt"))
+                opt.graphics.shadow_quality = slw::ShadowQuality::RtContact;
             else {
                 std::println(stderr, "Invalid --shadows value: '{}'", val);
                 return false;
@@ -1156,12 +1158,15 @@ int main(int argc, char** argv) {
         auto contact_ssaa = c_ssaa;
         contact_ssaa.shadow_quality = slw::ShadowQuality::Contact;
         contact_ssaa.volumetric_quality = slw::VolumetricQuality::ScreenSpace;
-        const std::array<std::pair<const char*, slw::GraphicsConfig>, 8> stages = { {
+        auto rt_contact = slw::graphics_preset_config(slw::QualityPreset::High);
+        rt_contact.shadow_quality = slw::ShadowQuality::RtContact;
+        const std::array<std::pair<const char*, slw::GraphicsConfig>, 9> stages = { {
             { "High (4x, Native)", slw::graphics_preset_config(slw::QualityPreset::High) },
             { "Low (1x, 720p, Simple, Bilinear)", slw::graphics_preset_config(slw::QualityPreset::Low) },
             { "Custom (1x, ReflectAll, LowLighting)", c_1x_refl_low },
             { "Medium (2x, 900p, ReflectWorld, Aniso4x)", slw::graphics_preset_config(slw::QualityPreset::Medium) },
             { "Contact and screen-space rays (1x)", contact },
+            { "RT Contact (4x, Native)", rt_contact },
             { "High CSM and froxels (4x)", cascades },
             { "Contact and screen-space rays (2x, 1440p)", contact_ssaa },
             { "Supersample (2x, 1440p, Aniso16x)", c_ssaa },

@@ -65,6 +65,7 @@ enum class ShadowQuality : uint8_t {
     Contact = 1,
     Dynamic = 2,
     High = 3,
+    RtContact = 4,
 };
 
 enum class VolumetricQuality : uint8_t {

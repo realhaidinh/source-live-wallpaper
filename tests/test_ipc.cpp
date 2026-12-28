@@ -157,6 +157,13 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(sg_out->graphics == sg.graphics);
     CHECK(sg_out->persist == true);
 
+    slw::ipc::SetGraphicsPayload sg_rt = sg;
+    sg_rt.graphics.shadow_quality = slw::ShadowQuality::RtContact;
+    const auto sg_rt_bytes = slw::ipc::serialize_set_graphics(sg_rt);
+    auto sg_rt_out = slw::ipc::deserialize_set_graphics(sg_rt_bytes);
+    REQUIRE(sg_rt_out.has_value());
+    CHECK(sg_rt_out->graphics.shadow_quality == slw::ShadowQuality::RtContact);
+
     // Legacy 9-byte SetGraphics payload (no shadows/volumetrics/bloom) defaults those to Off/Off/false
     std::vector<std::byte> legacy9_sg(sg_bytes.begin(), sg_bytes.begin() + 8);
     legacy9_sg.push_back(sg_bytes.back());

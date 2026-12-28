@@ -952,6 +952,7 @@ void draw_ui(UiAppState& app) {
                         "Contact",
                         "Dynamic (2-Cascade CSM)",
                         "High (3-Cascade CSM 4K)",
+                        "RT Contact (Ray Query)",
                     };
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
@@ -961,7 +962,7 @@ void draw_ui(UiAppState& app) {
                     ImGui::SetNextItemWidth(-1.0f);
                     if (ImGui::BeginCombo("##ShadowDetail",
                                           k_shadow_labels[static_cast<size_t>(app.edit_graphics.shadow_quality)])) {
-                        for (int i = 0; i < 4; ++i) {
+                        for (int i = 0; i < 5; ++i) {
                             const auto val = static_cast<slw::ShadowQuality>(i);
                             if (ImGui::Selectable(k_shadow_labels[i], app.edit_graphics.shadow_quality == val)) {
                                 app.edit_graphics.shadow_quality = val;
