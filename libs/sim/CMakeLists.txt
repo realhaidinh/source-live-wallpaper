@@ -4,6 +4,8 @@ add_library(slw_sim STATIC
     src/sim_ai.cpp
     src/sim_rope.cpp
     src/sim_world.cpp
+    src/sim_world_io.cpp
+    src/sim_world_systems.cpp
     src/sim_thread.cpp
 )
 
