@@ -6442,7 +6442,9 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             if (b.index_count < 3u || b.is_3d_skybox || b.is_water) continue;
             if (b.pass_kind != scene::RenderPassKind::Opaque) continue;
             const RtBatchRange br{ b.first_index, b.index_count, 0u };
-            if (b.entity_id == scene::k_invalid_index) {
+            const bool is_dyn_brush = (b.entity_id != scene::k_invalid_index) &&
+                                      (m_impl->dynamic_entity_map.find(b.entity_id) != entt::null);
+            if (!is_dyn_brush) {
                 rt_in.static_world_batches.push_back(br);
             } else {
                 auto [it, inserted] = dyn_brush_map.emplace(b.entity_id, rt_in.dynamic_brushes.size());
@@ -6468,26 +6470,46 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         };
         std::unordered_map<uint32_t, SkinnedRangeAccum> skinned_accum;
 
+        const uint32_t skinned_vcount = static_cast<uint32_t>(scene.skinned_vertices.size());
         for (size_t i = 0; i < scene.prop_batches.size(); ++i) {
             const auto& pb = scene.prop_batches[i];
             if (pb.index_count < 3u || pb.is_3d_skybox || pb.pass_kind != scene::RenderPassKind::Opaque) continue;
             const uint32_t voff = static_cast<uint32_t>(std::max(prop_offsets[i], 0));
+            const bool is_dyn_prop = (pb.entity_id != scene::k_invalid_index) &&
+                                     (m_impl->dynamic_entity_map.find(pb.entity_id) != entt::null);
             if (!pb.is_skinned) {
                 RtRigidPropInstanceInput rpi{};
-                rpi.entity_id = (pb.entity_id == scene::k_invalid_index) ? UINT32_MAX : pb.entity_id;
+                rpi.entity_id = is_dyn_prop ? pb.entity_id : UINT32_MAX;
                 rpi.model_pos = glm::vec3(0.0f);
                 rpi.model_quat = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
                 rpi.batch = RtBatchRange{ pb.first_index, pb.index_count, voff };
+                rpi.body_part_index =
+                    (pb.body_part_index == scene::k_invalid_index) ? UINT32_MAX : pb.body_part_index;
+                rpi.sub_model_index = pb.sub_model_index;
+                rpi.body_part_base = pb.body_part_base;
+                rpi.body_part_model_count = pb.body_part_model_count;
                 rt_in.rigid_props.push_back(rpi);
-            } else if (pb.entity_id != scene::k_invalid_index) {
-                auto& acc = skinned_accum[pb.entity_id];
-                const size_t end_idx =
-                    std::min<size_t>(static_cast<size_t>(pb.first_index) + pb.index_count, scene.skinned_indices.size());
-                for (size_t k = pb.first_index; k < end_idx; ++k) {
-                    const uint32_t v = scene.skinned_indices[k];
-                    acc.min_v = std::min(acc.min_v, v);
-                    acc.max_v = std::max(acc.max_v, v);
+            } else if (is_dyn_prop) {
+                if (pb.first_index >= scene.skinned_indices.size() ||
+                    static_cast<size_t>(pb.index_count) > scene.skinned_indices.size() - pb.first_index) {
+                    continue;
                 }
+                uint32_t batch_min_v = UINT32_MAX;
+                uint32_t batch_max_v = 0u;
+                bool valid_batch = true;
+                for (uint32_t k = 0u; k < pb.index_count; ++k) {
+                    const uint32_t v = scene.skinned_indices[pb.first_index + k];
+                    if (v >= skinned_vcount) {
+                        valid_batch = false;
+                        break;
+                    }
+                    batch_min_v = std::min(batch_min_v, v);
+                    batch_max_v = std::max(batch_max_v, v);
+                }
+                if (!valid_batch || batch_min_v > batch_max_v) continue;
+                auto& acc = skinned_accum[pb.entity_id];
+                acc.min_v = std::min(acc.min_v, batch_min_v);
+                acc.max_v = std::max(acc.max_v, batch_max_v);
                 acc.batches.push_back(RtSkinnedSubBatch{
                     .first_index = pb.first_index,
                     .index_count = pb.index_count,
@@ -6500,25 +6522,28 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
             }
         }
         for (auto& [eid, acc] : skinned_accum) {
-            if (acc.min_v <= acc.max_v && !acc.batches.empty()) {
+            if (acc.min_v <= acc.max_v && acc.max_v < skinned_vcount && !acc.batches.empty()) {
                 std::vector<uint32_t> local_indices;
-                for (auto& b : acc.batches) {
+                std::vector<RtSkinnedSubBatch> valid_batches;
+                valid_batches.reserve(acc.batches.size());
+                for (auto b : acc.batches) {
                     const uint32_t local_first = static_cast<uint32_t>(local_indices.size());
-                    const size_t end_idx = std::min<size_t>(
-                        static_cast<size_t>(b.first_index) + b.index_count, scene.skinned_indices.size());
-                    local_indices.reserve(local_indices.size() + (end_idx - b.first_index));
-                    for (size_t k = b.first_index; k < end_idx; ++k) {
-                        local_indices.push_back(scene.skinned_indices[k] - acc.min_v);
+                    if (!rt_detail::append_rebased_skinned_indices(scene.skinned_indices, b.first_index, b.index_count,
+                                                                   acc.min_v, skinned_vcount, local_indices)) {
+                        continue;
                     }
                     b.first_index = local_first;
+                    valid_batches.push_back(b);
                 }
-                rt_in.skinned_entities.push_back(RtSkinnedEntityInput{
-                    .entity_id = eid,
-                    .src_vertex_offset = acc.min_v,
-                    .vertex_count = acc.max_v - acc.min_v + 1u,
-                    .batches = std::move(acc.batches),
-                    .local_indices = std::move(local_indices),
-                });
+                if (!valid_batches.empty() && !local_indices.empty()) {
+                    rt_in.skinned_entities.push_back(RtSkinnedEntityInput{
+                        .entity_id = eid,
+                        .src_vertex_offset = acc.min_v,
+                        .vertex_count = acc.max_v - acc.min_v + 1u,
+                        .batches = std::move(valid_batches),
+                        .local_indices = std::move(local_indices),
+                    });
+                }
             }
         }
         if (auto rt_res = m_impl->rt_scene.build_static(rt_in); !rt_res) {
@@ -8490,6 +8515,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
                 .entity_id = st.entity_id,
                 .model_pos = st.active_pos,
                 .model_quat = q,
+                .body_group = st.active_body_group,
                 .visible = st.active_visible,
             });
             if (st.skeleton_index != scene::k_invalid_index && st.active_bone_offset != UINT32_MAX) {

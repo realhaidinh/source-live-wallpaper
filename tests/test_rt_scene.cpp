@@ -54,6 +54,34 @@ TEST_CASE("RtScene pure math and AS range helpers") {
     CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(0u, 12345u) == true);
     CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(12345u, 12345u) == false);
     CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(12345u, 67890u) == true);
+
+    // 5. Sync2 skin-to-BLAS barrier includes VK_ACCESS_2_SHADER_READ_BIT for vertexData input (Review Important #1)
+    const VkMemoryBarrier2 skin_barrier = slw::renderer::rt_detail::make_skin_to_blas_barrier();
+    CHECK((skin_barrier.srcStageMask & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) != 0u);
+    CHECK((skin_barrier.srcAccessMask & VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT) != 0u);
+    CHECK((skin_barrier.dstStageMask & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR) != 0u);
+    CHECK((skin_barrier.dstAccessMask & VK_ACCESS_2_SHADER_READ_BIT) != 0u);
+
+    // 6. Body-group filtering helper for rigid & skinned sub-batches (Review Important #3)
+    CHECK(slw::renderer::rt_detail::is_body_group_batch_active(UINT32_MAX, 0u, 1u, 1u, 5u) == true);
+    CHECK(slw::renderer::rt_detail::is_body_group_batch_active(0u, 1u, 1u, 3u, 1u) == true);
+    CHECK(slw::renderer::rt_detail::is_body_group_batch_active(0u, 1u, 1u, 3u, 2u) == false);
+
+    // 7. Bounds-safe skinned index rebasing rejects OOB first_index and OOB vertex index (Review Important #5)
+    const uint32_t sample_indices[] = { 10u, 11u, 12u, 999u, 10u, 11u };
+    std::vector<uint32_t> out_local;
+    CHECK(slw::renderer::rt_detail::append_rebased_skinned_indices(sample_indices, 100u, 3u, 10u, 20u, out_local) ==
+          false);
+    CHECK(out_local.empty());
+    CHECK(slw::renderer::rt_detail::append_rebased_skinned_indices(sample_indices, 3u, 3u, 10u, 20u, out_local) ==
+          false);
+    CHECK(out_local.empty());
+    CHECK(slw::renderer::rt_detail::append_rebased_skinned_indices(sample_indices, 0u, 3u, 10u, 20u, out_local) ==
+          true);
+    REQUIRE(out_local.size() == 3u);
+    CHECK(out_local[0] == 0u);
+    CHECK(out_local[1] == 1u);
+    CHECK(out_local[2] == 2u);
 }
 
 TEST_CASE("RtScene empty scene handling (Review Focus #1)") {

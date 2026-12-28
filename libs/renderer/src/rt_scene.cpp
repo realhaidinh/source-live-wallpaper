@@ -36,11 +36,8 @@ VkTransformMatrixKHR identity_tlas_transform() noexcept {
 }
 
 bool is_sub_batch_active(const RtSkinnedSubBatch& b, uint32_t body_group) noexcept {
-    if (b.body_part_index == UINT32_MAX || b.body_part_model_count <= 1u || b.body_part_base == 0u) {
-        return true;
-    }
-    const uint32_t selected = (body_group / b.body_part_base) % b.body_part_model_count;
-    return selected == b.sub_model_index;
+    return rt_detail::is_body_group_batch_active(b.body_part_index, b.sub_model_index, b.body_part_base,
+                                                 b.body_part_model_count, body_group);
 }
 
 } // namespace
@@ -317,8 +314,16 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
                 inst.accelerationStructureReference = blas_addr;
                 m_static_instances.push_back(inst);
             } else {
-                m_dynamic_rigid_props.push_back(DynamicRigidPropRef{ rp.entity_id, blas_addr });
-                m_dynamic_prop_lookup[rp.entity_id].push_back(blas_addr);
+                const DynamicRigidPropRef ref{
+                    .entity_id = rp.entity_id,
+                    .blas_address = blas_addr,
+                    .body_part_index = rp.body_part_index,
+                    .sub_model_index = rp.sub_model_index,
+                    .body_part_base = rp.body_part_base,
+                    .body_part_model_count = rp.body_part_model_count,
+                };
+                m_dynamic_rigid_props.push_back(ref);
+                m_dynamic_prop_lookup[rp.entity_id].push_back(ref);
             }
         }
     }
@@ -598,14 +603,18 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
         auto it = m_dynamic_prop_lookup.find(dp.entity_id);
         if (it == m_dynamic_prop_lookup.end()) continue;
         const VkTransformMatrixKHR tm = rt_detail::build_tlas_transform(dp.model_pos, dp.model_quat);
-        for (const VkDeviceAddress blas_addr : it->second) {
+        for (const auto& ref : it->second) {
+            if (!rt_detail::is_body_group_batch_active(ref.body_part_index, ref.sub_model_index, ref.body_part_base,
+                                                       ref.body_part_model_count, dp.body_group)) {
+                continue;
+            }
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = tm;
             inst.instanceCustomIndex = 0u;
             inst.mask = 0xFFu;
             inst.instanceShaderBindingTableRecordOffset = 0u;
             inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-            inst.accelerationStructureReference = blas_addr;
+            inst.accelerationStructureReference = ref.blas_address;
             m_scratch_instances.push_back(inst);
         }
     }
@@ -642,12 +651,8 @@ bool RtScene::record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const
         }
 
         if (dispatched_skinning) {
-            // COMPUTE_SHADER (SHADER_WRITE) -> ACCELERATION_STRUCTURE_BUILD (AS_READ)
-            VkMemoryBarrier2 skin_to_blas{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-            skin_to_blas.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            skin_to_blas.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            skin_to_blas.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-            skin_to_blas.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+            // COMPUTE_SHADER (SHADER_WRITE) -> ACCELERATION_STRUCTURE_BUILD (SHADER_READ | AS_READ)
+            const VkMemoryBarrier2 skin_to_blas = rt_detail::make_skin_to_blas_barrier();
             VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
             dep.memoryBarrierCount = 1u;
             dep.pMemoryBarriers = &skin_to_blas;

@@ -73,6 +73,44 @@ compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t verte
     return (value + alignment - 1u) & ~(alignment - 1u);
 }
 
+[[nodiscard]] inline VkMemoryBarrier2 make_skin_to_blas_barrier() noexcept {
+    VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    // vertexData build input reads require SHADER_READ_BIT; AS update reads require ACCELERATION_STRUCTURE_READ_BIT_KHR.
+    barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    return barrier;
+}
+
+[[nodiscard]] inline bool is_body_group_batch_active(uint32_t body_part_index, uint32_t sub_model_index,
+                                                     uint32_t body_part_base, uint32_t body_part_model_count,
+                                                     uint32_t body_group) noexcept {
+    if (body_part_index == UINT32_MAX || body_part_model_count <= 1u || body_part_base == 0u) {
+        return true;
+    }
+    const uint32_t selected = (body_group / body_part_base) % body_part_model_count;
+    return selected == sub_model_index;
+}
+
+[[nodiscard]] inline bool append_rebased_skinned_indices(std::span<const uint32_t> src_indices, uint32_t first_index,
+                                                         uint32_t index_count, uint32_t min_vertex,
+                                                         uint32_t vertex_count, std::vector<uint32_t>& dst) {
+    if (index_count < 3u || first_index >= src_indices.size()) return false;
+    if (static_cast<size_t>(index_count) > src_indices.size() - first_index) return false;
+    const size_t start_size = dst.size();
+    dst.reserve(start_size + index_count);
+    for (uint32_t k = 0u; k < index_count; ++k) {
+        const uint32_t v = src_indices[first_index + k];
+        if (v < min_vertex || v >= vertex_count) {
+            dst.resize(start_size);
+            return false;
+        }
+        dst.push_back(v - min_vertex);
+    }
+    return true;
+}
+
 } // namespace rt_detail
 
 struct RtBatchRange {
@@ -91,6 +129,10 @@ struct RtRigidPropInstanceInput {
     glm::vec3 model_pos{ 0.0f };
     glm::quat model_quat{ 1.0f, 0.0f, 0.0f, 0.0f };
     RtBatchRange batch{};
+    uint32_t body_part_index = UINT32_MAX;
+    uint32_t sub_model_index = 0u;
+    uint32_t body_part_base = 1u;
+    uint32_t body_part_model_count = 1u;
 };
 
 struct RtSkinnedSubBatch {
@@ -140,6 +182,7 @@ struct RtDynamicPropFrameState {
     uint32_t entity_id = 0u;
     glm::vec3 model_pos{ 0.0f };
     glm::quat model_quat{ 1.0f, 0.0f, 0.0f, 0.0f };
+    uint32_t body_group = 0u;
     bool visible = true;
 };
 
@@ -208,6 +251,10 @@ private:
     struct DynamicRigidPropRef {
         uint32_t entity_id = 0u;
         VkDeviceAddress blas_address = 0;
+        uint32_t body_part_index = UINT32_MAX;
+        uint32_t sub_model_index = 0u;
+        uint32_t body_part_base = 1u;
+        uint32_t body_part_model_count = 1u;
     };
 
     struct SkinnedEntityRt {
@@ -233,7 +280,7 @@ private:
     std::vector<DynamicBrushBlas> m_dynamic_brush_blases;
     std::unordered_map<uint32_t, size_t> m_dynamic_brush_lookup;
     std::vector<DynamicRigidPropRef> m_dynamic_rigid_props;
-    std::unordered_map<uint32_t, std::vector<VkDeviceAddress>> m_dynamic_prop_lookup;
+    std::unordered_map<uint32_t, std::vector<DynamicRigidPropRef>> m_dynamic_prop_lookup;
 
     // Precomputed static TLAS instances (world + static rigid props)
     std::vector<VkAccelerationStructureInstanceKHR> m_static_instances;
