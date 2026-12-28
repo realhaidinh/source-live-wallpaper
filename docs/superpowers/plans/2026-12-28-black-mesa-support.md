@@ -405,15 +405,15 @@
 **Files:**
 - None (verification & any polish fixes uncovered)
 
-- [ ] **Step 1: Full Debug and Release builds + `ctest`**
+- [x] **Step 1: Full Debug and Release builds + `ctest`**
   - Run `win-clang-debug` and `win-clang-release` full builds and `ctest --output-on-failure`.
   - Expected: 0 compiler warnings, 100% `ctest` pass.
 
-- [ ] **Step 2: Audit all 19 Black Mesa background maps via `slw-mapdump`**
+- [x] **Step 2: Audit all 19 Black Mesa background maps via `slw-mapdump`**
   - Run `slw-mapdump --game bms --map background01` .. `background19`.
   - Expected: 0 `[ERR]` messages, 0 `WorldLights` stride warnings, 0 unsupported-shader warnings for `lightmapped_4wayblend`, `decalmodulate`, `lightmappedreflective`, or `solidenergy`.
 
-- [ ] **Step 3: `VK_LAYER_VALIDATE_SYNC=1` screenshot verification (Black Mesa + HL2)**
+- [x] **Step 3: `VK_LAYER_VALIDATE_SYNC=1` screenshot verification (Black Mesa + HL2)**
   - Run `slw-viewer` (Debug, `VK_LAYER_VALIDATE_SYNC=1`) on:
     - `--game bms --map background01` (Inbound + scientists + worldlights)
     - `--game bms --map background02` (`LightmappedReflective` lab floor)
@@ -423,5 +423,18 @@
     - `--game hl2 --map background01` (HL2 regression check)
   - Expected: 0 `[ERR]` validation/sync messages on every map; visually inspect screenshots to confirm 4-way Xen terrain, blood decals, reflective lab floor, Xen shield, dynamic lights, and NPCs render cleanly.
 
-- [ ] **Step 4: Update implementation plan doc if milestone tracking applies, and commit any final polish**
+- [x] **Step 4: Update implementation plan doc if milestone tracking applies, and commit any final polish**
   - Verify `git status` is clean and all commits are atomic.
+
+### Merge verification
+
+Both Clang presets passed both CTest targets. Release mapdump completed all 19
+Black Mesa backgrounds. Debug synchronization validation produced no errors on
+the six views above or HL2 background02. Visual inspection caught an opaque gray
+floor in the Black Mesa lobby. The corrected reflection overlay preserves the
+underlying floor texture. Black Mesa background17 still logs a missing
+`materials/models/props_xen/power_socket_emissive.vtf` during prop loading.
+
+The UI and daemon use IPC v2 and must be updated together. Interactive switching
+in the running desktop host and visual parity with the original game remain
+unverified.

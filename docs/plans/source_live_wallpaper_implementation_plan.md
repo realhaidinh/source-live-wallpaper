@@ -10,7 +10,9 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 | **v0.3: NPCs**                  | 16–24 weeks   | **M9–M11 DONE** (Skeletal Animation, GPU Skinning, `.ain` Navigation, BVH Grounding, Scripted AI, Ambient FSM, `FlyAway` Birds, Head Tracking, UIA Desktop Click); M12 remaining |
 
 **Current status:** M1–M11, M13 physics/ropes, map audio, graphics upgrades, and
-the hardware RT pipeline are implemented. **M12 Stabilization** remains pending.
+the hardware RT pipeline are implemented. [Black Mesa support](../superpowers/specs/2026-12-28-black-mesa-support-design.md)
+adds Steam game selection, VPK map discovery, SLWC v18 terrain and lighting, and
+IPC v2. Update the daemon and settings UI together. **M12 Stabilization** remains pending.
 Durations above are original planning estimates, not a current remaining estimate.
 
 See the [project structure guide](../project_structure.md) for current targets

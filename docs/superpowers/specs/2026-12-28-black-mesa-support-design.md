@@ -1,7 +1,7 @@
 # Black Mesa Background Maps Support — Design Specification
 
-**Date:** 2026-12-28  
-**Size:** Project (multi-library: `vfs`, `core`, `ipc`, `formats`, `scene`, `sim`, `rhi`, `renderer`, `shaders`, `daemon`, `ui`, `tools`)  
+**Date:** 2026-12-28
+**Size:** Project (multi-library: `vfs`, `core`, `ipc`, `formats`, `scene`, `sim`, `rhi`, `renderer`, `shaders`, `daemon`, `ui`, `tools`)
 **Status:** Approved
 
 ---
