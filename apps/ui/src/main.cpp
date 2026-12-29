@@ -195,8 +195,6 @@ struct UiAppState {
     bool pause_when_occluded = true;
     bool pause_on_battery = true;
     bool enable_disk_cache = true;
-    bool enable_head_tracking = true;
-    bool enable_desktop_click = true;
     bool enable_audio = true;
     float audio_volume = 0.5f;
     float audio_ambience_volume = 1.0f;
@@ -238,8 +236,6 @@ struct UiAppState {
         pause_when_occluded = config.pause_when_occluded;
         pause_on_battery = config.pause_on_battery;
         enable_disk_cache = config.enable_disk_cache;
-        enable_head_tracking = config.enable_head_tracking;
-        enable_desktop_click = config.enable_desktop_click;
         enable_audio = config.enable_audio;
         audio_volume = config.audio_volume;
         audio_ambience_volume = config.audio_ambience_volume;
@@ -496,8 +492,6 @@ struct UiAppState {
             sp.pause_on_battery = pause_on_battery;
             sp.monitor = monitor_selector;
             sp.enable_disk_cache = enable_disk_cache;
-            sp.enable_head_tracking = enable_head_tracking;
-            sp.enable_desktop_click = enable_desktop_click;
             sp.game_dir = game_dir_buf;
             sp.persist = true;
             const auto p = slw::ipc::serialize_set_settings(sp);
@@ -882,9 +876,6 @@ void draw_ui(UiAppState& app) {
                                 &app.pause_when_occluded);
                 ImGui::Checkbox("Pause automatically on battery power", &app.pause_on_battery);
                 ImGui::Checkbox("Enable persistent Disk Cache (Scene IR + VkPipelineCache)", &app.enable_disk_cache);
-                ImGui::Checkbox("Enable NPC Mouse Head Tracking", &app.enable_head_tracking);
-                ImGui::Checkbox("Enable Empty-Desktop Click Interaction (SoundStimulus / Birds)",
-                                &app.enable_desktop_click);
 
                 ImGui::Spacing();
                 ImGui::Separator();

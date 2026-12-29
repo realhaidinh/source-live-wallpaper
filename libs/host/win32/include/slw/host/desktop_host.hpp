@@ -99,7 +99,6 @@ struct TrayCallbacks {
     std::function<void()> on_periodic_check;
     std::function<void()> on_wake;
     std::function<void()> on_end_session;
-    std::function<void(LPARAM l_param)> on_raw_input;
 };
 
 // Hidden top-level window hosting:
@@ -168,48 +167,5 @@ private:
 // Triggers Windows to repaint the user's original wallpaper without clearing wallpaper settings
 // (Phase 0 finding -> Spec v3.1 Section 5.1).
 void restore_desktop_wallpaper();
-
-struct CursorPositionQuery {
-    bool inside_monitor = false;
-    float norm_x = 0.5f;
-    float norm_y = 0.5f;
-};
-
-// Fast user-mode cursor query normalized to [0, 1]^2 over target_monitor.
-[[nodiscard]] CursorPositionQuery query_normalized_cursor(MonitorRect target_monitor) noexcept;
-
-// Pure classification helper for Windows UI Automation hit-testing (exposed for unit tests).
-// Returns true ONLY for empty desktop background (SysListView32 List or desktop shell Pane),
-// rejecting desktop icons (ListItem) and ordinary application controls.
-[[nodiscard]] bool is_empty_desktop_uia_hit(long control_type, std::wstring_view class_name) noexcept;
-
-// Dedicated MTA UI Automation worker thread + Raw Input (RIDEV_INPUTSINK) click watcher for
-// empty-desktop click SoundStimulus (Spec v3.1 Section 9; zero explorer.exe injection).
-class DesktopInteractionWatcher {
-public:
-    using ClickCallback = std::function<void(float norm_x, float norm_y)>;
-
-    DesktopInteractionWatcher() = default;
-    ~DesktopInteractionWatcher();
-
-    DesktopInteractionWatcher(const DesktopInteractionWatcher&) = delete;
-    DesktopInteractionWatcher& operator=(const DesktopInteractionWatcher&) = delete;
-
-    [[nodiscard]] VoidResult start(HWND raw_input_hwnd, MonitorRect target_monitor, ClickCallback on_empty_click);
-    void stop();
-
-    void set_target_monitor(MonitorRect target_monitor) noexcept;
-    void set_enabled(bool enabled) noexcept;
-
-    // Called from TrayWatcherWindow's message loop on WM_INPUT.
-    void on_raw_input(LPARAM l_param) noexcept;
-
-    // Directly submits a screen coordinate for asynchronous UIA hit-testing on the worker thread.
-    void submit_click_point(int32_t screen_x, int32_t screen_y) noexcept;
-
-private:
-    struct Impl;
-    Impl* m_impl = nullptr;
-};
 
 } // namespace slw::host

@@ -168,7 +168,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     slw::host::TrayWatcherWindow tray;
     slw::host::AutoPauseWatcher auto_pause;
-    slw::host::DesktopInteractionWatcher desktop_interaction;
     slw::host::AudioMuteWatcher audio_mute_watcher;
     slw::audio::AudioEngine audio_engine;
     slw::ipc::PipeServer ipc_server;
@@ -195,7 +194,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     auto perform_shutdown = [&]() {
         if (shutdown_done) return;
         shutdown_done = true;
-        desktop_interaction.stop();
         audio_mute_watcher.stop();
         ipc_server.stop();
         {
@@ -249,15 +247,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         tray.set_audio_muted_state(!en_audio);
     };
 
-    auto sync_interaction_enabled = [&]() {
-        bool click_enabled = false;
-        {
-            std::scoped_lock lock(shared.mutex);
-            click_enabled = shared.config.enable_desktop_click;
-        }
-        desktop_interaction.set_enabled(!shared.pause_state.is_paused() && click_enabled);
-    };
-
     auto update_pause = [&](slw::PauseReason reason, bool active) {
         const uint32_t prev_mask = shared.pause_state.reasons();
         const bool toggled = shared.pause_state.set_reason(reason, active);
@@ -269,7 +258,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 slw::log::info("Wallpaper state -> {} (reasons={})", is_paused ? "PAUSED" : "RUNNING", reason_str);
             }
             tray.set_paused_state(is_paused, utf8_to_wide(reason_str));
-            sync_interaction_enabled();
             sync_audio_settings();
             {
                 std::scoped_lock lock(shared.mutex);
@@ -323,7 +311,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const auto rect = desktop_host->primary_monitor_screen_rect();
         auto_pause.set_target_monitor(rect, desktop_host->is_spanning_all_monitors());
-        desktop_interaction.set_target_monitor(rect);
         {
             std::scoped_lock lock(shared.mutex);
             shared.reattach_pending = false;
@@ -356,7 +343,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         auto_pause.set_occlusion_enabled(!cli.ignore_occlusion && reloaded.pause_when_occluded);
         auto_pause.evaluate_now();
-        sync_interaction_enabled();
         sync_audio_settings();
         shared.cv.notify_all();
         slw::log::info("Config reloaded: map='{}', fps_cap={}, monitor='{}'", reloaded.map, reloaded.fps_cap,
@@ -396,7 +382,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const auto rect = desktop_host->primary_monitor_screen_rect();
         auto_pause.set_target_monitor(rect, desktop_host->is_spanning_all_monitors());
-        desktop_interaction.set_target_monitor(rect);
         {
             std::scoped_lock lock(shared.mutex);
             shared.monitor_rect = rect;
@@ -461,9 +446,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     callbacks.on_end_session = [&]() {
         slw::log::info("WM_ENDSESSION received -> stopping render thread and restoring wallpaper");
         perform_shutdown();
-    };
-    callbacks.on_raw_input = [&](LPARAM l_param) {
-        desktop_interaction.on_raw_input(l_param);
     };
 
     if (auto res = tray.create(std::move(callbacks)); !res) {
@@ -637,15 +619,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 shared.config.pause_on_battery = p->pause_on_battery;
                 shared.config.monitor = p->monitor;
                 shared.config.enable_disk_cache = p->enable_disk_cache;
-                shared.config.enable_head_tracking = p->enable_head_tracking;
-                shared.config.enable_desktop_click = p->enable_desktop_click;
                 shared.config.game_dir = std::filesystem::path(p->game_dir);
                 if (slw::util::equals_ignore_case(shared.config.game, "custom")) shared.config.game.clear();
                 shared.config_reload_pending = true;
                 if (monitor_changed) shared.monitor_switch_pending = true;
                 snap_cfg = shared.config;
             }
-            sync_interaction_enabled();
             if (p->persist) {
                 if (auto sr = slw::save_config_file(config_path, snap_cfg); !sr) {
                     slw::log::warn("IPC SetSettings: failed to save config: {}", sr.error().message);
@@ -831,29 +810,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                        !cli.ignore_occlusion && config.pause_when_occluded);
         !ap_res) {
         slw::log::warn("AutoPauseWatcher failed to start: {}", ap_res.error().message);
-    }
-
-    if (auto di_res = desktop_interaction.start(tray.hwnd(), desktop_host->primary_monitor_screen_rect(),
-                                                [&](float norm_x, float norm_y) {
-                                                    std::scoped_lock lock(shared.mutex);
-                                                    if (shared.pause_state.is_paused() ||
-                                                        !shared.config.enable_desktop_click ||
-                                                        !shared.active_sim_thread) {
-                                                        return;
-                                                    }
-                                                    const auto [iw, ih] = slw::resolve_internal_resolution(
-                                                        shared.width, shared.height, shared.config.graphics.resolution);
-                                                    const float aspect =
-                                                        static_cast<float>(std::max<uint32_t>(1u, iw)) /
-                                                        static_cast<float>(std::max<uint32_t>(1u, ih));
-                                                    slw::log::info("Desktop click ({:.3f}, {:.3f}) -> sim", norm_x,
-                                                                   norm_y);
-                                                    shared.active_sim_thread->push_screen_click(norm_x, norm_y, aspect);
-                                                });
-        !di_res) {
-        slw::log::warn("DesktopInteractionWatcher failed to start: {}", di_res.error().message);
-    } else {
-        sync_interaction_enabled();
     }
 
     if (cli.smoke_test_seconds > 0 && tray.hwnd()) {

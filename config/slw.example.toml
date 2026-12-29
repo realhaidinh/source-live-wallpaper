@@ -29,12 +29,6 @@ monitor = ""
 # Enable persistent disk cache for processed Scene IR and VkPipelineCache (<exe_dir>/cache)
 enable_disk_cache = true
 
-# Enable NPC mouse head tracking (head_yaw / head_pitch)
-enable_head_tracking = true
-
-# Enable empty-desktop click interaction (UI Automation hit-test -> SoundStimulus / FlyAway birds)
-enable_desktop_click = true
-
 # Enable Half-Life 2 map audio (env_soundscape + ambient_generic)
 enable_audio = true
 

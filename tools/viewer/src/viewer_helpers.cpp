@@ -28,8 +28,6 @@ void print_usage() {
                "  --seq <name>          Sequence name for --preview-model\n"
                "  --anim-time <sec>     Animation timestamp in seconds for --screenshot\n"
                "  --sim-time <sec>      Step SimWorld for N seconds before --screenshot/--bench (M10 AI)\n"
-               "  --cursor-norm <u,v>   Normalized cursor position [0..1],[0..1] for M11 head tracking\n"
-               "  --click-norm <u,v>    Trigger M11 SoundStimulus click at normalized [0..1],[0..1]\n"
                "  --config <path>       TOML config file (camera_override, exposure, game_dir, map)\n"
                "  --exposure <val>      Tonemap exposure multiplier (finite >= 0, default: 1.0)\n"
                "  --width <px>          Viewport width in [1, 16384] (default: 1280)\n"
@@ -116,26 +114,6 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 return false;
             }
             opt.sim_time = *parsed;
-        } else if (arg == "--cursor-norm" || arg == "--click-norm") {
-            const char* val = require_value(i, arg);
-            if (!val) return false;
-            const std::string_view sv(val);
-            const size_t comma = sv.find(',');
-            if (comma == std::string_view::npos) {
-                std::println(stderr, "Invalid {} value: '{}' (expected u,v)", arg, val);
-                return false;
-            }
-            const auto u = slw::util::parse_float(sv.substr(0, comma));
-            const auto v = slw::util::parse_float(sv.substr(comma + 1u));
-            if (!u || !v) {
-                std::println(stderr, "Invalid {} value: '{}'", arg, val);
-                return false;
-            }
-            const glm::vec2 pt(std::clamp(*u, 0.0f, 1.0f), std::clamp(*v, 0.0f, 1.0f));
-            if (arg == "--cursor-norm")
-                opt.cursor_norm = pt;
-            else
-                opt.click_norm = pt;
         } else if (arg == "--config") {
             const char* val = require_value(i, arg);
             if (!val) return false;

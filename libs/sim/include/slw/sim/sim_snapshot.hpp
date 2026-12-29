@@ -69,20 +69,6 @@ struct SimSoundEvent {
     std::array<char, 32> surface_prop{};
 };
 
-// Normalized desktop cursor state for M11 NPC head tracking (portable, zero Win32 types).
-struct CursorLookInput {
-    bool active = false;
-    glm::vec2 norm_pos{ 0.5f, 0.5f }; // [0, 1] x [0, 1], (0, 0) = top-left of wallpaper monitor
-    float viewport_aspect = 16.0f / 9.0f;
-};
-
-// World-space acoustic/attention stimulus emitted by empty-desktop clicks or scripted triggers.
-struct SoundStimulus {
-    glm::vec3 world_pos{ 0.0f };
-    float radius = 768.0f;
-    float loudness = 1.0f;
-};
-
 // Per-entity rigid transform interpolated between previous and current 20 Hz sim ticks.
 struct EntityRenderTransform {
     uint32_t entity_id = 0;

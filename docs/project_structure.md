@@ -34,7 +34,7 @@ source-live-wallpaper/
 │   │   ├── interface/       Shared graphics types and generational handles
 │   │   └── vulkan/          Vulkan device, resources, pipelines, acceleration structures
 │   ├── renderer/            WorldRenderer, render ECS, RT scene and shader binding table
-│   └── host/win32/          Desktop attachment, tray, pause, input, audio mute watchers
+│   └── host/win32/          Desktop attachment, tray, pause, and audio mute watchers
 ├── shaders/                 HLSL entry points and common includes, compiled with DXC
 ├── tests/                   doctest suites and fuzz/ parser harnesses
 └── tools/
@@ -126,7 +126,7 @@ Implementation files live in `libs/sim/src/`:
 | `sim_world_internal.hpp` | Shared private EnTT/component includes, entity-property, and rotor-wash helpers |
 | `sim_world_io.cpp` | Input dispatch, entity I/O, camera/fog/tonemap snapshots, physics outputs |
 | `sim_world_systems.cpp` | Timers/motion, buoyancy, fog interpolation, animation, choreography, audio events |
-| `sim_ai.cpp` | Scripted/ambient NPC behavior and interaction |
+| `sim_ai.cpp` | Scripted/ambient NPC behavior and navigation |
 | `sim_effects.cpp` | Native Source point/env effects (tesla, fire, steam, sparks) |
 | `sim_pcf.cpp` | Binary `.pcf` particle system emitter/operator simulation |
 | `sim_rope.cpp` | Rope setup, simulation, and snapshot integration |

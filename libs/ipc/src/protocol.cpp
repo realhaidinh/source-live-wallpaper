@@ -201,8 +201,6 @@ std::vector<std::byte> serialize_set_settings(const SetSettingsPayload& p) {
     w.write_bool(p.enable_disk_cache);
     w.write_string(p.game_dir);
     w.write_bool(p.persist);
-    w.write_bool(p.enable_head_tracking);
-    w.write_bool(p.enable_desktop_click);
     w.write_bool(p.pause_when_occluded);
     return w.take_bytes();
 }
@@ -215,13 +213,8 @@ Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> b
         return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings payload");
     }
     if (!r.at_end()) {
-        if (!r.read_bool(p.enable_head_tracking) || !r.read_bool(p.enable_desktop_click)) {
-            return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings M11 flags");
-        }
-        if (!r.at_end()) {
-            if (!r.read_bool(p.pause_when_occluded) || !r.at_end()) {
-                return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings pause_when_occluded flag");
-            }
+        if (!r.read_bool(p.pause_when_occluded) || !r.at_end()) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings pause_when_occluded flag");
         }
     }
     return p;
@@ -419,8 +412,6 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
         w.write_pod(cfg.camera_override->angles);
         w.write_pod(cfg.camera_override->fov);
     }
-    w.write_bool(cfg.enable_head_tracking);
-    w.write_bool(cfg.enable_desktop_click);
     write_graphics_config(w, cfg.graphics);
     w.write_bool(cfg.enable_audio);
     w.write_pod(cfg.audio_volume);
@@ -457,46 +448,41 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
         cfg.camera_override = cam;
     }
     if (!r.at_end()) {
-        if (!r.read_bool(cfg.enable_head_tracking) || !r.read_bool(cfg.enable_desktop_click)) {
-            return make_error(ErrorCode::InvalidFormat, "Trailing bytes in ConfigData");
+        const bool has_gfx_ext = (r.remaining() >= 8u);
+        if (!read_graphics_config(r, cfg.graphics, has_gfx_ext)) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid graphics config in ConfigData");
         }
         if (!r.at_end()) {
-            const bool has_gfx_ext = (r.remaining() >= 8u);
-            if (!read_graphics_config(r, cfg.graphics, has_gfx_ext)) {
-                return make_error(ErrorCode::InvalidFormat, "Invalid graphics config in ConfigData");
+            if (!r.read_bool(cfg.enable_audio) || !r.read_pod(cfg.audio_volume) ||
+                !r.read_bool(cfg.auto_mute_other_audio) || !r.read_bool(cfg.mute_when_paused)) {
+                return make_error(ErrorCode::InvalidFormat, "Invalid audio config in ConfigData");
+            }
+            if (!std::isfinite(cfg.audio_volume) || cfg.audio_volume < 0.0f || cfg.audio_volume > 1.0f) {
+                return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in ConfigData");
             }
             if (!r.at_end()) {
-                if (!r.read_bool(cfg.enable_audio) || !r.read_pod(cfg.audio_volume) ||
-                    !r.read_bool(cfg.auto_mute_other_audio) || !r.read_bool(cfg.mute_when_paused)) {
-                    return make_error(ErrorCode::InvalidFormat, "Invalid audio config in ConfigData");
-                }
-                if (!std::isfinite(cfg.audio_volume) || cfg.audio_volume < 0.0f || cfg.audio_volume > 1.0f) {
-                    return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in ConfigData");
+                if (!r.read_bool(cfg.pause_when_occluded)) {
+                    return make_error(ErrorCode::InvalidFormat, "Invalid pause_when_occluded in ConfigData");
                 }
                 if (!r.at_end()) {
-                    if (!r.read_bool(cfg.pause_when_occluded)) {
-                        return make_error(ErrorCode::InvalidFormat, "Invalid pause_when_occluded in ConfigData");
+                    if (!read_graphics_enhancements(r, cfg.graphics)) {
+                        return make_error(ErrorCode::InvalidFormat,
+                                          "Invalid graphics enhancements in ConfigData");
                     }
                     if (!r.at_end()) {
-                        if (!read_graphics_enhancements(r, cfg.graphics)) {
+                        if (!read_audio_upgrade_fields(r, cfg.audio_ambience_volume, cfg.audio_music_volume,
+                                                       cfg.audio_sfx_volume, cfg.audio_dialogue_volume,
+                                                       cfg.audio_output_mode, cfg.audio_acoustics_quality)) {
                             return make_error(ErrorCode::InvalidFormat,
-                                              "Invalid graphics enhancements in ConfigData");
+                                              "Invalid extended audio config in ConfigData");
                         }
                         if (!r.at_end()) {
-                            if (!read_audio_upgrade_fields(r, cfg.audio_ambience_volume, cfg.audio_music_volume,
-                                                           cfg.audio_sfx_volume, cfg.audio_dialogue_volume,
-                                                           cfg.audio_output_mode, cfg.audio_acoustics_quality)) {
+                            if (!r.read_bool(cfg.graphics.rt_material_reflections)) {
                                 return make_error(ErrorCode::InvalidFormat,
-                                                  "Invalid extended audio config in ConfigData");
+                                                  "Invalid rt_material_reflections in ConfigData");
                             }
-                            if (!r.at_end()) {
-                                if (!r.read_bool(cfg.graphics.rt_material_reflections)) {
-                                    return make_error(ErrorCode::InvalidFormat,
-                                                      "Invalid rt_material_reflections in ConfigData");
-                                }
-                                if (!r.at_end() && (!r.read_string(cfg.game, k_max_str_bytes) || !r.at_end())) {
-                                    return make_error(ErrorCode::InvalidFormat, "Invalid game in ConfigData");
-                                }
+                            if (!r.at_end() && (!r.read_string(cfg.game, k_max_str_bytes) || !r.at_end())) {
+                                return make_error(ErrorCode::InvalidFormat, "Invalid game in ConfigData");
                             }
                         }
                     }

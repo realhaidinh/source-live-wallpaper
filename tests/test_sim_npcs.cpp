@@ -360,12 +360,6 @@ TEST_CASE("SimWorld Black Mesa NPCs and creature skeletons without head pose par
     CHECK((world.registry().get<slw::ecs::LightComponent>(bms_pt).flags & slw::ecs::k_light_flag_baked_in_lightmap) ==
           0u);
 
-    // Enable head tracking cursor stimulus and tick 10 steps cleanly without crashing
-    slw::sim::CursorLookInput cursor{};
-    cursor.active = true;
-    cursor.norm_pos = glm::vec2(0.6f, 0.4f);
-    cursor.viewport_aspect = 16.0f / 9.0f;
-    world.set_cursor_look(cursor);
     for (int step = 0; step < 10; ++step) {
         world.step(0.05);
     }

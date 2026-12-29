@@ -812,29 +812,6 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         const slw::sim::SimSnapshot& snap = sim_sample.snapshot;
         const float sim_alpha = sim_sample.alpha;
 
-        // Push current desktop cursor position & interaction options into SimThread (zero work when paused).
-        // Pass rt.camera as override whenever config overrides camera OR map lacks a point_viewcontrol.
-        if (rt.sim_thread.is_running()) {
-            slw::sim::SimInteractionState inter{};
-            inter.enable_head_tracking = cfg_copy.enable_head_tracking;
-            inter.enable_click_stimulus = cfg_copy.enable_desktop_click;
-            if (cfg_copy.enable_head_tracking) {
-                const auto cq = slw::host::query_normalized_cursor(monitor_rect);
-                inter.cursor.active = cq.inside_monitor;
-                inter.cursor.norm_pos = glm::vec2(cq.norm_x, cq.norm_y);
-                const auto [iw, ih] = slw::resolve_internal_resolution(frame.width, frame.height,
-                                                                       cfg_copy.graphics.resolution);
-                inter.cursor.viewport_aspect = static_cast<float>(std::max<uint32_t>(1u, iw)) /
-                                               static_cast<float>(std::max<uint32_t>(1u, ih));
-            }
-            if (cfg_copy.camera_override.has_value() || !snap.camera.active) {
-                inter.has_camera_override = true;
-                inter.camera_origin = rt.camera.origin;
-                inter.camera_angles = rt.camera.angles;
-                inter.camera_fov43 = rt.camera.fov43;
-            }
-            rt.sim_thread.set_interaction_state(inter);
-        }
         rt.dynamic_transforms.resize(snap.transforms.size());
         for (size_t i = 0; i < snap.transforms.size(); ++i) {
             const auto& t = snap.transforms[i];

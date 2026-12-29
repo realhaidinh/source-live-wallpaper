@@ -231,8 +231,8 @@ int main(int argc, char** argv) {
     // Optional local SimWorld for --stress-lights / --stress-entities / --sim-time / M11 interaction / --enable-audio
     const bool enable_viewer_audio =
         opt.enable_audio && opt.screenshot_path.empty() && opt.bench_frames == 0u && !opt.test_graphics_switch;
-    const bool use_local_sim = (opt.stress_lights > 0u || opt.stress_entities > 0u || opt.sim_time > 0.0f ||
-                                opt.cursor_norm.has_value() || opt.click_norm.has_value() || enable_viewer_audio);
+    const bool use_local_sim =
+        (opt.stress_lights > 0u || opt.stress_entities > 0u || opt.sim_time > 0.0f || enable_viewer_audio);
     slw::sim::NavCollisionBvh nav_bvh;
     slw::Result<slw::scene::WorldScene> scene_res = slw::scene::WorldScene{};
     if (!opt.preview_model.empty()) {
@@ -462,20 +462,9 @@ int main(int argc, char** argv) {
         if (opt.stress_lights > 0u) sim_world.spawn_stress_lights(opt.stress_lights, stress_center);
         if (opt.stress_entities > 0u) sim_world.spawn_stress_entities(opt.stress_entities, stress_center);
 
-        const float viewer_aspect = static_cast<float>(std::max<uint32_t>(1u, opt.width)) /
-                                    static_cast<float>(std::max<uint32_t>(1u, opt.height));
-        sim_world.set_camera_override(true, camera.origin, camera.angles, camera.fov43);
-        if (opt.cursor_norm.has_value()) {
-            sim_world.set_cursor_look(slw::sim::CursorLookInput{ true, *opt.cursor_norm, viewer_aspect });
-        }
-
         const uint32_t steps =
             std::max<uint32_t>(1u, static_cast<uint32_t>(std::round(opt.sim_time / slw::sim::k_sim_dt)));
-        const uint32_t click_step = (steps > 2u) ? (steps / 2u) : 0u;
         for (uint32_t s = 0; s < steps; ++s) {
-            if (opt.click_norm.has_value() && s == click_step) {
-                sim_world.handle_screen_click(opt.click_norm->x, opt.click_norm->y, viewer_aspect);
-            }
             sim_world.step(slw::sim::k_sim_dt);
         }
         sim_world.write_snapshot(sim_snap);
@@ -1082,26 +1071,6 @@ int main(int argc, char** argv) {
         atmo.delta_time_seconds = dt;
         atmo.debug_clusters = opt.debug_clusters;
         if (use_local_sim) {
-            const auto [iw, ih] =
-                slw::resolve_internal_resolution(frame.width, frame.height, opt.graphics.resolution);
-            const float cur_aspect = static_cast<float>(std::max<uint32_t>(1u, iw)) /
-                                     static_cast<float>(std::max<uint32_t>(1u, ih));
-            sim_world.set_camera_override(true, camera.origin, camera.angles, camera.fov43);
-            if (!state.right_mouse_down && GetForegroundWindow() == hwnd) {
-                POINT cur{};
-                if (GetCursorPos(&cur) && ScreenToClient(hwnd, &cur) && cur.x >= 0 && cur.y >= 0 &&
-                    cur.x < static_cast<LONG>(frame.width) && cur.y < static_cast<LONG>(frame.height)) {
-                    sim_world.set_cursor_look(slw::sim::CursorLookInput{
-                        true,
-                        glm::vec2(static_cast<float>(cur.x) / static_cast<float>(frame.width),
-                                  static_cast<float>(cur.y) / static_cast<float>(frame.height)),
-                        cur_aspect });
-                }
-            }
-            if (state.has_pending_click) {
-                state.has_pending_click = false;
-                sim_world.handle_screen_click(state.pending_click_norm.x, state.pending_click_norm.y, cur_aspect);
-            }
             sim_world.step(dt);
             sim_world.write_snapshot(sim_snap);
             if (enable_viewer_audio) {

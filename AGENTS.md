@@ -35,7 +35,7 @@ libs/
   ipc/           Framed Named Pipe protocol (\\.\pipe\slw_ipc, user-SID restricted)
   rhi/           interface/ (handles/types) + vulkan/ (vk_device.cpp lifecycle, vk_resources.cpp resources/descriptors/AS, vk_pipelines.cpp pipelines)
   renderer/      Modular WorldRenderer (world_renderer*.cpp, pure EnTT RenderRegistry, clustered forward 16x9x24, water, GPU skinning, rt_scene + rt_pipeline)
-  host/win32/    IDesktopHost (Classic WorkerW & Raised Progman), TrayWatcher, AutoPauseWatcher, DesktopInteractionWatcher, AudioMuteWatcher
+  host/win32/    IDesktopHost (Classic WorkerW & Raised Progman), TrayWatcher, AutoPauseWatcher, AudioMuteWatcher
 shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, eyes, teeth, skybox, water, sprite, shadow, depth_pyramid, froxel_*, godray_screen, volumetric_composite, cluster_*, exposure, bloom, tonemap, post_aa, rt_pipeline [lib_6_6], rt_prepass, rt_water_prepass, rt_skin; common/materials.hlsli)
 tools/
   mapdump/       CLI BSP/VMT/VTF inspection tool

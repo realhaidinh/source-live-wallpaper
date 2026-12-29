@@ -914,7 +914,7 @@ void SimWorld::run_audio_system() {
     }
 
     // 2. Select active env_soundscape based on listener position, radius, and LOS preference
-    const glm::vec3 listener_pos = m_has_camera_override ? m_camera_override_origin : m_camera.curr_origin;
+    const glm::vec3 listener_pos = m_camera.curr_origin;
     entt::entity best_los = entt::null;
     float best_los_dist = std::numeric_limits<float>::infinity();
     entt::entity best_any = entt::null;

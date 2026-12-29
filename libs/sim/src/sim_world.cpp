@@ -50,18 +50,6 @@ void SimWorld::clear() {
     m_default_fov43 = 75.0f;
     m_next_stress_entity_id = 0x80000000u;
     m_next_dynamic_npc_id = 500000u;
-    m_cursor_input = {};
-    m_has_camera_override = false;
-    m_camera_override_origin = glm::vec3(0.0f);
-    m_camera_override_angles = glm::vec3(0.0f);
-    m_camera_override_fov43 = 75.0f;
-    m_enable_head_tracking = true;
-    m_enable_click_stimulus = true;
-    m_cursor_world_valid = false;
-    m_cursor_world_target = glm::vec3(0.0f);
-    m_cursor_ray_origin = glm::vec3(0.0f);
-    m_cursor_ray_dir = glm::vec3(1.0f, 0.0f, 0.0f);
-    m_sound_stimulus_count = 0;
     m_water_surfaces.clear();
     m_nav_graph.clear();
     m_collision_bvh.clear();
@@ -312,7 +300,6 @@ void SimWorld::step(double dt) {
     run_ambient_fsm_system();
     run_bird_system(fdt);
     run_npc_navigation_system(fdt);
-    run_head_tracking_system(fdt);
     run_anim_system(fdt);
     run_npc_ambient_audio_system();
     run_choreographed_scene_system(fdt);
@@ -334,7 +321,6 @@ void SimWorld::step(double dt) {
     update_camera_snapshot();
     update_fog_snapshot();
     update_tonemap_snapshot();
-    update_cursor_world_target();
     run_audio_system();
 }
 

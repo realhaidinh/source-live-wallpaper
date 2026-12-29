@@ -485,32 +485,18 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     ss.enable_disk_cache = false;
     ss.game_dir = "E:/hl2";
     ss.persist = true;
-    ss.enable_head_tracking = false;
-    ss.enable_desktop_click = false;
     ss.pause_when_occluded = false;
     const auto ss_bytes = slw::ipc::serialize_set_settings(ss);
     auto ss_dec = slw::ipc::deserialize_set_settings(ss_bytes);
     REQUIRE(ss_dec.has_value());
     CHECK(ss_dec->pause_when_occluded == false);
     CHECK(ss_dec->pause_on_battery == false);
-    CHECK(ss_dec->enable_head_tracking == false);
-    CHECK(ss_dec->enable_desktop_click == false);
 
     // Legacy SetSettings without trailing 1-byte pause_when_occluded defaults to true
-    auto ss_legacy8 = slw::ipc::deserialize_set_settings(
+    auto ss_legacy = slw::ipc::deserialize_set_settings(
         std::span<const std::byte>(ss_bytes.data(), ss_bytes.size() - 1u));
-    REQUIRE(ss_legacy8.has_value());
-    CHECK(ss_legacy8->enable_head_tracking == false);
-    CHECK(ss_legacy8->enable_desktop_click == false);
-    CHECK(ss_legacy8->pause_when_occluded == true);
-
-    // Legacy SetSettings without M11 flags or pause_when_occluded defaults all three to true
-    auto ss_legacy6 = slw::ipc::deserialize_set_settings(
-        std::span<const std::byte>(ss_bytes.data(), ss_bytes.size() - 3u));
-    REQUIRE(ss_legacy6.has_value());
-    CHECK(ss_legacy6->enable_head_tracking == true);
-    CHECK(ss_legacy6->enable_desktop_click == true);
-    CHECK(ss_legacy6->pause_when_occluded == true);
+    REQUIRE(ss_legacy.has_value());
+    CHECK(ss_legacy->pause_when_occluded == true);
 }
 
 TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds checks") {

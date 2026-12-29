@@ -37,56 +37,14 @@ void SimThread::stop() {
     }
     m_wake_cv.notify_all();
     m_thread.join();
-    {
-        std::lock_guard<std::mutex> lock(m_interaction_mutex);
-        m_pending_clicks.clear();
-        m_interaction_dirty = false;
-    }
     m_world = nullptr;
     m_triple_buffer = nullptr;
     m_pause_state = nullptr;
 }
 
-void SimThread::set_interaction_state(const SimInteractionState& state) {
-    std::lock_guard<std::mutex> lock(m_interaction_mutex);
-    m_interaction_state = state;
-    m_interaction_dirty = true;
-}
-
-void SimThread::push_screen_click(float norm_x, float norm_y, float aspect) {
-    std::lock_guard<std::mutex> lock(m_interaction_mutex);
-    if (m_pending_clicks.size() >= 8u) {
-        m_pending_clicks.erase(m_pending_clicks.begin());
-    }
-    m_pending_clicks.push_back(PendingScreenClick{ norm_x, norm_y, aspect });
-}
-
-void SimThread::apply_pending_interactions() {
-    SimInteractionState state_copy{};
-    bool has_state = false;
-    std::vector<PendingScreenClick> clicks;
-    {
-        std::lock_guard<std::mutex> lock(m_interaction_mutex);
-        if (m_interaction_dirty) {
-            state_copy = m_interaction_state;
-            m_interaction_dirty = false;
-            has_state = true;
-        }
-        if (!m_pending_clicks.empty()) {
-            clicks.swap(m_pending_clicks);
-        }
-    }
-    if (has_state) {
-        m_world->set_interaction_options(state_copy.enable_head_tracking, state_copy.enable_click_stimulus);
-        m_world->set_camera_override(state_copy.has_camera_override, state_copy.camera_origin, state_copy.camera_angles,
-                                     state_copy.camera_fov43);
-        m_world->set_cursor_look(state_copy.cursor);
-    }
+void SimThread::apply_pending_settings() {
     if (m_particle_detail_dirty.exchange(false, std::memory_order_acq_rel)) {
         m_world->set_particle_detail(m_particle_detail.load(std::memory_order_relaxed));
-    }
-    for (const auto& c : clicks) {
-        m_world->handle_screen_click(c.norm_x, c.norm_y, c.aspect);
     }
 }
 
@@ -131,7 +89,7 @@ void SimThread::run(std::stop_token st, std::chrono::steady_clock::time_point in
 
         bool stepped = false;
         if (accumulator >= tick_duration && !st.stop_requested()) {
-            apply_pending_interactions();
+            apply_pending_settings();
         }
         while (accumulator >= tick_duration && !st.stop_requested()) {
             m_world->step(k_sim_dt);

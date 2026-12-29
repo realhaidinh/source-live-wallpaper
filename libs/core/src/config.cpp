@@ -406,14 +406,6 @@ Result<Config> parse_config(std::string_view toml_text) {
         cfg.cache_dir = std::filesystem::path(*cache_dir);
     }
 
-    if (auto head_track = tbl["enable_head_tracking"].value<bool>()) {
-        cfg.enable_head_tracking = *head_track;
-    }
-
-    if (auto desktop_click = tbl["enable_desktop_click"].value<bool>()) {
-        cfg.enable_desktop_click = *desktop_click;
-    }
-
     if (auto en_audio = tbl["enable_audio"].value<bool>()) {
         cfg.enable_audio = *en_audio;
     }
@@ -642,8 +634,6 @@ std::string serialize_config(const Config& cfg) {
     root.insert("pause_on_battery", cfg.pause_on_battery);
     root.insert("monitor", cfg.monitor);
     root.insert("enable_disk_cache", cfg.enable_disk_cache);
-    root.insert("enable_head_tracking", cfg.enable_head_tracking);
-    root.insert("enable_desktop_click", cfg.enable_desktop_click);
     root.insert("enable_audio", cfg.enable_audio);
     root.insert("audio_volume", static_cast<double>(cfg.audio_volume));
     root.insert("auto_mute_other_audio", cfg.auto_mute_other_audio);

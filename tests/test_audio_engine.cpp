@@ -845,29 +845,25 @@ TEST_CASE("Audio Sim: logic_choreographed_scene Start/Pause/Resume/Cancel and On
     CHECK(saw_stop);
 }
 
-TEST_CASE("Audio Sim: Bird click reaction vocalization cooldown and flock burst cap") {
+TEST_CASE("Audio Sim: Bird fly-away vocalization cooldown") {
     slw::formats::EntityList elist;
-    for (int i = 0; i < 6; ++i) {
-        slw::formats::Entity crow;
-        crow.properties.push_back({ "classname", "npc_crow" });
-        crow.properties.push_back({ "origin", std::to_string(i * 20) + " 0 0" });
-        elist.entities.push_back(std::move(crow));
-    }
+    slw::formats::Entity crow;
+    crow.properties.push_back({ "classname", "npc_crow" });
+    crow.properties.push_back({ "origin", "0 0 0" });
+    elist.entities.push_back(std::move(crow));
 
     slw::sim::SimWorld world;
     world.load(elist);
     world.step(0.05);
 
-    // Click near all 6 crows -> capped at <= 3 simultaneous bird vocals
-    world.emit_sound_stimulus(slw::sim::SoundStimulus{ glm::vec3(50.0f, 0.0f, 0.0f), 512.0f, 1.0f });
+    const entt::entity vocal_crow = world.find_entity(0u);
+    world.trigger_bird_fly_away(vocal_crow);
     slw::sim::SimSnapshot snap{};
     world.write_snapshot(snap);
-    CHECK(snap.sound_events.size() >= 1u);
-    CHECK(snap.sound_events.size() <= 3u);
+    REQUIRE(snap.sound_events.size() == 1u);
     const uint64_t after_first = snap.sound_events.back().event_seq;
 
-    // Immediate second trigger on a bird that just vocalized within 1.5s cooldown emits 0 new vocals
-    const entt::entity vocal_crow = world.find_entity(snap.sound_events[0].entity_id);
+    // Immediate second trigger within 1.5s cooldown emits 0 new vocals
     world.trigger_bird_fly_away(vocal_crow);
     world.write_snapshot(snap);
     size_t new_vocals = 0;

@@ -48,8 +48,6 @@ struct CliOptions {
     std::filesystem::path override_file;
     slw::GraphicsConfig graphics{};
     float sim_time = 0.0f;
-    std::optional<glm::vec2> cursor_norm;
-    std::optional<glm::vec2> click_norm;
 };
 
 
