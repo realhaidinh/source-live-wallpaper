@@ -233,8 +233,7 @@ AsyncLoadResult AsyncMapLoader::execute_load(uint64_t gen, const slw::Config& cf
 
     slw::scene::SceneBuildOptions build_opts{};
     build_opts.thread_pool = m_pool;
-    // Audio uses tagged BSP face fans, which can differ from the
-    // tessellated solids used for probes. Only share identical inputs.
+    // Audio tags solid world triangles with per-material $surfaceprop IDs after scene load.
     if (!m_audio) build_opts.solid_world_bvh = &result.nav_bvh;
 
     const std::filesystem::path cache_dir = cfg.enable_disk_cache ? resolve_cache_dir(cfg) : std::filesystem::path{};
@@ -263,70 +262,30 @@ AsyncLoadResult AsyncMapLoader::execute_load(uint64_t gen, const slw::Config& cf
             }
         }
 
-        // Build NavCollisionBvh with per-triangle $surfaceprop indices for surface-aware footsteps
-        std::vector<glm::vec3> col_pos;
-        std::vector<uint32_t> col_idx;
-        std::vector<uint16_t> col_surfs;
+        // Build NavCollisionBvh from the CCW solid world mesh (brushes + displacements) with per-material
+        // $surfaceprop indices for surface-aware footsteps.
         result.surface_names.push_back("default");
-        if (map_bsp && !map_bsp->models.empty()) {
+        if (m_audio) {
             std::unordered_map<std::string, uint16_t, slw::util::TransparentStringHash, std::equal_to<>> surf_map;
             surf_map.emplace("default", uint16_t{ 0u });
-            std::unordered_map<std::string, uint16_t, slw::util::TransparentStringHash, std::equal_to<>> mat_surf;
-            const auto& wm = map_bsp->models[0];
-            const uint32_t f0 = static_cast<uint32_t>(std::max(0, wm.first_face));
-            const uint32_t fn = static_cast<uint32_t>(std::max(0, wm.num_faces));
-            std::vector<glm::vec3> fverts;
-            for (uint32_t fi = 0; fi < fn; ++fi) {
-                const uint32_t idx = f0 + fi;
-                if (idx >= map_bsp->faces.size()) break;
-                const auto& face = map_bsp->faces[idx];
-                if (face.num_edges < 3 || face.first_edge < 0) continue;
-                const std::string_view mname = map_bsp->get_face_material_name(face);
-                uint16_t sidx = 0u;
-                if (!mname.empty()) {
-                    const std::string ml = slw::util::to_lower_ascii(mname);
-                    if (auto it = mat_surf.find(ml); it != mat_surf.end()) {
-                        sidx = it->second;
-                    } else {
-                        if (auto vmt = slw::formats::load_and_resolve_vmt(m_vfs, ml, 4u);
-                            vmt && !vmt->surface_prop.empty()) {
-                            auto sit = surf_map.find(vmt->surface_prop);
-                            if (sit == surf_map.end() && result.surface_names.size() < 65535u) {
-                                sidx = static_cast<uint16_t>(result.surface_names.size());
-                                surf_map.emplace(vmt->surface_prop, sidx);
-                                result.surface_names.push_back(vmt->surface_prop);
-                            } else if (sit != surf_map.end()) {
-                                sidx = sit->second;
-                            }
-                        }
-                        mat_surf.emplace(ml, sidx);
+            std::vector<uint16_t> material_surfaces(result.scene_res->materials.size(), uint16_t{ 0u });
+            for (size_t mi = 0; mi < result.scene_res->materials.size(); ++mi) {
+                const auto& vmt_path = result.scene_res->materials[mi].vmt_path;
+                if (vmt_path.empty()) continue;
+                if (auto vmt = slw::formats::load_and_resolve_vmt(m_vfs, vmt_path, 4u);
+                    vmt && !vmt->surface_prop.empty()) {
+                    auto sit = surf_map.find(vmt->surface_prop);
+                    if (sit == surf_map.end() && result.surface_names.size() < 65535u) {
+                        const uint16_t sidx = static_cast<uint16_t>(result.surface_names.size());
+                        surf_map.emplace(vmt->surface_prop, sidx);
+                        result.surface_names.push_back(vmt->surface_prop);
+                        material_surfaces[mi] = sidx;
+                    } else if (sit != surf_map.end()) {
+                        material_surfaces[mi] = sit->second;
                     }
                 }
-                fverts.clear();
-                for (int32_t e = 0; e < face.num_edges; ++e) {
-                    const size_t sei = static_cast<size_t>(face.first_edge) + static_cast<size_t>(e);
-                    if (sei >= map_bsp->surf_edges.size()) break;
-                    const int32_t se = map_bsp->surf_edges[sei];
-                    const size_t ei =
-                        (se >= 0) ? static_cast<size_t>(se) : static_cast<size_t>(-static_cast<int64_t>(se));
-                    if (ei >= map_bsp->edges.size()) break;
-                    const uint16_t vi = (se >= 0) ? map_bsp->edges[ei].v0 : map_bsp->edges[ei].v1;
-                    if (vi >= map_bsp->vertices.size()) break;
-                    fverts.push_back(map_bsp->vertices[vi]);
-                }
-                if (fverts.size() < 3u) continue;
-                const uint32_t base_v = static_cast<uint32_t>(col_pos.size());
-                for (const auto& p : fverts) col_pos.push_back(p);
-                for (uint32_t k = 1u; k + 1u < static_cast<uint32_t>(fverts.size()); ++k) {
-                    col_idx.push_back(base_v);
-                    col_idx.push_back(base_v + k);
-                    col_idx.push_back(base_v + k + 1u);
-                    col_surfs.push_back(sidx);
-                }
             }
-        }
-        if (!col_idx.empty()) {
-            result.nav_bvh.build(col_pos, col_idx, col_surfs);
+            slw::scene::build_solid_world_bvh(*result.scene_res, result.nav_bvh, material_surfaces);
         } else if (!build_opts.solid_world_bvh) {
             slw::scene::build_solid_world_bvh(*result.scene_res, result.nav_bvh);
         }

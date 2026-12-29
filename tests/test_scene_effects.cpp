@@ -1123,6 +1123,22 @@ TEST_CASE("Optional real Black Mesa seated lobby guard and HECU weapon geometry"
         CHECK(guard_pos.x == doctest::Approx(384.0f));
         CHECK(guard_pos.y == doctest::Approx(679.0f));
         CHECK(guard_pos.z == doctest::Approx(512.0f));
+
+        // Verify surface-tagged solid world BVH (used by daemon audio path) grounds lobby floors
+        // with upward-facing CCW normals and preserves per-material surface IDs.
+        std::vector<uint16_t> material_surfaces(scene->materials.size(), uint16_t{ 0u });
+        for (size_t mi = 0; mi < scene->materials.size(); ++mi) {
+            material_surfaces[mi] = static_cast<uint16_t>((mi % 100u) + 1u);
+        }
+        slw::sim::NavCollisionBvh tagged_bvh;
+        slw::scene::build_solid_world_bvh(*scene, tagged_bvh, material_surfaces);
+        tagged_bvh.prepare_ground_queries();
+        const auto floor_hit = tagged_bvh.trace_ground(glm::vec3(260.0f, 850.0f, 520.0f), 32.0f, 128.0f);
+        REQUIRE(floor_hit.has_value());
+        CHECK(floor_hit->z == doctest::Approx(512.0f).epsilon(0.5f));
+        CHECK(floor_hit->normal.z > 0.9f);
+        CHECK(floor_hit->surface_index > 0u);
+
         vfs.unmount_pakfile();
     }
 
@@ -1473,4 +1489,52 @@ TEST_CASE("Optional real Black Mesa background03 resolves .pcf particle systems 
     }
 
     vfs.unmount_pakfile();
+}
+
+TEST_CASE("build_solid_world_bvh tags solid CCW triangles with per-material surface IDs") {
+    slw::scene::WorldScene scene{};
+    // CCW floor quad at z = 100 (normal = +Z)
+    auto add_v = [&](glm::vec3 p) {
+        slw::scene::WorldVertex v{};
+        v.position = p;
+        v.normal = glm::vec3(0.0f, 0.0f, 1.0f);
+        scene.vertices.push_back(v);
+    };
+    add_v({ 0.0f, 0.0f, 100.0f });
+    add_v({ 64.0f, 0.0f, 100.0f });
+    add_v({ 64.0f, 64.0f, 100.0f });
+    add_v({ 0.0f, 64.0f, 100.0f });
+    // Water quad at z = 120 (must be excluded)
+    add_v({ 0.0f, 0.0f, 120.0f });
+    add_v({ 64.0f, 0.0f, 120.0f });
+    add_v({ 64.0f, 64.0f, 120.0f });
+    add_v({ 0.0f, 64.0f, 120.0f });
+
+    scene.indices = { 0u, 1u, 2u, 0u, 2u, 3u, 4u, 5u, 6u, 4u, 6u, 7u };
+
+    slw::scene::DrawBatch floor_batch{};
+    floor_batch.first_index = 0u;
+    floor_batch.index_count = 6u;
+    floor_batch.material_index = 1u;
+    floor_batch.pass_kind = slw::scene::RenderPassKind::Opaque;
+    scene.batches.push_back(floor_batch);
+
+    slw::scene::DrawBatch water_batch{};
+    water_batch.first_index = 6u;
+    water_batch.index_count = 6u;
+    water_batch.material_index = 2u;
+    water_batch.is_water = true;
+    water_batch.pass_kind = slw::scene::RenderPassKind::Opaque;
+    scene.batches.push_back(water_batch);
+
+    const std::array<uint16_t, 3> mat_surfs = { 0u, 7u, 9u };
+    slw::sim::NavCollisionBvh bvh;
+    slw::scene::build_solid_world_bvh(scene, bvh, mat_surfs);
+    bvh.prepare_ground_queries();
+
+    const auto hit = bvh.trace_ground(glm::vec3(32.0f, 32.0f, 125.0f), 16.0f, 64.0f);
+    REQUIRE(hit.has_value());
+    CHECK(hit->z == doctest::Approx(100.0f));
+    CHECK(hit->normal.z == doctest::Approx(1.0f));
+    CHECK(hit->surface_index == 7u);
 }

@@ -318,11 +318,14 @@ VisibleBatchLists WorldScene::collect_visible_batches(const glm::vec3& camera_po
     return out;
 }
 
-void build_solid_world_bvh(const WorldScene& scene, geometry::TriangleBvh& bvh) {
+void build_solid_world_bvh(const WorldScene& scene, geometry::TriangleBvh& bvh,
+                           std::span<const uint16_t> material_surfaces) {
     std::vector<glm::vec3> positions;
     std::vector<uint32_t> indices;
-    extract_solid_world_triangles(scene, positions, indices);
-    bvh.build(positions, indices);
+    std::vector<uint16_t> tri_surfaces;
+    extract_solid_world_triangles(scene, positions, indices, material_surfaces,
+                                  material_surfaces.empty() ? nullptr : &tri_surfaces);
+    bvh.build(positions, indices, tri_surfaces);
 }
 
 void build_cubemap_probes(WorldScene& scene, geometry::TriangleBvh* solid_world_bvh) {
@@ -362,9 +365,11 @@ void build_cubemap_probes(WorldScene& scene, geometry::TriangleBvh* solid_world_
 }
 
 void extract_solid_world_triangles(const WorldScene& scene, std::vector<glm::vec3>& out_positions,
-                                   std::vector<uint32_t>& out_indices) {
+                                   std::vector<uint32_t>& out_indices, std::span<const uint16_t> material_surfaces,
+                                   std::vector<uint16_t>* out_tri_surfaces) {
     out_positions.clear();
     out_indices.clear();
+    if (out_tri_surfaces) out_tri_surfaces->clear();
     if (scene.vertices.empty() || scene.indices.empty()) return;
 
     out_positions.resize(scene.vertices.size());
@@ -381,6 +386,9 @@ void extract_solid_world_triangles(const WorldScene& scene, std::vector<glm::vec
         est_indices += b.index_count;
     }
     out_indices.reserve(est_indices);
+    if (out_tri_surfaces && !material_surfaces.empty()) {
+        out_tri_surfaces->reserve(est_indices / 3u);
+    }
 
     for (const DrawBatch& b : scene.batches) {
         if (b.entity_id != k_invalid_index || b.is_3d_skybox || b.is_water ||
@@ -389,8 +397,14 @@ void extract_solid_world_triangles(const WorldScene& scene, std::vector<glm::vec
         }
         const size_t start = b.first_index;
         const size_t end = std::min<size_t>(start + b.index_count, scene.indices.size());
-        for (size_t k = start; k < end; ++k) {
+        const size_t tri_count = (end > start) ? ((end - start) / 3u) : 0u;
+        const size_t clamped_end = start + tri_count * 3u;
+        for (size_t k = start; k < clamped_end; ++k) {
             out_indices.push_back(scene.indices[k]);
+        }
+        if (out_tri_surfaces && !material_surfaces.empty() && tri_count > 0u) {
+            const uint16_t surf = (b.material_index < material_surfaces.size()) ? material_surfaces[b.material_index] : 0u;
+            out_tri_surfaces->insert(out_tri_surfaces->end(), tri_count, surf);
         }
     }
 }

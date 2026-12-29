@@ -20,6 +20,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -539,12 +540,16 @@ struct WorldScene {
 // Resolve baked map cubemaps and fit their proxy boxes against static world geometry.
 void build_cubemap_probes(WorldScene& scene, geometry::TriangleBvh* solid_world_bvh = nullptr);
 
-// Use the same solid brush/displacement mesh for probes and navigation.
-void build_solid_world_bvh(const WorldScene& scene, geometry::TriangleBvh& bvh);
+// Use the same solid brush/displacement mesh for probes and navigation, optionally tagging
+// each triangle with a per-material surface ID (indexed by DrawBatch::material_index).
+void build_solid_world_bvh(const WorldScene& scene, geometry::TriangleBvh& bvh,
+                           std::span<const uint16_t> material_surfaces = {});
 
 // Extracts solid static world brush + displacement triangles (excluding 3D skybox, water, and
 // translucent surfaces) for M10 NavCollisionBvh grounding raycasts.
 void extract_solid_world_triangles(const WorldScene& scene, std::vector<glm::vec3>& out_positions,
-                                   std::vector<uint32_t>& out_indices);
+                                   std::vector<uint32_t>& out_indices,
+                                   std::span<const uint16_t> material_surfaces = {},
+                                   std::vector<uint16_t>* out_tri_surfaces = nullptr);
 
 } // namespace slw::scene
