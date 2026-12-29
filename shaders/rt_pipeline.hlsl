@@ -1,9 +1,51 @@
 #define SLW_RT_PIPELINE 1
 #define SLW_WATER_DEPTH_1X 1
 #include "common/types.hlsli"
+#include "common/ddgi.hlsli"
+
+// 96-byte unified push constant block shared across all raygen/hit/miss entry points.
+// Contact shadow / reflection RayGens interpret bytes 0..47 as RtTracePushConstants;
+// RayGenDdgi and ClosestHitDdgi* interpret bytes 0..95 as DdgiTracePushConstants.
+struct RtUnifiedPushConstants
+{
+    uint4 d0;
+    uint4 d1;
+    uint4 d2;
+    uint4 d3;
+    uint4 d4;
+    int4  d5;
+};
 
 [[vk::push_constant]]
-RtTracePushConstants g_pc;
+RtUnifiedPushConstants g_pcRaw;
+
+RtTracePushConstants GetTracePc()
+{
+    RtTracePushConstants pc;
+    pc.traceExtent = g_pcRaw.d0.xy;
+    pc.fullExtent = g_pcRaw.d0.zw;
+    pc.depthTexIdx = g_pcRaw.d1.x;
+    pc.normalMaskTexIdx = g_pcRaw.d1.y;
+    pc.outRwSlot = g_pcRaw.d1.z;
+    pc.tlasSlot = g_pcRaw.d1.w;
+    pc.flags = g_pcRaw.d2.x;
+    pc.maxReflectDist = asfloat(g_pcRaw.d2.y);
+    pc.zNear = asfloat(g_pcRaw.d2.z);
+    pc.zFar = asfloat(g_pcRaw.d2.w);
+    return pc;
+}
+
+DdgiTracePushConstants GetDdgiPc()
+{
+    DdgiTracePushConstants pc;
+    pc.rotRow0 = asfloat(g_pcRaw.d0);
+    pc.rotRow1 = asfloat(g_pcRaw.d1);
+    pc.rotRow2 = asfloat(g_pcRaw.d2);
+    pc.rwSlotsAndFlags = g_pcRaw.d3;
+    pc.tlasAndFrame = g_pcRaw.d4;
+    pc.resetDeltaAndPad = g_pcRaw.d5;
+    return pc;
+}
 
 struct ReflectPayload
 {
@@ -15,6 +57,14 @@ struct ReflectPayload
 struct ShadowPayload
 {
     float hitT; // < 0 = miss, >= 0 = hit distance
+};
+
+struct DdgiPayload
+{
+    float3 fullRadiance;
+    float  hitT; // positive = front-face hitT, negative = back-face -hitT, maxRayDist = miss
+    float3 dynamicRadiance;
+    uint   hit;  // 0 = miss, 1 = front-face hit, 2 = back-face hit
 };
 
 // -----------------------------------------------------------------------------
@@ -118,6 +168,11 @@ float3 EvalLightsRt(float3 worldPos, float3 N, bool includeBaked, bool halfLambe
     return accum;
 }
 
+float3 EvalDynamicLightsRt(float3 worldPos, float3 N, bool halfLambert)
+{
+    return EvalLightsRt(worldPos, N, false, halfLambert);
+}
+
 float3 Sample2DSkyboxRt(float3 dir)
 {
     float3 d = normalize(dir);
@@ -202,6 +257,7 @@ float LinearizeDepthRt(float ndcDepth, float zNear, float zFar)
 
 float3 TraceReflectionRayWithDist(float3 origin, float3 reflDir, float viewDepth, out float outHitT)
 {
+    RtTracePushConstants g_pc = GetTracePc();
     ReflectPayload payload;
     payload.color = float3(0.0f, 0.0f, 0.0f);
     payload.hit = 0u;
@@ -266,11 +322,12 @@ float3 TraceReflectionRay(float3 origin, float3 reflDir, float viewDepth)
 }
 
 // -----------------------------------------------------------------------------
-// RayGen Shaders (SBT RayGen indices 0, 1, 2)
+// RayGen Shaders (SBT RayGen indices 0, 1, 2, 3)
 // -----------------------------------------------------------------------------
 [shader("raygeneration")]
 void RayGenContactShadow()
 {
+    RtTracePushConstants g_pc = GetTracePc();
     uint2 px = DispatchRaysIndex().xy;
     if (px.x >= g_pc.traceExtent.x || px.y >= g_pc.traceExtent.y) return;
 
@@ -373,6 +430,7 @@ void RayGenContactShadow()
 [shader("raygeneration")]
 void RayGenOpaqueReflect()
 {
+    RtTracePushConstants g_pc = GetTracePc();
     uint2 px = DispatchRaysIndex().xy;
     if (px.x >= g_pc.traceExtent.x || px.y >= g_pc.traceExtent.y) return;
 
@@ -455,6 +513,7 @@ void RayGenOpaqueReflect()
 [shader("raygeneration")]
 void RayGenWaterReflect()
 {
+    RtTracePushConstants g_pc = GetTracePc();
     uint2 px = DispatchRaysIndex().xy;
     if (px.x >= g_pc.traceExtent.x || px.y >= g_pc.traceExtent.y) return;
 
@@ -490,8 +549,108 @@ void RayGenWaterReflect()
     g_rwTex2D[g_pc.outRwSlot][px] = float4(col, 1.0f);
 }
 
+[shader("raygeneration")]
+void RayGenDdgi()
+{
+    DdgiTracePushConstants dpc = GetDdgiPc();
+    uint rayIdx = DispatchRaysIndex().x;
+    uint probeIdx = DispatchRaysIndex().y;
+    uint raysPerProbe = dpc.tlasAndFrame.z;
+    uint totalProbes = dpc.tlasAndFrame.w;
+    if (rayIdx >= raysPerProbe || probeIdx >= totalProbes) return;
+
+    int3 dims = g_frame.ddgiDimsAndRays.xyz;
+    int3 scrollOffset = g_frame.ddgiScrollAndFlags.xyz;
+    float3 origin = g_frame.ddgiOriginAndSpacing.xyz;
+    float spacing = g_frame.ddgiOriginAndSpacing.w;
+
+    int3 gridCoord = DdgiProbeIndexToGrid(probeIdx, dims);
+    int3 storageCoord = DdgiProbeGridToStorage(gridCoord, scrollOffset, dims);
+    int2 atlasXY = DdgiStorageToAtlasProbeXY(storageCoord, dims);
+
+    bool inResetSlice = DdgiIsProbeInResetSlice(
+        gridCoord, dpc.resetDeltaAndPad.xyz, int((dpc.rwSlotsAndFlags.w >> 2u) & 1u), dims);
+    float3 probeOffset = float3(0.0f, 0.0f, 0.0f);
+    uint probeDataTexIdx = dpc.rwSlotsAndFlags.z;
+    if (!inResetSlice && probeDataTexIdx != 0u)
+    {
+        float4 pData = g_textures[NonUniformResourceIndex(probeDataTexIdx)].Load(int3(atlasXY, 0));
+        probeOffset = pData.xyz;
+    }
+
+    float3 probePos = origin + float3(gridCoord) * spacing + probeOffset;
+    float3x3 randomRot = float3x3(dpc.rotRow0.xyz, dpc.rotRow1.xyz, dpc.rotRow2.xyz);
+    float3 rayDir = DdgiFibonacciSphereDir(rayIdx, raysPerProbe, randomRot);
+    float maxRayDist = max(dpc.rotRow0.w, 1.0f);
+
+    DdgiPayload payload;
+    payload.fullRadiance = float3(0.0f, 0.0f, 0.0f);
+    payload.hitT = maxRayDist;
+    payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
+    payload.hit = 0u;
+
+    RayDesc ray;
+    ray.Origin = probePos;
+    ray.Direction = rayDir;
+    ray.TMin = 0.05f;
+    ray.TMax = maxRayDist;
+
+    TraceRay(
+        g_tlas[dpc.tlasAndFrame.x],
+        RAY_FLAG_NONE,
+        0xFFu,
+        6u, // RayContributionToHitGroupIndex = 6 (DDGI hit groups 6..8)
+        0u,
+        2u, // MissShaderIndex = 2 (MissDdgi)
+        ray,
+        payload);
+
+    if (payload.hit == 0u)
+    {
+        if ((dpc.rwSlotsAndFlags.w & 1u) != 0u)
+        {
+            float skyScale = max(g_frame.viewportAndSkyScale.z, 1e-3f);
+            RayDesc skyRay;
+            skyRay.Origin = g_frame.skyCamPosAndFlags.xyz + (probePos - g_frame.camPosAndTime.xyz) / skyScale;
+            skyRay.Direction = rayDir;
+            skyRay.TMin = 0.05f;
+            skyRay.TMax = maxRayDist;
+
+            TraceRay(
+                g_tlas[3],
+                RAY_FLAG_NONE,
+                0xFFu,
+                6u,
+                0u,
+                2u,
+                skyRay,
+                payload);
+        }
+
+        if (payload.hit == 0u)
+        {
+            payload.fullRadiance = Sample2DSkyboxRt(rayDir);
+            payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
+        }
+        else
+        {
+            // 3D skybox is treated as distant environment lighting, not a local dynamic emitter or occluder.
+            payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
+        }
+        payload.hitT = maxRayDist;
+    }
+
+    float3 safeFull = clamp(payload.fullRadiance, 0.0f, 2048.0f);
+    float3 safeDyn = clamp(payload.dynamicRadiance, 0.0f, 2048.0f);
+    float safeHitT = clamp(payload.hitT, -maxRayDist, maxRayDist);
+
+    uint2 outPx = uint2(rayIdx, probeIdx);
+    g_rwTex2D[dpc.rwSlotsAndFlags.x][outPx] = float4(safeFull, safeHitT);
+    g_rwTex2D[dpc.rwSlotsAndFlags.y][outPx] = float4(safeDyn, (payload.hit == 2u) ? -1.0f : 1.0f);
+}
+
 // -----------------------------------------------------------------------------
-// Miss Shaders (SBT Miss indices 0, 1)
+// Miss Shaders (SBT Miss indices 0, 1, 2)
 // -----------------------------------------------------------------------------
 [shader("miss")]
 void MissReflect(inout ReflectPayload payload)
@@ -503,6 +662,12 @@ void MissReflect(inout ReflectPayload payload)
 void MissShadow(inout ShadowPayload payload)
 {
     payload.hitT = -1.0f;
+}
+
+[shader("miss")]
+void MissDdgi(inout DdgiPayload payload)
+{
+    payload.hit = 0u;
 }
 
 // -----------------------------------------------------------------------------
@@ -594,6 +759,24 @@ void AnyHitShadowRigidProp(inout ShadowPayload payload, in BuiltInTriangleInters
 
 [shader("anyhit")]
 void AnyHitShadowSkinnedProp(inout ShadowPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreSkinnedPropAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitDdgiWorld(inout DdgiPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreWorldAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitDdgiRigidProp(inout DdgiPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (ShouldIgnoreRigidPropAlpha(attr)) IgnoreHit();
+}
+
+[shader("anyhit")]
+void AnyHitDdgiSkinnedProp(inout DdgiPayload payload, in BuiltInTriangleIntersectionAttributes attr)
 {
     if (ShouldIgnoreSkinnedPropAlpha(attr)) IgnoreHit();
 }
@@ -826,4 +1009,324 @@ void ClosestHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleInter
     payload.color = EvalFog(hitPos, RayTCurrent(), rgb, geom.matFlags);
     payload.hit = 1u;
     payload.hitT = RayTCurrent();
+}
+
+// -----------------------------------------------------------------------------
+// DDGI ClosestHit Shaders (Hit groups 6..8: World, RigidProp, SkinnedProp)
+// -----------------------------------------------------------------------------
+[shader("closesthit")]
+void ClosestHitDdgiWorld(inout DdgiPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (HitKind() == HIT_KIND_TRIANGLE_BACK_FACE)
+    {
+        payload.fullRadiance = float3(0.0f, 0.0f, 0.0f);
+        payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
+        payload.hitT = -RayTCurrent();
+        payload.hit = 2u;
+        return;
+    }
+
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    uint3 idx = FetchTriangleIndices(1u, geom, PrimitiveIndex());
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float w1 = attr.barycentrics.x;
+    float w2 = attr.barycentrics.y;
+
+    uint ns0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 12u);
+    uint blend0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 28u);
+    float3 n0 = DecodeWorldNormal(ns0, blend0);
+    uint ns1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 12u);
+    uint blend1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 28u);
+    float3 n1 = DecodeWorldNormal(ns1, blend1);
+    uint ns2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 12u);
+    uint blend2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 28u);
+    float3 n2 = DecodeWorldNormal(ns2, blend2);
+    float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
+    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
+
+    float2 uv0 = asfloat(g_rtGeoBuffers[0].Load2(idx.x * 32u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[0].Load2(idx.y * 32u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[0].Load2(idx.z * 32u + 16u));
+    float2 baseUv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+
+    float2 lm0 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 24u));
+    float2 lm1 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 24u));
+    float2 lm2 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 24u));
+    float2 lmUv = lm0 * w0 + lm1 * w1 + lm2 * w2;
+
+    float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+
+    if ((geom.matFlags & (SLW_MAT_DISPLACEMENT | SLW_MAT_4WAY_BLEND)) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float b0 = DecodeWorldWeights(ns0, blend0).y;
+        float b1 = DecodeWorldWeights(ns1, blend1).y;
+        float b2 = DecodeWorldWeights(ns2, blend2).y;
+        float blend = saturate(b0 * w0 + b1 * w1 + b2 * w2);
+        float4 albedo2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+        albedo = lerp(albedo, albedo2, blend);
+    }
+
+    float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+        float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
+        baseRgb *= tex2.rgb * mult;
+    }
+
+    float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+    bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_WORLD) || ((geom.matFlags & SLW_MAT_SKY3D) != 0u);
+    bool isDynamicInst = (inst.flags & SLW_RT_INST_FLAG_DYNAMIC) != 0u;
+
+    float3 fullRgb;
+    float3 dynRgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT) != 0u)
+    {
+        fullRgb = baseRgb;
+        dynRgb = isDynamicInst ? baseRgb : float3(0.0f, 0.0f, 0.0f);
+    }
+    else
+    {
+        float3 lm = g_textures[NonUniformResourceIndex(geom.lightmapOrLightEntry)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_CLAMP], lmUv, 0.0f).rgb;
+        float3 dynLight = isSky3D ? float3(0.0f, 0.0f, 0.0f) : EvalDynamicLightsRt(hitPos, worldN, false);
+        fullRgb = baseRgb * (lm + dynLight);
+        dynRgb = baseRgb * dynLight;
+
+        if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
+            (geom.matFlags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+        {
+            fullRgb = lerp(fullRgb, baseRgb, albedo.a);
+            if (isDynamicInst)
+            {
+                dynRgb = lerp(dynRgb, baseRgb, albedo.a);
+            }
+        }
+
+        DdgiTracePushConstants dpc = GetDdgiPc();
+        if (!isSky3D && (dpc.rwSlotsAndFlags.w & 2u) != 0u)
+        {
+            float4 prevDyn = SampleDdgiIrradiance(
+                hitPos, worldN, worldN, -WorldRayDirection(),
+                g_frame.ddgiTexMeta.y, g_frame.ddgiTexMeta.z, g_frame.ddgiTexMeta.w);
+            float3 bounce = baseRgb * min(prevDyn.rgb * prevDyn.a, 4.0f) * 0.75f;
+            fullRgb += bounce;
+            dynRgb += bounce;
+        }
+    }
+
+    payload.fullRadiance = fullRgb;
+    payload.dynamicRadiance = dynRgb;
+    payload.hitT = RayTCurrent();
+    payload.hit = 1u;
+}
+
+[shader("closesthit")]
+void ClosestHitDdgiRigidProp(inout DdgiPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (HitKind() == HIT_KIND_TRIANGLE_BACK_FACE)
+    {
+        payload.fullRadiance = float3(0.0f, 0.0f, 0.0f);
+        payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
+        payload.hitT = -RayTCurrent();
+        payload.hit = 2u;
+        return;
+    }
+
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    uint3 idx = FetchTriangleIndices(3u, geom, PrimitiveIndex());
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float w1 = attr.barycentrics.x;
+    float w2 = attr.barycentrics.y;
+
+    float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.x * 28u + 12u)));
+    float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.y * 28u + 12u)));
+    float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.z * 28u + 12u)));
+    float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
+    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
+
+    float2 uv0 = asfloat(g_rtGeoBuffers[2].Load2(idx.x * 28u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[2].Load2(idx.y * 28u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[2].Load2(idx.z * 28u + 16u));
+    float2 uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+
+    float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+    float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+        float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
+        baseRgb *= tex2.rgb * mult;
+    }
+
+    float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+    bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_PROP) || ((geom.matFlags & SLW_MAT_SKY3D) != 0u);
+    bool isDynamicInst = (inst.flags & SLW_RT_INST_FLAG_DYNAMIC) != 0u;
+
+    float3 fullRgb;
+    float3 dynRgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT) != 0u)
+    {
+        fullRgb = baseRgb;
+        dynRgb = isDynamicInst ? baseRgb : float3(0.0f, 0.0f, 0.0f);
+    }
+    else
+    {
+        float3 bakedIrr;
+        if ((geom.matFlags & SLW_MAT_PROP_VHV) != 0u)
+        {
+            float3 c0 = DecodeRgb9E5Rt(g_rtGeoBuffers[2].Load(idx.x * 28u + 24u));
+            float3 c1 = DecodeRgb9E5Rt(g_rtGeoBuffers[2].Load(idx.y * 28u + 24u));
+            float3 c2 = DecodeRgb9E5Rt(g_rtGeoBuffers[2].Load(idx.z * 28u + 24u));
+            bakedIrr = c0 * w0 + c1 * w1 + c2 * w2;
+        }
+        else
+        {
+            PropLightingEntry entry = g_propLights[geom.lightmapOrLightEntry];
+            bakedIrr = EvalAmbientCubeRt(worldN, entry);
+        }
+
+        float3 fullIrr = bakedIrr;
+        float3 dynLight = float3(0.0f, 0.0f, 0.0f);
+        if (isSky3D)
+        {
+            if (g_frame.sunDirAndIntensity.w > 0.0f)
+            {
+                fullIrr += g_frame.sunColorAndRoughness.rgb *
+                    (g_frame.sunDirAndIntensity.w * saturate(dot(worldN, normalize(g_frame.sunDirAndIntensity.xyz))));
+            }
+        }
+        else
+        {
+            bool includeBaked = (geom.matFlags & SLW_MAT_PROP_VHV) == 0u;
+            bool halfLambert = (geom.matFlags & SLW_MAT_HALF_LAMBERT) != 0u;
+            dynLight = EvalDynamicLightsRt(hitPos, worldN, halfLambert);
+            fullIrr += includeBaked ? EvalLightsRt(hitPos, worldN, true, halfLambert) : dynLight;
+        }
+
+        fullRgb = baseRgb * fullIrr;
+        dynRgb = baseRgb * dynLight;
+
+        if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
+            (geom.matFlags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+        {
+            float3 siColor = baseRgb * geom.selfIllumTint.rgb;
+            fullRgb = lerp(fullRgb, siColor, albedo.a);
+            if (isDynamicInst)
+            {
+                dynRgb = lerp(dynRgb, siColor, albedo.a);
+            }
+        }
+
+        DdgiTracePushConstants dpc = GetDdgiPc();
+        if (!isSky3D && (dpc.rwSlotsAndFlags.w & 2u) != 0u)
+        {
+            float4 prevDyn = SampleDdgiIrradiance(
+                hitPos, worldN, worldN, -WorldRayDirection(),
+                g_frame.ddgiTexMeta.y, g_frame.ddgiTexMeta.z, g_frame.ddgiTexMeta.w);
+            float3 bounce = baseRgb * min(prevDyn.rgb * prevDyn.a, 4.0f) * 0.75f;
+            fullRgb += bounce;
+            dynRgb += bounce;
+        }
+    }
+
+    payload.fullRadiance = fullRgb;
+    payload.dynamicRadiance = dynRgb;
+    payload.hitT = RayTCurrent();
+    payload.hit = 1u;
+}
+
+[shader("closesthit")]
+void ClosestHitDdgiSkinnedProp(inout DdgiPayload payload, in BuiltInTriangleIntersectionAttributes attr)
+{
+    if (HitKind() == HIT_KIND_TRIANGLE_BACK_FACE)
+    {
+        payload.fullRadiance = float3(0.0f, 0.0f, 0.0f);
+        payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
+        payload.hitT = -RayTCurrent();
+        payload.hit = 2u;
+        return;
+    }
+
+    RtInstanceMeta inst = g_rtInstances[InstanceID()];
+    RtGeometryMeta geom = g_rtGeometries[inst.geomBase + GeometryIndex()];
+    uint3 idx = FetchTriangleIndices(5u, geom, PrimitiveIndex());
+    float w0 = 1.0f - attr.barycentrics.x - attr.barycentrics.y;
+    float w1 = attr.barycentrics.x;
+    float w2 = attr.barycentrics.y;
+
+    float2 uv0 = asfloat(g_rtGeoBuffers[4].Load2(idx.x * 32u + 16u));
+    float2 uv1 = asfloat(g_rtGeoBuffers[4].Load2(idx.y * 32u + 16u));
+    float2 uv2 = asfloat(g_rtGeoBuffers[4].Load2(idx.z * 32u + 16u));
+    float2 uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+
+    float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.x * 32u + 12u)));
+    float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.y * 32u + 12u)));
+    float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.z * 32u + 12u)));
+    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), normalize(n0 * w0 + n1 * w1 + n2 * w2)));
+
+    float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+    float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    {
+        float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+        float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
+        baseRgb *= tex2.rgb * mult;
+    }
+
+    float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
+    bool isDynamicInst = (inst.flags & SLW_RT_INST_FLAG_DYNAMIC) != 0u;
+
+    float3 fullRgb;
+    float3 dynRgb;
+    if ((geom.matFlags & SLW_MAT_UNLIT) != 0u)
+    {
+        fullRgb = baseRgb;
+        dynRgb = isDynamicInst ? baseRgb : float3(0.0f, 0.0f, 0.0f);
+    }
+    else
+    {
+        PropLightingEntry entry = g_propLights[geom.lightmapOrLightEntry];
+        bool halfLambert = (geom.matFlags & SLW_MAT_HALF_LAMBERT) != 0u;
+        float3 fullIrr = EvalAmbientCubeRt(worldN, entry) + EvalLightsRt(hitPos, worldN, true, halfLambert);
+        float3 dynLight = EvalDynamicLightsRt(hitPos, worldN, halfLambert);
+        fullRgb = baseRgb * fullIrr;
+        dynRgb = baseRgb * dynLight;
+
+        if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
+            (geom.matFlags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
+        {
+            float3 siColor = baseRgb * geom.selfIllumTint.rgb;
+            fullRgb = lerp(fullRgb, siColor, albedo.a);
+            if (isDynamicInst)
+            {
+                dynRgb = lerp(dynRgb, siColor, albedo.a);
+            }
+        }
+
+        DdgiTracePushConstants dpc = GetDdgiPc();
+        if ((dpc.rwSlotsAndFlags.w & 2u) != 0u)
+        {
+            float4 prevDyn = SampleDdgiIrradiance(
+                hitPos, worldN, worldN, -WorldRayDirection(),
+                g_frame.ddgiTexMeta.y, g_frame.ddgiTexMeta.z, g_frame.ddgiTexMeta.w);
+            float3 bounce = baseRgb * min(prevDyn.rgb * prevDyn.a, 4.0f) * 0.75f;
+            fullRgb += bounce;
+            dynRgb += bounce;
+        }
+    }
+
+    payload.fullRadiance = fullRgb;
+    payload.dynamicRadiance = dynRgb;
+    payload.hitT = RayTCurrent();
+    payload.hit = 1u;
 }

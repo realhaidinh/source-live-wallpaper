@@ -3,6 +3,7 @@
 #include "slw/core/error.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 
+#include <glm/vec4.hpp>
 #include <volk.h>
 
 #include <cstdint>
@@ -30,6 +31,24 @@ static_assert(sizeof(RtTracePushConstantsGpu) == 48);
 inline constexpr uint32_t k_rt_trace_flag_has_sky3d = 1u << 0u;
 inline constexpr uint32_t k_rt_trace_flag_half_res = 1u << 1u;
 
+// 96 bytes exact (matches DdgiTracePushConstants in shaders/common/types.hlsli)
+struct DdgiTracePushConstantsGpu {
+    glm::vec4 rot_row0{ 1.0f, 0.0f, 0.0f, 2048.0f }; // xyz = random rotation row 0, w = max_ray_dist
+    glm::vec4 rot_row1{ 0.0f, 1.0f, 0.0f, 0.0f };    // xyz = random rotation row 1, w = unused/0
+    glm::vec4 rot_row2{ 0.0f, 0.0f, 1.0f, 0.0f };    // xyz = random rotation row 2, w = unused/0
+    glm::uvec4 rw_slots_and_flags{
+        8u, 9u, 0u, 0u
+    }; // x = ray_hit_a RW slot, y = ray_hit_b RW slot, z = probe_data bindless tex idx, w = flags
+    glm::uvec4 tlas_and_frame{ 0u, 0u, 64u,
+                               2048u }; // x = tlas_slot, y = frame_index, z = rays_per_probe, w = total_probes
+    glm::ivec4 reset_delta_and_pad{ 0, 0, 0, 0 };    // xyz = reset_delta, w = unused
+};
+static_assert(sizeof(DdgiTracePushConstantsGpu) == 96);
+
+inline constexpr uint32_t k_ddgi_trace_flag_has_sky3d = 1u << 0u;
+inline constexpr uint32_t k_ddgi_trace_flag_has_prev_dyn_atlas = 1u << 1u;
+inline constexpr uint32_t k_ddgi_trace_flag_full_reset = 1u << 2u;
+
 // Lazily manages the unified VK_KHR_ray_tracing_pipeline and its aligned Shader Binding Table (SBT)
 // for contact shadows, opaque material reflections, and water reflections.
 class RtPipeline {
@@ -51,6 +70,8 @@ public:
                                   const RtTracePushConstantsGpu& pc) const;
     void cmd_trace_water_reflect(VkCommandBuffer cmd, uint32_t width, uint32_t height,
                                  const RtTracePushConstantsGpu& pc) const;
+    void cmd_trace_ddgi(VkCommandBuffer cmd, uint32_t rays_per_probe, uint32_t total_probes,
+                        const DdgiTracePushConstantsGpu& pc) const;
 
 private:
     void cmd_trace_with_raygen(VkCommandBuffer cmd, uint32_t raygen_index, uint32_t width, uint32_t height,
@@ -61,7 +82,7 @@ private:
     VkPipeline m_vk_pipeline = VK_NULL_HANDLE;
     rhi::BufferHandle m_sbt_buffer{};
 
-    VkStridedDeviceAddressRegionKHR m_raygen_regions[3]{};
+    VkStridedDeviceAddressRegionKHR m_raygen_regions[4]{};
     VkStridedDeviceAddressRegionKHR m_miss_region{};
     VkStridedDeviceAddressRegionKHR m_hit_region{};
     VkStridedDeviceAddressRegionKHR m_callable_region{};

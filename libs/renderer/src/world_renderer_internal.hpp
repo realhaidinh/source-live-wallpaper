@@ -129,6 +129,7 @@ constexpr uint32_t k_frame_meta_flag_rt_contact = 1u << 7u;
 constexpr uint32_t k_frame_meta_flag_rt_reflect = 1u << 10u;
 constexpr uint32_t k_frame_meta_flag_rt_water = 1u << 11u;
 constexpr uint32_t k_frame_meta_flag_rt_half_res = 1u << 12u;
+constexpr uint32_t k_frame_meta_flag_ddgi = 1u << 13u;
 constexpr uint32_t k_frame_meta_tlas_slot_shift = 8u;
 
 // 96 bytes exact (matches ShadowSlotData in shaders/common/types.hlsli)
@@ -432,8 +433,7 @@ inline uint32_t pack_unorm8x4(const glm::vec4& v) noexcept {
 
 inline glm::vec4 unpack_unorm8x4(uint32_t packed) noexcept {
     constexpr float k_inv = 1.0f / 255.0f;
-    return glm::vec4(static_cast<float>(packed & 0xFFu) * k_inv,
-                     static_cast<float>((packed >> 8u) & 0xFFu) * k_inv,
+    return glm::vec4(static_cast<float>(packed & 0xFFu) * k_inv, static_cast<float>((packed >> 8u) & 0xFFu) * k_inv,
                      static_cast<float>((packed >> 16u) & 0xFFu) * k_inv,
                      static_cast<float>((packed >> 24u) & 0xFFu) * k_inv);
 }
@@ -619,7 +619,7 @@ struct CubemapProbeGpu {
 };
 static_assert(sizeof(CubemapProbeGpu) == 48);
 
-// 704 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
+// 848 bytes (matches FrameGlobalsData in shaders/common/types.hlsli)
 struct FrameGlobalsGpu {
     glm::vec4 cam_pos_and_time{ 0.0f };
     glm::vec4 cam_forward_and_dt{ 0.0f, 0.0f, 0.0f, 0.016f };
@@ -660,8 +660,13 @@ struct FrameGlobalsGpu {
     glm::uvec4 rt_extra_meta{ 0xFFFFFFFFu, 0xFFFFFFFFu, 1u, 1u };
     glm::uvec4 sky_face_tex_03{ 0u, 0u, 0u, 0u };
     glm::uvec4 sky_face_tex_45_and_hdr{ 0u, 0u, 0u, 0x3F800000u };
+    glm::vec4 ddgi_origin_and_spacing{ 0.0f, 0.0f, 0.0f, 144.0f };
+    glm::ivec4 ddgi_dims_and_rays{ 16, 16, 8, 64 };
+    glm::ivec4 ddgi_scroll_and_flags{ 0, 0, 0, 0 };
+    glm::uvec4 ddgi_tex_meta{ 0u, 0u, 0u, 0u };
+    glm::vec4 ddgi_params{ 4.0f, 12.0f, 1.0f, 0.96f };
 };
-static_assert(sizeof(FrameGlobalsGpu) == 768);
+static_assert(sizeof(FrameGlobalsGpu) == 848);
 
 // 128 bytes (matches WorldDrawData in shaders/common/types.hlsli)
 struct WorldDrawDataGpu {

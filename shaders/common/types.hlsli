@@ -52,6 +52,7 @@ static const uint SLW_FRAME_META_TLAS_SLOT_SHIFT        = 8u;
 static const uint SLW_FRAME_META_RT_REFLECT             = 1u << 10u;
 static const uint SLW_FRAME_META_RT_WATER               = 1u << 11u;
 static const uint SLW_FRAME_META_RT_HALF_RES            = 1u << 12u;
+static const uint SLW_FRAME_META_DDGI                   = 1u << 13u;
 
 float SlwFroxelSliceToDepth(float zNorm, float zNear, float zFar)
 {
@@ -137,7 +138,7 @@ struct CubemapProbeData
     float4 boxMax;          // xyz = proxy box max
 };
 
-// 768 bytes (exact 16-byte aligned)
+// 848 bytes (exact 16-byte aligned)
 struct FrameGlobalsData
 {
     float4   camPosAndTime;        // xyz = world camera pos, w = sim time (seconds)
@@ -179,6 +180,11 @@ struct FrameGlobalsData
     uint4    rtExtraMeta;          // x = rtNormalMaskTexIdx, y = rtWaterDepthTexIdx, z = rtReflectWidth, w = rtReflectHeight
     uint4    skyFaceTex03;         // x = bk(0), y = dn(1), z = ft(2), w = lf(3) bindless 2D texture indices
     uint4    skyFaceTex45AndHdr;   // x = rt(4), y = up(5), z = hdrMode (0/1/2), w = asuint(vScale)
+    float4   ddgiOriginAndSpacing; // xyz = world origin of cell (0,0,0), w = probeSpacing
+    int4     ddgiDimsAndRays;      // xyz = grid dims, w = raysPerProbe
+    int4     ddgiScrollAndFlags;   // xyz = scrollOffset, w = flags/active
+    uint4    ddgiTexMeta;          // x = fullIrrTexIdx, y = dynIrrTexIdx, z = visTexIdx, w = probeDataTexIdx
+    float4   ddgiParams;           // x = normalBias, y = viewBias, z = dynBounceStrength, w = hysteresis
 };
 
 [[vk::binding(0, 0)]] SamplerState g_samplers[4];
@@ -362,6 +368,17 @@ struct RtTracePushConstants
     float  maxReflectDist;
     float  zNear;
     float  zFar;
+};
+
+// 96 bytes exact (matches DdgiTracePushConstantsGpu in rt_pipeline.hpp)
+struct DdgiTracePushConstants
+{
+    float4 rotRow0;          // xyz = random rotation row 0, w = maxRayDist
+    float4 rotRow1;          // xyz = random rotation row 1, w = unused/0
+    float4 rotRow2;          // xyz = random rotation row 2, w = unused/0
+    uint4  rwSlotsAndFlags;  // x = ray_hit_a RW slot, y = ray_hit_b RW slot, z = probe_data bindless tex idx, w = flags (bit 0 = hasSky3D, bit 1 = hasPrevDynAtlas, bit 2 = fullReset)
+    uint4  tlasAndFrame;     // x = tlasSlot, y = frameIndex, z = raysPerProbe, w = totalProbes
+    int4   resetDeltaAndPad; // xyz = resetDelta, w = unused
 };
 #endif
 
