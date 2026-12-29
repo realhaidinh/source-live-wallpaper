@@ -513,7 +513,9 @@ ShaderKind classify_shader_name(std::string_view shader_name) noexcept {
     }
     if (lower == "teeth" || lower == "teeth_dx9" || lower == "teeth_hdr_dx9") return ShaderKind::Teeth;
     if (lower == "lightmapped_4wayblend") return ShaderKind::Lightmapped4WayBlend;
-    if (lower == "decalmodulate") return ShaderKind::DecalModulate;
+    if (lower == "decalmodulate" || lower == "modulate" || lower == "modulate_dx9" || lower == "modulate_dx8") {
+        return ShaderKind::DecalModulate;
+    }
     if (lower == "lightmappedreflective") return ShaderKind::LightmappedReflective;
     if (lower == "solidenergy") return ShaderKind::SolidEnergy;
     if (lower == "spritecard") return ShaderKind::SpriteCard;

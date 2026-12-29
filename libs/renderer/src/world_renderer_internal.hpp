@@ -1147,8 +1147,10 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle world_opaque_no_cull_pipe{};
     rhi::PipelineHandle world_alpha_test_cull_back_pipe{};
     rhi::PipelineHandle world_alpha_test_no_cull_pipe{};
-    rhi::PipelineHandle world_translucent_pipe{};
-    rhi::PipelineHandle world_additive_pipe{};
+    rhi::PipelineHandle world_translucent_cull_back_pipe{};
+    rhi::PipelineHandle world_translucent_no_cull_pipe{};
+    rhi::PipelineHandle world_additive_cull_back_pipe{};
+    rhi::PipelineHandle world_additive_no_cull_pipe{};
     rhi::PipelineHandle world_decal_modulate_pipe{};
     rhi::PipelineHandle prop_opaque_cull_back_pipe{};
     rhi::PipelineHandle prop_simple_cull_back_pipe{};
@@ -1160,12 +1162,14 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle prop_alpha_test_no_cull_pipe{};
     rhi::PipelineHandle prop_translucent_pipe{};
     rhi::PipelineHandle prop_additive_pipe{};
+    rhi::PipelineHandle prop_decal_modulate_pipe{};
     rhi::PipelineHandle skinned_prop_opaque_cull_back_pipe{};
     rhi::PipelineHandle skinned_prop_opaque_no_cull_pipe{};
     rhi::PipelineHandle skinned_prop_alpha_test_cull_back_pipe{};
     rhi::PipelineHandle skinned_prop_alpha_test_no_cull_pipe{};
     rhi::PipelineHandle skinned_prop_translucent_pipe{};
     rhi::PipelineHandle skinned_prop_additive_pipe{};
+    rhi::PipelineHandle skinned_prop_decal_modulate_pipe{};
     rhi::PipelineHandle teeth_opaque_pipe{};
     rhi::PipelineHandle teeth_opaque_no_cull_pipe{};
     rhi::PipelineHandle teeth_skinned_opaque_pipe{};
@@ -1203,8 +1207,8 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle monitor_skinned_prop_pipe{};
     std::array<std::array<rhi::PipelineHandle, 2>, 3> monitor_special_prop_pipe{};
     std::array<rhi::PipelineHandle, 3> monitor_world_translucent_pipe{};
-    std::array<rhi::PipelineHandle, 2> monitor_prop_translucent_pipe{};
-    std::array<rhi::PipelineHandle, 2> monitor_skinned_translucent_pipe{};
+    std::array<rhi::PipelineHandle, 3> monitor_prop_translucent_pipe{};
+    std::array<rhi::PipelineHandle, 3> monitor_skinned_translucent_pipe{};
     rhi::PipelineHandle refl_world_no_cull_pipe{};
     rhi::PipelineHandle refl_prop_cull_back_pipe{};
     rhi::PipelineHandle refl_prop_no_cull_pipe{};
@@ -1250,8 +1254,10 @@ struct WorldRenderer::Impl {
     VkPipeline vk_world_opaque_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_translucent_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_translucent_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_translucent_no_cull_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_additive_cull_back_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_world_additive_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_world_decal_modulate_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_simple_cull_back_pipe = VK_NULL_HANDLE;
@@ -1265,12 +1271,14 @@ struct WorldRenderer::Impl {
     VkPipeline vk_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_translucent_pipe = VK_NULL_HANDLE;
     VkPipeline vk_prop_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_prop_decal_modulate_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_opaque_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_translucent_pipe = VK_NULL_HANDLE;
     VkPipeline vk_skinned_prop_additive_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_skinned_prop_decal_modulate_pipe = VK_NULL_HANDLE;
 
     // Unified VK_KHR_ray_tracing_pipeline & lazy RT prepass / reflection / contact-shadow targets
     std::filesystem::path rt_shader_dir;
@@ -1344,8 +1352,8 @@ struct WorldRenderer::Impl {
     VkPipeline vk_monitor_skinned_prop_pipe = VK_NULL_HANDLE;
     std::array<std::array<VkPipeline, 2>, 3> vk_monitor_special_prop_pipe{};
     std::array<VkPipeline, 3> vk_monitor_world_translucent_pipe{};
-    std::array<VkPipeline, 2> vk_monitor_prop_translucent_pipe{};
-    std::array<VkPipeline, 2> vk_monitor_skinned_translucent_pipe{};
+    std::array<VkPipeline, 3> vk_monitor_prop_translucent_pipe{};
+    std::array<VkPipeline, 3> vk_monitor_skinned_translucent_pipe{};
     VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_prop_cull_back_pipe = VK_NULL_HANDLE;
     VkPipeline vk_refl_prop_no_cull_pipe = VK_NULL_HANDLE;

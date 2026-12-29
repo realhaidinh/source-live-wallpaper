@@ -375,7 +375,10 @@ void WorldRenderer::Impl::draw_batch_list(VkCommandBuffer cmd, std::vector<entt:
         } else {
             desired_pipe = mat.decal_modulate
                                ? vk_world_decal_modulate_pipe
-                               : (mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe);
+                               : (mat.additive ? (force_no_cull ? vk_world_additive_no_cull_pipe
+                                                                : vk_world_additive_cull_back_pipe)
+                                               : (force_no_cull ? vk_world_translucent_no_cull_pipe
+                                                                : vk_world_translucent_cull_back_pipe));
         }
         if (desired_pipe == VK_NULL_HANDLE) continue;
 
@@ -556,7 +559,9 @@ void WorldRenderer::Impl::draw_prop_batch_list(VkCommandBuffer cmd, std::vector<
                 desired_pipe =
                     force_no_cull ? vk_skinned_prop_alpha_test_no_cull_pipe : vk_skinned_prop_alpha_test_cull_back_pipe;
             } else {
-                desired_pipe = mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe;
+                desired_pipe = mat.decal_modulate
+                                   ? vk_skinned_prop_decal_modulate_pipe
+                                   : (mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe);
             }
         } else {
             if (use_refl_pipes) {
@@ -579,7 +584,9 @@ void WorldRenderer::Impl::draw_prop_batch_list(VkCommandBuffer cmd, std::vector<
                                                 : vk_prop_simple_alpha_test_cull_back_pipe)
                                : (force_no_cull ? vk_prop_alpha_test_no_cull_pipe : vk_prop_alpha_test_cull_back_pipe);
             } else {
-                desired_pipe = mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe;
+                desired_pipe = mat.decal_modulate
+                                   ? vk_prop_decal_modulate_pipe
+                                   : (mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe);
             }
         }
         if (desired_pipe == VK_NULL_HANDLE) continue;
@@ -688,11 +695,16 @@ void WorldRenderer::Impl::draw_translucent_interleaved(
             const auto& batch = render_registry.get<RenderWorldBatchComponent>(item.entity);
             if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
             const GpuMaterial& mat = gpu_materials[batch.material_index];
+            const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
             const VkPipeline pipe =
                 monitor_pass
                     ? vk_monitor_world_translucent_pipe[mat.decal_modulate ? 2u : (mat.additive ? 1u : 0u)]
-                    : (mat.decal_modulate ? vk_world_decal_modulate_pipe
-                                          : (mat.additive ? vk_world_additive_pipe : vk_world_translucent_pipe));
+                    : (mat.decal_modulate
+                           ? vk_world_decal_modulate_pipe
+                           : (mat.additive ? (force_no_cull ? vk_world_additive_no_cull_pipe
+                                                            : vk_world_additive_cull_back_pipe)
+                                           : (force_no_cull ? vk_world_translucent_no_cull_pipe
+                                                            : vk_world_translucent_cull_back_pipe)));
             if (pipe == VK_NULL_HANDLE) continue;
 
             const uint32_t draw_idx = alloc_world_draw(build_world_draw_data(batch, cb, mat, camera));
@@ -747,12 +759,18 @@ void WorldRenderer::Impl::draw_translucent_interleaved(
             } else {
                 if (prop_vb == VK_NULL_HANDLE || prop_ib == VK_NULL_HANDLE) continue;
             }
+            const size_t mon_blend_idx = mat.decal_modulate ? 2u : (mat.additive ? 1u : 0u);
             const VkPipeline pipe =
                 monitor_pass
-                    ? (pb.is_skinned ? vk_monitor_skinned_translucent_pipe[mat.additive ? 1u : 0u]
-                                     : vk_monitor_prop_translucent_pipe[mat.additive ? 1u : 0u])
-                    : (pb.is_skinned ? (mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe)
-                                     : (mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe));
+                    ? (pb.is_skinned ? vk_monitor_skinned_translucent_pipe[mon_blend_idx]
+                                     : vk_monitor_prop_translucent_pipe[mon_blend_idx])
+                    : (pb.is_skinned
+                           ? (mat.decal_modulate
+                                  ? vk_skinned_prop_decal_modulate_pipe
+                                  : (mat.additive ? vk_skinned_prop_additive_pipe : vk_skinned_prop_translucent_pipe))
+                           : (mat.decal_modulate
+                                  ? vk_prop_decal_modulate_pipe
+                                  : (mat.additive ? vk_prop_additive_pipe : vk_prop_translucent_pipe)));
             if (pipe == VK_NULL_HANDLE) continue;
 
             PropDrawDataGpu pd{};

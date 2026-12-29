@@ -184,6 +184,13 @@ float4 PSMain(VSOutput input) : SV_Target0
     float3 baseRgb = albedo.rgb * pd.tintAndAlpha.rgb;
     float outAlpha = albedo.a * pd.tintAndAlpha.a;
 
+    if ((pd.flags & SLW_MAT_DECAL_MODULATE) != 0u)
+    {
+        // Source Modulate / DecalModulate ($mod2x): 2 * src * dst where 0.5 is neutral.
+        float3 modRgb = lerp(float3(0.5f, 0.5f, 0.5f), baseRgb, saturate(outAlpha));
+        return float4(modRgb, 1.0f);
+    }
+
     if ((pd.flags & SLW_MAT_HAS_DETAIL) != 0u)
     {
         ApplyDetailTexture(

@@ -1248,6 +1248,26 @@ TEST_CASE("VMT parses Black Mesa shaders: Lightmapped_4WayBlend, DecalModulate, 
     CHECK(decal->mod2x == true);
     CHECK(decal->base_texture == "materials/decals/scorch01.vtf");
 
+    // 3b. Modulate (e.g. ep1_background01 cit_cloud003.vmt)
+    constexpr std::string_view k_modulate_vmt = R"(
+"Modulate"
+{
+    "$basetexture" "Models/props_combine/cit_cloud003"
+    "$mod2x" "1"
+    "$model" "1"
+    "$nofog" "1"
+    "$translucent" "1"
+}
+)";
+    auto mod_mat = slw::formats::parse_vmt_raw(k_modulate_vmt, "materials/models/props_combine/cit_cloud003.vmt");
+    REQUIRE(mod_mat.has_value());
+    CHECK(mod_mat->shader == slw::formats::ShaderKind::DecalModulate);
+    CHECK(mod_mat->used_fallback == false);
+    CHECK(mod_mat->mod2x == true);
+    CHECK(mod_mat->no_fog == true);
+    CHECK(mod_mat->translucent == true);
+    CHECK(mod_mat->base_texture == "materials/models/props_combine/cit_cloud003.vtf");
+
     // 4. LightmappedReflective
     constexpr std::string_view k_refl_vmt = R"(
 "LightmappedReflective"

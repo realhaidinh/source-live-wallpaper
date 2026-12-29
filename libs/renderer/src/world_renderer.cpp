@@ -23,8 +23,10 @@ void WorldRenderer::Impl::destroy_msaa_pipelines() {
     kill(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe);
     kill(world_alpha_test_cull_back_pipe, vk_world_alpha_test_cull_back_pipe);
     kill(world_alpha_test_no_cull_pipe, vk_world_alpha_test_no_cull_pipe);
-    kill(world_translucent_pipe, vk_world_translucent_pipe);
-    kill(world_additive_pipe, vk_world_additive_pipe);
+    kill(world_translucent_cull_back_pipe, vk_world_translucent_cull_back_pipe);
+    kill(world_translucent_no_cull_pipe, vk_world_translucent_no_cull_pipe);
+    kill(world_additive_cull_back_pipe, vk_world_additive_cull_back_pipe);
+    kill(world_additive_no_cull_pipe, vk_world_additive_no_cull_pipe);
     kill(world_decal_modulate_pipe, vk_world_decal_modulate_pipe);
     kill(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe);
     kill(prop_simple_cull_back_pipe, vk_prop_simple_cull_back_pipe);
@@ -39,12 +41,14 @@ void WorldRenderer::Impl::destroy_msaa_pipelines() {
     kill(prop_alpha_test_no_cull_pipe, vk_prop_alpha_test_no_cull_pipe);
     kill(prop_translucent_pipe, vk_prop_translucent_pipe);
     kill(prop_additive_pipe, vk_prop_additive_pipe);
+    kill(prop_decal_modulate_pipe, vk_prop_decal_modulate_pipe);
     kill(skinned_prop_opaque_cull_back_pipe, vk_skinned_prop_opaque_cull_back_pipe);
     kill(skinned_prop_opaque_no_cull_pipe, vk_skinned_prop_opaque_no_cull_pipe);
     kill(skinned_prop_alpha_test_cull_back_pipe, vk_skinned_prop_alpha_test_cull_back_pipe);
     kill(skinned_prop_alpha_test_no_cull_pipe, vk_skinned_prop_alpha_test_no_cull_pipe);
     kill(skinned_prop_translucent_pipe, vk_skinned_prop_translucent_pipe);
     kill(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe);
+    kill(skinned_prop_decal_modulate_pipe, vk_skinned_prop_decal_modulate_pipe);
     kill(teeth_opaque_pipe, vk_teeth_opaque_pipe);
     kill(teeth_opaque_no_cull_pipe, vk_teeth_opaque_no_cull_pipe);
     kill(teeth_skinned_opaque_pipe, vk_teeth_skinned_opaque_pipe);
@@ -243,11 +247,19 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
                              make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
         !r)
         return r;
-    if (auto r = assign_pipe(world_translucent_pipe, vk_world_translucent_pipe,
+    if (auto r = assign_pipe(world_translucent_cull_back_pipe, vk_world_translucent_cull_back_pipe,
+                             make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::AlphaBlend, false));
+        !r)
+        return r;
+    if (auto r = assign_pipe(world_translucent_no_cull_pipe, vk_world_translucent_no_cull_pipe,
                              make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
         !r)
         return r;
-    if (auto r = assign_pipe(world_additive_pipe, vk_world_additive_pipe,
+    if (auto r = assign_pipe(world_additive_cull_back_pipe, vk_world_additive_cull_back_pipe,
+                             make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::Additive, false));
+        !r)
+        return r;
+    if (auto r = assign_pipe(world_additive_no_cull_pipe, vk_world_additive_no_cull_pipe,
                              make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
         !r)
         return r;
@@ -306,6 +318,10 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
                              make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
         !r)
         return r;
+    if (auto r = assign_pipe(prop_decal_modulate_pipe, vk_prop_decal_modulate_pipe,
+                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
+        !r)
+        return r;
 
     if (auto r = assign_pipe(skinned_prop_opaque_cull_back_pipe, vk_skinned_prop_opaque_cull_back_pipe,
                              make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
@@ -329,6 +345,10 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         return r;
     if (auto r = assign_pipe(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe,
                              make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+        !r)
+        return r;
+    if (auto r = assign_pipe(skinned_prop_decal_modulate_pipe, vk_skinned_prop_decal_modulate_pipe,
+                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
         !r)
         return r;
 
@@ -1179,8 +1199,8 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
                 return r;
             }
         }
-        for (size_t i = 0; i < 2; ++i) {
-            d.blend_mode = i == 0 ? rhi::BlendMode::AlphaBlend : rhi::BlendMode::Additive;
+        for (size_t i = 0; i < world_mon_blends.size(); ++i) {
+            d.blend_mode = world_mon_blends[i];
             d.vertex_spirv = m_impl->prop_vs_spv;
             d.fragment_spirv = *prop_monitor_ps;
             d.vertex_bindings = prop_bindings;
