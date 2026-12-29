@@ -375,7 +375,7 @@ TEST_CASE("M9: SceneCache v3 round-trip preserves skeletons and skinned geometry
     CHECK(load_res->skinned_prop_count == 1u);
 }
 
-TEST_CASE("M9: Real HL2 models (.ani, $includemodel, pose params, skinning matrices)") {
+TEST_CASE("M9: Real HL2 models (.ani, $includemodel, pose params, skinning matrices)" * doctest::test_suite("integration")) {
     auto hl2_dir = vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
 
@@ -738,7 +738,7 @@ TEST_CASE("SIMD: VTF BGRA8888 and BGR888 swizzle parity on non-aligned sizes") {
     }
 }
 
-TEST_CASE("M12: PackedQuat precision, constant-track collapse, and shared AnimTrackBank cache round-trip") {
+TEST_CASE("M12: PackedQuat precision, constant-track collapse, and shared AnimTrackBank cache round-trip" * doctest::test_suite("integration")) {
     // 1. Smallest-3 PackedQuat round-trip across all 4 dominant components
     const std::array<glm::quat, 6> samples = {
         glm::quat(1.0f, 0.0f, 0.0f, 0.0f),

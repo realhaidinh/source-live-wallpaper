@@ -352,7 +352,7 @@ TEST_CASE("Synthetic VBSP v20: HDR/LDR pair selection, LZMA lump, PVS RLE, BSP t
     CHECK(ldr_res->lighting[0].r == 100);
 }
 
-TEST_CASE("Optional real HL2 background05 / background01 / background02 BSP validation against S3 survey") {
+TEST_CASE("Optional real HL2 background05 / background01 / background02 BSP validation against S3 survey" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         return; // Clean skip if HL2 is not installed

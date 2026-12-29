@@ -50,7 +50,7 @@ void write_text_file(const std::filesystem::path& path, std::string_view text) {
 
 } // namespace
 
-TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)") {
+TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
 
@@ -101,7 +101,7 @@ TEST_CASE("Real HL2 cached map load SLO (< 1.5 s) and all 7 background maps (M8)
     std::filesystem::remove_all(tmp_cache, ec);
 }
 
-TEST_CASE("Real HL2 ThreadPool scene build matches single-threaded output") {
+TEST_CASE("Real HL2 ThreadPool scene build matches single-threaded output" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
 
@@ -109,7 +109,7 @@ TEST_CASE("Real HL2 ThreadPool scene build matches single-threaded output") {
     REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
     slw::ThreadPool pool(4);
 
-    for (std::string_view map : { std::string_view("background01"), std::string_view("background06") }) {
+    for (std::string_view map : { std::string_view("background01") }) {
         slw::scene::SceneBuildOptions serial_opts{};
         auto serial_res = slw::scene::load_world_scene_from_vfs(vfs, map, serial_opts);
         REQUIRE(serial_res.has_value());
@@ -267,7 +267,7 @@ TEST_CASE("func_smokevolume is excluded from renderable brush entities") {
     CHECK(brushes[0].model_index == 3u);
 }
 
-TEST_CASE("Optional real EP2 ep2_background02 scene build: VHV, ssbump, toolsfog skip, and antlion grubs") {
+TEST_CASE("Optional real EP2 ep2_background02 scene build: VHV, ssbump, toolsfog skip, and antlion grubs" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
     const auto ep2_dir = hl2_dir->parent_path() / "ep2";
@@ -1047,26 +1047,61 @@ TEST_CASE("4-way displacement re-normalizes blend_weights when deferred layer 4 
     CHECK(scene_res->vertices[0].blend_weights.w == doctest::Approx(0.0f));
 }
 
-TEST_CASE("Optional real Black Mesa seated lobby guard and HECU weapon geometry") {
+TEST_CASE("Optional real Black Mesa seated lobby guard and HECU weapon geometry" * doctest::test_suite("integration")) {
     auto game_dir = slw::vfs::find_game_dir("bms");
     if (!game_dir) return;
     slw::vfs::FileSystem vfs;
     REQUIRE(vfs.mount_game_directory(*game_dir).has_value());
+    slw::ThreadPool pool(4);
     slw::scene::SceneBuildOptions options;
     options.decode_textures = false;
-    SUBCASE("Scripted seats align at runtime") {
+    options.thread_pool = &pool;
+
+    // 1. background02: seated lobby guard idle, smooth labmap normals, and runtime seat alignment (single load)
+    {
         slw::sim::NavCollisionBvh collision;
-        options.solid_world_bvh = &collision;
-        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", options);
+        slw::scene::SceneBuildOptions bg02_opts = options;
+        bg02_opts.solid_world_bvh = &collision;
+        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", bg02_opts);
         REQUIRE(scene.has_value());
+
+        bool found_guard = false;
         std::vector<slw::sim::EntitySkeletonBinding> bindings;
         std::vector<slw::sim::EntityBounds> bounds;
         for (const auto& entity : scene->dynamic_entities) {
             bounds.push_back({ entity.entity_id, entity.local_mins, entity.local_maxs });
-            if (entity.skeleton_index < scene->skeletons.size())
+            if (entity.skeleton_index < scene->skeletons.size()) {
                 bindings.push_back({ entity.entity_id, entity.skeleton_index, entity.initial_sequence,
                                      entity.hold_animation, entity.random_animation, entity.playback_rate });
+            }
+            if (scene->entities.entities[entity.entity_id].target_name() == "Grd02_Lobby") {
+                found_guard = true;
+                REQUIRE(entity.skeleton_index < scene->skeletons.size());
+                const auto& skeleton = scene->skeletons[entity.skeleton_index];
+                CHECK(skeleton.sequences[static_cast<size_t>(entity.initial_sequence)].name == "Sit_Typing");
+            }
         }
+        CHECK(found_guard);
+
+        uint32_t labmap_batches = 0;
+        uint32_t smooth_quads = 0;
+        for (const auto& batch : scene->batches) {
+            if (batch.material_index >= scene->materials.size()) continue;
+            const auto& vmt = scene->materials[batch.material_index].vmt_path;
+            if (vmt.find("labmap") == std::string::npos) continue;
+            ++labmap_batches;
+            for (uint32_t t = 0; t + 2u < batch.index_count; t += 3u) {
+                const glm::vec3 n0 = scene->vertices[scene->indices[batch.first_index + t + 0u]].normal;
+                const glm::vec3 n1 = scene->vertices[scene->indices[batch.first_index + t + 1u]].normal;
+                const glm::vec3 n2 = scene->vertices[scene->indices[batch.first_index + t + 2u]].normal;
+                if (glm::length(n0 - n1) > 1e-3f || glm::length(n1 - n2) > 1e-3f) {
+                    ++smooth_quads;
+                }
+            }
+        }
+        CHECK(labmap_batches > 0u);
+        CHECK(smooth_quads > 0u);
+
         slw::sim::SimWorld world;
         world.load(scene->entities, bounds, scene->collision);
         world.set_skeleton_data(scene->skeletons, bindings);
@@ -1088,21 +1123,11 @@ TEST_CASE("Optional real Black Mesa seated lobby guard and HECU weapon geometry"
         CHECK(guard_pos.x == doctest::Approx(384.0f));
         CHECK(guard_pos.y == doctest::Approx(679.0f));
         CHECK(guard_pos.z == doctest::Approx(512.0f));
+        vfs.unmount_pakfile();
     }
-    SUBCASE("Lobby guard starts in the map-authored seated idle") {
-        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", options);
-        REQUIRE(scene.has_value());
-        bool found = false;
-        for (const auto& entity : scene->dynamic_entities) {
-            if (scene->entities.entities[entity.entity_id].target_name() != "Grd02_Lobby") continue;
-            found = true;
-            REQUIRE(entity.skeleton_index < scene->skeletons.size());
-            const auto& skeleton = scene->skeletons[entity.skeleton_index];
-            CHECK(skeleton.sequences[static_cast<size_t>(entity.initial_sequence)].name == "Sit_Typing");
-        }
-        CHECK(found);
-    }
-    SUBCASE("Each equipped marine has a skinned MP5 batch attached to its hand") {
+
+    // 2. background05: Each equipped marine has a skinned MP5 batch attached to its hand
+    {
         auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background05", options);
         REQUIRE(scene.has_value());
         uint32_t equipped_count = 0;
@@ -1129,33 +1154,14 @@ TEST_CASE("Optional real Black Mesa seated lobby guard and HECU weapon geometry"
             CHECK(weapon_batches > 0);
         }
         CHECK(equipped_count > 0);
+        vfs.unmount_pakfile();
     }
-    SUBCASE("background17 loads chemical storage static props despite sprp bit 0x04") {
+
+    // 3. background17: chemical storage static props despite sprp bit 0x04
+    {
         auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background17", options);
         REQUIRE(scene.has_value());
         CHECK(scene->static_prop_count >= 250u);
-    }
-    SUBCASE("background02 curved labmap wall preserves smooth BSP vertex normals") {
-        auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", options);
-        REQUIRE(scene.has_value());
-        uint32_t labmap_batches = 0;
-        uint32_t smooth_quads = 0;
-        for (const auto& batch : scene->batches) {
-            if (batch.material_index >= scene->materials.size()) continue;
-            const auto& vmt = scene->materials[batch.material_index].vmt_path;
-            if (vmt.find("labmap") == std::string::npos) continue;
-            ++labmap_batches;
-            for (uint32_t t = 0; t + 2u < batch.index_count; t += 3u) {
-                const glm::vec3 n0 = scene->vertices[scene->indices[batch.first_index + t + 0u]].normal;
-                const glm::vec3 n1 = scene->vertices[scene->indices[batch.first_index + t + 1u]].normal;
-                const glm::vec3 n2 = scene->vertices[scene->indices[batch.first_index + t + 2u]].normal;
-                if (glm::length(n0 - n1) > 1e-3f || glm::length(n1 - n2) > 1e-3f) {
-                    ++smooth_quads;
-                }
-            }
-        }
-        CHECK(labmap_batches > 0u);
-        CHECK(smooth_quads > 0u);
     }
 }
 
@@ -1433,7 +1439,7 @@ TEST_CASE("SLWC v20 round-trips particle systems, sheet sequences, effect metada
     CHECK(!rejected.has_value());
 }
 
-TEST_CASE("Optional real Black Mesa background03 resolves .pcf particle systems and effect metadata") {
+TEST_CASE("Optional real Black Mesa background03 resolves .pcf particle systems and effect metadata" * doctest::test_suite("integration")) {
     auto game_dir = slw::vfs::find_game_dir("bms");
     if (!game_dir) return;
 

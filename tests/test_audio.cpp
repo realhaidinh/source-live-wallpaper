@@ -1043,7 +1043,7 @@ TEST_CASE("Audio Engine: review fixes — staged prepare/commit, streaming loop/
     engine.shutdown();
 }
 
-TEST_CASE("Audio HL2 Integration: soundscripts, soundscapes, and background01..07 audio assets") {
+TEST_CASE("Audio HL2 Integration: soundscripts, soundscapes, and background01..07 audio assets" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         MESSAGE("Skipping HL2 audio integration test (Half-Life 2 not installed)");
@@ -1107,7 +1107,7 @@ TEST_CASE("Audio HL2 Integration: soundscripts, soundscapes, and background01..0
     engine.shutdown();
 }
 
-TEST_CASE("Audio EP2 Integration: ep2_background01..03 soundscapes and ep2_background02 audio assets") {
+TEST_CASE("Audio EP2 Integration: ep2_background01..03 soundscapes and ep2_background02 audio assets" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         MESSAGE("Skipping EP2 audio integration test (Half-Life 2 not installed)");

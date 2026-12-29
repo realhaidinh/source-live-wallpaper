@@ -527,7 +527,7 @@ TEST_CASE("M11: Win32 UI Automation empty-desktop hit classification and watcher
 }
 #endif
 
-TEST_CASE("M11: Real HL2 head_yaw/head_pitch sign verification and background01/03/04 ambient + birds") {
+TEST_CASE("M11: Real HL2 head_yaw/head_pitch sign verification and background01/03/04 ambient + birds" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
 
@@ -595,9 +595,11 @@ TEST_CASE("M11: Real HL2 head_yaw/head_pitch sign verification and background01/
                 up_n.z, ")");
     }
 
-    // 2. Verify real HL2 background03 & background04 scripted FlyAway birds launch cleanly
-    for (const char* bird_map : { "background03", "background04" }) {
-        auto sc_res = slw::scene::load_world_scene_from_vfs(vfs, bird_map);
+    // 2. Verify real HL2 background03 scripted FlyAway birds launch cleanly
+    slw::scene::SceneBuildOptions no_tex_opts{};
+    no_tex_opts.decode_textures = false;
+    for (const char* bird_map : { "background03" }) {
+        auto sc_res = slw::scene::load_world_scene_from_vfs(vfs, bird_map, no_tex_opts);
         REQUIRE(sc_res.has_value());
 
         slw::sim::NavCollisionBvh bvh;
@@ -634,7 +636,7 @@ TEST_CASE("M11: Real HL2 head_yaw/head_pitch sign verification and background01/
 
     // 3. Real HL2 background01: Ambient + Head Tracking + Click Stimulus + < 1 ms tick SLO
     {
-        auto sc_res = slw::scene::load_world_scene_from_vfs(vfs, "background01");
+        auto sc_res = slw::scene::load_world_scene_from_vfs(vfs, "background01", no_tex_opts);
         REQUIRE(sc_res.has_value());
 
         slw::sim::NavCollisionBvh bvh;

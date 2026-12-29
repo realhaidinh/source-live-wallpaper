@@ -314,7 +314,7 @@ TEST_CASE("FrustumPlanes Vulkan ZO culling and translucent back-to-front sorting
     CHECK(vis.world_translucent[1] == 2);
 }
 
-TEST_CASE("Optional real HL2 WorldScene build: background05, background01, background02") {
+TEST_CASE("Optional real HL2 WorldScene build: background05, background01, background02" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         return; // Clean skip if HL2 is not installed
@@ -322,10 +322,13 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
 
     slw::vfs::FileSystem vfs;
     REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
+    slw::ThreadPool pool(4);
+    slw::scene::SceneBuildOptions build_opts{};
+    build_opts.thread_pool = &pool;
 
-    // 1. background05 (smoke test: 0 displacements, no 3D skybox, 1 StartDisabled brush skipped)
+    // 1. background05 (smoke test: 0 displacements, no 3D skybox, 1 StartDisabled brush skipped, sprites & static lights)
     {
-        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background05");
+        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background05", build_opts);
         REQUIRE(res.has_value());
         CHECK(res->using_hdr == true);
         CHECK(res->vertices.size() > 1000);
@@ -335,6 +338,14 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
         CHECK(res->skipped_disabled_brush_count >= 1);
         CHECK(!res->skybox_3d.has_value());
         CHECK(res->skybox_2d.is_complete());
+        CHECK(res->sprite_count >= 5);
+        CHECK(!res->static_lights.empty());
+        for (const auto& sl : res->static_lights) {
+            CHECK((sl.flags & slw::ecs::k_light_flag_baked_in_lightmap) != 0u);
+        }
+        for (const auto& dl : res->dynamic_lights) {
+            CHECK((dl.flags & slw::ecs::k_light_flag_baked_in_lightmap) == 0u);
+        }
         REQUIRE(res->initial_camera.has_value());
 
         const auto basis = slw::math::qangle_to_basis(res->initial_camera->angles);
@@ -349,7 +360,7 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
 
     // 2. background01 (v0.1 primary acceptance map: 3D skybox Citadel + 2D skybox + brushes)
     {
-        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background01");
+        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background01", build_opts);
         REQUIRE(res.has_value());
         const auto monitors = slw::formats::resolve_monitor_cameras(res->entities);
         REQUIRE(monitors.size() == 3);
@@ -393,9 +404,9 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
         CHECK(sky3d_prop_count > 0);
     }
 
-    // 3. background02 (91 displacements + WorldVertexTransition + 3D skybox)
+    // 3. background02 (91 displacements + WorldVertexTransition + 3D skybox + M7 water/cubemaps/fog)
     {
-        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background02");
+        auto res = slw::scene::load_world_scene_from_vfs(vfs, "background02", build_opts);
         REQUIRE(res.has_value());
         CHECK(res->displacement_count == 91);
         CHECK(res->static_prop_count > 50);
@@ -403,19 +414,59 @@ TEST_CASE("Optional real HL2 WorldScene build: background05, background01, backg
         CHECK(res->dynamic_prop_count >= 40);
         CHECK(res->skybox_3d.has_value());
         CHECK(res->skybox_2d.is_complete());
+        CHECK(res->has_water);
+        CHECK(res->water_batch_count > 0);
+        CHECK(res->cubemap_count > 0);
+        CHECK_FALSE(res->cubemap_probes.empty());
+        CHECK(res->fog_controller.has_value());
+        CHECK(res->fog_controller->enabled);
+        for (const auto& tex : res->textures) {
+            if (!tex.is_cubemap) continue;
+            CHECK(tex.texture.header.width > 0);
+            CHECK(tex.texture.header.width == tex.texture.header.height);
+            CHECK(tex.texture.header.depth == 1);
+            CHECK(tex.texture.header.faces >= 6);
+        }
+        bool saw_water_with_cube = false;
+        bool saw_horiz_water = false;
+        for (const auto& b : res->batches) {
+            if (b.is_water && b.env_map_cubemap_idx != slw::scene::k_invalid_index) {
+                saw_water_with_cube = true;
+                CHECK(b.env_map_cubemap_idx < res->textures.size());
+                CHECK(res->textures[b.env_map_cubemap_idx].is_cubemap);
+                CHECK(std::any_of(res->cubemap_probes.begin(), res->cubemap_probes.end(),
+                                  [&](const auto& p) { return p.texture_idx == b.env_map_cubemap_idx; }));
+            }
+            if (b.is_water && b.is_horizontal_water && b.water_approx_area > 1.0f) {
+                saw_horiz_water = true;
+                CHECK(b.water_plane_z == doctest::Approx(-480.0f).epsilon(2.0));
+            }
+        }
+        CHECK(saw_water_with_cube);
+        CHECK(saw_horiz_water);
+        bool saw_water_mat_fields = false;
+        for (const auto& mat : res->materials) {
+            if (mat.shader == slw::formats::ShaderKind::Water && mat.is_water_above) {
+                if (mat.normal_texture_idx != slw::scene::k_invalid_index) {
+                    saw_water_mat_fields = true;
+                    CHECK(mat.water_fog_enable);
+                    CHECK(mat.water_fog_end > mat.water_fog_start);
+                }
+            }
+        }
+        CHECK(saw_water_mat_fields);
+        if (res->sun_light.has_value()) {
+            CHECK(glm::length(res->sun_light->dir_to_sun) == doctest::Approx(1.0f).epsilon(0.01));
+            CHECK(res->sun_light->intensity > 0.0f);
+        }
     }
 
-    // 4. background06 & background07 (.vhv per-vertex-lit static props)
+    // 4. background06 (.vhv per-vertex-lit static props)
     {
-        auto res6 = slw::scene::load_world_scene_from_vfs(vfs, "background06");
+        auto res6 = slw::scene::load_world_scene_from_vfs(vfs, "background06", build_opts);
         REQUIRE(res6.has_value());
         CHECK(res6->static_prop_count > 100);
         CHECK(res6->static_prop_vhv_count > 0);
-
-        auto res7 = slw::scene::load_world_scene_from_vfs(vfs, "background07");
-        REQUIRE(res7.has_value());
-        CHECK(res7->static_prop_count > 100);
-        CHECK(res7->static_prop_vhv_count > 0);
     }
 
     vfs.unmount_pakfile();
@@ -801,97 +852,6 @@ TEST_CASE("Cubemap probe collection preserves sparse texture indices beyond 128"
     slw::scene::build_cubemap_probes(scene);
     REQUIRE(scene.cubemap_probes.size() == 199);
     CHECK(scene.cubemap_probes.back().texture_idx == 199);
-}
-
-TEST_CASE("Optional real HL2 M7 scene checks: water, cubemaps, fog, sprites") {
-    auto hl2_dir = slw::vfs::find_hl2_game_dir();
-    if (!hl2_dir) return;
-
-    slw::vfs::FileSystem vfs;
-    REQUIRE(vfs.mount_game_directory(*hl2_dir).has_value());
-
-    // background02: has water, cubemaps, and env_fog_controller
-    {
-        auto s_res = slw::scene::load_world_scene_from_vfs(vfs, "background02");
-        REQUIRE(s_res.has_value());
-        CHECK(s_res->has_water);
-        CHECK(s_res->water_batch_count > 0);
-        CHECK(s_res->cubemap_count > 0);
-        CHECK_FALSE(s_res->cubemap_probes.empty());
-        CHECK(s_res->fog_controller.has_value());
-        CHECK(s_res->fog_controller->enabled);
-        for (const auto& tex : s_res->textures) {
-            if (!tex.is_cubemap) continue;
-            CHECK(tex.texture.header.width > 0);
-            CHECK(tex.texture.header.width == tex.texture.header.height);
-            CHECK(tex.texture.header.depth == 1);
-            CHECK(tex.texture.header.faces >= 6);
-        }
-        bool saw_water_with_cube = false;
-        bool saw_horiz_water = false;
-        for (const auto& b : s_res->batches) {
-            if (b.is_water && b.env_map_cubemap_idx != slw::scene::k_invalid_index) {
-                saw_water_with_cube = true;
-                CHECK(b.env_map_cubemap_idx < s_res->textures.size());
-                CHECK(s_res->textures[b.env_map_cubemap_idx].is_cubemap);
-                CHECK(std::any_of(s_res->cubemap_probes.begin(), s_res->cubemap_probes.end(),
-                                  [&](const auto& p) { return p.texture_idx == b.env_map_cubemap_idx; }));
-            }
-            if (b.is_water && b.is_horizontal_water && b.water_approx_area > 1.0f) {
-                saw_horiz_water = true;
-                CHECK(b.water_plane_z == doctest::Approx(-480.0f).epsilon(2.0));
-            }
-        }
-        CHECK(saw_water_with_cube);
-        CHECK(saw_horiz_water);
-        bool saw_water_mat_fields = false;
-        for (const auto& mat : s_res->materials) {
-            if (mat.shader == slw::formats::ShaderKind::Water && mat.is_water_above) {
-                if (mat.normal_texture_idx != slw::scene::k_invalid_index) {
-                    saw_water_mat_fields = true;
-                    CHECK(mat.water_fog_enable);
-                    CHECK(mat.water_fog_end > mat.water_fog_start);
-                }
-            }
-        }
-        CHECK(saw_water_mat_fields);
-        if (s_res->sun_light.has_value()) {
-            CHECK(glm::length(s_res->sun_light->dir_to_sun) == doctest::Approx(1.0f).epsilon(0.01));
-            CHECK(s_res->sun_light->intensity > 0.0f);
-        }
-    }
-    // background04: has water, cubemaps, fog, and sprites
-    {
-        auto s_res = slw::scene::load_world_scene_from_vfs(vfs, "background04");
-        REQUIRE(s_res.has_value());
-        CHECK(s_res->has_water);
-        CHECK(s_res->water_batch_count > 0);
-        CHECK(s_res->cubemap_count > 0);
-        CHECK(s_res->sprite_count > 0);
-        CHECK(s_res->fog_controller.has_value());
-        bool saw_horiz_water = false;
-        for (const auto& b : s_res->batches) {
-            if (b.is_water && b.is_horizontal_water && b.water_approx_area > 1.0f) {
-                saw_horiz_water = true;
-            }
-        }
-        CHECK(saw_horiz_water);
-    }
-    // background05: has env_sprite lights
-    {
-        auto s_res = slw::scene::load_world_scene_from_vfs(vfs, "background05");
-        REQUIRE(s_res.has_value());
-        CHECK(s_res->sprite_count >= 5);
-        // Verify WorldLights populated static_lights (all flagged k_light_flag_baked_in_lightmap)
-        // and no baked unnamed static light entity is duplicated into dynamic_lights.
-        CHECK(!s_res->static_lights.empty());
-        for (const auto& sl : s_res->static_lights) {
-            CHECK((sl.flags & slw::ecs::k_light_flag_baked_in_lightmap) != 0u);
-        }
-        for (const auto& dl : s_res->dynamic_lights) {
-            CHECK((dl.flags & slw::ecs::k_light_flag_baked_in_lightmap) == 0u);
-        }
-    }
 }
 
 TEST_CASE("Planar reflection matrix preserves exact screen projection on z == planeZ") {

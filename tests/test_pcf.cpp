@@ -405,7 +405,7 @@ TEST_CASE("PCF parser fuzz and adversarial inputs fail safely without crash or O
     }
 }
 
-TEST_CASE("PCF real-game integration: Black Mesa manifest and .pcf files") {
+TEST_CASE("PCF real-game integration: Black Mesa manifest and .pcf files" * doctest::test_suite("integration")) {
     auto bms_dir = slw::vfs::find_game_dir("bms");
     if (!bms_dir.has_value()) {
         MESSAGE("Skipping real-game PCF integration test: Black Mesa not installed");

@@ -370,7 +370,7 @@ actor "citizen"
     }
 }
 
-TEST_CASE("Audio Formats: Real HL2 surfaceproperties, MDL sequence events, and scenes.image") {
+TEST_CASE("Audio Formats: Real HL2 surfaceproperties, MDL sequence events, and scenes.image" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         MESSAGE("Skipping real HL2 audio format integration test (HL2 not installed)");
@@ -542,7 +542,7 @@ TEST_CASE("Audio Sim: HL2 numeric MDL events (6004..6007, 1004), bird events, an
     CHECK(saw_pigeon_idle);
 }
 
-TEST_CASE("Audio End-to-End: Real HL2 background01 produces audible NpcSfx audio") {
+TEST_CASE("Audio End-to-End: Real HL2 background01 produces audible NpcSfx audio" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         MESSAGE("Skipping real HL2 background01 NPC audio test (HL2 not installed)");
@@ -645,6 +645,9 @@ TEST_CASE("Audio End-to-End: Real HL2 background01 produces audible NpcSfx audio
         for (float s : mix_buf) sum_sq += static_cast<double>(s) * static_cast<double>(s);
         const double rms = std::sqrt(sum_sq / static_cast<double>(mix_buf.size()));
         if (rms > max_chunk_rms) max_chunk_rms = rms;
+        if (scanner_spawned_visible && npc_events_seen >= 5u && dialogue_events_seen >= 1u && max_chunk_rms > 0.005) {
+            break;
+        }
     }
 
     MESSAGE("background01 pure NpcSfx/Dialogue: sfx=" << npc_events_seen << " dialogue=" << dialogue_events_seen
@@ -1171,7 +1174,7 @@ TEST_CASE("Audio Engine: 4-category volume routing, event_seq dedup, footsteps, 
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
-TEST_CASE("Audio Engine: 480-frame WASAPI chunks with Steam Audio HRTF have no boundary clicks") {
+TEST_CASE("Audio Engine: 480-frame WASAPI chunks with Steam Audio HRTF have no boundary clicks" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
 

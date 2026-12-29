@@ -514,7 +514,7 @@ TEST_CASE("ExtractMapLights parses light, light_spot, light_dynamic, point_spotl
     CHECK(lights[4].radius == doctest::Approx(400.0f));
 }
 
-TEST_CASE("Optional real HL2 background05 & background01 full material + Patch + VTF decode check") {
+TEST_CASE("Optional real HL2 background05 & background01 full material + Patch + VTF decode check" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         return; // Clean skip if HL2 is not installed
@@ -855,7 +855,7 @@ TEST_CASE("VMT parses Eyes, EyeRefract, and Teeth shader parameters") {
     CHECK(teeth->half_lambert == true);
 }
 
-TEST_CASE("Optional real HL2 MDL eyeball and mouth metadata parsing") {
+TEST_CASE("Optional real HL2 MDL eyeball and mouth metadata parsing" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) return;
 

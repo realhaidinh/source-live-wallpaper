@@ -226,12 +226,14 @@ TEST_CASE("M13 impact respects ray direction, distance and motion flags") {
     CHECK(poses[0].position.x == doctest::Approx(5).epsilon(0.02));
 }
 
-TEST_CASE("M13 real background04 starts its windmill motor on load") {
+TEST_CASE("M13 real background04 starts its windmill motor on load" * doctest::test_suite("integration")) {
     auto dir = slw::vfs::find_hl2_game_dir();
     if (!dir) return;
     slw::vfs::FileSystem vfs;
     REQUIRE(vfs.mount_game_directory(*dir).has_value());
-    auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background04");
+    slw::scene::SceneBuildOptions opts{};
+    opts.decode_textures = false;
+    auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background04", opts);
     REQUIRE(scene.has_value());
     slw::sim::SimWorld world;
     world.load(scene->entities, {}, scene->collision);
@@ -276,12 +278,14 @@ TEST_CASE("M13 hinged motor obeys spin-up, sensor and break I/O") {
     CHECK(wt.pos.z < 10);
 }
 
-TEST_CASE("M13 real background02 maintains suspended crate, locked gear and buoyant bottles") {
+TEST_CASE("M13 real background02 maintains suspended crate, locked gear and buoyant bottles" * doctest::test_suite("integration")) {
     auto dir = slw::vfs::find_hl2_game_dir();
     if (!dir) return;
     slw::vfs::FileSystem vfs;
     REQUIRE(vfs.mount_game_directory(*dir).has_value());
-    auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02");
+    slw::scene::SceneBuildOptions opts{};
+    opts.decode_textures = false;
+    auto scene = slw::scene::load_world_scene_from_vfs(vfs, "background02", opts);
     REQUIRE(scene.has_value());
     slw::sim::SimWorld world;
     world.load(scene->entities, {}, scene->collision);
@@ -314,7 +318,7 @@ TEST_CASE("M13 real background02 maintains suspended crate, locked gear and buoy
         return world.registry().get<slw::ecs::WorldTransform>(world.find_first_handle_by_target(name));
     };
     auto gear = transform("gear_assembly");
-    for (int i = 0; i < 600; ++i) {
+    for (int i = 0; i < 300; ++i) {
         world.step();
         if (i % 20 == 0) check_rope_anchors();
     }

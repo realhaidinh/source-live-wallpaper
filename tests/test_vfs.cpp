@@ -684,7 +684,7 @@ TEST_CASE("Multi-layer FileSystem priority, pakfile unmount isolation, and concu
     CHECK(!vfs.exists("materials/map_b_only.vmt"));
 }
 
-TEST_CASE("Optional real HL2 installation smoke test (skipped if HL2 not installed)") {
+TEST_CASE("Optional real HL2 installation smoke test (skipped if HL2 not installed)" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         return; // Clean skip on CI / machines without Half-Life 2

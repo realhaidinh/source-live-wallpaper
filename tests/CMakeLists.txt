@@ -53,7 +53,10 @@ if(SLW_USE_PCH)
     target_precompile_headers(slw_tests PRIVATE ${SLW_PCH_HEADERS} <doctest/doctest.h>)
 endif()
 
-add_test(NAME slw_tests COMMAND slw_tests)
+add_test(NAME slw_unit_tests COMMAND slw_tests --test-suite-exclude=integration)
+set_tests_properties(slw_unit_tests PROPERTIES LABELS "unit")
+add_test(NAME slw_integration_tests COMMAND slw_tests --test-suite=integration)
+set_tests_properties(slw_integration_tests PROPERTIES LABELS "integration")
 slw_stage_steam_audio_dll(slw_tests)
 
 if(WIN32)

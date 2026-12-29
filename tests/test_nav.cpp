@@ -833,7 +833,7 @@ TEST_CASE(
     }
 }
 
-TEST_CASE("M10: Real HL2 background01.bsp AIN, grounding, 15-20 NPC soak, and < 1ms tick SLO") {
+TEST_CASE("M10: Real HL2 background01.bsp AIN, grounding, 15-20 NPC soak, and < 1ms tick SLO" * doctest::test_suite("integration")) {
     auto hl2_dir = slw::vfs::find_hl2_game_dir();
     if (!hl2_dir) {
         MESSAGE("Skipping real HL2 M10 test (HL2 not installed)");
@@ -1046,7 +1046,7 @@ TEST_CASE("Antlion worker: point_template lifecycle, JumpAtTarget arc, schedule=
     }
 }
 
-TEST_CASE("EP2 ep2_background02 antlion reactions and worker animation") {
+TEST_CASE("EP2 ep2_background02 antlion reactions and worker animation" * doctest::test_suite("integration")) {
     auto hl2 = slw::vfs::find_hl2_game_dir();
     if (!hl2) return;
     const auto ep2 = hl2->parent_path() / "ep2";
