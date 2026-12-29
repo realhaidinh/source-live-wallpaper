@@ -331,6 +331,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_pod(m.iris_texture_idx);
     w.write_pod(m.cornea_texture_idx);
     w.write_pod(m.ambient_occl_texture_idx);
+    w.write_pod(m.roughness_texture_idx);
     w.write_bool(m.alpha_test);
     w.write_pod(m.alpha_test_reference);
     w.write_bool(m.translucent);
@@ -352,6 +353,7 @@ void write_material(StreamBinaryWriter& w, const SceneMaterial& m) {
     w.write_bool(m.env_map_fresnel);
     w.write_bool(m.wants_nearest_cubemap);
     w.write_pod(m.alpha);
+    w.write_pod(m.base_roughness);
     w.write_pod(m.seamless_scale);
     w.write_pod(m.env_map_contrast);
     w.write_pod(m.env_map_saturation);
@@ -413,7 +415,7 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
            r.read_pod(m.normal_texture_idx) && r.read_pod(m.env_map_cubemap_idx) &&
            r.read_pod(m.env_map_mask_idx) && r.read_pod(m.blend_modulate_idx) && r.read_pod(m.phong_exponent_idx) &&
            r.read_pod(m.detail_texture_idx) && r.read_pod(m.iris_texture_idx) && r.read_pod(m.cornea_texture_idx) &&
-           r.read_pod(m.ambient_occl_texture_idx) &&
+           r.read_pod(m.ambient_occl_texture_idx) && r.read_pod(m.roughness_texture_idx) &&
            r.read_bool(m.alpha_test) && r.read_pod(m.alpha_test_reference) && r.read_bool(m.translucent) &&
            r.read_bool(m.additive) && r.read_bool(m.no_cull) && r.read_bool(m.self_illum) &&
            r.read_bool(m.self_illum_fresnel) && r.read_bool(m.mod2x) && r.read_bool(m.monitor_slate) &&
@@ -422,7 +424,7 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
            r.read_bool(m.normal_map_alpha_env_map_mask) && r.read_bool(m.ss_bump) && r.read_bool(m.phong) &&
            r.read_bool(m.phong_albedo_tint) && r.read_bool(m.rim_light) && r.read_bool(m.half_lambert) &&
            r.read_bool(m.env_map_fresnel) && r.read_bool(m.wants_nearest_cubemap) &&
-           r.read_pod(m.alpha) && r.read_pod(m.seamless_scale) && r.read_pod(m.env_map_contrast) &&
+           r.read_pod(m.alpha) && r.read_pod(m.base_roughness) && r.read_pod(m.seamless_scale) && r.read_pod(m.env_map_contrast) &&
            r.read_pod(m.env_map_saturation) && r.read_pod(m.detail_scale) && r.read_pod(m.detail_blend_factor) &&
            r.read_pod(m.detail_blend_mode) && r.read_pod(m.phong_exponent) && r.read_pod(m.phong_boost) &&
            r.read_pod(m.rim_light_exponent) && r.read_pod(m.rim_light_boost) && r.read_pod(m.color) &&
@@ -458,6 +460,11 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
         !r.read_pod_vector(m.source_ids)) {
         return false;
     }
+    if (!std::isfinite(m.base_roughness)) {
+        m.base_roughness = 0.45f;
+    } else {
+        m.base_roughness = std::clamp(m.base_roughness, 0.0f, 1.0f);
+    }
     if (!std::isfinite(m.overbright_factor) || m.overbright_factor < 0.0f) {
         m.overbright_factor = 1.0f;
     } else if (m.overbright_factor > 16.0f) {
@@ -491,11 +498,29 @@ void write_texture(StreamBinaryWriter& w, const SceneTexture& t) {
     }
 }
 
+bool is_valid_gpu_texture_format(formats::GpuTextureFormat fmt) noexcept {
+    switch (fmt) {
+    case formats::GpuTextureFormat::Rgba8:
+    case formats::GpuTextureFormat::Rg8Snorm:
+    case formats::GpuTextureFormat::Rgba16Float:
+    case formats::GpuTextureFormat::Bc1Rgb:
+    case formats::GpuTextureFormat::Bc1Rgba:
+    case formats::GpuTextureFormat::Bc2:
+    case formats::GpuTextureFormat::Bc3:
+    case formats::GpuTextureFormat::Bc4:
+    case formats::GpuTextureFormat::Bc5:
+    case formats::GpuTextureFormat::R8Unorm:
+        return true;
+    }
+    return false;
+}
+
 bool read_texture(StreamBinaryReader& r, SceneTexture& t) {
     if (!r.read_string(t.vtf_path) || !r.read_bool(t.is_srgb) || !r.read_bool(t.is_cubemap) ||
         !r.read_bool(t.decoded) || !r.read_pod(t.source_id) || !r.read_pod(t.texture.header) ||
-        !r.read_pod(t.texture.gpu_format) || !r.read_bool(t.texture.is_hdr_linear) ||
-        !r.read_pod_vector(t.texture.slices) || !r.read_pod_vector(t.texture.pixel_data, 128u * 1024u * 1024u)) {
+        !r.read_pod(t.texture.gpu_format) || !is_valid_gpu_texture_format(t.texture.gpu_format) ||
+        !r.read_bool(t.texture.is_hdr_linear) || !r.read_pod_vector(t.texture.slices) ||
+        !r.read_pod_vector(t.texture.pixel_data, 128u * 1024u * 1024u)) {
         return false;
     }
     // Validate slice offsets against pixel_data size to defend against malformed cache files.

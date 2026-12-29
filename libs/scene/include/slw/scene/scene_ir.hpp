@@ -161,6 +161,7 @@ struct SceneMaterial {
     uint32_t iris_texture_idx = k_invalid_index;
     uint32_t cornea_texture_idx = k_invalid_index;
     uint32_t ambient_occl_texture_idx = k_invalid_index;
+    uint32_t roughness_texture_idx = k_invalid_index;
 
     bool alpha_test = false;
     float alpha_test_reference = 0.5f;
@@ -183,6 +184,7 @@ struct SceneMaterial {
     bool env_map_fresnel = false;
     bool wants_nearest_cubemap = false; // True when VMT specified "$envmap" "env_cubemap"
     float alpha = 1.0f;
+    float base_roughness = 0.45f;
     float seamless_scale = 0.0f;
     float env_map_contrast = 0.0f;
     float env_map_saturation = 1.0f;

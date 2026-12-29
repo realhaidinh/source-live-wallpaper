@@ -1206,3 +1206,74 @@ TEST_CASE("Scene IR disk cache round-trip, invalidation, and corruption rejectio
     std::filesystem::remove_all(tmp_dir, ec);
 }
 
+TEST_CASE("SLWC v24 round-trips SceneMaterial roughness fields and R8Unorm texture") {
+    TempDirGuard tmp("slwc_v24_roughness");
+    CHECK(slw::scene::k_scene_cache_version == 24u);
+
+    slw::scene::WorldScene orig{};
+    orig.map_name = "test_roughness_v24";
+
+    slw::scene::SceneTexture rough_tex{};
+    rough_tex.vtf_path = "materials/metal/test_panel.vmt#roughness";
+    rough_tex.is_srgb = false;
+    rough_tex.is_cubemap = false;
+    rough_tex.decoded = true;
+    rough_tex.texture.header.width = 4;
+    rough_tex.texture.header.height = 4;
+    rough_tex.texture.header.depth = 1;
+    rough_tex.texture.header.frames = 1;
+    rough_tex.texture.header.faces = 1;
+    rough_tex.texture.header.mipmap_count = 3;
+    rough_tex.texture.gpu_format = slw::formats::GpuTextureFormat::R8Unorm;
+    rough_tex.texture.is_hdr_linear = false;
+
+    // 3 mips: 4x4 (16 bytes), 2x2 (4 bytes), 1x1 (1 byte) = 21 bytes total
+    rough_tex.texture.slices = {
+        slw::formats::VtfMipSlice{ 0u, 0u, 0u, 4u, 4u, 1u, 0u, 16u },
+        slw::formats::VtfMipSlice{ 1u, 0u, 0u, 2u, 2u, 1u, 16u, 4u },
+        slw::formats::VtfMipSlice{ 2u, 0u, 0u, 1u, 1u, 1u, 20u, 1u },
+    };
+    rough_tex.texture.pixel_data.resize(21u);
+    for (size_t i = 0; i < rough_tex.texture.pixel_data.size(); ++i) {
+        rough_tex.texture.pixel_data[i] = static_cast<std::byte>((i * 11u + 17u) & 0xFFu);
+    }
+    orig.textures.push_back(rough_tex);
+
+    slw::scene::SceneMaterial mat{};
+    mat.vmt_path = "materials/metal/test_panel.vmt";
+    mat.roughness_texture_idx = 0u;
+    mat.base_roughness = 0.27f;
+    orig.materials.push_back(mat);
+
+    const auto cache_path = slw::scene::scene_cache_path_for_map(tmp.path, "test_roughness_v24");
+    constexpr uint64_t k_fp = 0xCAFEBABE12345678ull;
+    const slw::scene::SceneBuildOptions opts{};
+
+    REQUIRE(slw::scene::save_scene_cache(cache_path, orig, k_fp, opts).has_value());
+
+    auto loaded = slw::scene::load_scene_cache(cache_path, k_fp, opts);
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->textures.size() == 1u);
+    const auto& lt = loaded->textures[0];
+    CHECK(lt.vtf_path == rough_tex.vtf_path);
+    CHECK(lt.is_srgb == false);
+    CHECK(lt.is_cubemap == false);
+    CHECK(lt.decoded == true);
+    CHECK(lt.texture.gpu_format == slw::formats::GpuTextureFormat::R8Unorm);
+    CHECK(lt.texture.header.width == 4u);
+    CHECK(lt.texture.header.height == 4u);
+    CHECK(lt.texture.header.mipmap_count == 3u);
+    REQUIRE(lt.texture.slices.size() == 3u);
+    CHECK(lt.texture.pixel_data == rough_tex.texture.pixel_data);
+    for (uint32_t mip = 0; mip < 3u; ++mip) {
+        const auto orig_slice = rough_tex.texture.slice_data(mip);
+        const auto load_slice = lt.texture.slice_data(mip);
+        REQUIRE(load_slice.size() == orig_slice.size());
+        CHECK(std::equal(load_slice.begin(), load_slice.end(), orig_slice.begin()));
+    }
+
+    REQUIRE(loaded->materials.size() == 1u);
+    CHECK(loaded->materials[0].roughness_texture_idx == 0u);
+    CHECK(loaded->materials[0].base_roughness == doctest::Approx(0.27f));
+}
+

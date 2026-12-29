@@ -2,6 +2,7 @@
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/scene/roughness_synth.hpp"
 
 #include <glm/geometric.hpp>
 
@@ -169,195 +170,268 @@ uint32_t BuilderContext::get_or_load_cubemap(std::string_view env_map_name) {
 }
 
 void BuilderContext::flush_pending_textures() {
-    if (pending_textures.empty() || pool == nullptr) return;
-
-    struct DecodedResult {
-        SceneTexture tex;
-        bool ok = false;
-        std::string warn_msg;
-    };
-
-    const uint32_t count = static_cast<uint32_t>(pending_textures.size());
-    std::vector<DecodedResult> results(count);
-    std::vector<std::string> vtf_paths;
-    vtf_paths.reserve(count);
-    for (const auto& req : pending_textures) {
-        vtf_paths.push_back(req.vtf_path);
-    }
-
-    vfs.read_files_batch(
-        vtf_paths,
-        [&](size_t i, Result<vfs::ReadFileResult> raw_res) {
-            const PendingTextureDecode& req = pending_textures[i];
-            DecodedResult& out = results[i];
-
-            if (!raw_res) {
-                if (!req.is_cubemap) {
-                    out.warn_msg = "Missing VTF texture '" + req.vtf_path + "'";
-                }
-                return;
-            }
-
-            SceneTexture st{};
-            st.vtf_path = req.vtf_path;
-            st.source_id = raw_res->source_id;
-            st.is_cubemap = req.is_cubemap;
-
-            if (options.decode_textures) {
-                formats::VtfDecodeOptions decode_opts{};
-                decode_opts.decode_all_frames = req.decode_all_frames;
-                auto parsed = formats::parse_vtf(raw_res->data, decode_opts);
-                if (!parsed) {
-                    if (!req.is_cubemap) {
-                        out.warn_msg = "Failed to decode VTF '" + req.vtf_path + "': " + parsed.error().message;
-                    }
-                    return;
-                }
-                if (req.is_cubemap &&
-                    (!parsed->header.is_cubemap() || parsed->slices.empty() || parsed->header.width == 0u ||
-                     parsed->header.width != parsed->header.height || parsed->header.depth != 1u)) {
-                    return;
-                }
-                if (req.is_cubemap) {
-                    st.is_srgb = !parsed->is_hdr_linear &&
-                                 parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
-                                 parsed->gpu_format != formats::GpuTextureFormat::Bc5;
-                } else {
-                    st.is_srgb = req.want_srgb && !parsed->is_hdr_linear &&
-                                 parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
-                                 parsed->gpu_format != formats::GpuTextureFormat::Bc5;
-                }
-                st.decoded = true;
-                if (!req.is_cubemap) {
-                    st.sheet_sequences = parsed->sheet_sequences;
-                }
-                st.texture = std::move(*parsed);
-            } else {
-                auto hdr = formats::inspect_vtf_header(raw_res->data);
-                if (!hdr) return;
-                if (req.is_cubemap &&
-                    (!hdr->is_cubemap() || hdr->width == 0u || hdr->width != hdr->height || hdr->depth != 1u)) {
-                    return;
-                }
-                st.texture.header = *hdr;
-                if (req.is_cubemap) {
-                    st.is_srgb = (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F);
-                } else {
-                    st.is_srgb = req.want_srgb &&
-                                 (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F) &&
-                                 (hdr->high_res_format != formats::VtfImageFormat::Uv88) &&
-                                 (hdr->high_res_format != formats::VtfImageFormat::Ati2N);
-                }
-                st.decoded = false;
-            }
-
-            out.tex = std::move(st);
-            out.ok = true;
-        },
-        pool);
-
-    std::vector<uint8_t> failed(scene.textures.size(), 0u);
-    bool any_failed = false;
-    for (uint32_t i = 0; i < count; ++i) {
-        const PendingTextureDecode& req = pending_textures[i];
-        DecodedResult& res = results[i];
-        if (res.ok) {
-            scene.textures[req.tex_index] = std::move(res.tex);
-            if (req.is_cubemap) {
-                scene.cubemap_count += 1u;
-            }
-        } else {
-            failed[req.tex_index] = 1u;
-            any_failed = true;
-            if (!res.warn_msg.empty()) {
-                log::warn("{}", res.warn_msg);
-            }
-        }
-    }
-
-    if (any_failed) {
-        auto clear_if_failed = [&](uint32_t& idx) -> bool {
-            if (idx != k_invalid_index && idx < failed.size() && failed[idx] != 0u) {
-                idx = k_invalid_index;
-                return true;
-            }
-            return false;
+    if (!pending_textures.empty() && pool != nullptr) {
+        struct DecodedResult {
+            SceneTexture tex;
+            bool ok = false;
+            std::string warn_msg;
         };
-        std::vector<uint8_t> mat_lost_4way_layer(scene.materials.size(), 0u);
-        bool any_4way_layer_lost = false;
-        for (size_t mi = 0; mi < scene.materials.size(); ++mi) {
-            auto& mat = scene.materials[mi];
-            clear_if_failed(mat.base_texture_idx);
-            clear_if_failed(mat.base_texture2_idx);
-            const bool lost3 = clear_if_failed(mat.base_texture3_idx);
-            const bool lost4 = clear_if_failed(mat.base_texture4_idx);
-            if ((lost3 || lost4) && mat.shader == formats::ShaderKind::Lightmapped4WayBlend) {
-                mat_lost_4way_layer[mi] = 1u;
-                any_4way_layer_lost = true;
-            }
-            clear_if_failed(mat.bump_texture_idx);
-            clear_if_failed(mat.bump_texture2_idx);
-            clear_if_failed(mat.bump_texture3_idx);
-            clear_if_failed(mat.bump_texture4_idx);
-            clear_if_failed(mat.normal_texture_idx);
-            clear_if_failed(mat.env_map_mask_idx);
-            clear_if_failed(mat.env_map_cubemap_idx);
-            clear_if_failed(mat.blend_modulate_idx);
-            clear_if_failed(mat.phong_exponent_idx);
-            clear_if_failed(mat.detail_texture_idx);
+
+        const uint32_t count = static_cast<uint32_t>(pending_textures.size());
+        std::vector<DecodedResult> results(count);
+        std::vector<std::string> vtf_paths;
+        vtf_paths.reserve(count);
+        for (const auto& req : pending_textures) {
+            vtf_paths.push_back(req.vtf_path);
         }
-        if (any_4way_layer_lost) {
-            std::vector<uint8_t> visited(scene.vertices.size(), 0u);
-            for (const auto& batch : scene.batches) {
-                if (!batch.is_displacement || batch.material_index >= scene.materials.size() ||
-                    mat_lost_4way_layer[batch.material_index] == 0u) {
-                    continue;
+
+        vfs.read_files_batch(
+            vtf_paths,
+            [&](size_t i, Result<vfs::ReadFileResult> raw_res) {
+                const PendingTextureDecode& req = pending_textures[i];
+                DecodedResult& out = results[i];
+
+                if (!raw_res) {
+                    if (!req.is_cubemap) {
+                        out.warn_msg = "Missing VTF texture '" + req.vtf_path + "'";
+                    }
+                    return;
                 }
-                const auto& mat = scene.materials[batch.material_index];
-                const bool has_l3 = (mat.base_texture3_idx != k_invalid_index);
-                const bool has_l4 = (mat.base_texture4_idx != k_invalid_index);
-                const uint32_t end_idx =
-                    std::min<uint32_t>(batch.first_index + batch.index_count, static_cast<uint32_t>(scene.indices.size()));
-                for (uint32_t ii = batch.first_index; ii < end_idx; ++ii) {
-                    const uint32_t vi = scene.indices[ii];
-                    if (vi < scene.vertices.size() && visited[vi] == 0u) {
-                        visited[vi] = 1u;
-                        scene.vertices[vi].blend_weights =
-                            normalize_4way_blend_weights(scene.vertices[vi].blend_weights, has_l3, has_l4);
+
+                SceneTexture st{};
+                st.vtf_path = req.vtf_path;
+                st.source_id = raw_res->source_id;
+                st.is_cubemap = req.is_cubemap;
+
+                if (options.decode_textures) {
+                    formats::VtfDecodeOptions decode_opts{};
+                    decode_opts.decode_all_frames = req.decode_all_frames;
+                    auto parsed = formats::parse_vtf(raw_res->data, decode_opts);
+                    if (!parsed) {
+                        if (!req.is_cubemap) {
+                            out.warn_msg = "Failed to decode VTF '" + req.vtf_path + "': " + parsed.error().message;
+                        }
+                        return;
+                    }
+                    if (req.is_cubemap &&
+                        (!parsed->header.is_cubemap() || parsed->slices.empty() || parsed->header.width == 0u ||
+                         parsed->header.width != parsed->header.height || parsed->header.depth != 1u)) {
+                        return;
+                    }
+                    if (req.is_cubemap) {
+                        st.is_srgb = !parsed->is_hdr_linear &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Bc5;
+                    } else {
+                        st.is_srgb = req.want_srgb && !parsed->is_hdr_linear &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Rg8Snorm &&
+                                     parsed->gpu_format != formats::GpuTextureFormat::Bc5;
+                    }
+                    st.decoded = true;
+                    if (!req.is_cubemap) {
+                        st.sheet_sequences = parsed->sheet_sequences;
+                    }
+                    st.texture = std::move(*parsed);
+                } else {
+                    auto hdr = formats::inspect_vtf_header(raw_res->data);
+                    if (!hdr) return;
+                    if (req.is_cubemap &&
+                        (!hdr->is_cubemap() || hdr->width == 0u || hdr->width != hdr->height || hdr->depth != 1u)) {
+                        return;
+                    }
+                    st.texture.header = *hdr;
+                    if (req.is_cubemap) {
+                        st.is_srgb = (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F);
+                    } else {
+                        st.is_srgb = req.want_srgb &&
+                                     (hdr->high_res_format != formats::VtfImageFormat::Rgba16161616F) &&
+                                     (hdr->high_res_format != formats::VtfImageFormat::Uv88) &&
+                                     (hdr->high_res_format != formats::VtfImageFormat::Ati2N);
+                    }
+                    st.decoded = false;
+                }
+
+                out.tex = std::move(st);
+                out.ok = true;
+            },
+            pool);
+
+        std::vector<uint8_t> failed(scene.textures.size(), 0u);
+        bool any_failed = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            const PendingTextureDecode& req = pending_textures[i];
+            DecodedResult& res = results[i];
+            if (res.ok) {
+                scene.textures[req.tex_index] = std::move(res.tex);
+                if (req.is_cubemap) {
+                    scene.cubemap_count += 1u;
+                }
+            } else {
+                failed[req.tex_index] = 1u;
+                any_failed = true;
+                if (!res.warn_msg.empty()) {
+                    log::warn("{}", res.warn_msg);
+                }
+            }
+        }
+
+        if (any_failed) {
+            auto clear_if_failed = [&](uint32_t& idx) -> bool {
+                if (idx != k_invalid_index && idx < failed.size() && failed[idx] != 0u) {
+                    idx = k_invalid_index;
+                    return true;
+                }
+                return false;
+            };
+            std::vector<uint8_t> mat_lost_4way_layer(scene.materials.size(), 0u);
+            bool any_4way_layer_lost = false;
+            for (size_t mi = 0; mi < scene.materials.size(); ++mi) {
+                auto& mat = scene.materials[mi];
+                clear_if_failed(mat.base_texture_idx);
+                clear_if_failed(mat.base_texture2_idx);
+                const bool lost3 = clear_if_failed(mat.base_texture3_idx);
+                const bool lost4 = clear_if_failed(mat.base_texture4_idx);
+                if ((lost3 || lost4) && mat.shader == formats::ShaderKind::Lightmapped4WayBlend) {
+                    mat_lost_4way_layer[mi] = 1u;
+                    any_4way_layer_lost = true;
+                }
+                clear_if_failed(mat.bump_texture_idx);
+                clear_if_failed(mat.bump_texture2_idx);
+                clear_if_failed(mat.bump_texture3_idx);
+                clear_if_failed(mat.bump_texture4_idx);
+                clear_if_failed(mat.normal_texture_idx);
+                clear_if_failed(mat.env_map_mask_idx);
+                clear_if_failed(mat.env_map_cubemap_idx);
+                clear_if_failed(mat.blend_modulate_idx);
+                clear_if_failed(mat.phong_exponent_idx);
+                clear_if_failed(mat.detail_texture_idx);
+                clear_if_failed(mat.roughness_texture_idx);
+            }
+            if (any_4way_layer_lost) {
+                std::vector<uint8_t> visited(scene.vertices.size(), 0u);
+                for (const auto& batch : scene.batches) {
+                    if (!batch.is_displacement || batch.material_index >= scene.materials.size() ||
+                        mat_lost_4way_layer[batch.material_index] == 0u) {
+                        continue;
+                    }
+                    const auto& mat = scene.materials[batch.material_index];
+                    const bool has_l3 = (mat.base_texture3_idx != k_invalid_index);
+                    const bool has_l4 = (mat.base_texture4_idx != k_invalid_index);
+                    const uint32_t end_idx = std::min<uint32_t>(batch.first_index + batch.index_count,
+                                                                static_cast<uint32_t>(scene.indices.size()));
+                    for (uint32_t ii = batch.first_index; ii < end_idx; ++ii) {
+                        const uint32_t vi = scene.indices[ii];
+                        if (vi < scene.vertices.size() && visited[vi] == 0u) {
+                            visited[vi] = 1u;
+                            scene.vertices[vi].blend_weights =
+                                normalize_4way_blend_weights(scene.vertices[vi].blend_weights, has_l3, has_l4);
+                        }
                     }
                 }
             }
+            for (auto& batch : scene.batches) {
+                clear_if_failed(batch.env_map_cubemap_idx);
+                clear_if_failed(batch.env_map_cubemap_idx2);
+            }
+            for (auto& pb : scene.prop_batches) {
+                clear_if_failed(pb.env_map_cubemap_idx);
+                clear_if_failed(pb.env_map_cubemap_idx2);
+            }
+            for (auto& pt : scene.projected_textures) {
+                clear_if_failed(pt.cookie_texture_idx);
+            }
+            for (uint32_t& sky_idx : scene.skybox_2d.face_texture_indices) {
+                clear_if_failed(sky_idx);
+            }
         }
-        for (auto& batch : scene.batches) {
-            clear_if_failed(batch.env_map_cubemap_idx);
-            clear_if_failed(batch.env_map_cubemap_idx2);
+
+        // Populate env_sprite base dimensions from decoded texture headers (skip procedural world-sized sprites).
+        for (auto& sp : scene.sprites) {
+            if (sp.entity_id == k_invalid_index) continue;
+            if (sp.material_index < scene.materials.size()) {
+                const uint32_t base_idx = scene.materials[sp.material_index].base_texture_idx;
+                if (base_idx != k_invalid_index && base_idx < scene.textures.size()) {
+                    const auto& hdr = scene.textures[base_idx].texture.header;
+                    if (hdr.width > 0) sp.base_width = static_cast<float>(hdr.width);
+                    if (hdr.height > 0) sp.base_height = static_cast<float>(hdr.height);
+                }
+            }
         }
-        for (auto& pb : scene.prop_batches) {
-            clear_if_failed(pb.env_map_cubemap_idx);
-            clear_if_failed(pb.env_map_cubemap_idx2);
-        }
-        for (auto& pt : scene.projected_textures) {
-            clear_if_failed(pt.cookie_texture_idx);
-        }
-        for (uint32_t& sky_idx : scene.skybox_2d.face_texture_indices) {
-            clear_if_failed(sky_idx);
-        }
+
+        pending_textures.clear();
     }
 
-    // Populate env_sprite base dimensions from decoded texture headers (skip procedural world-sized sprites).
-    for (auto& sp : scene.sprites) {
-        if (sp.entity_id == k_invalid_index) continue;
-        if (sp.material_index < scene.materials.size()) {
-            const uint32_t base_idx = scene.materials[sp.material_index].base_texture_idx;
-            if (base_idx != k_invalid_index && base_idx < scene.textures.size()) {
-                const auto& hdr = scene.textures[base_idx].texture.header;
-                if (hdr.width > 0) sp.base_width = static_cast<float>(hdr.width);
-                if (hdr.height > 0) sp.base_height = static_cast<float>(hdr.height);
+    if (options.decode_textures) {
+        auto decoded_tex = [&](uint32_t idx) -> const formats::VtfTexture* {
+            if (idx == k_invalid_index || idx >= scene.textures.size()) return nullptr;
+            const auto& st = scene.textures[idx];
+            return st.decoded ? &st.texture : nullptr;
+        };
+
+        struct SynthJob {
+            size_t mat_index = 0;
+            RoughnessSynthInputs inputs{};
+        };
+        std::vector<SynthJob> jobs;
+        jobs.reserve(scene.materials.size());
+
+        for (size_t mi = 0; mi < scene.materials.size(); ++mi) {
+            const auto& sm = scene.materials[mi];
+            if (sm.roughness_texture_idx != k_invalid_index) continue;
+            if (sm.pass_kind == RenderPassKind::Translucent) continue;
+            if (!sm.wants_nearest_cubemap && sm.env_map_cubemap_idx == k_invalid_index) continue;
+
+            RoughnessSynthInputs in{};
+            in.base_roughness = sm.base_roughness;
+            in.phong = sm.phong;
+            in.phong_exponent = sm.phong_exponent;
+            in.base_alpha_env_map_mask = sm.base_alpha_env_map_mask;
+            in.normal_map_alpha_env_map_mask = sm.normal_map_alpha_env_map_mask;
+            in.bump_is_ssbump = sm.ss_bump;
+            in.base_tex = decoded_tex(sm.base_texture_idx);
+            in.bump_tex = decoded_tex(sm.bump_texture_idx);
+            if (in.bump_tex == nullptr) {
+                in.bump_tex = decoded_tex(sm.normal_texture_idx);
+            }
+            in.env_mask_tex = decoded_tex(sm.env_map_mask_idx);
+            in.phong_exp_tex = decoded_tex(sm.phong_exponent_idx);
+
+            if (material_needs_roughness_map(in)) {
+                jobs.push_back(SynthJob{ mi, in });
+            }
+        }
+
+        if (!jobs.empty()) {
+            std::vector<formats::VtfTexture> synth_outputs(jobs.size());
+            if (pool != nullptr && jobs.size() > 1u) {
+                pool->parallel_for(static_cast<uint32_t>(jobs.size()), 1u, JobPriority::High,
+                                   [&](uint32_t begin, uint32_t end) {
+                                       for (uint32_t i = begin; i < end; ++i) {
+                                           synth_outputs[i] = synthesize_roughness_map(jobs[i].inputs);
+                                       }
+                                   });
+            } else {
+                for (size_t i = 0; i < jobs.size(); ++i) {
+                    synth_outputs[i] = synthesize_roughness_map(jobs[i].inputs);
+                }
+            }
+
+            // Append deterministically on the calling thread after all worker reads complete.
+            for (size_t i = 0; i < jobs.size(); ++i) {
+                if (synth_outputs[i].slices.empty() || synth_outputs[i].pixel_data.empty()) continue;
+                auto& sm = scene.materials[jobs[i].mat_index];
+                SceneTexture st{};
+                st.vtf_path = sm.vmt_path + "#roughness";
+                st.is_srgb = false;
+                st.is_cubemap = false;
+                st.decoded = true;
+                st.texture = std::move(synth_outputs[i]);
+                const uint32_t tex_idx = static_cast<uint32_t>(scene.textures.size());
+                scene.textures.push_back(std::move(st));
+                sm.roughness_texture_idx = tex_idx;
             }
         }
     }
-
-    pending_textures.clear();
 }
 
 void BuilderContext::find_nearest_two_cubemaps(const glm::vec3& pos, uint32_t& out_idx1, uint32_t& out_idx2, float& out_blend) {
@@ -484,6 +558,7 @@ uint32_t BuilderContext::get_or_load_material(std::string_view raw_mat_name, uin
     sm.half_lambert = vmt.half_lambert;
     sm.env_map_fresnel = vmt.env_map_fresnel;
     sm.alpha = vmt.alpha;
+    sm.base_roughness = derive_base_roughness(vmt);
     sm.seamless_scale = vmt.seamless_scale;
     sm.env_map_contrast = vmt.env_map_contrast;
     sm.env_map_saturation = vmt.env_map_saturation;
