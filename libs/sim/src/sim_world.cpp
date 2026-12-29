@@ -76,8 +76,9 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "env_steam")) return SimEntityKind::EnvSteam;
     if (util::equals_ignore_case(cls, "env_spark")) return SimEntityKind::EnvSpark;
     if (util::equals_ignore_case(cls, "info_particle_system")) return SimEntityKind::InfoParticleSystem;
-    if (cls.size() > 4u && util::starts_with_ignore_case(cls, "npc_") &&
-        !util::equals_ignore_case(cls, "npc_heli_avoidsphere")) {
+    if ((cls.size() > 4u && util::starts_with_ignore_case(cls, "npc_") &&
+         !util::equals_ignore_case(cls, "npc_heli_avoidsphere")) ||
+        util::equals_ignore_case(cls, "generic_actor")) {
         return SimEntityKind::Npc;
     }
     return SimEntityKind::Generic;
@@ -496,6 +497,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             npc.walk_ref_speed = npc.walk_speed;
             npc.run_ref_speed = npc.run_speed;
             npc.is_template = (spawn_flags & 2048) != 0;
+            npc.sleeping = src.find_int("sleepstate").value_or(0) == 3;
             npc.hint_group = std::string(src.find_string("hintgroup").value_or(""));
             npc.initial_path_target = std::string(src.find_string("target").value_or(""));
             npc.configured_initial_path_target = npc.initial_path_target;

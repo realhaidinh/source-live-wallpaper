@@ -304,6 +304,7 @@ struct NpcComponent {
     bool is_template = false;
     bool is_stationary = false; // e.g. npc_combine_camera, npc_turret_floor
     bool is_helicopter = false;
+    bool sleeping = false; // sleepstate == 3 (waiting for Wake input)
     bool heli_use_path_track = false;
     entt::entity heli_last_track = entt::null;
     std::string heli_stop_track;
@@ -435,6 +436,7 @@ struct ScriptedSequenceComponent {
     bool spawn_pending = false;
     bool started = false;
     bool move_only = false;
+    bool attached_to_parent = false;
     double phase_end_time = 0.0;
     entt::entity active_npc = entt::null;
 };

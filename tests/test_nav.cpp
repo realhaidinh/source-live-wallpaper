@@ -645,6 +645,73 @@ TEST_CASE(
         REQUIRE((act_h != entt::null));
         CHECK_FALSE(world.registry().get<slw::sim::AnimComponent>(act_h).hold_animation);
     }
+
+    // 3. generic_actor is classified as NPC, respects sleepstate=3 until Wake, and rides parented scripted_sequence
+    {
+        slw::formats::EntityList list{};
+        // Moving parent platform (func_door moving +X by 200 units)
+        list.entities.push_back(make_entity("func_door", "tram_body", { 0, 0, 0 },
+                                            {
+                                                { "movedir", "0 0 0" },
+                                                { "speed", "200" },
+                                                { "lip", "-200" },
+                                                { "wait", "-1" },
+                                            }));
+        list.entities.push_back(make_entity("generic_actor", "sci_passenger", { 0, 0, 0 },
+                                            {
+                                                { "model", "models/humans/scientist.mdl" },
+                                            }));
+        list.entities.push_back(make_entity("scripted_sequence", "ss_ride", { 10, 0, 0 },
+                                            {
+                                                { "parentname", "tram_body" },
+                                                { "m_iszEntity", "sci_passenger" },
+                                                { "m_iszPlay", "silo_sit" },
+                                                { "m_fMoveTo", "4" },
+                                                { "m_bLoopActionSequence", "1" },
+                                                { "m_bIgnoreGravity", "1" },
+                                                { "spawnflags", "16" },
+                                            }));
+        list.entities.push_back(make_entity("generic_actor", "sci_sleeper", { 0, 100, 0 },
+                                            {
+                                                { "model", "models/humans/scientist.mdl" },
+                                                { "sleepstate", "3" },
+                                            }));
+
+        slw::sim::SimWorld world;
+        world.load(list);
+        CHECK(world.active_npc_count() == 2u);
+
+        const entt::entity pass_h = world.find_first_handle_by_target("sci_passenger");
+        const entt::entity sleep_h = world.find_first_handle_by_target("sci_sleeper");
+        REQUIRE((pass_h != entt::null));
+        REQUIRE((sleep_h != entt::null));
+        CHECK(world.registry().get<slw::sim::NpcComponent>(sleep_h).sleeping);
+
+        world.dispatch_input("tram_body", "Open");
+        for (int i = 0; i < 20; ++i)
+            world.step(slw::sim::k_sim_dt);
+
+        // Passenger followed parented scripted_sequence as tram_body moved in +X
+        const auto& tram_wt =
+            world.registry().get<slw::ecs::WorldTransform>(world.find_first_handle_by_target("tram_body"));
+        const auto& pass_wt = world.registry().get<slw::ecs::WorldTransform>(pass_h);
+        CHECK(tram_wt.pos.x > 50.0f);
+        CHECK(pass_wt.pos.x == doctest::Approx(tram_wt.pos.x + 10.0f).epsilon(1e-2));
+        CHECK(world.registry().any_of<slw::ecs::ParentLink>(pass_h));
+
+        // Cancelling the scripted_sequence detaches the passenger cleanly at its current world position
+        const float detached_x = pass_wt.pos.x;
+        world.dispatch_input("ss_ride", "CancelSequence");
+        world.step(slw::sim::k_sim_dt);
+        CHECK_FALSE(world.registry().any_of<slw::ecs::ParentLink>(pass_h));
+        CHECK(world.registry().get<slw::ecs::LocalTransform>(pass_h).origin.x ==
+              doctest::Approx(detached_x).epsilon(1e-2));
+
+        // Sleeper wakes on Wake input
+        world.dispatch_input("sci_sleeper", "Wake");
+        world.step(slw::sim::k_sim_dt);
+        CHECK_FALSE(world.registry().get<slw::sim::NpcComponent>(sleep_h).sleeping);
+    }
 }
 
 TEST_CASE("M10: Real HL2 background01.bsp AIN, grounding, 15-20 NPC soak, and < 1ms tick SLO") {

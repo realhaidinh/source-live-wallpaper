@@ -688,6 +688,12 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
     case SimEntityKind::PropPhysics:
     case SimEntityKind::Npc:
         if (kind == SimEntityKind::Npc) {
+            if (util::equals_ignore_case(ev.input, "Wake")) {
+                if (auto* npc = m_registry.try_get<NpcComponent>(handle)) {
+                    npc->sleeping = false;
+                }
+                break;
+            }
             if (util::equals_ignore_case(ev.input, "Agitate")) {
                 if (auto* grub = m_registry.try_get<AntlionGrubComponent>(handle)) {
                     const float duration = util::parse_float(ev.parameter).value_or(0.0f);

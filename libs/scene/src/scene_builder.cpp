@@ -2175,7 +2175,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                 const bool is_dyn_prop = is_dynamic_or_physics_prop_class(cls);
                 const std::string_view fallback_npc_mdl =
                     default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
-                const bool is_npc = !fallback_npc_mdl.empty() || util::equals_ignore_case(cls, "npc_furniture");
+                const bool is_npc = !fallback_npc_mdl.empty() || util::equals_ignore_case(cls, "npc_furniture") ||
+                                    util::equals_ignore_case(cls, "generic_actor");
                 if (!is_dyn_prop && !is_npc) continue;
                 const std::string_view ent_mdl = ent.model();
                 enqueue_path(ent_mdl);
@@ -2500,7 +2501,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
             const std::string_view cls = ent.class_name();
             const bool is_dyn_prop = is_dynamic_or_physics_prop_class(cls);
             const std::string_view fallback_npc_mdl = default_npc_model(cls, ent.find_int("spawnflags").value_or(0));
-            const bool is_npc = !fallback_npc_mdl.empty() || util::equals_ignore_case(cls, "npc_furniture");
+            const bool is_npc = !fallback_npc_mdl.empty() || util::equals_ignore_case(cls, "npc_furniture") ||
+                                util::equals_ignore_case(cls, "generic_actor");
             if (!is_dyn_prop && !is_npc) continue;
 
             std::string mdl_path(ent.model());
@@ -2581,7 +2583,8 @@ Result<WorldScene> build_world_scene(const formats::BspFile& bsp, const vfs::Fil
                             continue;
                         if ((script.find_int("spawnflags").value_or(0) & 16) == 0 && !script.target_name().empty())
                             continue;
-                        if (script.find_int("m_fMoveTo").value_or(0) != 0) continue;
+                        const int32_t move_to = script.find_int("m_fMoveTo").value_or(0);
+                        if (move_to != 0 && move_to != 4) continue;
                         auto animation = script.find_string("m_iszIdle").value_or("");
                         if (animation.empty()) animation = script.find_string("m_iszEntry").value_or("");
                         if (animation.empty()) animation = script.find_string("m_iszPlay").value_or("");

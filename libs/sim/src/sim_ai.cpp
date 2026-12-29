@@ -892,6 +892,12 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
     if (!ss || !ss_wt) return false;
     if (ss->started && !ss->repeatable) return false;
 
+    if (m_registry.any_of<ecs::ParentLink>(seq_handle)) {
+        const uint32_t done = next_hierarchy_stamp();
+        update_entity_world_transform(seq_handle, done - 1u, done);
+        ss_wt = m_registry.try_get<ecs::WorldTransform>(seq_handle);
+    }
+
     // Locate target NPC (matching m_iszEntity, skipping templates)
     entt::entity npc_h = entt::null;
     if (!ss->target_npc_name.empty()) {
@@ -914,6 +920,26 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
 
     release_npc_hint(npc_h);
     auto& npc = m_registry.get<NpcComponent>(npc_h);
+    if (npc.goal_kind == NpcGoalKind::ScriptedSequence && npc.goal_entity != entt::null &&
+        npc.goal_entity != seq_handle && m_registry.valid(npc.goal_entity)) {
+        if (auto* prev_ss = m_registry.try_get<ScriptedSequenceComponent>(npc.goal_entity);
+            prev_ss && prev_ss->active_npc == npc_h) {
+            if (prev_ss->attached_to_parent) {
+                if (const auto* pl = m_registry.try_get<ecs::ParentLink>(npc_h);
+                    pl && pl->parent == npc.goal_entity) {
+                    if (auto* lt = m_registry.try_get<ecs::LocalTransform>(npc_h)) {
+                        const auto& wt = m_registry.get<ecs::WorldTransform>(npc_h);
+                        lt->origin = wt.pos;
+                        lt->angles = wt.angles;
+                        lt->local_quat = wt.rot;
+                    }
+                    m_registry.remove<ecs::ParentLink>(npc_h);
+                }
+                prev_ss->attached_to_parent = false;
+            }
+            prev_ss->active_npc = entt::null;
+        }
+    }
     auto& npc_lt = m_registry.get<ecs::LocalTransform>(npc_h);
     auto& npc_wt = m_registry.get<ecs::WorldTransform>(npc_h);
 
@@ -923,6 +949,7 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
     ss->move_only = move_only;
     ss->phase_end_time = 0.0;
     ss->active_npc = npc_h;
+    npc.sleeping = false;
     npc.goal_kind = NpcGoalKind::ScriptedSequence;
     npc.goal_entity = seq_handle;
 
@@ -961,6 +988,12 @@ bool SimWorld::start_scripted_sequence(entt::entity seq_handle, bool move_only, 
         npc.script_phase = hold_pre_action_idle ? 5u : 2u;
     }
 
+    if ((npc.script_phase == 2u || npc.script_phase == 5u) && m_registry.any_of<ecs::ParentLink>(seq_handle) &&
+        !m_registry.any_of<ecs::ParentLink>(npc_h)) {
+        attach_parent(npc_h, seq_handle);
+        ss->attached_to_parent = true;
+    }
+
     if (npc.script_phase == 2u) {
         // Immediately fire OnBeginSequence when no movement is required
         if (auto* ss_io = m_registry.try_get<EntityIoComponent>(seq_handle)) {
@@ -978,6 +1011,19 @@ void SimWorld::cancel_scripted_sequence(entt::entity seq_handle) {
     ss->spawn_pending = false;
 
     if (ss->active_npc != entt::null && m_registry.valid(ss->active_npc)) {
+        if (ss->attached_to_parent) {
+            if (const auto* pl = m_registry.try_get<ecs::ParentLink>(ss->active_npc); pl && pl->parent == seq_handle) {
+                if (auto* lt = m_registry.try_get<ecs::LocalTransform>(ss->active_npc)) {
+                    if (const auto* wt = m_registry.try_get<ecs::WorldTransform>(ss->active_npc)) {
+                        lt->origin = wt->pos;
+                        lt->angles = wt->angles;
+                        lt->local_quat = wt->rot;
+                    }
+                }
+                m_registry.remove<ecs::ParentLink>(ss->active_npc);
+            }
+            ss->attached_to_parent = false;
+        }
         if (auto* ac = m_registry.try_get<AnimComponent>(ss->active_npc)) {
             ac->hold_animation = false;
         }
@@ -1007,11 +1053,26 @@ void SimWorld::run_scripted_sequence_system() {
         }
         if (!s_vis.alive || ss.active_npc == entt::null || !m_registry.valid(ss.active_npc)) continue;
 
+        auto detach_scripted_parent = [&](entt::entity seq_h, ScriptedSequenceComponent& seq, entt::entity npc_h) {
+            if (!seq.attached_to_parent) return;
+            if (const auto* pl = m_registry.try_get<ecs::ParentLink>(npc_h); pl && pl->parent == seq_h) {
+                if (auto* lt = m_registry.try_get<ecs::LocalTransform>(npc_h)) {
+                    const auto& wt = m_registry.get<ecs::WorldTransform>(npc_h);
+                    lt->origin = wt.pos;
+                    lt->angles = wt.angles;
+                    lt->local_quat = wt.rot;
+                }
+                m_registry.remove<ecs::ParentLink>(npc_h);
+            }
+            seq.attached_to_parent = false;
+        };
+
         const entt::entity nh = ss.active_npc;
         const auto* n_vis = m_registry.try_get<ecs::Visibility>(nh);
         auto* npc = m_registry.try_get<NpcComponent>(nh);
         if (!n_vis || !n_vis->alive || !npc || npc->goal_kind != NpcGoalKind::ScriptedSequence ||
             npc->goal_entity != sh) {
+            detach_scripted_parent(sh, ss, nh);
             ss.active_npc = entt::null;
             continue;
         }
@@ -1023,6 +1084,10 @@ void SimWorld::run_scripted_sequence_system() {
         if (npc->script_phase == 1u) {
             // Waiting for MoveTo arrival
             if (!npc->has_move_goal) {
+                if (m_registry.any_of<ecs::ParentLink>(sh)) {
+                    const uint32_t done = next_hierarchy_stamp();
+                    update_entity_world_transform(sh, done - 1u, done);
+                }
                 const auto& goal = m_registry.get<ecs::WorldTransform>(sh);
                 auto& local = m_registry.get<ecs::LocalTransform>(nh);
                 // Navigation accepts a radius around the goal; furniture interactions
@@ -1042,6 +1107,10 @@ void SimWorld::run_scripted_sequence_system() {
                 if (ss.move_only) {
                     if (!ss.idle_anim.empty()) {
                         npc->script_phase = 5u;
+                        if (m_registry.any_of<ecs::ParentLink>(sh) && !m_registry.any_of<ecs::ParentLink>(nh)) {
+                            attach_parent(nh, sh);
+                            ss.attached_to_parent = true;
+                        }
                     } else {
                         npc->goal_kind = NpcGoalKind::None;
                         npc->goal_entity = entt::null;
@@ -1051,6 +1120,10 @@ void SimWorld::run_scripted_sequence_system() {
                     }
                 } else {
                     npc->script_phase = 2u;
+                    if (m_registry.any_of<ecs::ParentLink>(sh) && !m_registry.any_of<ecs::ParentLink>(nh)) {
+                        attach_parent(nh, sh);
+                        ss.attached_to_parent = true;
+                    }
                     if (ss_io) {
                         m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs, "OnBeginSequence");
                     }
@@ -1136,6 +1209,7 @@ void SimWorld::run_scripted_sequence_system() {
                         m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs,
                                                     "OnPostIdleEndSequence");
                     }
+                    detach_scripted_parent(sh, ss, nh);
                     ac->hold_animation = false;
                     npc->goal_kind = NpcGoalKind::None;
                     npc->goal_entity = entt::null;
@@ -1148,6 +1222,7 @@ void SimWorld::run_scripted_sequence_system() {
                     m_io_queue.fire_output_list(m_sim_time, npc_id, s_id.value, ss_io->outputs,
                                                 "OnPostIdleEndSequence");
                 }
+                detach_scripted_parent(sh, ss, nh);
                 if (ac) ac->hold_animation = false;
                 npc->goal_kind = NpcGoalKind::None;
                 npc->goal_entity = entt::null;
@@ -1621,7 +1696,10 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                 lt.angles.z = npc.heli_bank_roll;
                 lt.local_quat = qangle_to_quat(lt.angles);
             }
-            if (!npc.grounded_once && npc.hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+            const bool skip_ground_snap = m_registry.any_of<ecs::ParentLink>(h) ||
+                                          (npc.goal_kind == NpcGoalKind::ScriptedSequence && npc.script_phase >= 2u);
+            if (!skip_ground_snap && !npc.grounded_once && npc.hull == NpcHullKind::Ground &&
+                !m_collision_bvh.empty()) {
                 if (auto hit = m_collision_bvh.trace_ground(lt.origin, 28.0f, 128.0f)) {
                     lt.origin.z = hit->z;
                     npc.grounded_once = true;
@@ -1659,7 +1737,7 @@ void SimWorld::run_npc_navigation_system(float fdt) {
 void SimWorld::run_ambient_fsm_system() {
     auto view = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, NpcComponent>();
     for (auto [h, id, wt, vis, npc] : view.each()) {
-        if (!vis.alive || npc.is_template || npc.is_stationary || npc.is_helicopter) continue;
+        if (!vis.alive || npc.is_template || npc.is_stationary || npc.is_helicopter || npc.sleeping) continue;
         if (npc.jumping || npc.falling) continue;
         if (m_registry.any_of<BirdComponent>(h)) continue;
 
