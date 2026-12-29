@@ -108,4 +108,83 @@ TEST_CASE("GraphicsPipelineDesc supports Modulate2x blend mode and Snorm8x2 vert
     attr.format = slw::rhi::VertexFormat::Snorm8x2;
     CHECK(attr.format == slw::rhi::VertexFormat::Snorm8x2);
 }
+
+TEST_CASE("R8Unorm texture upload and expanded RW storage slots") {
+    CHECK(slw::rhi::vk::to_vk_format(slw::rhi::TextureFormat::R8Unorm) == VK_FORMAT_R8_UNORM);
+
+    HWND hwnd = CreateWindowExW(0, L"STATIC", L"slw_rhi_r8_test", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr,
+                                GetModuleHandleW(nullptr), nullptr);
+    REQUIRE(hwnd != nullptr);
+
+    slw::rhi::vk::VkDeviceContext rhi;
+    slw::rhi::vk::DeviceCreateInfo info{};
+    info.hwnd = hwnd;
+    info.width = 64;
+    info.height = 64;
+    info.enable_validation = false;
+
+    auto init_res = rhi.initialize(info);
+    if (!init_res) {
+        DestroyWindow(hwnd);
+        return; // Skip gracefully on headless/no-GPU CI
+    }
+
+    // 4x4 mipmapped R8Unorm texture (3 mips: 4x4, 2x2, 1x1)
+    const std::byte mip0[16]{};
+    const std::byte mip1[4]{};
+    const std::byte mip2[1]{};
+    const slw::rhi::TextureSubresourceUpload uploads[3] = {
+        { 0u, 0u, 4u, 4u, mip0 },
+        { 1u, 0u, 2u, 2u, mip1 },
+        { 2u, 0u, 1u, 1u, mip2 },
+    };
+
+    slw::rhi::TextureDesc r8_desc{};
+    r8_desc.width = 4u;
+    r8_desc.height = 4u;
+    r8_desc.mip_levels = 3u;
+    r8_desc.format = slw::rhi::TextureFormat::R8Unorm;
+    r8_desc.usage = slw::rhi::k_texture_usage_sampled | slw::rhi::k_texture_usage_transfer_dst;
+    r8_desc.register_bindless = true;
+    r8_desc.debug_name = "test_r8_unorm";
+
+    auto r8_res = rhi.create_texture(r8_desc, uploads);
+    REQUIRE(r8_res.has_value());
+    CHECK(r8_res->is_valid());
+    CHECK(rhi.get_bindless_index(*r8_res) != slw::rhi::k_invalid_bindless_index);
+
+    // 4x4 Rgba16Float storage texture bound to expanded slot 15 (g_rwTex2D[16])
+    slw::rhi::TextureDesc rw_rgba_desc{};
+    rw_rgba_desc.width = 4u;
+    rw_rgba_desc.height = 4u;
+    rw_rgba_desc.format = slw::rhi::TextureFormat::Rgba16Float;
+    rw_rgba_desc.usage = slw::rhi::k_texture_usage_sampled | slw::rhi::k_texture_usage_storage;
+    rw_rgba_desc.register_bindless = false;
+    rw_rgba_desc.debug_name = "test_rw_rgba16f";
+
+    auto rw_rgba_res = rhi.create_texture(rw_rgba_desc);
+    REQUIRE(rw_rgba_res.has_value());
+    CHECK(rw_rgba_res->is_valid());
+    rhi.bind_global_rw_texture_2d(15u, *rw_rgba_res);
+
+    // 4x4 R16Float storage texture bound to expanded slot 7 (g_rwTex2DFloat[8])
+    slw::rhi::TextureDesc rw_r16_desc{};
+    rw_r16_desc.width = 4u;
+    rw_r16_desc.height = 4u;
+    rw_r16_desc.format = slw::rhi::TextureFormat::R16Float;
+    rw_r16_desc.usage = slw::rhi::k_texture_usage_sampled | slw::rhi::k_texture_usage_storage;
+    rw_r16_desc.register_bindless = false;
+    rw_r16_desc.debug_name = "test_rw_r16f";
+
+    auto rw_r16_res = rhi.create_texture(rw_r16_desc);
+    REQUIRE(rw_r16_res.has_value());
+    CHECK(rw_r16_res->is_valid());
+    rhi.bind_global_rw_texture_2d_float(7u, *rw_r16_res);
+
+    rhi.destroy_texture(*rw_r16_res);
+    rhi.destroy_texture(*rw_rgba_res);
+    rhi.destroy_texture(*r8_res);
+    rhi.shutdown();
+    DestroyWindow(hwnd);
+}
 #endif

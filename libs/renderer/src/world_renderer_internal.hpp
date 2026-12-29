@@ -904,6 +904,8 @@ inline rhi::TextureFormat map_gpu_format(formats::GpuTextureFormat fmt, bool is_
         return rhi::TextureFormat::Bc4Unorm;
     case formats::GpuTextureFormat::Bc5:
         return rhi::TextureFormat::Bc5Unorm;
+    case formats::GpuTextureFormat::R8Unorm:
+        return rhi::TextureFormat::R8Unorm;
     }
     return is_srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
 }

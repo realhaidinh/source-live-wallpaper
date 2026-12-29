@@ -22,7 +22,8 @@ inline constexpr uint32_t k_frames_in_flight = 2;
 inline constexpr uint32_t k_rt_ring_slots = 3;
 inline constexpr uint32_t k_rt_tlas_slots = 4; // 0..2 main world ring, 3 static 3D skybox
 inline constexpr uint32_t k_rt_geo_buffer_count = 6; // world_vb, world_ib, prop_vb, prop_ib, skinned_vb, skinned_rt_ib
-inline constexpr uint32_t k_rw_tex2d_slots = 16u; // Set 0 binding 21 RWTexture2D<float4> slots
+inline constexpr uint32_t k_rw_tex2d_slots = 16u;      // Set 0 binding 21 RWTexture2D<float4> slots
+inline constexpr uint32_t k_rw_tex2d_float_slots = 8u; // Set 0 binding 23 RWTexture2D<float> slots
 inline constexpr uint32_t k_max_bindless_textures = 2048;
 inline constexpr uint32_t k_max_push_constant_bytes = 128;
 
@@ -156,7 +157,7 @@ public:
     void bind_global_froxel_textures(TextureHandle scatter_a, TextureHandle scatter_b, TextureHandle integrated);
     // Updates Set 0 binding 21 slot [0..15] (RWTexture2D<float4>, UPDATE_AFTER_BIND).
     void bind_global_rw_texture_2d(uint32_t slot, TextureHandle handle);
-    // Updates Set 0 binding 23 slot [0..3] (RWTexture2D<float>, UPDATE_AFTER_BIND).
+    // Updates Set 0 binding 23 slot [0..7] (RWTexture2D<float>, UPDATE_AFTER_BIND).
     void bind_global_rw_texture_2d_float(uint32_t slot, TextureHandle handle);
     // Updates Set 0 binding 24 slot [0..3] (TLAS array: 0..2 main ring, 3 static sky3d); caller must ensure GPU is idle.
     void bind_global_tlas(uint32_t slot, AccelerationStructureHandle handle);

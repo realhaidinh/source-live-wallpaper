@@ -50,6 +50,8 @@ VkFormat to_vk_format(TextureFormat fmt) noexcept {
         return VK_FORMAT_B8G8R8A8_UNORM;
     case TextureFormat::Bgra8Srgb:
         return VK_FORMAT_B8G8R8A8_SRGB;
+    case TextureFormat::R8Unorm:
+        return VK_FORMAT_R8_UNORM;
     case TextureFormat::Rg8Snorm:
         return VK_FORMAT_R8G8_SNORM;
     case TextureFormat::B10G11R11Float:
@@ -839,7 +841,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 20: 2 sampled 3D images (froxel scatter ping-pong sampled, CS)
     //   binding 21: k_rw_tex2d_slots (16) storage 2D images (RWTexture2D<float4> for compute bloom/post/DDGI, CS|RayGen, UPDATE_AFTER_BIND)
     //   binding 22: 1 global storage buffer (CubemapProbeData[], FS)
-    //   binding 23: 4 storage 2D images (RWTexture2D<float> for Hi-Z/depth/contact shadow, CS, UPDATE_AFTER_BIND)
+    //   binding 23: k_rw_tex2d_float_slots (8) storage 2D images (RWTexture2D<float> for Hi-Z/depth/contact shadow/RT, CS|RayGen, UPDATE_AFTER_BIND)
     {
         constexpr uint32_t k_base_binding_count = 24u;
         constexpr uint32_t k_max_binding_count = 30u;
@@ -971,7 +973,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
         bindings[23].binding = 23;
         bindings[23].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        bindings[23].descriptorCount = 4;
+        bindings[23].descriptorCount = k_rw_tex2d_float_slots;
         bindings[23].stageFlags =
             VK_SHADER_STAGE_COMPUTE_BIT | (m_impl->supports_ray_tracing ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : 0u);
 

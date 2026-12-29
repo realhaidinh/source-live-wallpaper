@@ -119,6 +119,8 @@ uint64_t compute_gpu_slice_bytes(GpuTextureFormat fmt, uint32_t w, uint32_t h) n
     switch (fmt) {
     case GpuTextureFormat::Rgba8:
         return pixels * 4ull;
+    case GpuTextureFormat::R8Unorm:
+        return pixels;
     case GpuTextureFormat::Rg8Snorm:
         return pixels * 2ull;
     case GpuTextureFormat::Rgba16Float:
@@ -543,6 +545,8 @@ std::string_view gpu_texture_format_name(GpuTextureFormat fmt) noexcept {
         return "BC4";
     case GpuTextureFormat::Bc5:
         return "BC5";
+    case GpuTextureFormat::R8Unorm:
+        return "R8_UNORM";
     }
     return "UNKNOWN";
 }

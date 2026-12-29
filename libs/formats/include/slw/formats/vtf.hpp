@@ -77,6 +77,7 @@ enum class GpuTextureFormat : uint8_t {
     Bc3,         // Pass-through DXT5
     Bc4,         // Pass-through ATI1N
     Bc5,         // Pass-through ATI2N (normal maps)
+    R8Unorm,     // Single-channel 8-bit unsigned normalized (e.g. synthesized roughness maps)
 };
 
 [[nodiscard]] std::string_view vtf_image_format_name(VtfImageFormat fmt) noexcept;

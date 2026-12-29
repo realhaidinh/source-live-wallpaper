@@ -289,7 +289,7 @@ struct PropDrawData
 [[vk::binding(20, 0)]] Texture3D<float4> g_froxelScatterSampled[2];
 [[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[16];
 [[vk::binding(22, 0)]] StructuredBuffer<CubemapProbeData> g_cubemapProbes;
-[[vk::binding(23, 0)]] RWTexture2D<float> g_rwTex2DFloat[4];
+[[vk::binding(23, 0)]] RWTexture2D<float> g_rwTex2DFloat[8];
 #if defined(SLW_RT_CONTACT) || defined(SLW_RT_PIPELINE)
 [[vk::binding(24, 0)]] RaytracingAccelerationStructure g_tlas[4];
 #endif
