@@ -536,7 +536,9 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
 
 void WorldRenderer::Impl::destroy_pipelines() {
     if (!rhi) return;
-    destroy_rt_resources();
+    ddgi_volume.shutdown();
+    destroy_rt_resources(false);
+    rt_pipeline.shutdown();
     rt_scene.shutdown();
     destroy_msaa_pipelines();
     auto kill = [&](rhi::PipelineHandle& p, VkPipeline& raw) {
@@ -1018,6 +1020,10 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         if (auto rt_init = m_impl->rt_scene.initialize(rhi, shader_dir); !rt_init) {
             shutdown();
             return rt_init;
+        }
+        if (auto ddgi_init = m_impl->ddgi_volume.initialize(rhi, shader_dir); !ddgi_init) {
+            shutdown();
+            return ddgi_init;
         }
         auto load_rt_spv = [&](const char* name, std::vector<std::byte>& dst) -> VoidResult {
             auto r = rhi::vk::load_spirv_file(shader_dir / name);
@@ -1785,6 +1791,7 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
     }
 
     const bool shadows_changed = cfg.shadow_quality != m_impl->graphics.shadow_quality;
+    const bool ddgi_changed = cfg.ddgi_quality != m_impl->graphics.ddgi_quality;
     m_impl->graphics = cfg;
     m_impl->froxel_history_reset_pending = true;
 
@@ -1792,6 +1799,13 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
         ensure_idle();
         if (auto sr = m_impl->ensure_shadow_resources(); !sr) {
             return sr;
+        }
+    }
+    if (ddgi_changed ||
+        (cfg.ddgi_quality != DdgiQuality::Off && m_impl->rhi->supports_ray_tracing() && !m_impl->ddgi_volume.is_ready())) {
+        ensure_idle();
+        if (auto dr = m_impl->ensure_ddgi_resources(); !dr) {
+            return dr;
         }
     }
     if (m_impl->target_width > 0 && m_impl->target_height > 0) {

@@ -1,6 +1,7 @@
 #include "common/types.hlsli"
 #include "common/clustered.hlsli"
 #include "common/materials.hlsli"
+#include "common/ddgi.hlsli"
 
 [[vk::push_constant]]
 WorldPushConstants g_pc;
@@ -100,15 +101,26 @@ float4 PSMain(VSOutput input) : SV_Target0
     {
         float3 lm = g_textures[wd.lightmapTexIndex].Sample(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], input.lightmapUv).rgb;
-        lm = ShadowBakedDiffuse(lm, input.worldPos, normalize(input.worldNormal), input.viewDepth, wd.flags, input.position.xy);
+        float3 geomNormal = normalize(input.worldNormal);
+        lm = ShadowBakedDiffuse(lm, input.worldPos, geomNormal, input.viewDepth, wd.flags, input.position.xy);
 #ifndef SLW_WORLD_BAKED
         if ((wd.flags & SLW_MAT_SKY3D) == 0u &&
             (g_frame.lightCountsAndFlags.w > 0u || (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_HAS_NONBAKED_DIR) != 0u))
         {
             lm += EvalClusteredWorldDiffuse(
-                input.position.xy, input.viewDepth, input.worldPos, normalize(input.worldNormal));
+                input.position.xy, input.viewDepth, input.worldPos, geomNormal);
         }
 #endif
+        if ((wd.flags & SLW_MAT_SKY3D) == 0u && (g_frame.postMeta.w & SLW_FRAME_META_DDGI) != 0u)
+        {
+            float3 toCam = g_frame.camPosAndTime.xyz - input.worldPos;
+            float toCamLen = length(toCam);
+            float3 ddgiV = (toCamLen > 1e-4f) ? (toCam / toCamLen) : float3(0.0f, 0.0f, 1.0f);
+            float4 ddgiDyn = SampleDdgiIrradiance(
+                input.worldPos, geomNormal, geomNormal, ddgiV,
+                g_frame.ddgiTexMeta.y, g_frame.ddgiTexMeta.z, g_frame.ddgiTexMeta.w);
+            lm += ddgiDyn.rgb * (ddgiDyn.a * g_frame.ddgiParams.z);
+        }
         finalRgb = baseRgb * lm;
     }
 
@@ -486,6 +498,19 @@ float4 PSMain(VSOutput input) : SV_Target0
         {
             lm += EvalClusteredWorldDiffuse(
                 input.position.xy, input.viewDepth, input.worldPos, shadingNormal);
+        }
+#endif
+#if !defined(SLW_PLANAR_CLIP)
+        if (!monitor && (wd.flags & SLW_MAT_SKY3D) == 0u &&
+            (g_frame.postMeta.w & SLW_FRAME_META_DDGI) != 0u)
+        {
+            float3 toCam = g_frame.camPosAndTime.xyz - input.worldPos;
+            float toCamLen = length(toCam);
+            float3 ddgiV = (toCamLen > 1e-4f) ? (toCam / toCamLen) : float3(0.0f, 0.0f, 1.0f);
+            float4 ddgiDyn = SampleDdgiIrradiance(
+                input.worldPos, shadingNormal, geomNormal, ddgiV,
+                g_frame.ddgiTexMeta.y, g_frame.ddgiTexMeta.z, g_frame.ddgiTexMeta.w);
+            lm += ddgiDyn.rgb * (ddgiDyn.a * g_frame.ddgiParams.z);
         }
 #endif
 

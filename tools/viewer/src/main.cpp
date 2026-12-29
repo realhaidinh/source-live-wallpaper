@@ -699,14 +699,18 @@ int main(int argc, char** argv) {
         }
         const auto cap_info = rhi.get_vk_texture(*cap_tex);
 
-        for (uint32_t frame = 0; frame < std::max(1u, opt.max_frames); ++frame) {
+        const uint32_t ddgi_warmup_frames =
+            (opt.graphics.ddgi_quality != slw::DdgiQuality::Off && rhi.supports_ray_tracing()) ? 12u : 0u;
+        const uint32_t total_frames = std::max(1u, opt.max_frames) + ddgi_warmup_frames;
+        for (uint32_t frame = 0; frame < total_frames; ++frame) {
+            const uint32_t sim_frame = (frame >= ddgi_warmup_frames) ? (frame - ddgi_warmup_frames) : 0u;
             slw::renderer::AtmosphereParams atmo{};
             atmo.time_seconds = opt.anim_time > 0.0f ? opt.anim_time : opt.sim_time;
-            atmo.time_seconds += static_cast<float>(frame * slw::sim::k_sim_dt);
+            atmo.time_seconds += static_cast<float>(sim_frame * slw::sim::k_sim_dt);
             if (frame > 0) atmo.delta_time_seconds = static_cast<float>(slw::sim::k_sim_dt);
             atmo.debug_clusters = opt.debug_clusters;
             if (use_local_sim) {
-                if (frame > 0) {
+                if (frame > ddgi_warmup_frames) {
                     sim_world.step(slw::sim::k_sim_dt);
                     sim_world.write_snapshot(sim_snap);
                 }

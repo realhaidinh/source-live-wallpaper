@@ -67,6 +67,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
     bool& rt_materials_active = ctx.rt_materials_active;
     bool& rt_water_active = ctx.rt_water_active;
     const bool rt_half_res = ctx.rt_half_res;
+    bool& ddgi_active = ctx.ddgi_active;
     const uint32_t rt_refl_w = ctx.rt_refl_w;
     const uint32_t rt_refl_h = ctx.rt_refl_h;
     const bool contact_depth = ctx.contact_depth;
@@ -448,7 +449,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
     }
 
     bool rt_tlas_ready = false;
-    if (rt_contact_active || rt_materials_active || rt_water_active) {
+    if (rt_contact_active || rt_materials_active || rt_water_active || ddgi_active) {
         scratch_rt_brushes.clear();
         scratch_rt_props.clear();
         scratch_rt_skinned.clear();
@@ -489,10 +490,12 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             rt_contact_active = false;
             rt_materials_active = false;
             rt_water_active = false;
-            // Clear stale SLW_FRAME_META_RT_* bits in GPU FrameGlobals so shaders never sample untraced RT targets.
+            ddgi_active = false;
+            // Clear stale SLW_FRAME_META_RT_* and DDGI bits in GPU FrameGlobals so shaders never sample untraced targets.
             if (fg_buf != VK_NULL_HANDLE) {
                 fg.shadow_and_vol_meta.w &=
                     ~(k_frame_meta_flag_rt_contact | k_frame_meta_flag_rt_reflect | k_frame_meta_flag_rt_water);
+                fg.post_meta.w &= ~k_frame_meta_flag_ddgi;
                 VkBufferMemoryBarrier2 pre_clr{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
                 pre_clr.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit |
@@ -526,6 +529,11 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 vkCmdPipelineBarrier2(cmd, &dep_post);
             }
         }
+    }
+
+    // DDGI probe trace + irradiance/visibility/relocation compute passes (runs right after TLAS update, before Pass A).
+    if (rt_tlas_ready && ddgi_active) {
+        ddgi_volume.record_update(cmd, rt_pipeline, draw_ring_slot, rt_scene.has_sky3d_tlas(), ctx.ddgi_warmup_iters);
     }
 
     // Opaque 1x RT prepass (Depth + Normal/ReflectMask) + VK_KHR_ray_tracing_pipeline dispatch for

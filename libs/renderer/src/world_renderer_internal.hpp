@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ddgi_volume.hpp"
 #include "rt_pipeline.hpp"
 #include "rt_scene.hpp"
 #include "slw/core/log.hpp"
@@ -1061,6 +1062,8 @@ struct FrameRecordContext {
     bool rt_materials_active = false;
     bool rt_water_active = false;
     bool rt_half_res = false;
+    bool ddgi_active = false;
+    uint32_t ddgi_warmup_iters = 1u;
     uint32_t rt_refl_w = 0u;
     uint32_t rt_refl_h = 0u;
 
@@ -1291,6 +1294,7 @@ struct WorldRenderer::Impl {
     std::filesystem::path rt_shader_dir;
     RtScene rt_scene{};
     RtPipeline rt_pipeline{};
+    DdgiVolume ddgi_volume{};
     rhi::PipelineHandle rt_prepass_world_cull_pipe{};
     rhi::PipelineHandle rt_prepass_world_nocull_pipe{};
     rhi::PipelineHandle rt_prepass_prop_cull_pipe{};
@@ -1665,8 +1669,9 @@ struct WorldRenderer::Impl {
     void destroy_targets();
     void destroy_scene_resources();
     VoidResult recreate_targets_locked(uint32_t width, uint32_t height);
-    void destroy_rt_resources();
+    void destroy_rt_resources(bool keep_pipeline = false);
     VoidResult ensure_rt_resources(uint32_t full_w, uint32_t full_h, uint32_t refl_w, uint32_t refl_h);
+    VoidResult ensure_ddgi_resources();
     void ensure_lut_texture();
 
     // Pipeline lifecycle (world_renderer.cpp)

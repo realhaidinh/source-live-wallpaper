@@ -891,7 +891,7 @@ VoidResult WorldRenderer::Impl::recreate_targets_locked(uint32_t width, uint32_t
     return {};
 }
 
-void WorldRenderer::Impl::destroy_rt_resources() {
+void WorldRenderer::Impl::destroy_rt_resources(bool keep_pipeline) {
     if (!rhi) return;
     auto kill_tex = [&](rhi::TextureHandle& t) {
         if (t.is_valid()) {
@@ -920,12 +920,33 @@ void WorldRenderer::Impl::destroy_rt_resources() {
     kill_pipe(rt_prepass_skinned_cull_pipe, vk_rt_prepass_skinned_cull_pipe);
     kill_pipe(rt_prepass_skinned_nocull_pipe, vk_rt_prepass_skinned_nocull_pipe);
     kill_pipe(rt_water_prepass_pipe, vk_rt_water_prepass_pipe);
-    rt_pipeline.shutdown();
+    if (!keep_pipeline && !ddgi_volume.is_ready()) {
+        rt_pipeline.shutdown();
+    }
     rt_targets_w = 0u;
     rt_targets_h = 0u;
     rt_refl_w = 0u;
     rt_refl_h = 0u;
     rt_targets_allocated = false;
+}
+
+VoidResult WorldRenderer::Impl::ensure_ddgi_resources() {
+    if (!rhi || !rhi->supports_ray_tracing()) {
+        return {};
+    }
+    if (graphics.ddgi_quality == DdgiQuality::Off) {
+        ddgi_volume.release_resources();
+        if (!rt_targets_allocated && rt_pipeline.is_initialized()) {
+            rt_pipeline.shutdown();
+        }
+        return {};
+    }
+    if (!rt_pipeline.is_initialized()) {
+        if (auto r = rt_pipeline.initialize(*rhi, rt_shader_dir); !r) {
+            return r;
+        }
+    }
+    return ddgi_volume.ensure_resources(graphics.ddgi_quality);
 }
 
 VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t full_h, uint32_t refl_w,
@@ -938,10 +959,12 @@ VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t fu
         return {};
     }
     rhi->wait_idle();
-    destroy_rt_resources();
+    destroy_rt_resources(true);
 
-    if (auto r = rt_pipeline.initialize(*rhi, rt_shader_dir); !r) {
-        return r;
+    if (!rt_pipeline.is_initialized()) {
+        if (auto r = rt_pipeline.initialize(*rhi, rt_shader_dir); !r) {
+            return r;
+        }
     }
 
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, sizeof(GpuWorldVertex) } };

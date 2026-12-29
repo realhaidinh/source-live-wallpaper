@@ -2,6 +2,7 @@
 #include "common/clustered.hlsli"
 #include "common/materials.hlsli"
 #include "common/chemical.hlsli"
+#include "common/ddgi.hlsli"
 
 [[vk::push_constant]]
 PropPushConstants g_pc;
@@ -278,6 +279,12 @@ float4 PSMain(VSOutput input) : SV_Target0
             (((pd.flags & SLW_MAT_SELF_ILLUM) != 0u) &&
              ((pd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u) &&
              ((pd.extraFlags & SLW_PROP_SELFILLUM_FRESNEL) != 0u));
+#ifndef SLW_PLANAR_CLIP
+        if ((pd.flags & SLW_MAT_SKY3D) == 0u && (g_frame.postMeta.w & SLW_FRAME_META_DDGI) != 0u)
+        {
+            needViewDir = true;
+        }
+#endif
         float3 V = needViewDir ? ComputePropViewDir(input.worldPos, pd.flags) : float3(0.0f, 0.0f, 1.0f);
 
         // Pre-fetch $phong / $rimlight parameters once so clustered diffuse + specular share a single loop.
@@ -308,6 +315,13 @@ float4 PSMain(VSOutput input) : SV_Target0
             {
                 vhvIrradiance += EvalClusteredWorldDiffuse(
                     input.position.xy, input.viewDepth, input.worldPos, n);
+                if ((g_frame.postMeta.w & SLW_FRAME_META_DDGI) != 0u)
+                {
+                    float4 ddgiDyn = SampleDdgiIrradiance(
+                        input.worldPos, n, geomN, V,
+                        g_frame.ddgiTexMeta.y, g_frame.ddgiTexMeta.z, g_frame.ddgiTexMeta.w);
+                    vhvIrradiance += ddgiDyn.rgb * (ddgiDyn.a * g_frame.ddgiParams.z);
+                }
             }
 #endif
             litRgb = baseRgb * vhvIrradiance;
@@ -346,6 +360,13 @@ float4 PSMain(VSOutput input) : SV_Target0
             }
             else
             {
+                if ((g_frame.postMeta.w & SLW_FRAME_META_DDGI) != 0u)
+                {
+                    float4 ddgiFull = SampleDdgiIrradiance(
+                        input.worldPos, n, geomN, V,
+                        g_frame.ddgiTexMeta.x, g_frame.ddgiTexMeta.z, g_frame.ddgiTexMeta.w);
+                    irradiance = lerp(irradiance, ddgiFull.rgb, ddgiFull.a);
+                }
                 if ((pd.extraFlags & SLW_PROP_PHONG) != 0u)
                 {
                     float3 clusteredDiff;

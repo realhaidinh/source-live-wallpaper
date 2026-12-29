@@ -905,8 +905,10 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     const bool want_rt_contact = (gfx.shadow_quality == ShadowQuality::RtContact);
     const bool want_rt_water = (gfx.water_detail == WaterDetail::RayTraced);
     const bool want_rt_materials = gfx.rt_material_reflections;
+    const bool want_rt_ddgi = (gfx.ddgi_quality != DdgiQuality::Off);
     const bool has_rt_hw = rhi->supports_ray_tracing();
-    if ((want_rt_contact || want_rt_water || want_rt_materials) && !has_rt_hw && !m_impl->rt_fallback_warned) {
+    if ((want_rt_contact || want_rt_water || want_rt_materials || want_rt_ddgi) && !has_rt_hw &&
+        !m_impl->rt_fallback_warned) {
         log::warn(
             "Hardware RT requested but GPU lacks VK_KHR_ray_tracing_pipeline; falling back to raster/planar/cubemap");
         m_impl->rt_fallback_warned = true;
@@ -922,6 +924,16 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     const auto [rt_refl_w, rt_refl_h] =
         rt_half_res ? rt_detail::compute_half_res_extent(rw, rh) : std::pair<uint32_t, uint32_t>{ rw, rh };
 
+    if (want_rt_ddgi && has_rt_hw && (!m_impl->ddgi_volume.is_ready() || !m_impl->rt_pipeline.is_initialized())) {
+        rhi->wait_idle();
+        if (auto dr = m_impl->ensure_ddgi_resources(); !dr) {
+            log::warn("Failed to initialize DDGI resources ({}); disabling DDGI for this frame", dr.error().message);
+        }
+    } else if (!want_rt_ddgi && m_impl->ddgi_volume.is_ready()) {
+        rhi->wait_idle();
+        (void)m_impl->ensure_ddgi_resources();
+    }
+
     if (rt_contact_active || rt_materials_active || rt_water_active) {
         if (auto rr = m_impl->ensure_rt_resources(rw, rh, rt_refl_w, rt_refl_h); !rr) {
             log::warn("Failed to initialize RT pipeline resources ({}); disabling RT for this frame",
@@ -932,8 +944,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         }
     } else if (m_impl->rt_targets_allocated) {
         rhi->wait_idle();
-        m_impl->destroy_rt_resources();
+        m_impl->destroy_rt_resources(m_impl->ddgi_volume.is_ready());
     }
+
+    const bool ddgi_active = m_impl->has_scene && want_rt_ddgi && has_rt_hw && m_impl->rt_scene.has_valid_tlas() &&
+                             m_impl->rt_pipeline.is_initialized() && m_impl->ddgi_volume.is_ready();
     const bool contact_depth =
         m_impl->has_scene && has_active_sun && effective_ss_contact && m_impl->shadow_atlas_tex.is_valid();
     const bool use_shadow_atlas =
@@ -1282,9 +1297,19 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
         fg.screen_godray_params =
             glm::vec4(sun_uv.x, sun_uv.y, in_front ? 1.0f : 0.0f, ov_godray_strength * active_sun_intensity);
     }
+    if (ddgi_active) {
+        m_impl->ddgi_volume.begin_frame(camera.origin, basis.forward);
+        const DdgiGpuParams ddgi_p = m_impl->ddgi_volume.gpu_params();
+        fg.ddgi_origin_and_spacing = glm::vec4(ddgi_p.world_origin, ddgi_p.spacing);
+        fg.ddgi_dims_and_rays = glm::ivec4(ddgi_p.dims, static_cast<int32_t>(ddgi_p.rays_per_probe));
+        fg.ddgi_scroll_and_flags = glm::ivec4(ddgi_p.scroll_offset, ddgi_p.active ? 1 : 0);
+        fg.ddgi_tex_meta = glm::uvec4(ddgi_p.full_irr_tex_idx, ddgi_p.dyn_irr_tex_idx, ddgi_p.vis_tex_idx,
+                                      ddgi_p.probe_data_tex_idx);
+        fg.ddgi_params = glm::vec4(0.08f * ddgi_p.spacing, 0.25f * ddgi_p.spacing, 1.0f, ddgi_p.hysteresis);
+    }
     // Only expose hdr_refract_bindless when Pass A will actually resolve & transition hdr_refract this frame.
     fg.post_meta = glm::uvec4(need_refraction ? m_impl->hdr_refract_bindless : 0xFFFFFFFFu, m_impl->lut_bindless,
-                              m_impl->cubemap_probe_count, 0u);
+                              m_impl->cubemap_probe_count, ddgi_active ? k_frame_meta_flag_ddgi : 0u);
     fg.color_grade_params = glm::vec4(gfx.lut_strength, gfx.vignette_strength, gfx.rcas_strength, m_impl->lut_size);
     if (atmosphere && atmosphere->rotor_wash.active && atmosphere->rotor_wash.strength > 1e-4f) {
         const auto& rw_state = atmosphere->rotor_wash;
@@ -1719,6 +1744,8 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     ctx.rt_materials_active = rt_materials_active;
     ctx.rt_water_active = rt_water_active;
     ctx.rt_half_res = rt_half_res;
+    ctx.ddgi_active = ddgi_active;
+    ctx.ddgi_warmup_iters = 1u;
     ctx.rt_refl_w = rt_refl_w;
     ctx.rt_refl_h = rt_refl_h;
     ctx.contact_depth = contact_depth;
