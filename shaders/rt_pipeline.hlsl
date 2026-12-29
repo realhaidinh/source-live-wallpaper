@@ -9,6 +9,7 @@ struct ReflectPayload
 {
     float3 color;
     uint   hit; // 0 = miss, 1 = hit
+    float  hitT;
 };
 
 struct ShadowPayload
@@ -63,26 +64,29 @@ float3 EvalAmbientCubeRt(float3 n, PropLightingEntry entry)
     return n2.x * x + n2.y * y + n2.z * z;
 }
 
-float3 EvalDynamicLightsRt(float3 worldPos, float3 N)
+float3 EvalLightsRt(float3 worldPos, float3 N, bool includeBaked, bool halfLambert)
 {
     float3 accum = float3(0.0f, 0.0f, 0.0f);
-    // Directional non-baked lights
+    // Directional lights
     uint dirCount = g_frame.lightCountsAndFlags.y;
     uint dirOffset = g_frame.lightCountsAndFlags.z;
     for (uint d = 0u; d < dirCount; ++d)
     {
         GpuLightData L = g_lights[dirOffset + d];
-        if ((L.flags & SLW_LIGHT_FLAG_ENABLED) == 0u || (L.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
-        float ndl = saturate(dot(N, L.position));
+        if ((L.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
+        if (!includeBaked && (L.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+        float ndlRaw = dot(N, L.position);
+        float ndl = halfLambert ? pow(saturate(ndlRaw * 0.5f + 0.5f), 2.0f) : saturate(ndlRaw);
         accum += L.color * ndl;
     }
 
-    // Non-baked point/spot lights (outside screen-space cluster frustum, so cull by sphere directly)
-    uint totalLights = min(g_frame.lightCountsAndFlags.x, 128u);
-    for (uint i = 0u; i < totalLights; ++i)
+    // Point/spot lights (non-baked are sorted first in [0..w), baked follow in [w..dirOffset))
+    uint limit = includeBaked ? min(dirOffset, 128u) : min(g_frame.lightCountsAndFlags.w, 128u);
+    for (uint i = 0u; i < limit; ++i)
     {
         GpuLightData L = g_lights[i];
-        if ((L.flags & SLW_LIGHT_FLAG_ENABLED) == 0u || (L.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
+        if ((L.flags & SLW_LIGHT_FLAG_ENABLED) == 0u) continue;
+        if (!includeBaked && (L.flags & SLW_LIGHT_FLAG_BAKED_LM) != 0u) continue;
         if (L.type == SLW_LIGHT_DIRECTIONAL) continue;
 
         float3 toLight = L.position - worldPos;
@@ -93,7 +97,8 @@ float3 EvalDynamicLightsRt(float3 worldPos, float3 N)
         float invDist = rsqrt(distSq);
         float dist = distSq * invDist;
         float3 dir = toLight * invDist;
-        float ndl = saturate(dot(N, dir));
+        float ndlRaw = dot(N, dir);
+        float ndl = halfLambert ? pow(saturate(ndlRaw * 0.5f + 0.5f), 2.0f) : saturate(ndlRaw);
         if (ndl <= 0.0f) continue;
 
         float denom = L.constantAttn + L.linearAttn * dist + L.quadraticAttn * distSq;
@@ -195,11 +200,12 @@ float LinearizeDepthRt(float ndcDepth, float zNear, float zFar)
     return (zNear * zFar) / max(zFar - ndcDepth * (zFar - zNear), 1e-4f);
 }
 
-float3 TraceReflectionRay(float3 origin, float3 reflDir, float viewDepth)
+float3 TraceReflectionRayWithDist(float3 origin, float3 reflDir, float viewDepth, out float outHitT)
 {
     ReflectPayload payload;
     payload.color = float3(0.0f, 0.0f, 0.0f);
     payload.hit = 0u;
+    payload.hitT = g_pc.maxReflectDist;
 
     RayDesc ray;
     ray.Origin = origin;
@@ -219,8 +225,11 @@ float3 TraceReflectionRay(float3 origin, float3 reflDir, float viewDepth)
 
     if (payload.hit != 0u)
     {
+        outHitT = payload.hitT;
         return payload.color;
     }
+
+    outHitT = g_pc.maxReflectDist;
 
     // Main-world miss -> optional 3D skybox TLAS (slot 3), then 6-face 2D skybox fallback
     if ((g_pc.flags & 1u) != 0u)
@@ -248,6 +257,12 @@ float3 TraceReflectionRay(float3 origin, float3 reflDir, float viewDepth)
     }
 
     return Sample2DSkyboxRt(reflDir);
+}
+
+float3 TraceReflectionRay(float3 origin, float3 reflDir, float viewDepth)
+{
+    float ignoredHitT = 0.0f;
+    return TraceReflectionRayWithDist(origin, reflDir, viewDepth, ignoredHitT);
 }
 
 // -----------------------------------------------------------------------------
@@ -387,14 +402,54 @@ void RayGenOpaqueReflect()
     float3 R = reflect(V, N);
 
     float3 origin = worldPos + N * max(0.5f, viewDist * 0.001f);
-    float3 col = TraceReflectionRay(origin, R, viewDist);
+    float hitT = g_pc.maxReflectDist;
+    float3 col = TraceReflectionRayWithDist(origin, R, viewDist, hitT);
+
+    // Suppress concave-mirror focal caustics (when a smooth concave wall focuses reflected rays
+    // near hitT == R/2, horizontal magnification explodes). Smoothly fade RT confidence into the
+    // cubemap only inside the focal caustic zone while keeping normal reflections 100% sharp.
+    float confidence = 1.0f;
+    if (hitT < g_pc.maxReflectDist * 0.95f && srcPx.x >= 2u && srcPx.x + 2u < g_pc.fullExtent.x)
+    {
+        uint2 pxL = uint2(srcPx.x - 2u, srcPx.y);
+        uint2 pxR = uint2(srcPx.x + 2u, srcPx.y);
+        float4 nL = g_textures[g_pc.normalMaskTexIdx].Load(int3(pxL, 0));
+        float4 nR = g_textures[g_pc.normalMaskTexIdx].Load(int3(pxR, 0));
+        if (nL.w > 1e-3f && nR.w > 1e-3f)
+        {
+            float dL = g_textures[g_pc.depthTexIdx].Load(int3(pxL, 0)).r;
+            float dR = g_textures[g_pc.depthTexIdx].Load(int3(pxR, 0)).r;
+            if (dL < 0.99999f && dR < 0.99999f)
+            {
+                float3 nLu = normalize(nL.xyz);
+                float3 nRu = normalize(nR.xyz);
+                if (dot(nLu, N) > 0.97f && dot(nRu, N) > 0.97f)
+                {
+                    float3 pL = ReconstructWorldPos((float2(pxL) + 0.5f) / float2(g_pc.fullExtent), dL);
+                    float3 pR = ReconstructWorldPos((float2(pxR) + 0.5f) / float2(g_pc.fullExtent), dR);
+                    float3 dP = pR - pL;
+                    float dpSq = dot(dP, dP);
+                    if (dpSq > 1e-4f && dpSq < 1024.0f)
+                    {
+                        float concaveKappa = max(0.0f, -dot(nRu - nLu, dP) / dpSq);
+                        if (concaveKappa > 1e-4f)
+                        {
+                            float conv = abs(1.0f - 2.0f * concaveKappa * hitT);
+                            confidence = smoothstep(0.15f, 0.55f, conv);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Soft-compress extreme HDR sky fireflies on high-frequency bumped surfaces (no TAA/denoiser).
     float peak = max(col.r, max(col.g, col.b));
     if (peak > 2.5f)
     {
         col *= (2.5f + (peak - 2.5f) / (1.0f + (peak - 2.5f) * 0.5f)) / peak;
     }
-    g_rwTex2D[g_pc.outRwSlot][px] = float4(col, 1.0f);
+    g_rwTex2D[g_pc.outRwSlot][px] = float4(col, confidence);
 }
 
 [shader("raygeneration")]
@@ -620,7 +675,7 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], lmUv, 0.0f).rgb;
         if (!isSky3D)
         {
-            lm += EvalDynamicLightsRt(hitPos, worldN);
+            lm += EvalLightsRt(hitPos, worldN, false, false);
         }
         rgb = baseRgb * lm;
         if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
@@ -633,6 +688,7 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
     uint fogFlags = geom.matFlags | (isSky3D ? SLW_MAT_SKY3D : 0u);
     payload.color = EvalFog(hitPos, RayTCurrent(), rgb, fogFlags);
     payload.hit = 1u;
+    payload.hitT = RayTCurrent();
 }
 
 [shader("closesthit")]
@@ -699,7 +755,9 @@ void ClosestHitRigidProp(inout ReflectPayload payload, in BuiltInTriangleInterse
         }
         else
         {
-            irr += EvalDynamicLightsRt(hitPos, worldN);
+            bool includeBaked = (geom.matFlags & SLW_MAT_PROP_VHV) == 0u;
+            bool halfLambert = (geom.matFlags & SLW_MAT_HALF_LAMBERT) != 0u;
+            irr += EvalLightsRt(hitPos, worldN, includeBaked, halfLambert);
         }
         rgb = baseRgb * irr;
         if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
@@ -712,6 +770,7 @@ void ClosestHitRigidProp(inout ReflectPayload payload, in BuiltInTriangleInterse
     uint fogFlags = geom.matFlags | (isSky3D ? SLW_MAT_SKY3D : 0u);
     payload.color = EvalFog(hitPos, RayTCurrent(), rgb, fogFlags);
     payload.hit = 1u;
+    payload.hitT = RayTCurrent();
 }
 
 [shader("closesthit")]
@@ -754,7 +813,8 @@ void ClosestHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleInter
     else
     {
         PropLightingEntry entry = g_propLights[geom.lightmapOrLightEntry];
-        float3 irr = EvalAmbientCubeRt(worldN, entry) + EvalDynamicLightsRt(hitPos, worldN);
+        bool halfLambert = (geom.matFlags & SLW_MAT_HALF_LAMBERT) != 0u;
+        float3 irr = EvalAmbientCubeRt(worldN, entry) + EvalLightsRt(hitPos, worldN, true, halfLambert);
         rgb = baseRgb * irr;
         if ((geom.matFlags & SLW_MAT_SELF_ILLUM) != 0u &&
             (geom.matFlags & (SLW_MAT_ALPHA_TEST | SLW_MAT_TRANSLUCENT)) == 0u)
@@ -765,4 +825,5 @@ void ClosestHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleInter
 
     payload.color = EvalFog(hitPos, RayTCurrent(), rgb, geom.matFlags);
     payload.hit = 1u;
+    payload.hitT = RayTCurrent();
 }

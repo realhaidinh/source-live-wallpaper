@@ -134,6 +134,14 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         }
         return;
     }
+    if (util::equals_ignore_case(ev.input, "SetParentAttachment")) {
+        set_parent_attachment(handle, ev.parameter, false);
+        return;
+    }
+    if (util::equals_ignore_case(ev.input, "SetParentAttachmentMaintainOffset")) {
+        set_parent_attachment(handle, ev.parameter, true);
+        return;
+    }
     if (util::equals_ignore_case(ev.input, "ClearParent")) {
         detach_parent();
         return;

@@ -688,7 +688,7 @@ TEST_CASE("FrustumCullSoa matches FrustumPlanes::intersects_aabb across sizes, b
 
 TEST_CASE("SLWC v18 round-trip preserves 4-way blend weights and Black Mesa material fields and rejects v17") {
     TempDirGuard tmp("slwc_v18");
-    CHECK(slw::scene::k_scene_cache_version == 20u);
+    CHECK(slw::scene::k_scene_cache_version == 21u);
 
     slw::scene::WorldScene src{};
     src.map_name = "bms_test_v18";
@@ -1123,6 +1123,11 @@ TEST_CASE("Optional real Black Mesa seated lobby guard and HECU weapon geometry"
         CHECK(guard_pos.x == doctest::Approx(384.0f));
         CHECK(guard_pos.y == doctest::Approx(679.0f));
         CHECK(guard_pos.z == doctest::Approx(512.0f));
+        const auto grip = world.find_first_handle_by_target("sci06_clipboard_grip");
+        REQUIRE((grip != entt::null));
+        const auto* grip_link = world.registry().try_get<slw::ecs::ParentLink>(grip);
+        REQUIRE(grip_link != nullptr);
+        CHECK(grip_link->parent_attachment >= 0);
 
         // Verify surface-tagged solid world BVH (used by daemon audio path) grounds lobby floors
         // with upward-facing CCW normals and preserves per-material surface IDs.
@@ -1267,7 +1272,7 @@ TEST_CASE("SceneCache v19 round-trips base_tex_fps and is_chemical_water") {
 
 TEST_CASE("SLWC v20 round-trips particle systems, sheet sequences, effect metadata, and rejects v19") {
     TempDirGuard tmp("slwc_v20");
-    CHECK(slw::scene::k_scene_cache_version == 20u);
+    CHECK(slw::scene::k_scene_cache_version == 21u);
 
     slw::scene::WorldScene src{};
     src.map_name = "maps/test_effects_v20.bsp";

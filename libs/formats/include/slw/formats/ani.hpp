@@ -204,6 +204,13 @@ struct SequenceDesc {
     [[nodiscard]] bool is_delta() const noexcept { return (flags & k_studio_delta) != 0u; }
 };
 
+struct AttachmentDesc {
+    std::string name;
+    int32_t bone = -1;
+    glm::vec3 local_pos{ 0.0f };
+    glm::quat local_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+};
+
 struct IncludeModelRef {
     std::string label;
     std::string path;
@@ -216,6 +223,7 @@ struct ParsedSkeleton {
     std::string anim_block_file_name;
 
     std::vector<BoneDesc> bones;
+    std::vector<AttachmentDesc> attachments;
     std::vector<PoseParamDesc> pose_params;
     std::vector<TrackBankBinding> track_banks;
     std::vector<AnimClip> anims;
@@ -236,6 +244,7 @@ struct ParsedSkeleton {
     void rebuild_autoplay_delta_cache();
 
     [[nodiscard]] int32_t find_bone(std::string_view name) const noexcept;
+    [[nodiscard]] int32_t find_attachment(std::string_view name) const noexcept;
     [[nodiscard]] int32_t find_sequence(std::string_view name) const noexcept;
     [[nodiscard]] int32_t find_pose_param(std::string_view name) const noexcept;
     [[nodiscard]] float sequence_duration(int32_t seq_idx) const noexcept;

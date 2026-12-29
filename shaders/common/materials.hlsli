@@ -182,6 +182,7 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
     float invDepthSigma = rcp(max(linFrag * 0.05f, 4.0f));
 
     float3 sumCol = float3(0.0f, 0.0f, 0.0f);
+    float sumA = 0.0f;
     float sumW = 0.0f;
     [unroll]
     for (int dy = 0; dy <= 1; ++dy)
@@ -191,7 +192,7 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
         {
             int2 p = clamp(basePx + int2(dx, dy), int2(0, 0), rtMax);
             float4 s = g_textures[rtTexIdx].Load(int3(p, 0));
-            if (s.a < 0.5f) continue;
+            if (s.a <= 1e-3f) continue;
 
             float bw = ((dx == 0) ? (1.0f - f.x) : f.x) * ((dy == 0) ? (1.0f - f.y) : f.y);
             float w = max(bw, 1e-3f);
@@ -210,6 +211,7 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
                 w *= nd * nd;
             }
             sumCol += s.rgb * w;
+            sumA += s.a * w;
             sumW += w;
         }
     }
@@ -217,7 +219,7 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
     {
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return float4(sumCol / sumW, 1.0f);
+    return float4(sumCol / sumW, saturate(sumA / sumW));
 }
 
 #endif

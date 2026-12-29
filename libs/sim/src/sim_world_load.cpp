@@ -806,6 +806,63 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
 
     // Map spawn inputs can enable, impulse or remove bodies before the first tick.
     m_physics.load(list, collision);
+
+    // Build static-prop obstacle BVH from .phy convex hulls so ground NPCs avoid desks/furniture
+    // without snapping onto furniture tops during floor grounding.
+    {
+        std::vector<glm::vec3> obs_pos;
+        std::vector<uint32_t> obs_idx;
+        auto push_box = [&](const glm::vec3& mn, const glm::vec3& mx) {
+            const uint32_t base = static_cast<uint32_t>(obs_pos.size());
+            obs_pos.push_back({ mn.x, mn.y, mn.z });
+            obs_pos.push_back({ mx.x, mn.y, mn.z });
+            obs_pos.push_back({ mx.x, mx.y, mn.z });
+            obs_pos.push_back({ mn.x, mx.y, mn.z });
+            obs_pos.push_back({ mn.x, mn.y, mx.z });
+            obs_pos.push_back({ mx.x, mn.y, mx.z });
+            obs_pos.push_back({ mx.x, mx.y, mx.z });
+            obs_pos.push_back({ mn.x, mx.y, mx.z });
+            constexpr uint32_t k_faces[36] = {
+                0, 2, 1, 0, 3, 2, // -Z
+                4, 5, 6, 4, 6, 7, // +Z
+                0, 1, 5, 0, 5, 4, // -Y
+                2, 3, 7, 2, 7, 6, // +Y
+                0, 4, 7, 0, 7, 3, // -X
+                1, 2, 6, 1, 6, 5, // +X
+            };
+            for (uint32_t f : k_faces)
+                obs_idx.push_back(base + f);
+        };
+        for (size_t bi = 0; bi < collision.bodies.size(); ++bi) {
+            const auto& body = collision.bodies[bi];
+            if (body.entity_id != UINT32_MAX) continue;
+            // Body 0 at origin (0,0,0) with zero angles is the world brush solid (already in m_collision_bvh).
+            if (bi == 0u && glm::dot(body.origin, body.origin) < 1e-4f && glm::dot(body.angles, body.angles) < 1e-4f) {
+                continue;
+            }
+            const glm::quat rot = qangle_to_quat(body.angles);
+            const size_t h_end =
+                std::min(collision.hulls.size(), static_cast<size_t>(body.solid.first) + body.solid.count);
+            for (size_t hi = body.solid.first; hi < h_end; ++hi) {
+                const auto& hull = collision.hulls[hi];
+                if (hull.count < 4u) continue;
+                const size_t p_end = std::min(collision.points.size(), static_cast<size_t>(hull.first) + hull.count);
+                glm::vec3 mn(std::numeric_limits<float>::infinity());
+                glm::vec3 mx(-std::numeric_limits<float>::infinity());
+                for (size_t pi = hull.first; pi < p_end; ++pi) {
+                    const glm::vec3 wp = body.origin + rot * collision.points[pi];
+                    mn = glm::min(mn, wp);
+                    mx = glm::max(mx, wp);
+                }
+                const glm::vec3 ext = mx - mn;
+                if (ext.z < 12.0f || std::max(ext.x, ext.y) < 8.0f || std::max(ext.x, ext.y) > 512.0f) continue;
+                push_box(mn, mx);
+            }
+        }
+        if (!obs_idx.empty()) {
+            m_obstacle_bvh.build(obs_pos, obs_idx);
+        }
+    }
     // Schedule and immediately drain t=0 logic_auto OnMapSpawn events.
     auto auto_view =
         m_registry->view<const ecs::EntityId, const EntityKindTag, const ecs::Visibility, EntityIoComponent>();

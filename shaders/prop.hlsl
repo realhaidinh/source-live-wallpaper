@@ -463,9 +463,9 @@ float4 PSMain(VSOutput input) : SV_Target0
                     float4 rtRefl = SampleRtReflection(
                         input.position.xy, input.position.z, n,
                         g_frame.rtTexMeta.y, g_frame.rtTexMeta.w, g_frame.rtExtraMeta.x, halfRes);
-                    if (rtRefl.a > 0.5f)
+                    if (rtRefl.a > 1e-3f)
                     {
-                        float rtWeight = smoothstep(0.15f, 0.25f, reflStrength);
+                        float rtWeight = smoothstep(0.15f, 0.25f, reflStrength) * saturate(rtRefl.a);
                         envRgb = lerp(envRgb, rtRefl.rgb, rtWeight);
                     }
                 }

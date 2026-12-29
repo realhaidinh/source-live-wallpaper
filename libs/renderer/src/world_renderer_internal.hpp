@@ -685,7 +685,7 @@ struct WorldDrawDataGpu {
     uint32_t packed_env_cube2_and_blend = 0xFFFFu;
     uint32_t packed_env_fresnel_rg = 0;
     float env_fresnel_exp = 5.0f;
-    float _pad_world = 0.0f;
+    uint32_t packed_env_contrast_sat = 0x3C000000u; // f16x2(contrast=0.0, saturation=1.0)
     uint32_t base_tex3_index = rhi::k_invalid_bindless_index;
     uint32_t base_tex4_index = rhi::k_invalid_bindless_index;
     uint32_t bump_tex2_index = rhi::k_invalid_bindless_index;
@@ -931,6 +931,7 @@ struct GpuMaterial {
     uint32_t detail_blend_mode = 0;
     uint32_t packed_env_fresnel_rg = 0;
     float env_fresnel_exp = 5.0f;
+    uint32_t packed_env_contrast_sat = 0x3C000000u;
     uint32_t base_flags = 0;
     uint32_t prop_extra_flags = 0;
     glm::vec4 tint_and_alpha{ 1.0f };

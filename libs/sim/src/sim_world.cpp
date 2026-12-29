@@ -53,6 +53,7 @@ void SimWorld::clear() {
     m_water_surfaces.clear();
     m_nav_graph.clear();
     m_collision_bvh.clear();
+    m_obstacle_bvh.clear();
     m_surface_names.clear();
     m_vcd_scenes.clear();
     m_sound_event_ring.clear();
@@ -148,6 +149,167 @@ void SimWorld::attach_parent(entt::entity child_handle, entt::entity parent_hand
     m_physics.sync_parent({ m_registry->get<ecs::EntityId>(child_handle).value, c_wt.pos, c_wt.rot }, true);
 }
 
+bool SimWorld::compute_parent_attachment_transform(entt::entity parent_handle, int32_t attachment_index,
+                                                   glm::vec3& out_world_pos, glm::quat& out_world_rot) const {
+    if (parent_handle == entt::null || !m_registry->valid(parent_handle) || attachment_index < 0) return false;
+    const auto* p_wt = m_registry->try_get<ecs::WorldTransform>(parent_handle);
+    const auto* p_ac = m_registry->try_get<AnimComponent>(parent_handle);
+    if (!p_wt || !p_ac || p_ac->skeleton_index >= m_skeletons.size()) return false;
+
+    const auto& skel = m_skeletons[p_ac->skeleton_index];
+    if (static_cast<size_t>(attachment_index) >= skel.attachments.size()) return false;
+    const auto& att = skel.attachments[static_cast<size_t>(attachment_index)];
+    if (att.bone < 0 || static_cast<size_t>(att.bone) >= skel.bones.size()) {
+        out_world_pos = p_wt->pos + p_wt->rot * att.local_pos;
+        out_world_rot = glm::normalize(p_wt->rot * att.local_rot);
+        return true;
+    }
+
+    // Build ancestor chain from att.bone up to root (typically 6-10 bones).
+    std::array<int32_t, 64> chain{};
+    size_t chain_len = 0u;
+    int32_t cur = att.bone;
+    while (cur >= 0 && static_cast<size_t>(cur) < skel.bones.size() && chain_len < chain.size()) {
+        chain[chain_len++] = cur;
+        const int32_t parent = skel.bones[static_cast<size_t>(cur)].parent;
+        if (parent == cur) break;
+        cur = parent;
+    }
+
+    auto sample_bone_from_seq = [&](int32_t bone_idx, int32_t seq_idx, float cycle, glm::vec3& pos,
+                                    glm::quat& rot) noexcept {
+        const auto& bd = skel.bones[static_cast<size_t>(bone_idx)];
+        pos = bd.pos;
+        rot = bd.quat;
+        if (seq_idx < 0 || static_cast<size_t>(seq_idx) >= skel.sequences.size()) return;
+        const int32_t anim_idx = skel.sequences[static_cast<size_t>(seq_idx)].primary_anim;
+        if (anim_idx < 0 || static_cast<size_t>(anim_idx) >= skel.anims.size()) return;
+        const auto& clip = skel.anims[static_cast<size_t>(anim_idx)];
+        if (clip.bank_index >= skel.track_banks.size()) return;
+        const auto& binding = skel.track_banks[clip.bank_index];
+        if (!binding.bank) return;
+        const auto& bank = *binding.bank;
+        const uint32_t n_frames = std::max<uint32_t>(1u, clip.num_frames);
+        const bool looping = (clip.flags & formats::k_studio_looping) != 0u;
+        float f_time = std::clamp(cycle, 0.0f, 1.0f) * static_cast<float>(looping ? n_frames : (n_frames - 1u));
+        uint32_t f0 = static_cast<uint32_t>(std::floor(f_time));
+        uint32_t f1 = f0 + 1u;
+        float frac = f_time - static_cast<float>(f0);
+        if (looping) {
+            f0 %= n_frames;
+            f1 %= n_frames;
+        } else {
+            f0 = std::min(f0, n_frames - 1u);
+            f1 = std::min(f1, n_frames - 1u);
+        }
+
+        const size_t t_end = std::min(bank.tracks.size(), static_cast<size_t>(clip.first_track) + clip.track_count);
+        for (size_t ti = clip.first_track; ti < t_end; ++ti) {
+            const auto& tr = bank.tracks[ti];
+            int32_t mapped_bone = static_cast<int32_t>(tr.bone_index);
+            if (!binding.bone_remap.empty()) {
+                if (tr.bone_index >= binding.bone_remap.size()) continue;
+                mapped_bone = binding.bone_remap[tr.bone_index];
+            }
+            if (mapped_bone != bone_idx || tr.is_delta()) continue;
+
+            if (tr.has_const_pos() && tr.pos_offset < bank.positions.size()) {
+                pos = bank.positions[tr.pos_offset];
+            } else if (tr.has_anim_pos() &&
+                       static_cast<size_t>(tr.pos_offset) + std::max(f0, f1) < bank.positions.size()) {
+                pos = glm::mix(bank.positions[tr.pos_offset + f0], bank.positions[tr.pos_offset + f1], frac);
+            }
+            if (tr.has_const_rot() && tr.rot_offset < bank.rotations.size()) {
+                rot = formats::decode_packed_quat(bank.rotations[tr.rot_offset]);
+            } else if (tr.has_anim_rot() &&
+                       static_cast<size_t>(tr.rot_offset) + std::max(f0, f1) < bank.rotations.size()) {
+                glm::quat q0 = formats::decode_packed_quat(bank.rotations[tr.rot_offset + f0]);
+                glm::quat q1 = formats::decode_packed_quat(bank.rotations[tr.rot_offset + f1]);
+                if (glm::dot(q0, q1) < 0.0f) q1 = -q1;
+                rot = glm::normalize(glm::mix(q0, q1, frac));
+            }
+            break;
+        }
+    };
+
+    glm::vec3 model_pos(0.0f);
+    glm::quat model_rot(1.0f, 0.0f, 0.0f, 0.0f);
+    const bool has_blend = (p_ac->prev_seq >= 0 && p_ac->blend_weight < 0.9999f);
+    const float w = std::clamp(p_ac->blend_weight, 0.0f, 1.0f);
+    for (size_t i = chain_len; i > 0u; --i) {
+        const int32_t b = chain[i - 1u];
+        glm::vec3 lpos(0.0f);
+        glm::quat lrot(1.0f, 0.0f, 0.0f, 0.0f);
+        sample_bone_from_seq(b, p_ac->seq, p_ac->cycle, lpos, lrot);
+        if (has_blend) {
+            glm::vec3 ppos(0.0f);
+            glm::quat prot(1.0f, 0.0f, 0.0f, 0.0f);
+            sample_bone_from_seq(b, p_ac->prev_seq, p_ac->prev_seq_cycle, ppos, prot);
+            lpos = glm::mix(ppos, lpos, w);
+            if (glm::dot(prot, lrot) < 0.0f) lrot = -lrot;
+            lrot = glm::normalize(glm::mix(prot, lrot, w));
+        }
+        model_pos = model_pos + model_rot * lpos;
+        model_rot = glm::normalize(model_rot * lrot);
+    }
+
+    const glm::vec3 att_model_pos = model_pos + model_rot * att.local_pos;
+    const glm::quat att_model_rot = glm::normalize(model_rot * att.local_rot);
+    out_world_pos = p_wt->pos + p_wt->rot * att_model_pos;
+    out_world_rot = glm::normalize(p_wt->rot * att_model_rot);
+    return true;
+}
+
+void SimWorld::set_parent_attachment(entt::entity child_handle, std::string_view attachment_name,
+                                     bool maintain_offset) {
+    if (child_handle == entt::null || !m_registry->valid(child_handle) || attachment_name.empty()) return;
+    auto* pl = m_registry->try_get<ecs::ParentLink>(child_handle);
+    if (!pl || pl->parent == entt::null || !m_registry->valid(pl->parent)) return;
+    const auto* p_ac = m_registry->try_get<AnimComponent>(pl->parent);
+    if (!p_ac || p_ac->skeleton_index >= m_skeletons.size()) {
+        // Defer until set_skeleton_data() binds the parent's skeleton (e.g. OnMapSpawn delay=0).
+        pl->pending_attachment = std::string(attachment_name);
+        pl->pending_attachment_maintain_offset = maintain_offset;
+        return;
+    }
+
+    const auto& skel = m_skeletons[p_ac->skeleton_index];
+    int32_t att_idx = -1;
+    for (size_t i = 0; i < skel.attachments.size(); ++i) {
+        if (util::equals_ignore_case(skel.attachments[i].name, attachment_name)) {
+            att_idx = static_cast<int32_t>(i);
+            break;
+        }
+    }
+    pl->pending_attachment.clear();
+    if (att_idx < 0) return;
+
+    const uint32_t done = next_hierarchy_stamp();
+    const uint32_t visiting = done - 1u;
+    update_entity_world_transform(pl->parent, visiting, done);
+    update_entity_world_transform(child_handle, visiting, done);
+
+    glm::vec3 att_pos(0.0f);
+    glm::quat att_rot(1.0f, 0.0f, 0.0f, 0.0f);
+    if (!compute_parent_attachment_transform(pl->parent, att_idx, att_pos, att_rot)) return;
+
+    pl->parent_attachment = att_idx;
+    auto& c_wt = m_registry->get<ecs::WorldTransform>(child_handle);
+    if (maintain_offset) {
+        const glm::quat inv_att_rot = glm::conjugate(att_rot);
+        pl->local_pos_offset = inv_att_rot * (c_wt.pos - att_pos);
+        pl->local_rot_offset = glm::normalize(inv_att_rot * c_wt.rot);
+    } else {
+        pl->local_pos_offset = glm::vec3(0.0f);
+        pl->local_rot_offset = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        c_wt.pos = att_pos;
+        c_wt.rot = att_rot;
+        c_wt.prev_pos = att_pos;
+        c_wt.prev_rot = att_rot;
+        c_wt.angles = math::quat_to_qangle(att_rot);
+    }
+}
+
 void SimWorld::update_entity_world_transform(entt::entity handle, uint32_t visiting_stamp, uint32_t done_stamp) {
     if (handle == entt::null || !m_registry->valid(handle)) return;
     auto* visit = m_registry->try_get<HierarchyVisit>(handle);
@@ -158,9 +320,17 @@ void SimWorld::update_entity_world_transform(entt::entity handle, uint32_t visit
     if (const auto* pl = m_registry->try_get<ecs::ParentLink>(handle);
         pl && pl->parent != entt::null && m_registry->valid(pl->parent)) {
         update_entity_world_transform(pl->parent, visiting_stamp, done_stamp);
-        const auto& p_wt = m_registry->get<ecs::WorldTransform>(pl->parent);
-        wt.pos = p_wt.pos + p_wt.rot * pl->local_pos_offset;
-        wt.rot = glm::normalize(p_wt.rot * pl->local_rot_offset);
+        glm::vec3 base_pos(0.0f);
+        glm::quat base_rot(1.0f, 0.0f, 0.0f, 0.0f);
+        if (pl->parent_attachment >= 0 &&
+            compute_parent_attachment_transform(pl->parent, pl->parent_attachment, base_pos, base_rot)) {
+            wt.pos = base_pos + base_rot * pl->local_pos_offset;
+            wt.rot = glm::normalize(base_rot * pl->local_rot_offset);
+        } else {
+            const auto& p_wt = m_registry->get<ecs::WorldTransform>(pl->parent);
+            wt.pos = p_wt.pos + p_wt.rot * pl->local_pos_offset;
+            wt.rot = glm::normalize(p_wt.rot * pl->local_rot_offset);
+        }
         wt.angles = math::quat_to_qangle(wt.rot);
     } else if (const auto* lt = m_registry->try_get<ecs::LocalTransform>(handle)) {
         wt.pos = lt->origin;
@@ -297,6 +467,7 @@ void SimWorld::step(double dt) {
     run_npc_maker_system();
     run_act_busy_system();
     run_scripted_sequence_system();
+    drain_ready_events(processed);
     run_ambient_fsm_system();
     run_bird_system(fdt);
     run_npc_navigation_system(fdt);

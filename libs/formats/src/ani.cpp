@@ -736,6 +736,13 @@ int32_t ParsedSkeleton::find_bone(std::string_view name) const noexcept {
     return -1;
 }
 
+int32_t ParsedSkeleton::find_attachment(std::string_view name) const noexcept {
+    for (size_t i = 0; i < attachments.size(); ++i) {
+        if (util::equals_ignore_case(attachments[i].name, name)) return static_cast<int32_t>(i);
+    }
+    return -1;
+}
+
 int32_t ParsedSkeleton::find_sequence(std::string_view name) const noexcept {
     for (size_t i = 0; i < sequences.size(); ++i) {
         if (util::equals_ignore_case(sequences[i].name, name)) return static_cast<int32_t>(i);
@@ -807,6 +814,7 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
 
     constexpr size_t k_mdl_header_size = 368;
     constexpr size_t k_mdl_bone_size = 216;
+    constexpr size_t k_mdl_attachment_size = 92;
     constexpr size_t k_mdl_pose_param_size = 20;
     constexpr size_t k_mdl_anim_desc_size = 100;
     constexpr size_t k_mdl_seq_desc_size = 212;
@@ -878,6 +886,46 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
         }
         bd.flags = util::read_le<uint32_t>(mdl_bytes, bo + 160);
         out.bones.push_back(std::move(bd));
+    }
+
+    // 1b. Local Attachments (mstudioattachment_t: 92 bytes, numlocalattachments @ 240, localattachmentindex @ 244)
+    const int32_t num_attachments = util::read_le<int32_t>(mdl_bytes, 240);
+    const int32_t attachment_index = util::read_le<int32_t>(mdl_bytes, 244);
+    if (num_attachments > 0 && num_attachments <= 256 && attachment_index >= 0 &&
+        util::has_array_range(mdl_bytes, static_cast<size_t>(attachment_index), static_cast<size_t>(num_attachments),
+                              k_mdl_attachment_size)) {
+        out.attachments.reserve(static_cast<size_t>(num_attachments));
+        for (int32_t a = 0; a < num_attachments; ++a) {
+            const size_t ao = static_cast<size_t>(attachment_index) + static_cast<size_t>(a) * k_mdl_attachment_size;
+            AttachmentDesc ad{};
+            const int32_t name_off = util::read_le<int32_t>(mdl_bytes, ao + 0);
+            const int64_t abs_name = static_cast<int64_t>(ao) + name_off;
+            if (abs_name >= 0 && static_cast<size_t>(abs_name) < mdl_bytes.size()) {
+                ad.name = util::read_cstr_bounded(mdl_bytes, static_cast<size_t>(abs_name));
+            }
+            const int32_t local_bone = util::read_le<int32_t>(mdl_bytes, ao + 8);
+            ad.bone = (local_bone >= 0 && local_bone < num_bones) ? local_bone : -1;
+            // Source matrix3x4_t is row-major (3 rows x 4 floats) starting at ao + 12.
+            const float m00 = util::read_le<float>(mdl_bytes, ao + 12);
+            const float m01 = util::read_le<float>(mdl_bytes, ao + 16);
+            const float m02 = util::read_le<float>(mdl_bytes, ao + 20);
+            const float m03 = util::read_le<float>(mdl_bytes, ao + 24);
+            const float m10 = util::read_le<float>(mdl_bytes, ao + 28);
+            const float m11 = util::read_le<float>(mdl_bytes, ao + 32);
+            const float m12 = util::read_le<float>(mdl_bytes, ao + 36);
+            const float m13 = util::read_le<float>(mdl_bytes, ao + 40);
+            const float m20 = util::read_le<float>(mdl_bytes, ao + 44);
+            const float m21 = util::read_le<float>(mdl_bytes, ao + 48);
+            const float m22 = util::read_le<float>(mdl_bytes, ao + 52);
+            const float m23 = util::read_le<float>(mdl_bytes, ao + 56);
+            ad.local_pos = glm::vec3(m03, m13, m23);
+            // glm::mat3 is column-major: col0=(m00,m10,m20), col1=(m01,m11,m21), col2=(m02,m12,m22)
+            glm::mat3 rot_m(glm::vec3(m00, m10, m20), glm::vec3(m01, m11, m21), glm::vec3(m02, m12, m22));
+            const glm::quat q = glm::quat_cast(rot_m);
+            const float qlen = glm::length(q);
+            ad.local_rot = (std::isfinite(qlen) && qlen > 1e-5f) ? (q / qlen) : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            out.attachments.push_back(std::move(ad));
+        }
     }
 
     // 2. Pose Parameters

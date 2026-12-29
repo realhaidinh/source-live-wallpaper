@@ -14,9 +14,69 @@
 namespace slw::sim {
 
 void SimWorld::set_navigation_data(const formats::AinGraph& ain, NavCollisionBvh collision_bvh) {
-    m_nav_graph.load(ain);
     m_collision_bvh = std::move(collision_bvh);
     m_collision_bvh.prepare_ground_queries();
+
+    // Fallback entity nodegraphs (map_version == 0, no .ain file) connect nodes by distance alone.
+    // Prune ground links that pass through solid walls or columns before loading into NavGraph.
+    if (ain.map_version == 0 && !m_collision_bvh.empty() && !ain.links.empty()) {
+        formats::AinGraph pruned = ain;
+        pruned.links.clear();
+        pruned.links.reserve(ain.links.size());
+        for (const auto& link : ain.links) {
+            if (link.src_id < 0 || link.dest_id < 0 || static_cast<size_t>(link.src_id) >= ain.nodes.size() ||
+                static_cast<size_t>(link.dest_id) >= ain.nodes.size()) {
+                continue;
+            }
+            const auto& na = ain.nodes[static_cast<size_t>(link.src_id)];
+            const auto& nb = ain.nodes[static_cast<size_t>(link.dest_id)];
+            if (na.type == formats::AinNodeType::Ground && nb.type == formats::AinNodeType::Ground) {
+                const glm::vec3 waist(0.0f, 0.0f, 28.0f);
+                const glm::vec3 head(0.0f, 0.0f, 56.0f);
+                if (m_collision_bvh.intersects_segment(na.origin + waist, nb.origin + waist) ||
+                    m_collision_bvh.intersects_segment(na.origin + head, nb.origin + head)) {
+                    continue;
+                }
+                const glm::vec2 dxy(nb.origin.x - na.origin.x, nb.origin.y - na.origin.y);
+                const float len_xy = std::hypot(dxy.x, dxy.y);
+                if (len_xy > 16.0f) {
+                    const glm::vec3 side((-dxy.y / len_xy) * 14.0f, (dxy.x / len_xy) * 14.0f, 28.0f);
+                    const glm::vec3 side_neg((dxy.y / len_xy) * 14.0f, (-dxy.x / len_xy) * 14.0f, 28.0f);
+                    if (m_collision_bvh.intersects_segment(na.origin + side, nb.origin + side) ||
+                        m_collision_bvh.intersects_segment(na.origin + side_neg, nb.origin + side_neg)) {
+                        continue;
+                    }
+                }
+                if (!m_obstacle_bvh.empty()) {
+                    // Ground info_nodes sit ~8u above floor; test knee (z+12) and waist (z+28)
+                    // with full human hull clearance (20u) so links route cleanly around desks/counters.
+                    const glm::vec3 knee(0.0f, 0.0f, 12.0f);
+                    if (m_obstacle_bvh.intersects_segment(na.origin + knee, nb.origin + knee) ||
+                        m_obstacle_bvh.intersects_segment(na.origin + waist, nb.origin + waist)) {
+                        continue;
+                    }
+                    if (len_xy > 16.0f) {
+                        const float ox = (-dxy.y / len_xy) * 20.0f;
+                        const float oy = (dxy.x / len_xy) * 20.0f;
+                        const glm::vec3 sk0(ox, oy, 12.0f);
+                        const glm::vec3 sk1(-ox, -oy, 12.0f);
+                        const glm::vec3 sw0(ox, oy, 28.0f);
+                        const glm::vec3 sw1(-ox, -oy, 28.0f);
+                        if (m_obstacle_bvh.intersects_segment(na.origin + sk0, nb.origin + sk0) ||
+                            m_obstacle_bvh.intersects_segment(na.origin + sk1, nb.origin + sk1) ||
+                            m_obstacle_bvh.intersects_segment(na.origin + sw0, nb.origin + sw0) ||
+                            m_obstacle_bvh.intersects_segment(na.origin + sw1, nb.origin + sw1)) {
+                            continue;
+                        }
+                    }
+                }
+            }
+            pruned.links.push_back(link);
+        }
+        m_nav_graph.load(pruned);
+    } else {
+        m_nav_graph.load(ain);
+    }
 
     // Immediately ground all alive non-template ground NPCs (and perched birds near a floor) so frame 0 has no clipping.
     if (!m_collision_bvh.empty()) {
@@ -319,6 +379,11 @@ bool SimWorld::assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& go
         if (!(distance <= 512.0f)) return false;
         const glm::vec3 lift(0.0f, 0.0f, 32.0f);
         if (m_collision_bvh.intersects_segment(wt->pos + lift, goal_pos + lift)) return false;
+        if (!m_obstacle_bvh.empty() &&
+            m_obstacle_bvh.intersects_segment(wt->pos + glm::vec3(0.0f, 0.0f, 24.0f),
+                                              goal_pos + glm::vec3(0.0f, 0.0f, 24.0f))) {
+            return false;
+        }
         const int steps = std::max(1, static_cast<int>(std::ceil(distance / 12.0f)));
         float z = wt->pos.z;
         for (int i = 1; i <= steps; ++i) {
@@ -330,9 +395,17 @@ bool SimWorld::assign_npc_move_goal(entt::entity npc_handle, const glm::vec3& go
         }
         return std::abs(z - goal_pos.z) <= 32.0f;
     };
+    const bool allow_direct =
+        npc->goal_kind != NpcGoalKind::Ambient || npc->hull != NpcHullKind::Ground ||
+        ((m_collision_bvh.empty() ||
+          !m_collision_bvh.intersects_segment(wt->pos + glm::vec3(0.0f, 0.0f, 36.0f),
+                                              goal_pos + glm::vec3(0.0f, 0.0f, 36.0f))) &&
+         (m_obstacle_bvh.empty() ||
+          !m_obstacle_bvh.intersects_segment(wt->pos + glm::vec3(0.0f, 0.0f, 24.0f),
+                                             goal_pos + glm::vec3(0.0f, 0.0f, 24.0f))));
     if (can_run_direct()) {
         npc->waypoints.push_back(goal_pos);
-    } else if (!m_nav_graph.find_path(wt->pos, goal_pos, hull, move_mask, npc->waypoints, true)) {
+    } else if (!m_nav_graph.find_path(wt->pos, goal_pos, hull, move_mask, npc->waypoints, allow_direct)) {
         return false;
     }
     npc->waypoint_idx = 0u;
@@ -1118,10 +1191,30 @@ void SimWorld::run_scripted_sequence_system() {
                 }
                 const auto& goal = m_registry->get<ecs::WorldTransform>(sh);
                 auto& local = m_registry->get<ecs::LocalTransform>(nh);
-                // Navigation accepts a radius around the goal; furniture interactions
-                // need the exact authored position and facing before their first pose.
-                if (glm::distance(local.origin, goal.pos) > 32.0f) {
+                // Navigation accepts a radius around the goal; smoothly step and turn
+                // into the exact authored position and facing before starting the pose.
+                const glm::vec3 to_goal = goal.pos - local.origin;
+                const float rem_dist = glm::length(to_goal);
+                if (rem_dist > 32.0f) {
                     cancel_scripted_sequence(sh);
+                    continue;
+                }
+                const float yaw_err = std::abs(math::wrap_angle_deg(goal.angles.y - local.angles.y));
+                if (rem_dist > 1.0f || yaw_err > 3.0f) {
+                    const float max_step = std::max(30.0f, npc->walk_speed) * static_cast<float>(k_sim_dt);
+                    if (rem_dist > max_step) {
+                        local.origin += to_goal * (max_step / rem_dist);
+                    } else {
+                        local.origin = goal.pos;
+                    }
+                    local.angles.y =
+                        math::move_yaw_toward(local.angles.y, goal.angles.y, 360.0f * static_cast<float>(k_sim_dt));
+                    local.local_quat = qangle_to_quat(local.angles);
+                    auto& world = m_registry->get<ecs::WorldTransform>(nh);
+                    world.pos = local.origin;
+                    world.angles = local.angles;
+                    world.rot = local.local_quat;
+                    npc->align_goal_yaw = false;
                     continue;
                 }
                 local.origin = goal.pos;
@@ -1197,8 +1290,9 @@ void SimWorld::run_scripted_sequence_system() {
         }
 
         if (npc->script_phase == 2u) {
-            // Entry animation (optional)
-            if (step_anim_phase(ss.entry_anim, true)) {
+            // Entry animation (optional); skip redundant entry wait if identical to play_anim.
+            if ((!ss.entry_anim.empty() && util::equals_ignore_case(ss.entry_anim, ss.play_anim)) ||
+                step_anim_phase(ss.entry_anim, true)) {
                 ss.phase_end_time = 0.0;
                 npc->script_phase = 3u;
             }
@@ -1645,7 +1739,73 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                 const float vel_blend = npc.is_helicopter ? 2.8f : 8.0f;
                 npc.velocity = glm::mix(npc.velocity, desired_vel, std::clamp(fdt * vel_blend, 0.0f, 1.0f));
                 const glm::vec3 prev_origin = lt.origin;
-                lt.origin += npc.velocity * fdt;
+                glm::vec3 step_delta = npc.velocity * fdt;
+                if (npc.hull == NpcHullKind::Ground && (!m_collision_bvh.empty() || !m_obstacle_bvh.empty()) &&
+                    !npc_disables_collision(h, npc)) {
+                    const float probe = std::max(14.0f, npc.collision_radius);
+                    auto wall_blocked = [&](float dx, float dy) -> bool {
+                        const float len = std::hypot(dx, dy);
+                        if (len <= 1e-5f) return false;
+                        const float ext = (len + probe) / len;
+                        const glm::vec3 cand(prev_origin.x + dx * ext, prev_origin.y + dy * ext, prev_origin.z);
+                        float ref_z = prev_origin.z;
+                        if (!m_collision_bvh.empty()) {
+                            if (auto hit = m_collision_bvh.trace_ground(cand, 24.0f, 48.0f)) {
+                                if (hit->z > prev_origin.z && hit->z - prev_origin.z <= 24.0f) {
+                                    ref_z = hit->z;
+                                }
+                            }
+                        }
+                        const glm::vec3 waist0(prev_origin.x, prev_origin.y, ref_z + 28.0f);
+                        const glm::vec3 waist1(cand.x, cand.y, ref_z + 28.0f);
+                        const glm::vec3 chest0(prev_origin.x, prev_origin.y, ref_z + 52.0f);
+                        const glm::vec3 chest1(cand.x, cand.y, ref_z + 52.0f);
+                        if (!m_collision_bvh.empty() && m_collision_bvh.intersects_segment(waist0, waist1) &&
+                            m_collision_bvh.intersects_segment(chest0, chest1)) {
+                            return true;
+                        }
+                        if (!m_obstacle_bvh.empty()) {
+                            // Check center and shoulder-width rays against static prop obstacles (e.g. reception desk).
+                            if (m_obstacle_bvh.intersects_segment(waist0, waist1)) return true;
+                            const float nx = -dy / len * 10.0f;
+                            const float ny = dx / len * 10.0f;
+                            if (m_obstacle_bvh.intersects_segment(waist0 + glm::vec3(nx, ny, 0.0f),
+                                                                  waist1 + glm::vec3(nx, ny, 0.0f)) ||
+                                m_obstacle_bvh.intersects_segment(waist0 - glm::vec3(nx, ny, 0.0f),
+                                                                  waist1 - glm::vec3(nx, ny, 0.0f))) {
+                                return true;
+                            }
+                        }
+                        return false;
+                    };
+                    if (wall_blocked(step_delta.x, step_delta.y)) {
+                        const float sx = step_delta.x;
+                        const float sy = step_delta.y;
+                        if (!wall_blocked(sx, 0.0f)) {
+                            step_delta.y = 0.0f;
+                            npc.velocity.y = 0.0f;
+                        } else if (!wall_blocked(0.0f, sy)) {
+                            step_delta.x = 0.0f;
+                            npc.velocity.x = 0.0f;
+                        } else if (!wall_blocked(-sy, sx)) {
+                            step_delta.x = -sy;
+                            step_delta.y = sx;
+                            npc.velocity.x = -npc.velocity.y;
+                            npc.velocity.y = sx / std::max(fdt, 1e-4f);
+                        } else if (!wall_blocked(sy, -sx)) {
+                            step_delta.x = sy;
+                            step_delta.y = -sx;
+                            npc.velocity.x = sy / std::max(fdt, 1e-4f);
+                            npc.velocity.y = -sx / std::max(fdt, 1e-4f);
+                        } else {
+                            step_delta.x = 0.0f;
+                            step_delta.y = 0.0f;
+                            npc.velocity.x = 0.0f;
+                            npc.velocity.y = 0.0f;
+                        }
+                    }
+                }
+                lt.origin += step_delta;
 
                 // Grounding raycast against world brush/displacement BVH
                 bool cliff_blocked = false;

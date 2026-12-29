@@ -118,6 +118,7 @@ WorldDrawDataGpu WorldRenderer::Impl::build_world_draw_data(const RenderWorldBat
         cube2_idx | (static_cast<uint32_t>(scene::float_to_half(batch.env_map_blend)) << 16u);
     wd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
     wd.env_fresnel_exp = mat.env_fresnel_exp;
+    wd.packed_env_contrast_sat = mat.packed_env_contrast_sat;
     wd.base_tex3_index = mat.base_tex3_bindless;
     wd.base_tex4_index = mat.base_tex4_bindless;
     if (graphics.lighting_detail != QualityLevel::Low) {

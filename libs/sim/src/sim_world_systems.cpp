@@ -351,6 +351,10 @@ void SimWorld::set_skeleton_data(std::span<const formats::ParsedSkeleton> skelet
     m_skeletons.reserve(skeletons.size());
     for (const auto& src : skeletons) {
         SimSkeletonMeta meta{};
+        meta.bones = src.bones;
+        meta.attachments = src.attachments;
+        meta.track_banks = src.track_banks;
+        meta.anims = src.anims;
         meta.sequences.reserve(src.sequences.size());
         for (size_t s = 0; s < src.sequences.size(); ++s) {
             SimSequenceMeta sm{};
@@ -358,6 +362,7 @@ void SimWorld::set_skeleton_data(std::span<const formats::ParsedSkeleton> skelet
             sm.activity_name = src.sequences[s].activity_name;
             sm.duration = src.sequence_duration(static_cast<int32_t>(s));
             sm.fade_in_time = src.sequences[s].fade_in_time;
+            sm.primary_anim = src.sequences[s].anim_indices.empty() ? -1 : src.sequences[s].anim_indices[0];
             sm.looping = src.sequence_is_looping(static_cast<int32_t>(s));
             sm.events = src.sequences[s].events;
             meta.sequences.push_back(std::move(sm));
@@ -415,6 +420,21 @@ void SimWorld::set_skeleton_data(std::span<const formats::ParsedSkeleton> skelet
         if (auto* npc = m_registry->try_get<NpcComponent>(h)) {
             resolve_npc_sequences(h, *npc, ac);
         }
+    }
+
+    // Resolve any SetParentAttachment inputs that fired during OnMapSpawn before skeletons were attached.
+    bool any_pending_att = false;
+    auto att_view = m_registry->view<ecs::ParentLink>();
+    for (auto [h, pl] : att_view.each()) {
+        if (!pl.pending_attachment.empty()) {
+            const std::string att_name = pl.pending_attachment;
+            const bool maintain = pl.pending_attachment_maintain_offset;
+            set_parent_attachment(h, att_name, maintain);
+            any_pending_att = true;
+        }
+    }
+    if (any_pending_att) {
+        resolve_hierarchy();
     }
 }
 

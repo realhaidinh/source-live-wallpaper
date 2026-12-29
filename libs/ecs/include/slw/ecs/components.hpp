@@ -76,6 +76,9 @@ struct WorldTransform {
 struct ParentLink {
     entt::entity parent = entt::null;
     uint32_t parent_external_id = k_invalid_external_id;
+    int32_t parent_attachment = -1; // Index into parent's ParsedSkeleton::attachments (-1 = root origin)
+    std::string pending_attachment; // Deferred attachment name if SetParentAttachment fires before set_skeleton_data()
+    bool pending_attachment_maintain_offset = false;
     glm::vec3 local_pos_offset{ 0.0f };
     glm::quat local_rot_offset{ 1.0f, 0.0f, 0.0f, 0.0f };
 };

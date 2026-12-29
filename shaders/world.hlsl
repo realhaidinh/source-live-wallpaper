@@ -550,14 +550,24 @@ float4 PSMain(VSOutput input) : SV_Target0
                     float4 rtRefl = SampleRtReflection(
                         input.position.xy, input.position.z, shadingNormal,
                         g_frame.rtTexMeta.y, g_frame.rtTexMeta.w, g_frame.rtExtraMeta.x, halfRes);
-                    if (rtRefl.a > 0.5f)
+                    if (rtRefl.a > 1e-3f)
                     {
-                        float rtWeight = smoothstep(minRtThreshold, minRtThreshold + 0.10f, reflStrength);
+                        float rtWeight = smoothstep(minRtThreshold, minRtThreshold + 0.10f, reflStrength) * saturate(rtRefl.a);
                         envRgb = lerp(envRgb, rtRefl.rgb, rtWeight);
                     }
                 }
             }
 #endif
+            float2 envCS = UnpackHalf2(wd.packedEnvContrastSat);
+            if (envCS.x > 1e-3f)
+            {
+                envRgb = lerp(envRgb, envRgb * envRgb, saturate(envCS.x));
+            }
+            if (abs(envCS.y - 1.0f) > 1e-3f)
+            {
+                float envLuma = dot(envRgb, float3(0.2126f, 0.7152f, 0.0722f));
+                envRgb = max(lerp(float3(envLuma, envLuma, envLuma), envRgb, envCS.y), 0.0f);
+            }
             if ((wd.flags & SLW_MAT_ENV_FRESNEL) != 0u)
             {
                 float ndotv = saturate(dot(shadingNormal, -viewDir));

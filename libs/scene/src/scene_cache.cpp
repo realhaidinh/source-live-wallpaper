@@ -758,6 +758,15 @@ void write_skeleton(StreamBinaryWriter& w, const formats::ParsedSkeleton& s,
         w.write_pod(b.flags);
     }
 
+    const uint32_t att_count = static_cast<uint32_t>(s.attachments.size());
+    w.write_pod(att_count);
+    for (const auto& a : s.attachments) {
+        w.write_string(a.name);
+        w.write_pod(a.bone);
+        w.write_pod(a.local_pos);
+        w.write_pod(a.local_rot);
+    }
+
     const uint32_t pp_count = static_cast<uint32_t>(s.pose_params.size());
     w.write_pod(pp_count);
     for (const auto& p : s.pose_params) {
@@ -841,6 +850,16 @@ bool read_skeleton(StreamBinaryReader& r, formats::ParsedSkeleton& s,
             !r.read_pod(b.flags)) {
             return false;
         }
+    }
+
+    uint32_t att_count = 0;
+    if (!r.read_pod(att_count) || att_count > 256u || att_count > r.remaining() / 24u) return false;
+    s.attachments.resize(att_count);
+    for (auto& a : s.attachments) {
+        if (!r.read_string(a.name) || !r.read_pod(a.bone) || !r.read_pod(a.local_pos) || !r.read_pod(a.local_rot)) {
+            return false;
+        }
+        if (a.bone < -1 || a.bone >= static_cast<int32_t>(s.bones.size())) a.bone = -1;
     }
 
     uint32_t pp_count = 0;

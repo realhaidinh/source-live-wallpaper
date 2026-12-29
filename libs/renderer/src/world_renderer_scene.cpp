@@ -524,6 +524,8 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         }
         gm.packed_env_fresnel_rg = pack_half2(m.env_map_fresnel_minmax_exp.x, m.env_map_fresnel_minmax_exp.y);
         gm.env_fresnel_exp = m.env_map_fresnel_minmax_exp.z;
+        gm.packed_env_contrast_sat = pack_half2(std::clamp(m.env_map_contrast, 0.0f, 1.0f),
+                                                std::clamp(m.env_map_saturation, 0.0f, 2.0f));
         if (m.half_lambert) {
             gm.base_flags |= k_mat_flag_half_lambert;
         }

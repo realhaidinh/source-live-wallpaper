@@ -155,6 +155,9 @@ private:
     void drain_ready_events(uint32_t& io_processed);
     void apply_input(entt::entity handle, const SimIoEvent& ev);
     void attach_parent(entt::entity child_handle, entt::entity parent_handle);
+    void set_parent_attachment(entt::entity child_handle, std::string_view attachment_name, bool maintain_offset);
+    bool compute_parent_attachment_transform(entt::entity parent_handle, int32_t attachment_index,
+                                             glm::vec3& out_world_pos, glm::quat& out_world_rot) const;
     void kill_entity(entt::entity handle);
     void kill_entity_hierarchy(entt::entity handle);
     uint32_t next_hierarchy_stamp();
@@ -223,6 +226,7 @@ private:
         std::string activity_name;
         float duration = 0.0f;
         float fade_in_time = 0.2f;
+        int32_t primary_anim = -1;
         bool looping = false;
         std::vector<formats::SequenceEvent> events;
     };
@@ -232,6 +236,10 @@ private:
         float end = 1.0f;
     };
     struct SimSkeletonMeta {
+        std::vector<formats::BoneDesc> bones;
+        std::vector<formats::AttachmentDesc> attachments;
+        std::vector<formats::TrackBankBinding> track_banks;
+        std::vector<formats::AnimClip> anims;
         std::vector<SimSequenceMeta> sequences;
         std::vector<SimPoseParamMeta> pose_params;
     };
@@ -288,6 +296,7 @@ private:
 
     NavGraph m_nav_graph;
     NavCollisionBvh m_collision_bvh;
+    NavCollisionBvh m_obstacle_bvh;
     std::vector<std::string> m_surface_names;
     std::unordered_map<std::string, formats::ParsedVcdScene, util::TransparentStringHash, std::equal_to<>> m_vcd_scenes;
     std::vector<SimSoundEvent> m_sound_event_ring;

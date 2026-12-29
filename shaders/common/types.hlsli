@@ -232,7 +232,7 @@ struct WorldDrawData
     uint   packedEnvCube2AndBlend; // low16 = cubemap2 bindless idx, high16 = f16(blendWeight)
     uint   packedEnvFresnelRG;     // f16x2 (fresnelMin, fresnelMax)
     float  envFresnelExp;
-    float  _padWorld;
+    uint   packedEnvContrastSat;   // f16x2 (envContrast, envSaturation)
     uint   baseTex3Index;          // 0xFFFFFFFFu when unbound
     uint   baseTex4Index;          // 0xFFFFFFFFu when unbound
     uint   bumpTex2Index;          // 0xFFFFFFFFu when unbound
