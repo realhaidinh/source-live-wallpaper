@@ -2082,3 +2082,387 @@ TEST_CASE("Effect particle snapshot clamps cleanly at k_max_snapshot_particles a
     world.write_snapshot(snap);
     CHECK(snap.particles.size() <= 2048u);
 }
+
+TEST_CASE("info_particle_system .pcf runtime emits, moves, fades, triggers delayed child, and obeys Stop/Start/Kill") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "info_particle_system" "targetname" "ps_main" "origin" "10 20 30"
+ "effect_name" "test_root_fx" "start_active" "1"}
+)");
+    REQUIRE(entities.has_value());
+
+    slw::sim::PcfSystemBinding root{};
+    root.def.name = "test_root_fx";
+    root.def.max_particles = 128;
+    root.def.base_radius = 10.0f;
+    root.def.base_color = glm::vec4(1.0f, 1.0f, 1.0f, 1.0f);
+    root.material_index = 101u;
+    root.is_additive = true;
+
+    slw::formats::PcfEmitter em{};
+    em.kind = slw::formats::PcfEmitterKind::Continuously;
+    em.emit_rate = 40.0f;
+    em.start_time = 0.0f;
+    root.def.emitters.push_back(em);
+
+    slw::formats::PcfInitializer init_life{};
+    init_life.kind = slw::formats::PcfInitKind::LifetimeRandom;
+    init_life.min_f = 0.4f;
+    init_life.max_f = 0.4f;
+    root.def.initializers.push_back(init_life);
+
+    slw::formats::PcfInitializer init_sphere{};
+    init_sphere.kind = slw::formats::PcfInitKind::PositionWithinSphere;
+    init_sphere.min_f = 0.0f;
+    init_sphere.max_f = 4.0f;
+    init_sphere.cp_index = 0;
+    root.def.initializers.push_back(init_sphere);
+
+    slw::formats::PcfInitializer init_vel{};
+    init_vel.kind = slw::formats::PcfInitKind::VelocityRandom;
+    init_vel.min_v = glm::vec3(0.0f, 0.0f, 100.0f);
+    init_vel.max_v = glm::vec3(0.0f, 0.0f, 100.0f);
+    root.def.initializers.push_back(init_vel);
+
+    slw::formats::PcfOperator op_move{};
+    op_move.kind = slw::formats::PcfOpKind::MovementBasic;
+    op_move.gravity = glm::vec3(0.0f, 0.0f, -20.0f);
+    op_move.drag = 0.0f;
+    root.def.operators.push_back(op_move);
+
+    slw::formats::PcfOperator op_fade{};
+    op_fade.kind = slw::formats::PcfOpKind::AlphaFadeAndDecay;
+    op_fade.start_time = 0.0f;
+    op_fade.end_time = 0.5f;
+    op_fade.start_scale = 1.0f;
+    op_fade.end_scale = 0.0f;
+    root.def.operators.push_back(op_fade);
+
+    slw::formats::PcfOperator op_radius{};
+    op_radius.kind = slw::formats::PcfOpKind::RadiusScale;
+    op_radius.start_time = 0.0f;
+    op_radius.end_time = 1.0f;
+    op_radius.start_scale = 1.0f;
+    op_radius.end_scale = 2.0f;
+    root.def.operators.push_back(op_radius);
+
+    slw::formats::PcfOperator op_color{};
+    op_color.kind = slw::formats::PcfOpKind::ColorFade;
+    op_color.start_time = 0.0f;
+    op_color.end_time = 1.0f;
+    op_color.color_fade = glm::vec4(0.0f, 0.0f, 1.0f, 1.0f);
+    root.def.operators.push_back(op_color);
+
+    slw::formats::PcfRenderer ren{};
+    ren.kind = slw::formats::PcfRendererKind::AnimatedSprites;
+    ren.orientation_type = 0;
+    root.def.renderers.push_back(ren);
+
+    // Delayed child + self-cycle guard test
+    root.def.children.push_back(slw::formats::PcfChildRef{ "test_child_fx", 0.20f, false });
+    root.def.children.push_back(slw::formats::PcfChildRef{ "test_root_fx", 0.0f, false });
+
+    slw::sim::PcfSystemBinding child{};
+    child.def.name = "test_child_fx";
+    child.def.max_particles = 32;
+    child.def.base_radius = 6.0f;
+    child.material_index = 202u;
+    child.is_additive = false;
+
+    slw::formats::PcfEmitter child_em{};
+    child_em.kind = slw::formats::PcfEmitterKind::Instantaneously;
+    child_em.num_to_emit = 5;
+    child_em.start_time = 0.0f;
+    child.def.emitters.push_back(child_em);
+
+    slw::formats::PcfInitializer child_life{};
+    child_life.kind = slw::formats::PcfInitKind::LifetimeRandom;
+    child_life.min_f = 0.5f;
+    child_life.max_f = 0.5f;
+    child.def.initializers.push_back(child_life);
+
+    slw::formats::PcfOperator child_decay{};
+    child_decay.kind = slw::formats::PcfOpKind::LifespanDecay;
+    child.def.operators.push_back(child_decay);
+
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const std::array bindings{ root, child };
+    world.set_pcf_data(bindings);
+
+    // Step 3 ticks (0.15s): root particles emitted and rising, child (delay 0.20s) not yet spawned
+    for (int i = 0; i < 3; ++i)
+        world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    REQUIRE(!snap.particles.empty());
+
+    bool saw_root = false;
+    bool saw_child = false;
+    bool saw_moved_scaled_faded = false;
+    for (const auto& p : snap.particles) {
+        if (p.material_index == 101u) {
+            saw_root = true;
+            CHECK((p.flags & slw::sim::k_particle_flag_additive) != 0u);
+            if (p.curr_pos.z > 35.0f && p.curr_size > 11.0f && p.color.x < 0.95f) {
+                saw_moved_scaled_faded = true;
+            }
+        }
+        if (p.material_index == 202u) saw_child = true;
+    }
+    CHECK(saw_root);
+    CHECK(saw_moved_scaled_faded);
+    CHECK_FALSE(saw_child);
+
+    // Step 3 more ticks (total 0.30s): child must have triggered and older root particles must fade
+    for (int i = 0; i < 3; ++i)
+        world.step();
+
+    world.write_snapshot(snap);
+    bool saw_fading_root = false;
+    saw_child = false;
+    for (const auto& p : snap.particles) {
+        if (p.material_index == 101u && p.curr_alpha < 0.95f) saw_fading_root = true;
+        if (p.material_index == 202u) saw_child = true;
+    }
+    CHECK(saw_fading_root);
+    CHECK(saw_child);
+
+    // Stop: existing particles decay naturally, no new particles spawned
+    world.dispatch_input("ps_main", "Stop");
+    for (int i = 0; i < 20; ++i)
+        world.step();
+    world.write_snapshot(snap);
+    CHECK(snap.particles.empty());
+
+    // Start: resumes emission
+    world.dispatch_input("ps_main", "Start");
+    world.step();
+    world.step();
+    world.write_snapshot(snap);
+    CHECK(!snap.particles.empty());
+
+    // Kill: clears active particles immediately and marks dead
+    world.dispatch_input("ps_main", "Kill");
+    world.step();
+    world.write_snapshot(snap);
+    CHECK(snap.particles.empty());
+    const auto h = world.find_first_handle_by_target("ps_main");
+    REQUIRE((h != entt::null));
+    CHECK_FALSE(world.registry().get<slw::ecs::Visibility>(h).alive);
+}
+
+TEST_CASE("info_particle_system renderers emit Trail ribbons, Rope segments, and world-aligned quads") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "info_particle_system" "targetname" "ps_trail" "origin" "0 0 0"
+ "effect_name" "fx_trail" "start_active" "1"}
+{"classname" "info_particle_system" "targetname" "ps_rope" "origin" "100 0 0"
+ "effect_name" "fx_rope" "start_active" "1"}
+{"classname" "info_particle_system" "targetname" "ps_ground" "origin" "200 0 0"
+ "effect_name" "fx_world_aligned" "start_active" "1"}
+)");
+    REQUIRE(entities.has_value());
+
+    // 1. Trail
+    slw::sim::PcfSystemBinding b_trail{};
+    b_trail.def.name = "fx_trail";
+    b_trail.def.initial_particles = 2;
+    b_trail.material_index = 301u;
+    b_trail.is_additive = true;
+    {
+        slw::formats::PcfInitializer vel{};
+        vel.kind = slw::formats::PcfInitKind::VelocityRandom;
+        vel.min_v = glm::vec3(100.0f, 0.0f, 0.0f);
+        vel.max_v = glm::vec3(100.0f, 0.0f, 0.0f);
+        b_trail.def.initializers.push_back(vel);
+        slw::formats::PcfOperator mv{};
+        mv.kind = slw::formats::PcfOpKind::MovementBasic;
+        b_trail.def.operators.push_back(mv);
+        slw::formats::PcfRenderer r{};
+        r.kind = slw::formats::PcfRendererKind::Trail;
+        r.min_length = 2.0f;
+        r.max_length = 20.0f;
+        b_trail.def.renderers.push_back(r);
+    }
+
+    // 2. Rope (3 particles -> 2 connecting ribbon segments)
+    slw::sim::PcfSystemBinding b_rope{};
+    b_rope.def.name = "fx_rope";
+    b_rope.def.initial_particles = 3;
+    b_rope.material_index = 302u;
+    {
+        slw::formats::PcfRenderer r{};
+        r.kind = slw::formats::PcfRendererKind::Rope;
+        b_rope.def.renderers.push_back(r);
+    }
+
+    // 3. World-aligned sprite (orientation_type = 2)
+    slw::sim::PcfSystemBinding b_wa{};
+    b_wa.def.name = "fx_world_aligned";
+    b_wa.def.initial_particles = 1;
+    b_wa.material_index = 303u;
+    {
+        slw::formats::PcfRenderer r{};
+        r.kind = slw::formats::PcfRendererKind::AnimatedSprites;
+        r.orientation_type = 2;
+        b_wa.def.renderers.push_back(r);
+    }
+
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const std::array bindings{ b_trail, b_rope, b_wa };
+    world.set_pcf_data(bindings);
+    world.step();
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+
+    uint32_t trail_count = 0u;
+    uint32_t rope_count = 0u;
+    uint32_t wa_count = 0u;
+    for (const auto& p : snap.particles) {
+        if (p.material_index == 301u) {
+            ++trail_count;
+            CHECK((p.flags & slw::sim::k_particle_flag_ribbon) != 0u);
+            CHECK(glm::distance(p.curr_pos, p.curr_end) >= 1.9f);
+        } else if (p.material_index == 302u) {
+            ++rope_count;
+            CHECK((p.flags & slw::sim::k_particle_flag_ribbon) != 0u);
+        } else if (p.material_index == 303u) {
+            ++wa_count;
+            CHECK((p.flags & slw::sim::k_particle_flag_world_aligned) != 0u);
+            CHECK(p.curr_end.x == doctest::Approx(0.0f));
+            CHECK(p.curr_end.y == doctest::Approx(0.0f));
+            CHECK(p.curr_end.z == doctest::Approx(1.0f));
+        }
+    }
+    CHECK(trail_count == 2u);
+    CHECK(rope_count == 2u);
+    CHECK(wa_count == 1u);
+}
+
+TEST_CASE("info_particle_system SequenceLifetime advances frame_index and RSRC_SHEET uv_rect over lifetime") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "info_particle_system" "targetname" "ps_sheet" "origin" "0 0 0"
+ "effect_name" "fx_sheet" "start_active" "1"}
+)");
+    REQUIRE(entities.has_value());
+
+    slw::sim::PcfSystemBinding b{};
+    b.def.name = "fx_sheet";
+    b.def.initial_particles = 1;
+    b.material_index = 401u;
+    b.frame_count = 4u;
+
+    slw::formats::VtfSheetSequence seq{};
+    seq.sequence_id = 0u;
+    seq.clamp = true;
+    seq.frames.push_back(slw::formats::VtfSheetFrame{ glm::vec4(0.0f, 0.0f, 0.5f, 0.5f), 0.25f });
+    seq.frames.push_back(slw::formats::VtfSheetFrame{ glm::vec4(0.5f, 0.0f, 1.0f, 0.5f), 0.25f });
+    seq.frames.push_back(slw::formats::VtfSheetFrame{ glm::vec4(0.0f, 0.5f, 0.5f, 1.0f), 0.25f });
+    seq.frames.push_back(slw::formats::VtfSheetFrame{ glm::vec4(0.5f, 0.5f, 1.0f, 1.0f), 0.25f });
+    b.sheet_sequences.push_back(seq);
+
+    slw::formats::PcfInitializer life{};
+    life.kind = slw::formats::PcfInitKind::LifetimeRandom;
+    life.min_f = 0.4f;
+    life.max_f = 0.4f;
+    b.def.initializers.push_back(life);
+
+    slw::formats::PcfOperator seq_op{};
+    seq_op.kind = slw::formats::PcfOpKind::SequenceLifetime;
+    b.def.operators.push_back(seq_op);
+
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const std::array bindings{ b };
+    world.set_pcf_data(bindings);
+
+    // Tick 1: age = 0.05 / 0.40 = 0.125 -> frame 0
+    world.step();
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    REQUIRE(snap.particles.size() == 1u);
+    CHECK(snap.particles[0].frame_index == 0u);
+    CHECK(snap.particles[0].uv_rect.x == doctest::Approx(0.0f));
+    CHECK(snap.particles[0].uv_rect.y == doctest::Approx(0.0f));
+
+    // Tick 6: age = 0.30 / 0.40 = 0.75 -> frame 3
+    for (int i = 0; i < 5; ++i)
+        world.step();
+    world.write_snapshot(snap);
+    REQUIRE(snap.particles.size() == 1u);
+    CHECK(snap.particles[0].frame_index == 3u);
+    CHECK(snap.particles[0].uv_rect.x == doctest::Approx(0.5f));
+    CHECK(snap.particles[0].uv_rect.y == doctest::Approx(0.5f));
+}
+
+TEST_CASE("info_particle_system tracks cpoint1 and parent entity transforms dynamically") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "func_rotating" "targetname" "cp_rotor" "origin" "0 0 0" "maxspeed" "90" "spawnflags" "1"}
+{"classname" "info_target" "targetname" "cp_target" "parentname" "cp_rotor" "origin" "100 0 0"}
+{"classname" "info_particle_system" "targetname" "ps_cp" "parentname" "cp_rotor" "origin" "0 50 0"
+ "effect_name" "fx_cp1" "start_active" "1" "cpoint1" "cp_target"}
+)");
+    REQUIRE(entities.has_value());
+
+    slw::sim::PcfSystemBinding b{};
+    b.def.name = "fx_cp1";
+    b.def.max_particles = 32;
+    b.material_index = 501u;
+
+    slw::formats::PcfEmitter em{};
+    em.kind = slw::formats::PcfEmitterKind::Continuously;
+    em.emit_rate = 20.0f;
+    b.def.emitters.push_back(em);
+
+    slw::formats::PcfInitializer life{};
+    life.kind = slw::formats::PcfInitKind::LifetimeRandom;
+    life.min_f = 0.10f;
+    life.max_f = 0.10f;
+    b.def.initializers.push_back(life);
+
+    slw::formats::PcfInitializer sphere{};
+    sphere.kind = slw::formats::PcfInitKind::PositionWithinSphere;
+    sphere.min_f = 0.0f;
+    sphere.max_f = 0.0f;
+    sphere.cp_index = 1;
+    b.def.initializers.push_back(sphere);
+
+    slw::formats::PcfOperator decay{};
+    decay.kind = slw::formats::PcfOpKind::LifespanDecay;
+    b.def.operators.push_back(decay);
+
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const std::array bindings{ b };
+    world.set_pcf_data(bindings);
+
+    // Rotate 1 second (90 deg around Z): cp_target moves from (100,0,0) -> ~(0,100,0)
+    // and ps_cp moves from (0,50,0) -> ~(-50,0,0).
+    for (int i = 0; i < 20; ++i)
+        world.step();
+
+    const auto cp_h = world.find_first_handle_by_target("cp_target");
+    const auto ps_h = world.find_first_handle_by_target("ps_cp");
+    REQUIRE((cp_h != entt::null));
+    REQUIRE((ps_h != entt::null));
+    const glm::vec3 cp_pos = world.registry().get<slw::ecs::WorldTransform>(cp_h).pos;
+    const glm::vec3 ps_pos = world.registry().get<slw::ecs::WorldTransform>(ps_h).pos;
+    CHECK(cp_pos.y > 85.0f);
+    CHECK(ps_pos.x < -40.0f);
+
+    slw::sim::SimSnapshot snap{};
+    world.write_snapshot(snap);
+    REQUIRE(!snap.particles.empty());
+
+    // Newly emitted particles at CP 1 should be near cp_pos (~(0,100,0)), not initial (100,0,0).
+    bool found_near_cp1 = false;
+    for (const auto& p : snap.particles) {
+        if (glm::distance(p.curr_pos, cp_pos) < 15.0f) {
+            found_near_cp1 = true;
+            break;
+        }
+    }
+    CHECK(found_near_cp1);
+}

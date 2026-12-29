@@ -1082,6 +1082,25 @@ int main(int argc, char** argv) {
                 tesla_mats.push_back(slw::sim::EffectMaterialBinding{ tm.entity_id, tm.material_index });
             }
             sim_world.set_effect_data(effect_defaults, effect_ambients, tesla_mats);
+            if (!scene_res->particle_systems.empty()) {
+                std::vector<slw::sim::PcfSystemBinding> pcf_bindings;
+                pcf_bindings.reserve(scene_res->particle_systems.size());
+                for (const auto& ps : scene_res->particle_systems) {
+                    slw::sim::PcfSystemBinding b{};
+                    b.def = ps.def;
+                    b.material_index = ps.material_index;
+                    b.frame_count = std::max<uint32_t>(1u, ps.frame_count);
+                    if (ps.material_index < scene_res->materials.size()) {
+                        const auto& mat = scene_res->materials[ps.material_index];
+                        b.is_additive = mat.additive;
+                        if (mat.base_texture_idx < scene_res->textures.size()) {
+                            b.sheet_sequences = scene_res->textures[mat.base_texture_idx].sheet_sequences;
+                        }
+                    }
+                    pcf_bindings.push_back(std::move(b));
+                }
+                sim_world.set_pcf_data(pcf_bindings);
+            }
         }
         sim_world.set_navigation_data(scene_res->nav_graph, std::move(nav_bvh));
         {

@@ -59,6 +59,9 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
             if ((ef->spawn_flags & 8) != 0 || ef->fire_attack <= 1e-3f) ef->growth_t = 1.0f;
         } else if (auto* es = m_registry.try_get<EnvSteamComponent>(handle)) {
             es->active = true;
+        } else if (auto* ps = m_registry.try_get<ParticleSystemComponent>(handle)) {
+            ps->active = true;
+            ps->pending_start = true;
         }
         return;
     }
@@ -77,6 +80,12 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
             pt->active = false;
         } else if (auto* sp = m_registry.try_get<EnvSparkComponent>(handle)) {
             sp->active = false;
+        } else if (auto* ps = m_registry.try_get<ParticleSystemComponent>(handle)) {
+            ps->active = false;
+            ps->pending_start = false;
+            for (auto& inst : ps->instances) {
+                inst.emitting = false;
+            }
         }
         return;
     }
@@ -1031,6 +1040,27 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                 }
             } else if (util::equals_ignore_case(ev.input, "SparkOnce")) {
                 sp->pending_bursts += 1u;
+            }
+        }
+        break;
+
+    case SimEntityKind::InfoParticleSystem:
+        if (auto* ps = m_registry.try_get<ParticleSystemComponent>(handle)) {
+            if (util::equals_ignore_case(ev.input, "Start")) {
+                vis.enabled = true;
+                ps->active = true;
+                ps->pending_start = true;
+            } else if (util::equals_ignore_case(ev.input, "Stop")) {
+                ps->active = false;
+                ps->pending_start = false;
+                bool any_emitting = false;
+                for (auto& inst : ps->instances) {
+                    if (inst.emitting) any_emitting = true;
+                    inst.emitting = false;
+                }
+                if (any_emitting) {
+                    ps->pending_end_cap = true;
+                }
             }
         }
         break;

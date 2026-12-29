@@ -75,6 +75,7 @@ SimEntityKind classify_entity(std::string_view cls) noexcept {
     if (util::equals_ignore_case(cls, "env_fire")) return SimEntityKind::EnvFire;
     if (util::equals_ignore_case(cls, "env_steam")) return SimEntityKind::EnvSteam;
     if (util::equals_ignore_case(cls, "env_spark")) return SimEntityKind::EnvSpark;
+    if (util::equals_ignore_case(cls, "info_particle_system")) return SimEntityKind::InfoParticleSystem;
     if (cls.size() > 4u && util::starts_with_ignore_case(cls, "npc_") &&
         !util::equals_ignore_case(cls, "npc_heli_avoidsphere")) {
         return SimEntityKind::Npc;
@@ -162,6 +163,8 @@ void SimWorld::clear() {
     m_effect_defaults = {};
     m_effect_ambients.clear();
     m_tesla_materials.clear();
+    m_pcf_systems.clear();
+    m_pcf_name_to_index.clear();
     m_effect_particles.clear();
     m_scratch_lower.clear();
     m_light_style_patterns.clear();
@@ -688,6 +691,21 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             m_registry.emplace<EnvSparkComponent>(h, std::move(sp));
             break;
         }
+        case SimEntityKind::InfoParticleSystem: {
+            ParticleSystemComponent ps{};
+            ps.effect_name = std::string(src.find_string("effect_name").value_or(""));
+            const bool start_active = src.find_int("start_active").value_or(0) != 0;
+            ps.active = start_active && !start_disabled;
+            ps.pending_start = ps.active;
+            for (uint32_t c = 0; c < 7u; ++c) {
+                const std::string key = "cpoint" + std::to_string(c + 1u);
+                if (auto cp_name = src.find_string(key); cp_name && !cp_name->empty()) {
+                    ps.cpoint_names[c] = std::string(*cp_name);
+                }
+            }
+            m_registry.emplace<ParticleSystemComponent>(h, std::move(ps));
+            break;
+        }
         default:
             break;
         }
@@ -801,6 +819,18 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
         dc->open_pos = dc->closed_pos + move_dir * travel;
         lt.origin = glm::mix(dc->closed_pos, dc->open_pos, dc->progress);
         wt.pos = lt.origin;
+    }
+
+    // Resolve info_particle_system cpoint1..cpoint7 targetnames after m_target_index is populated.
+    {
+        auto ps_view = m_registry.view<ParticleSystemComponent>();
+        for (auto [h, ps] : ps_view.each()) {
+            for (size_t c = 0; c < 7u; ++c) {
+                if (!ps.cpoint_names[c].empty()) {
+                    ps.cpoint_entities[c] = find_first_handle_by_target(ps.cpoint_names[c]);
+                }
+            }
+        }
     }
 
     // Build reverse path_track links for func_tracktrain backward motion.
@@ -1019,6 +1049,13 @@ void SimWorld::kill_entity(entt::entity handle) {
     if (m_registry.any_of<ScriptedSequenceComponent>(handle)) {
         cancel_scripted_sequence(handle);
     }
+    if (auto* ps = m_registry.try_get<ParticleSystemComponent>(handle)) {
+        ps->active = false;
+        ps->pending_start = false;
+        ps->pending_end_cap = false;
+        ps->instances.clear();
+        ps->pending_children.clear();
+    }
 
     if (m_registry.any_of<NpcComponent>(handle)) {
         despawn_npc(handle);
@@ -1133,6 +1170,7 @@ void SimWorld::step(double dt) {
     resolve_hierarchy();
     run_rope_system(fdt);
     run_effects_system(fdt);
+    run_pcf_system(fdt);
     // Runtime SetParent transfers transform authority to the hierarchy until ClearParent.
     auto parented = m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::ParentLink>();
     for (auto [h, id, wt, link] : parented.each()) {

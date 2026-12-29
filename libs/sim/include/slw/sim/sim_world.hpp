@@ -5,7 +5,9 @@
 #include "slw/formats/ain.hpp"
 #include "slw/formats/ani.hpp"
 #include "slw/formats/entity.hpp"
+#include "slw/formats/pcf.hpp"
 #include "slw/formats/vcd.hpp"
+#include "slw/formats/vtf.hpp"
 #include "slw/physics/world.hpp"
 #include "slw/sim/entity_io.hpp"
 #include "slw/sim/nav_collision.hpp"
@@ -61,6 +63,14 @@ struct EffectMaterialBinding {
     uint32_t material_index = UINT32_MAX;
 };
 
+struct PcfSystemBinding {
+    formats::PcfSystemDef def;
+    uint32_t material_index = UINT32_MAX;
+    uint32_t frame_count = 1u;
+    bool is_additive = false;
+    std::vector<formats::VtfSheetSequence> sheet_sequences;
+};
+
 // Fixed 20 Hz deterministic Source Entity I/O & rigid-motion simulation world (pure EnTT SimRegistry).
 class SimWorld {
 public:
@@ -91,6 +101,9 @@ public:
     // Attaches resolved material indices and emitter ambient lighting for native Source effects.
     void set_effect_data(const EffectDefaults& defaults, std::span<const EffectAmbientBinding> ambients = {},
                          std::span<const EffectMaterialBinding> tesla_materials = {});
+
+    // Attaches parsed binary .pcf particle system definitions and resolved material/sheet bindings.
+    void set_pcf_data(std::span<const PcfSystemBinding> systems);
 
     // Sets particle detail budget (0=Low: 2048 / 0.35x, 1=Medium: 4096 / 0.7x, 2=High: 8192 / 1.0x).
     void set_particle_detail(uint8_t level) noexcept;
@@ -167,7 +180,9 @@ private:
     void run_npc_ambient_audio_system();
     void run_choreographed_scene_system(float fdt);
     void run_effects_system(float fdt);
+    void run_pcf_system(float fdt);
     void run_audio_system();
+    [[nodiscard]] uint32_t find_pcf_binding(std::string_view name) const noexcept;
     [[nodiscard]] uint32_t effective_particle_cap() const noexcept;
     [[nodiscard]] float effective_particle_rate_scale() const noexcept;
     [[nodiscard]] glm::vec3 lookup_effect_ambient(uint32_t entity_id) const noexcept;
@@ -300,6 +315,8 @@ private:
     EffectDefaults m_effect_defaults{};
     std::unordered_map<uint32_t, glm::vec3> m_effect_ambients;
     std::unordered_map<uint32_t, uint32_t> m_tesla_materials;
+    std::vector<PcfSystemBinding> m_pcf_systems;
+    std::unordered_map<std::string, uint32_t, util::TransparentStringHash, std::equal_to<>> m_pcf_name_to_index;
     uint8_t m_particle_detail = 2u;
     std::vector<ParticleInstanceSnapshot> m_effect_particles;
 

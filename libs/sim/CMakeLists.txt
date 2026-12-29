@@ -3,6 +3,7 @@ add_library(slw_sim STATIC
     src/nav_graph.cpp
     src/sim_ai.cpp
     src/sim_effects.cpp
+    src/sim_pcf.cpp
     src/sim_rope.cpp
     src/sim_world.cpp
     src/sim_world_io.cpp

@@ -56,6 +56,7 @@ enum class SimEntityKind : uint8_t {
     EnvFire,
     EnvSteam,
     EnvSpark,
+    InfoParticleSystem,
 };
 
 struct EntityKindTag {
@@ -575,6 +576,63 @@ struct EnvSparkComponent {
     double next_spark_time = 0.0;
     uint32_t pending_bursts = 0u;
     std::vector<EffectParticle> particles;
+};
+
+struct PcfParticle {
+    glm::vec3 prev_pos{ 0.0f };
+    glm::vec3 pos{ 0.0f };
+    glm::vec3 prev_vel{ 0.0f };
+    glm::vec3 vel{ 0.0f };
+    glm::vec3 initial_color{ 1.0f }; // linear RGB
+    glm::vec3 color{ 1.0f };         // linear RGB
+    float initial_alpha = 1.0f;
+    float prev_alpha = 1.0f;
+    float alpha = 1.0f;
+    float initial_size = 5.0f;
+    float prev_size = 5.0f;
+    float size = 5.0f;
+    float prev_rot = 0.0f;
+    float rot = 0.0f;
+    float rot_speed = 0.0f;
+    float age = 0.0f;
+    float lifetime = 1.0f;
+    int32_t sequence_index = 0;
+    uint16_t frame_index = 0u;
+    float rand_seed = 0.5f; // Per-particle deterministic [0, 1) value for random fade/oscillation ops
+};
+
+struct PcfPendingChild {
+    uint32_t binding_index = UINT32_MAX;
+    float delay_remaining = 0.0f;
+    uint8_t depth = 1u;
+    bool end_cap = false;
+    std::array<uint32_t, 9> ancestors{};
+};
+
+struct PcfRuntimeInstance {
+    uint32_t binding_index = UINT32_MAX;
+    uint8_t depth = 0u;
+    std::array<uint32_t, 9> ancestors{};
+    bool emitting = true;
+    bool initial_emitted = false;
+    float elapsed = 0.0f;
+    std::vector<float> emitter_accum;
+    std::vector<bool> emitter_fired;
+    std::vector<PcfParticle> particles;
+};
+
+struct ParticleSystemComponent {
+    std::string effect_name;
+    std::array<std::string, 7> cpoint_names{};
+    std::array<entt::entity, 7> cpoint_entities{ entt::null, entt::null, entt::null, entt::null,
+                                                 entt::null, entt::null, entt::null };
+    std::array<glm::vec3, 8> prev_cp_pos{};
+    bool has_prev_cp_pos = false;
+    bool active = false;
+    bool pending_start = false;
+    bool pending_end_cap = false;
+    std::vector<PcfRuntimeInstance> instances;
+    std::vector<PcfPendingChild> pending_children;
 };
 
 } // namespace slw::sim
