@@ -56,6 +56,8 @@ VkFormat to_vk_format(TextureFormat fmt) noexcept {
         return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     case TextureFormat::Rgba16Float:
         return VK_FORMAT_R16G16B16A16_SFLOAT;
+    case TextureFormat::Rg16Float:
+        return VK_FORMAT_R16G16_SFLOAT;
     case TextureFormat::R16Float:
         return VK_FORMAT_R16_SFLOAT;
     case TextureFormat::R32Float:

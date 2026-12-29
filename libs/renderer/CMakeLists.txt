@@ -1,4 +1,5 @@
 add_library(slw_renderer STATIC
+    src/ddgi_volume.cpp
     src/rt_pipeline.cpp
     src/rt_scene.cpp
     src/world_renderer.cpp

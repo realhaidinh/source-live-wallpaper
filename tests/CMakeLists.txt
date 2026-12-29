@@ -64,6 +64,7 @@ if(WIN32)
         test_main.cpp
         test_rhi.cpp
         test_rt_scene.cpp
+        test_ddgi.cpp
     )
     target_include_directories(slw_rhi_tests
         PRIVATE
