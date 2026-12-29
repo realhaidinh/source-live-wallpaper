@@ -12,7 +12,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 **Current status:** M1–M11, M13 physics/ropes, map audio, graphics upgrades, and
 the hardware RT pipeline are implemented. [Black Mesa support](../superpowers/specs/2026-12-28-black-mesa-support-design.md)
 adds Steam game selection, VPK map discovery, terrain and lighting. The current scene cache
-is SLWC v23. IPC v3 requires complete payloads and matching protocol versions. Update the
+is SLWC v24. IPC v3 requires complete payloads and matching protocol versions. Update the
 daemon and settings UI together. **M12 Stabilization** remains pending.
 Durations above are original planning estimates, not a current remaining estimate.
 
@@ -242,6 +242,12 @@ The scope is single rigid bodies. The pinned ragdolls in `background03` require 
   - Built `DdgiVolume` (`libs/renderer/src/ddgi_volume.hpp/.cpp`) with camera-forward-biased toroidal rolling probe volume, teleport full-reset + 16-frame warmup hysteresis ramp, `RayGenDdgi` + `MissDdgi` + `ClosestHitDdgi*` in `shaders/rt_pipeline.hlsl` (`RtPipeline::cmd_trace_ddgi`), shared `shaders/common/ddgi.hlsli`, and three compute passes (`ddgi_update_irradiance.hlsl`, `ddgi_update_visibility.hlsl`, `ddgi_relocate_classify.hlsl`) with explicit Vulkan 1.3 Synchronization2 barriers.
   - Integrated full irradiance sampling into `shaders/prop.hlsl` (non-VHV dynamic props & NPCs, blending back to `ambientCube` at volume edges) and additive dynamic bounce into `shaders/world.hlsl` and `shaders/prop.hlsl` (VHV static props), preserving HL2's baked VRAD lighting without double-brightening.
   - Verified Debug & Release builds (0 warnings), `ctest` 100% (`slw_unit_tests`, `slw_integration_tests`, `slw_rhi_tests` including `tests/test_ddgi.cpp`), `VK_LAYER_VALIDATE_SYNC=1` (`0` errors across `background01` off/low/high, `background02` high, `background05` high), visual screenshot inspection, and Release 1080p 4× MSAA 60-frame benchmarks (`background01`, AMD Radeon 780M iGPU): `off` **`3.353 ms`** GPU, `low` **`6.509 ms`** GPU, `high` **`11.736 ms`** GPU.
+- [x] **Glossy hardware RT material reflections:**
+  - Synthesize and cache mipmapped roughness from local Source materials with Toksvig normal-map antialiasing.
+  - Trace one GGX reflection ray per pixel on reflective opaque and alpha-tested surfaces. Reproject reflection history, clamp it to the current neighborhood, and filter it using roughness, depth, normals, and hit distance.
+  - Use `--rt-reflect` in `slw-viewer` with `--water-refl medium` for half-resolution traces or `--water-refl high` for full-resolution traces.
+  - At 1080p on the Radeon 780M in `background01`, the denoiser averaged 0.815 ms at half resolution and 2.969 ms at full resolution over 60 frames. Full resolution exceeds the 1.1 ms denoiser budget.
+  - [Design specification](../superpowers/specs/2026-12-29-rough-glossy-rt-reflections-design.md) and [implementation plan](../superpowers/plans/2026-12-29-rough-glossy-rt-reflections.md).
 - **Post-v0.3 (evaluate individually):** Linux (Wayland/X11), DX12, Source 2.
 - **Key Risks:**
   - _Windows 11 24H2+ Raised Desktop untested in P0:_ Verify on a 24H2+ VM/machine before v0.1 release; `IDesktopHost` isolates any required fallback.
