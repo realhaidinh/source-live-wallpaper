@@ -644,8 +644,8 @@ void RayGenDdgi()
         payload.hitT = maxRayDist;
     }
 
-    float3 safeFull = clamp(payload.fullRadiance, 0.0f, 2048.0f);
-    float3 safeDyn = clamp(payload.dynamicRadiance, 0.0f, 2048.0f);
+    float3 safeFull = clamp(payload.fullRadiance, 0.0f, 16.0f);
+    float3 safeDyn = clamp(payload.dynamicRadiance, 0.0f, 12.0f);
     float safeHitT = clamp(payload.hitT, -maxRayDist, maxRayDist);
 
     uint2 outPx = uint2(rayIdx, probeIdx);

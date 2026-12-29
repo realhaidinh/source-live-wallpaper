@@ -6,13 +6,22 @@ DdgiUpdatePushConstants g_pc;
 groupshared float3 gs_full[SLW_DDGI_IRR_INTERIOR][SLW_DDGI_IRR_INTERIOR];
 groupshared float3 gs_dyn[SLW_DDGI_IRR_INTERIOR][SLW_DDGI_IRR_INTERIOR];
 
-// Avoid pow(0, e) -> exp2(e * log2(0)) NaN lowering on strict SPIR-V drivers.
-float3 DdgiSafePow(float3 v, float e)
+// Stabilized temporal blend: suppresses single-ray Monte Carlo firefly spikes while allowing
+// fast convergence during warmup (low hysteresis).
+float3 DdgiTemporalBlendIrradiance(float3 prevIrr, float3 newIrr, float hysteresis)
 {
-    return float3(
-        (v.x > 1e-6f) ? pow(max(v.x, 1e-6f), e) : 0.0f,
-        (v.y > 1e-6f) ? pow(max(v.y, 1e-6f), e) : 0.0f,
-        (v.z > 1e-6f) ? pow(max(v.z, 1e-6f), e) : 0.0f);
+    float3 diff = newIrr - prevIrr;
+    float maxDiff = max(abs(diff.x), max(abs(diff.y), abs(diff.z)));
+    float baseRef = max(max(prevIrr.x, max(prevIrr.y, prevIrr.z)), 0.15f);
+    float relChange = maxDiff / baseRef;
+
+    // During steady state (hysteresis >= 0.8), damp abrupt single-frame spikes from random ray rotation.
+    float effHysteresis = hysteresis;
+    if (hysteresis >= 0.8f && relChange > 0.25f)
+    {
+        effHysteresis = max(hysteresis, 0.985f);
+    }
+    return lerp(newIrr, prevIrr, effHysteresis);
 }
 
 [numthreads(10, 10, 1)]
@@ -90,12 +99,8 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             float3 prevDyn = all(isfinite(rawPrevDyn)) ? max(rawPrevDyn, 0.0f) : float3(0.0f, 0.0f, 0.0f);
             if (sumWeight > 1e-4f)
             {
-                const float kGamma = 5.0f;
-                const float kInvGamma = 1.0f / 5.0f;
-                float3 blendFull = lerp(DdgiSafePow(newFull, kInvGamma), DdgiSafePow(prevFull, kInvGamma), hysteresis);
-                float3 blendDyn = lerp(DdgiSafePow(newDyn, kInvGamma), DdgiSafePow(prevDyn, kInvGamma), hysteresis);
-                newFull = DdgiSafePow(max(blendFull, 0.0f), kGamma);
-                newDyn = DdgiSafePow(max(blendDyn, 0.0f), kGamma);
+                newFull = DdgiTemporalBlendIrradiance(prevFull, newFull, hysteresis);
+                newDyn = DdgiTemporalBlendIrradiance(prevDyn, newDyn, hysteresis);
             }
             else
             {
