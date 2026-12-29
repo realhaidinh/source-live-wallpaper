@@ -491,6 +491,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             rt_materials_active = false;
             rt_water_active = false;
             ddgi_active = false;
+            rt_history_reset_pending = true;
             // Clear stale SLW_FRAME_META_RT_* and DDGI bits in GPU FrameGlobals so shaders never sample untraced targets.
             if (fg_buf != VK_NULL_HANDLE) {
                 fg.shadow_and_vol_meta.w &=
@@ -545,15 +546,22 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         const auto rt_refl_info = rhi->get_vk_texture(rt_reflect_tex);
         const auto rt_refl_hit_dist_info = rhi->get_vk_texture(rt_reflect_hit_dist_tex);
 
+        constexpr VkPipelineStageFlags2 rt_prepass_read_stages = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR |
+                                                                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
+                                                                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        constexpr VkPipelineStageFlags2 depth_test_stages =
+            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, rt_depth_info.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL, rt_prepass_read_stages | depth_test_stages,
+            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, depth_test_stages,
             VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, rt_norm_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_NONE, 0,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            rt_prepass_read_stages | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
         VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
         color_att.imageView = rt_norm_info.view;
@@ -674,20 +682,14 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         }
         vkCmdEndRendering(cmd);
 
-        // Transition prepass depth/normal -> SHADER_READ_ONLY_OPTIMAL for RayGen
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, rt_depth_info.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-            VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, depth_test_stages, VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            rt_prepass_read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, rt_norm_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, rt_prepass_read_stages, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
         const uint32_t rt_depth_idx = rhi->get_bindless_index(rt_opaque_depth_tex);
         const uint32_t rt_norm_idx = rhi->get_bindless_index(rt_normal_mask_tex);
@@ -723,12 +725,12 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         if (rt_materials_active) {
             rhi::vk::VkDeviceContext::cmd_transition_image(
                 cmd, rt_refl_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
-                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                rt_prepass_read_stages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
             rhi::vk::VkDeviceContext::cmd_transition_image(
                 cmd, rt_refl_hit_dist_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
-                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                VK_IMAGE_LAYOUT_GENERAL, rt_prepass_read_stages, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
             RtTracePushConstantsGpu pc{};
             pc.trace_width = rt_refl_w;
@@ -751,7 +753,8 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             rhi::vk::VkDeviceContext::cmd_transition_image(
                 cmd, rt_refl_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
-                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             rhi::vk::VkDeviceContext::cmd_transition_image(
                 cmd, rt_refl_hit_dist_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
@@ -759,6 +762,110 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+            if (rt_denoiser_ready()) {
+                const uint32_t curr = rt_history_ping;
+                const uint32_t prev = curr ^ 1u;
+                const bool reset = rt_history_reset_pending || !rt_history_initialized[prev];
+                constexpr auto compute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                constexpr auto composite = compute | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+                const auto transition_to_write = [&](VkImage img, bool initialized, VkPipelineStageFlags2 readers) {
+                    rhi::vk::VkDeviceContext::cmd_transition_image(
+                        cmd, img, VK_IMAGE_ASPECT_COLOR_BIT,
+                        initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_GENERAL, initialized ? readers : VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                        compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                };
+                const auto transition_to_read = [&](VkImage img, VkPipelineStageFlags2 readers) {
+                    rhi::vk::VkDeviceContext::cmd_transition_image(
+                        cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, compute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                        readers, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                };
+
+                const auto moments = rhi->get_vk_texture(rt_refl_moments_tex[curr]);
+                const auto normal_rough = rhi->get_vk_texture(rt_prev_normal_rough_tex[curr]);
+                const auto linear_depth = rhi->get_vk_texture(rt_prev_depth_tex[curr]);
+                struct FilterTarget {
+                    rhi::vk::VkTextureInfo texture;
+                    uint32_t rw_slot;
+                };
+                FilterTarget src{ rhi->get_vk_texture(rt_refl_atrous_ping_tex), k_rt_rw_slot_refl_atrous_ping };
+                FilterTarget dst{ rhi->get_vk_texture(rt_refl_history_tex[curr]), k_rt_rw_slot_refl_history_0 + curr };
+
+                transition_to_write(src.texture.image, rt_atrous_ping_initialized, compute);
+                for (const auto& snapshot : { moments, normal_rough, linear_depth }) {
+                    transition_to_write(snapshot.image, rt_history_initialized[curr], compute);
+                }
+
+                const uint32_t groups_x = (rt_refl_w + 7u) / 8u;
+                const uint32_t groups_y = (rt_refl_h + 7u) / 8u;
+
+                RtDenoisePushConstantsGpu dpc{};
+                dpc.trace_width = rt_refl_w;
+                dpc.trace_height = rt_refl_h;
+                dpc.full_width = rw;
+                dpc.full_height = rh;
+                dpc.raw_refl_tex_idx = rt_refl_info.bindless_index;
+                dpc.hit_dist_tex_idx = rt_refl_hit_dist_info.bindless_index;
+                dpc.depth_tex_idx = rt_depth_idx;
+                dpc.normal_mask_tex_idx = rt_norm_idx;
+                // On reset, even the unused previous indices point to valid sampled layouts.
+                dpc.prev_history_tex_idx =
+                    reset ? dpc.raw_refl_tex_idx : rhi->get_bindless_index(rt_refl_history_tex[prev]);
+                dpc.prev_moments_tex_idx =
+                    reset ? dpc.raw_refl_tex_idx : rhi->get_bindless_index(rt_refl_moments_tex[prev]);
+                dpc.prev_depth_tex_idx = reset ? rt_depth_idx : rhi->get_bindless_index(rt_prev_depth_tex[prev]);
+                dpc.prev_normal_rough_tex_idx =
+                    reset ? rt_norm_idx : rhi->get_bindless_index(rt_prev_normal_rough_tex[prev]);
+                dpc.out_history_rw_slot = src.rw_slot;
+                dpc.out_moments_rw_slot = k_rt_rw_slot_refl_moments_0 + curr;
+                dpc.out_prev_normal_rough_rw_slot = k_rt_rw_slot_prev_normal_rough_0 + curr;
+                dpc.out_prev_depth_rw_slot = k_rt_rw_float_slot_prev_depth_0 + curr;
+                dpc.flags =
+                    (reset ? k_rt_denoise_flag_reset_history : 0u) | (rt_half_res ? k_rt_denoise_flag_half_res : 0u);
+                dpc.z_near = camera.z_near;
+                dpc.z_far = camera.z_far;
+
+                const auto dispatch_filter = [&] {
+                    vkCmdPushConstants(cmd, layout, k_push_stages, 0u, sizeof(dpc), &dpc);
+                    push_bytes += sizeof(dpc);
+                    vkCmdDispatch(cmd, groups_x, groups_y, 1u);
+                };
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0u, 1u, &set0, 0u, nullptr);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt_denoise_temporal_pipe);
+                ++pipe_binds;
+                dispatch_filter();
+
+                transition_to_read(src.texture.image, compute);
+                for (const auto& snapshot : { moments, normal_rough, linear_depth }) {
+                    transition_to_read(snapshot.image, compute);
+                }
+
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_rt_denoise_atrous_pipe);
+                ++pipe_binds;
+                dpc.prev_moments_tex_idx = moments.bindless_index;
+                dpc.normal_mask_tex_idx = normal_rough.bindless_index;
+                dpc.depth_tex_idx = linear_depth.bindless_index;
+                // Temporal writes the scratch target. Three spatial passes land in history[curr].
+                for (const uint32_t step : { 1u, 2u, 4u }) {
+                    transition_to_write(dst.texture.image, step != 1u || rt_history_initialized[curr],
+                                        step == 1u ? composite : compute);
+                    dpc.raw_refl_tex_idx = src.texture.bindless_index;
+                    dpc.out_history_rw_slot = dst.rw_slot;
+                    dpc.step_size = step;
+                    dispatch_filter();
+                    transition_to_read(dst.texture.image, step == 4u ? composite : compute);
+                    std::swap(src, dst);
+                }
+
+                rt_history_initialized[curr] = true;
+                rt_atrous_ping_initialized = true;
+                rt_history_reset_pending = false;
+                rt_history_ping = prev;
+            }
+        } else {
+            rt_history_reset_pending = true;
         }
     }
 

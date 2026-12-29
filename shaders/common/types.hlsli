@@ -47,6 +47,7 @@ static const uint SLW_FROXEL_Z                = 64u;
 static const uint SLW_FRAME_META_CONTACT                = 1u << 1u;
 static const uint SLW_FRAME_META_LOCAL_SHADOW_OR_COOKIE = 1u << 5u;
 static const uint SLW_FRAME_META_HAS_NONBAKED_DIR       = 1u << 6u;
+static const uint SLW_FRAME_META_STATIC_CAM             = 1u << 4u;
 static const uint SLW_FRAME_META_RT_CONTACT             = 1u << 7u;
 static const uint SLW_FRAME_META_TLAS_SLOT_SHIFT        = 8u;
 static const uint SLW_FRAME_META_RT_REFLECT             = 1u << 10u;
@@ -169,7 +170,7 @@ struct FrameGlobalsData
     float4   volumetricParams;     // x = density, y = anisotropy, z = maxDist, w = godrayStrength
     uint4    shadowAndVolMeta;     // x = sunCascadeCount, y = sunCascadeSlotOffset, z = volQualityMode, w = resetFroxelHistory
     float4   csmSplits;            // x = split0, y = split1, z = split2, w = maxDist
-    float4x4 prevViewProj;         // Previous frame viewProj for temporal froxel reprojection
+    float4x4 prevViewProj;         // Previous frame viewProj for temporal froxel and reflection reprojection
     float4   screenGodrayParams;   // xy = sunScreenUV, z = sunInFront01, w = intensity
     float4x4 invViewProj;          // Current frame inverse viewProj for froxel world reconstruction
     uint4    postMeta;             // x = refractColorTexIdx, y = lutTexIdx, z = cubemapProbeCount, w = flags
@@ -295,7 +296,7 @@ struct PropDrawData
 [[vk::binding(18, 0)]] RWTexture3D<float4> g_froxelIntegratedRW;
 [[vk::binding(19, 0)]] Texture3D<float4> g_froxelIntegratedSampled;
 [[vk::binding(20, 0)]] Texture3D<float4> g_froxelScatterSampled[2];
-[[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[16];
+[[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[24];
 [[vk::binding(22, 0)]] StructuredBuffer<CubemapProbeData> g_cubemapProbes;
 [[vk::binding(23, 0)]] RWTexture2D<float> g_rwTex2DFloat[8];
 #if defined(SLW_RT_CONTACT) || defined(SLW_RT_PIPELINE)
@@ -763,6 +764,29 @@ struct DdgiUpdatePushConstants
     float4 rotRow0;           // xyz = random rotation row 0, w = hysteresis
     float4 rotRow1;           // xyz = random rotation row 1, w = maxRayDist
     float4 rotRow2;           // xyz = random rotation row 2, w = probeSpacing
+};
+
+// 80 bytes exact (matches RtDenoisePushConstantsGpu in world_renderer_internal.hpp)
+struct RtDenoisePushConstants
+{
+    uint2 traceExtent;
+    uint2 fullExtent;
+    uint  rawReflTexIdx;
+    uint  hitDistTexIdx;
+    uint  depthTexIdx;
+    uint  normalMaskTexIdx;
+    uint  prevHistoryTexIdx;
+    uint  prevMomentsTexIdx;
+    uint  prevDepthTexIdx;
+    uint  prevNormalRoughTexIdx;
+    uint  outHistoryRwSlot;
+    uint  outMomentsRwSlot;
+    uint  outPrevNormalRoughRwSlot;
+    uint  outPrevDepthRwSlot;
+    uint  stepSize;
+    uint  flags; // bit 0 = resetHistory, bit 1 = halfRes
+    float zNear;
+    float zFar;
 };
 
 #endif

@@ -1794,6 +1794,7 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
     const bool ddgi_changed = cfg.ddgi_quality != m_impl->graphics.ddgi_quality;
     m_impl->graphics = cfg;
     m_impl->froxel_history_reset_pending = true;
+    m_impl->rt_history_reset_pending = true;
     if (ddgi_changed) {
         m_impl->ddgi_failed_quality.reset();
     }

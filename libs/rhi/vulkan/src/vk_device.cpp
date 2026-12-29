@@ -839,7 +839,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 18: 1 storage 3D image (froxel integrated RW, CS)
     //   binding 19: 1 sampled 3D image (froxel integrated sampled, FS|CS)
     //   binding 20: 2 sampled 3D images (froxel scatter ping-pong sampled, CS)
-    //   binding 21: k_rw_tex2d_slots (16) storage 2D images (RWTexture2D<float4> for compute bloom/post/DDGI, CS|RayGen, UPDATE_AFTER_BIND)
+    //   binding 21: k_rw_tex2d_slots (24) storage 2D images (RWTexture2D<float4> for compute bloom/post/DDGI/RT denoiser, CS|RayGen, UPDATE_AFTER_BIND)
     //   binding 22: 1 global storage buffer (CubemapProbeData[], FS)
     //   binding 23: k_rw_tex2d_float_slots (8) storage 2D images (RWTexture2D<float> for Hi-Z/depth/contact shadow/RT, CS|RayGen, UPDATE_AFTER_BIND)
     {

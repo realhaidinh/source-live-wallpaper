@@ -1452,6 +1452,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     m_impl->scene_cc_raw_lut = scene.color_correction_raw_lut;
     m_impl->exposure_needs_reset = true;
     m_impl->froxel_history_reset_pending = true;
+    m_impl->rt_history_reset_pending = true;
     m_impl->has_prev_frame_camera = false;
     m_impl->ddgi_volume.reset_volume();
     m_impl->ddgi_failed_quality.reset();
@@ -1477,6 +1478,7 @@ void WorldRenderer::unload_scene() {
     m_impl->destroy_scene_resources();
     m_impl->ddgi_volume.reset_volume();
     m_impl->froxel_history_reset_pending = true;
+    m_impl->rt_history_reset_pending = true;
     m_impl->has_prev_frame_camera = false;
     m_initial_camera.reset();
     m_stats = {};

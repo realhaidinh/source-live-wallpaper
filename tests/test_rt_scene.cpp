@@ -229,7 +229,7 @@ TEST_CASE("GpuWorldVertex unorm8x4 blend weight packing and GPU struct sizes") {
 TEST_CASE("RHI storage image slot count and RT dynamic instance metadata flag") {
     using namespace slw::renderer::rt_detail;
 
-    CHECK(slw::rhi::vk::k_rw_tex2d_slots == 16u);
+    CHECK(slw::rhi::vk::k_rw_tex2d_slots == 24u);
     CHECK(k_rt_inst_flag_dynamic == (1u << 0u));
 
     const auto static_world = make_rt_instance_meta(10u, k_rt_class_world, 0u, false);

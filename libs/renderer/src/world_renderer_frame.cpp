@@ -940,7 +940,7 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     }
 
     if (rt_contact_active || rt_materials_active || rt_water_active) {
-        if (auto rr = m_impl->ensure_rt_resources(rw, rh, rt_refl_w, rt_refl_h); !rr) {
+        if (auto rr = m_impl->ensure_rt_resources(rw, rh, rt_refl_w, rt_refl_h, rt_materials_active); !rr) {
             log::warn("Failed to initialize RT pipeline resources ({}); disabling RT for this frame",
                       rr.error().message);
             rt_contact_active = false;
@@ -1213,6 +1213,11 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
             static_cam_froxel = true;
         }
     }
+    if (!m_impl->rt_history_reset_pending &&
+        (reset_froxel_now || glm::length(camera.origin - m_impl->rt_prev_cam_pos) > 128.0f)) {
+        m_impl->rt_history_reset_pending = true;
+    }
+    m_impl->rt_prev_cam_pos = camera.origin;
     bool has_local_shadow_or_cookie = false;
     for (uint32_t i = 0; i < dir_light_offset; ++i) {
         if ((gpu_lights[i].flags & (ecs::k_light_flag_casts_shadow | ecs::k_light_flag_projected_tex)) != 0u) {
@@ -1258,9 +1263,14 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     fg.csm_splits = csm_splits;
     fg.prev_view_proj = reset_froxel_now ? world_view_proj : m_impl->prev_world_view_proj;
     fg.inv_view_proj = glm::inverse(world_view_proj);
+    const uint32_t rt_hist_curr = m_impl->rt_history_ping & 1u;
+    const uint32_t rt_refl_out_bindless =
+        rt_materials_active && m_impl->rt_denoiser_ready()
+            ? rhi->get_bindless_index(m_impl->rt_refl_history_tex[rt_hist_curr])
+            : (m_impl->rt_reflect_tex.is_valid() ? rhi->get_bindless_index(m_impl->rt_reflect_tex) : 0xFFFFFFFFu);
     fg.rt_tex_meta = glm::uvec4(
         m_impl->rt_contact_vis_tex.is_valid() ? rhi->get_bindless_index(m_impl->rt_contact_vis_tex) : 0xFFFFFFFFu,
-        m_impl->rt_reflect_tex.is_valid() ? rhi->get_bindless_index(m_impl->rt_reflect_tex) : 0xFFFFFFFFu,
+        rt_refl_out_bindless,
         m_impl->rt_water_reflect_tex.is_valid() ? rhi->get_bindless_index(m_impl->rt_water_reflect_tex) : 0xFFFFFFFFu,
         m_impl->rt_opaque_depth_tex.is_valid() ? rhi->get_bindless_index(m_impl->rt_opaque_depth_tex) : 0xFFFFFFFFu);
     fg.rt_extra_meta = glm::uvec4(

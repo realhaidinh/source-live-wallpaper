@@ -53,6 +53,7 @@ void print_usage() {
                "  --shadows <mode>      Dynamic shadows: off | contact | dynamic | high\n"
                "  --volumetrics <mode>  Volumetric light: off | screen_space | froxel\n"
                "  --ddgi <mode>         Global illumination (DDGI): off | low | high\n"
+               "  --rt-reflect          Enable hardware ray-traced opaque material reflections\n"
                "  --bloom               Enable lightweight HDR bloom\n"
                "  --override-file <p>   Load per-map visual override TOML file\n"
                "  --test-graphics-switch Exercise live in-place 4x->1x->2x->1440p switching offscreen\n"
@@ -270,7 +271,7 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
                 std::println(stderr, "Invalid --water value: '{}'", val);
                 return false;
             }
-        } else if (arg == "--rt-materials") {
+        } else if (arg == "--rt-reflect" || arg == "--rt-materials") {
             opt.graphics.rt_material_reflections = true;
         } else if (arg == "--ddgi") {
             const char* val = require_value(i, arg);

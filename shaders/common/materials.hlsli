@@ -158,9 +158,18 @@ float3 SampleScreenRefract(float2 fragPosXY, float3 viewDir, float3 worldNormal,
     return g_textures[refractIdx].Sample(g_samplers[SLW_SAMPLER_LINEAR_CLAMP], uv).rgb * tint;
 }
 
-// Samples traced RT reflection buffer (full-res direct Load, or half-res depth/normal-aware 4-tap upsample).
+float4 LoadRtReflectionMask(float2 fragPosXY, uint normTexIdx)
+{
+    if (normTexIdx == 0xFFFFFFFFu) return 0.0f;
+    int2 fullMax = max(int2(g_frame.viewportAndSkyScale.xy) - 1, int2(0, 0));
+    int2 px = clamp(int2(fragPosXY), int2(0, 0), fullMax);
+    return g_textures[normTexIdx].Load(int3(px, 0));
+}
+
+// Samples traced RT reflections directly or uses depth, normal, and roughness to upsample opaque reflections.
 float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNormal,
-                          uint rtTexIdx, uint depthTexIdx, uint normTexIdx, bool halfRes)
+                          uint rtTexIdx, uint depthTexIdx, uint normTexIdx, bool halfRes,
+                          float4 centerMask = float4(0.0f, 0.0f, 0.0f, 0.0f))
 {
     if (rtTexIdx == 0xFFFFFFFFu)
     {
@@ -170,13 +179,21 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
     if (!halfRes)
     {
         int2 px = clamp(int2(fragPosXY), int2(0, 0), rtMax);
+        // Opaque denoised radiance is written only where the ray dispatch can trace.
+        if (normTexIdx != 0xFFFFFFFFu &&
+            (centerMask.w <= 1e-3f || centerMask.b > 0.75f ||
+             g_textures[depthTexIdx].Load(int3(px, 0)).r >= 0.99999f))
+        {
+            return 0.0f;
+        }
         return g_textures[rtTexIdx].Load(int3(px, 0));
     }
 
     // Half-res bilateral 4-tap upsample rejecting depth/normal discontinuities (prevents silhouette/shoreline halos).
     float2 fullSize = max(g_frame.viewportAndSkyScale.xy, float2(1.0f, 1.0f));
     float2 halfScale = float2(g_frame.rtExtraMeta.zw) / fullSize;
-    float2 halfCoord = fragPosXY * halfScale - 0.5f;
+    // The opaque prepass traces at even full-resolution pixels, including when an extent is odd.
+    float2 halfCoord = (normTexIdx != 0xFFFFFFFFu) ? (fragPosXY - 0.5f) * 0.5f : fragPosXY * halfScale - 0.5f;
     int2 basePx = int2(floor(halfCoord));
     float2 f = saturate(halfCoord - float2(basePx));
     int2 fullMax = max(int2(fullSize) - int2(1, 1), int2(0, 0));
@@ -198,10 +215,6 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
         for (int dx = 0; dx <= 1; ++dx)
         {
             int2 p = clamp(basePx + int2(dx, dy), int2(0, 0), rtMax);
-            float4 s = g_textures[rtTexIdx].Load(int3(p, 0));
-            // Water has binary validity. Opaque rays can be valid with zero confidence.
-            if (normTexIdx == 0xFFFFFFFFu && s.a <= 1e-3f) continue;
-
             float bw = ((dx == 0) ? (1.0f - f.x) : f.x) * ((dy == 0) ? (1.0f - f.y) : f.y);
             float w = max(bw, 1e-3f);
             if (depthTexIdx != 0xFFFFFFFFu)
@@ -216,11 +229,15 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
             {
                 int2 np = clamp(p * 2, int2(0, 0), fullMax);
                 float4 tapN = g_textures[normTexIdx].Load(int3(np, 0));
-                if (tapN.w <= 1e-3f) continue;
+                if (tapN.w <= 1e-3f || tapN.b > 0.75f) continue;
                 float3 tapNormal = DecodeOctSnorm(tapN.xy);
                 float nd = saturate(dot(shadingNormal, tapNormal));
                 w *= nd * nd;
+                w *= exp(-abs(tapN.b - centerMask.b) * 12.0f);
             }
+            float4 s = g_textures[rtTexIdx].Load(int3(p, 0));
+            // Water has binary validity. Opaque rays can be valid with zero confidence.
+            if (normTexIdx == 0xFFFFFFFFu && s.a <= 1e-3f) continue;
             // Filter premultiplied radiance so rejected rays cannot tint their neighbors.
             sumCol += s.rgb * (s.a * w);
             sumA += s.a * w;

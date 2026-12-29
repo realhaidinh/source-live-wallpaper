@@ -662,6 +662,22 @@ slw_add_hlsl_shader(
     OUT_NAME rt_water_prepass_ps
 )
 
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/rt_denoise_temporal.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME rt_denoise_temporal_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/rt_denoise_atrous.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME rt_denoise_atrous_cs
+)
+
 # DDGI probe volume update compute shaders (loaded lazily when VkDeviceContext::supports_ray_tracing())
 slw_add_hlsl_shader(
     TARGET slw_shaders

@@ -877,6 +877,48 @@ struct DepthPyramidPushConstants {
 };
 static_assert(sizeof(DepthPyramidPushConstants) == 24);
 
+// Storage image slots for reflection spatiotemporal denoiser (disjoint from bloom 0..4, RT trace 6..7, DDGI 8..13)
+inline constexpr uint32_t k_rt_rw_slot_refl_history_0 = 14u;
+inline constexpr uint32_t k_rt_rw_slot_refl_history_1 = 15u;
+inline constexpr uint32_t k_rt_rw_slot_refl_moments_0 = 16u;
+inline constexpr uint32_t k_rt_rw_slot_refl_moments_1 = 17u;
+inline constexpr uint32_t k_rt_rw_slot_refl_atrous_ping = 18u;
+inline constexpr uint32_t k_rt_rw_slot_prev_normal_rough_0 = 19u;
+inline constexpr uint32_t k_rt_rw_slot_prev_normal_rough_1 = 20u;
+inline constexpr uint32_t k_rt_rw_float_slot_prev_depth_0 = 5u;
+inline constexpr uint32_t k_rt_rw_float_slot_prev_depth_1 = 6u;
+static_assert(k_rt_rw_slot_prev_normal_rough_1 < rhi::vk::k_rw_tex2d_slots);
+static_assert(k_rt_rw_float_slot_prev_depth_1 < rhi::vk::k_rw_tex2d_float_slots);
+
+inline constexpr uint32_t k_rt_denoise_flag_reset_history = 1u << 0u;
+inline constexpr uint32_t k_rt_denoise_flag_half_res = 1u << 1u;
+
+// 80 bytes exact (matches RtDenoisePushConstants in shaders/common/types.hlsli)
+struct RtDenoisePushConstantsGpu {
+    uint32_t trace_width = 0u;
+    uint32_t trace_height = 0u;
+    uint32_t full_width = 0u;
+    uint32_t full_height = 0u;
+    uint32_t raw_refl_tex_idx = 0u;
+    uint32_t hit_dist_tex_idx = 0u;
+    uint32_t depth_tex_idx = 0u;
+    uint32_t normal_mask_tex_idx = 0u;
+    uint32_t prev_history_tex_idx = 0u;
+    uint32_t prev_moments_tex_idx = 0u;
+    uint32_t prev_depth_tex_idx = 0u;
+    uint32_t prev_normal_rough_tex_idx = 0u;
+    uint32_t out_history_rw_slot = 0u;
+    uint32_t out_moments_rw_slot = 0u;
+    uint32_t out_prev_normal_rough_rw_slot = 0u;
+    uint32_t out_prev_depth_rw_slot = 0u;
+    uint32_t step_size = 1u;
+    uint32_t flags = 0u; // bit 0 = resetHistory, bit 1 = halfRes
+    float z_near = 4.0f;
+    float z_far = 32768.0f;
+};
+static_assert(sizeof(RtDenoisePushConstantsGpu) == 80);
+static_assert(sizeof(RtDenoisePushConstantsGpu) <= rhi::vk::k_max_push_constant_bytes);
+
 struct BloomPushConstants {
     uint32_t src_texture_index = 0;
     float exposure = 1.0f;
@@ -1315,6 +1357,8 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle rt_prepass_skinned_cull_pipe{};
     rhi::PipelineHandle rt_prepass_skinned_nocull_pipe{};
     rhi::PipelineHandle rt_water_prepass_pipe{};
+    rhi::PipelineHandle rt_denoise_temporal_pipe{};
+    rhi::PipelineHandle rt_denoise_atrous_pipe{};
     VkPipeline vk_rt_prepass_world_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_prepass_world_nocull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_prepass_prop_cull_pipe = VK_NULL_HANDLE;
@@ -1322,12 +1366,19 @@ struct WorldRenderer::Impl {
     VkPipeline vk_rt_prepass_skinned_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_prepass_skinned_nocull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_water_prepass_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_rt_denoise_temporal_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_rt_denoise_atrous_pipe = VK_NULL_HANDLE;
 
     rhi::TextureHandle rt_opaque_depth_tex{};
     rhi::TextureHandle rt_normal_mask_tex{};
     rhi::TextureHandle rt_contact_vis_tex{};
     rhi::TextureHandle rt_reflect_tex{};
     rhi::TextureHandle rt_reflect_hit_dist_tex{};
+    std::array<rhi::TextureHandle, 2> rt_refl_history_tex{};
+    std::array<rhi::TextureHandle, 2> rt_refl_moments_tex{};
+    rhi::TextureHandle rt_refl_atrous_ping_tex{};
+    std::array<rhi::TextureHandle, 2> rt_prev_normal_rough_tex{};
+    std::array<rhi::TextureHandle, 2> rt_prev_depth_tex{};
     rhi::TextureHandle rt_water_depth_tex{};
     rhi::TextureHandle rt_water_normal_tex{};
     rhi::TextureHandle rt_water_reflect_tex{};
@@ -1336,6 +1387,13 @@ struct WorldRenderer::Impl {
     uint32_t rt_refl_w = 0u;
     uint32_t rt_refl_h = 0u;
     uint32_t rt_frame_index = 0u;
+    uint32_t rt_history_ping = 0u;
+    glm::vec3 rt_prev_cam_pos{ 0.0f };
+    bool rt_history_reset_pending = true;
+    // Layout state survives a logical history reset until the resources are replaced.
+    std::array<bool, 2> rt_history_initialized{ false, false };
+    bool rt_atrous_ping_initialized = false;
+    bool rt_denoiser_allocation_failed = false;
     bool rt_targets_allocated = false;
     bool rt_fallback_warned = false;
     std::vector<RtDynamicBrushFrameState> scratch_rt_brushes;
@@ -1685,7 +1743,14 @@ struct WorldRenderer::Impl {
     void destroy_scene_resources();
     VoidResult recreate_targets_locked(uint32_t width, uint32_t height);
     void destroy_rt_resources(bool keep_pipeline = false);
-    VoidResult ensure_rt_resources(uint32_t full_w, uint32_t full_h, uint32_t refl_w, uint32_t refl_h);
+    VoidResult ensure_rt_resources(uint32_t full_w, uint32_t full_h, uint32_t refl_w, uint32_t refl_h,
+                                   bool want_denoiser);
+    void destroy_rt_denoiser();
+    VoidResult create_rt_denoiser();
+    void update_rt_denoiser(bool wanted);
+    [[nodiscard]] bool rt_denoiser_ready() const noexcept {
+        return vk_rt_denoise_temporal_pipe != VK_NULL_HANDLE && vk_rt_denoise_atrous_pipe != VK_NULL_HANDLE;
+    }
     VoidResult ensure_ddgi_resources();
     void ensure_lut_texture();
 

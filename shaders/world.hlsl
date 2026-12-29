@@ -569,14 +569,21 @@ float4 PSMain(VSOutput input) : SV_Target0
                 float minRtThreshold = ((wd.flags & SLW_MAT_LIGHTMAPPED_REFLECTIVE) != 0u) ? 0.02f : 0.15f;
                 if (reflStrength >= minRtThreshold)
                 {
-                    bool halfRes = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_HALF_RES) != 0u;
-                    float4 rtRefl = SampleRtReflection(
-                        input.position.xy, input.position.z, shadingNormal,
-                        g_frame.rtTexMeta.y, g_frame.rtTexMeta.w, g_frame.rtExtraMeta.x, halfRes);
-                    if (rtRefl.a > 1e-3f)
+                    float4 centerMask = LoadRtReflectionMask(input.position.xy, g_frame.rtExtraMeta.x);
+                    float roughness = centerMask.w > 1e-3f ? centerMask.b : saturate(wd.baseRoughness);
+                    float roughFade = 1.0f - smoothstep(0.65f, 0.75f, roughness);
+                    if (roughFade > 1e-3f)
                     {
-                        float rtWeight = smoothstep(minRtThreshold, minRtThreshold + 0.10f, reflStrength) * saturate(rtRefl.a);
-                        envRgb = lerp(envRgb, rtRefl.rgb, rtWeight);
+                        bool halfRes = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_RT_HALF_RES) != 0u;
+                        float4 rtRefl = SampleRtReflection(
+                            input.position.xy, input.position.z, shadingNormal,
+                            g_frame.rtTexMeta.y, g_frame.rtTexMeta.w, g_frame.rtExtraMeta.x, halfRes, centerMask);
+                        if (rtRefl.a > 1e-3f)
+                        {
+                            float rtWeight = smoothstep(minRtThreshold, minRtThreshold + 0.10f, reflStrength)
+                                * saturate(rtRefl.a) * roughFade;
+                            envRgb = lerp(envRgb, rtRefl.rgb, rtWeight);
+                        }
                     }
                 }
             }
