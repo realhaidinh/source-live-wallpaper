@@ -1338,14 +1338,26 @@ bool SimWorld::start_npc_jump_at_target(entt::entity npc_handle, std::string_vie
 void SimWorld::run_npc_navigation_system(float fdt) {
     if (fdt <= 0.0f) return;
 
+    auto npc_disables_collision = [&](entt::entity eh, const NpcComponent& n) -> bool {
+        if (n.jumping || n.falling || m_registry.any_of<ecs::ParentLink>(eh)) return true;
+        if (n.goal_kind == NpcGoalKind::ScriptedSequence && n.goal_entity != entt::null &&
+            m_registry.valid(n.goal_entity)) {
+            if (const auto* ss = m_registry.try_get<ScriptedSequenceComponent>(n.goal_entity);
+                ss && ss->disable_npc_collisions) {
+                return true;
+            }
+        }
+        return false;
+    };
+
     // Gather active ground NPC positions for fast local separation steering.
     auto& ground_npcs = m_scratch_ground_npcs;
     ground_npcs.clear();
 
     auto collect_view = m_registry.view<const ecs::LocalTransform, const ecs::Visibility, const NpcComponent>();
     for (auto [h, lt, vis, npc] : collect_view.each()) {
-        if (vis.alive && !npc.is_template && npc.hull == NpcHullKind::Ground) {
-            ground_npcs.push_back(ActiveNpcPos{ h, lt.origin, npc.separation_radius });
+        if (vis.alive && !npc.is_template && npc.hull == NpcHullKind::Ground && !npc_disables_collision(h, npc)) {
+            ground_npcs.push_back(ActiveNpcPos{ h, lt.origin, npc.separation_radius, npc.collision_radius, 1.0f });
         }
     }
 
@@ -1546,8 +1558,8 @@ void SimWorld::run_npc_navigation_system(float fdt) {
 
                 glm::vec3 desired_vel = dir * desired_speed;
 
-                // Local separation steering for ground NPCs
-                if (npc.hull == NpcHullKind::Ground) {
+                // Local separation steering for ground NPCs (radial repulsion + right-hand sidestep)
+                if (npc.hull == NpcHullKind::Ground && !npc_disables_collision(h, npc)) {
                     glm::vec3 sep(0.0f);
                     for (const ActiveNpcPos& other : ground_npcs) {
                         if (other.handle == h) continue;
@@ -1555,15 +1567,36 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                         if (std::abs(diff.z) > 64.0f) continue;
                         const float d2 = diff.x * diff.x + diff.y * diff.y;
                         const float min_sep = npc.separation_radius + other.radius;
-                        if (d2 > 1e-4f && d2 < min_sep * min_sep) {
-                            const float d = std::sqrt(d2);
+                        if (d2 < min_sep * min_sep) {
+                            float nx = 0.0f;
+                            float ny = 0.0f;
+                            float d = 0.0f;
+                            if (d2 > 1e-4f) {
+                                d = std::sqrt(d2);
+                                nx = diff.x / d;
+                                ny = diff.y / d;
+                            } else {
+                                // Deterministic perpendicular tie-breaker for coincident positions
+                                const float sign = (entt::to_integral(h) < entt::to_integral(other.handle)) ? 1.0f : -1.0f;
+                                nx = dir.y * sign;
+                                ny = -dir.x * sign;
+                            }
                             const float strength = (min_sep - d) / min_sep;
-                            sep.x += (diff.x / d) * strength * desired_speed * 1.25f;
-                            sep.y += (diff.y / d) * strength * desired_speed * 1.25f;
+                            const float radial = strength * (1.0f + strength) * desired_speed;
+                            sep.x += nx * radial;
+                            sep.y += ny * radial;
+
+                            // Right-hand lateral sidestep when walking directly toward another NPC
+                            const float approach = -(dir.x * nx + dir.y * ny);
+                            if (approach > 0.25f) {
+                                const float side = approach * strength * desired_speed * 0.9f;
+                                sep.x += ny * side;
+                                sep.y += -nx * side;
+                            }
                         }
                     }
                     const float sep_len = std::hypot(sep.x, sep.y);
-                    const float max_sep = desired_speed * 0.85f;
+                    const float max_sep = desired_speed * 1.4f;
                     if (sep_len > max_sep && sep_len > 1e-4f) {
                         sep.x *= (max_sep / sep_len);
                         sep.y *= (max_sep / sep_len);
@@ -1726,6 +1759,101 @@ void SimWorld::run_npc_navigation_system(float fdt) {
             wt.pos = lt.origin;
             wt.angles = lt.angles;
             wt.rot = qangle_to_quat(lt.angles);
+        }
+    }
+
+    // Hard pairwise XY collision depenetration for ground NPCs so bodies never clip through each other.
+    ground_npcs.clear();
+    for (auto [h, id, lt, wt, vis, npc] : view.each()) {
+        if (!vis.alive || npc.is_template || npc.hull != NpcHullKind::Ground) continue;
+        if (m_registry.any_of<BirdComponent>(h) || npc_disables_collision(h, npc)) continue;
+        const bool immovable = npc.is_stationary || npc.sleeping ||
+                               (npc.goal_kind == NpcGoalKind::ScriptedSequence && npc.script_phase >= 2u);
+        const float inv_mass = immovable ? 0.0f : (npc.has_move_goal ? 1.0f : 0.25f);
+        ground_npcs.push_back(ActiveNpcPos{ h, lt.origin, npc.separation_radius, npc.collision_radius, inv_mass });
+    }
+
+    if (ground_npcs.size() >= 2u) {
+        auto try_depenetrate = [&](ActiveNpcPos& entry, float dx, float dy) -> bool {
+            if (entry.inv_mass <= 0.0f) return false;
+            const float len = std::hypot(dx, dy);
+            if (len <= 1e-5f) return true;
+            glm::vec3 cand(entry.pos.x + dx, entry.pos.y + dy, entry.pos.z);
+            const auto& npc = m_registry.get<NpcComponent>(entry.handle);
+            if (!m_collision_bvh.empty()) {
+                const glm::vec3 chest_start(entry.pos.x, entry.pos.y, entry.pos.z + 36.0f);
+                const glm::vec3 chest_end(cand.x + (dx / len) * 8.0f, cand.y + (dy / len) * 8.0f, entry.pos.z + 36.0f);
+                if (m_collision_bvh.intersects_segment(chest_start, chest_end)) {
+                    return false;
+                }
+                if (auto hit = m_collision_bvh.trace_ground(cand, 32.0f, 128.0f)) {
+                    cand.z = hit->z;
+                } else if (npc.grounded_once) {
+                    return false;
+                }
+            }
+            entry.pos = cand;
+            return true;
+        };
+
+        bool any_pushed = false;
+        for (int iter = 0; iter < 2; ++iter) {
+            bool iter_pushed = false;
+            for (size_t i = 0; i < ground_npcs.size(); ++i) {
+                for (size_t j = i + 1u; j < ground_npcs.size(); ++j) {
+                    ActiveNpcPos& a = ground_npcs[i];
+                    ActiveNpcPos& b = ground_npcs[j];
+                    const float inv_sum = a.inv_mass + b.inv_mass;
+                    if (inv_sum <= 0.0f) continue;
+                    if (std::abs(a.pos.z - b.pos.z) > 64.0f) continue;
+
+                    const float dx = a.pos.x - b.pos.x;
+                    const float dy = a.pos.y - b.pos.y;
+                    const float d2 = dx * dx + dy * dy;
+                    const float min_dist = a.collision_radius + b.collision_radius;
+                    if (d2 >= min_dist * min_dist) continue;
+
+                    float nx = 1.0f;
+                    float ny = 0.0f;
+                    float d = 0.0f;
+                    if (d2 > 1e-6f) {
+                        d = std::sqrt(d2);
+                        nx = dx / d;
+                        ny = dy / d;
+                    } else {
+                        const uint32_t seed =
+                            static_cast<uint32_t>(entt::to_integral(a.handle) * 2654435761u ^
+                                                  entt::to_integral(b.handle) * 2246822519u);
+                        const float ang = static_cast<float>(seed & 1023u) * (6.2831853f / 1024.0f);
+                        nx = std::cos(ang);
+                        ny = std::sin(ang);
+                    }
+
+                    const float overlap = min_dist - d;
+                    const float share_a = overlap * (a.inv_mass / inv_sum);
+                    const float share_b = overlap * (b.inv_mass / inv_sum);
+                    const bool moved_a = (share_a > 0.0f) ? try_depenetrate(a, nx * share_a, ny * share_a) : false;
+                    const bool moved_b = (share_b > 0.0f) ? try_depenetrate(b, -nx * share_b, -ny * share_b) : false;
+                    if (!moved_a && share_a > 0.0f && b.inv_mass > 0.0f) {
+                        try_depenetrate(b, -nx * share_a, -ny * share_a);
+                    } else if (!moved_b && share_b > 0.0f && a.inv_mass > 0.0f) {
+                        try_depenetrate(a, nx * share_b, ny * share_b);
+                    }
+                    iter_pushed = true;
+                    any_pushed = true;
+                }
+            }
+            if (!iter_pushed) break;
+        }
+
+        if (any_pushed) {
+            for (const ActiveNpcPos& entry : ground_npcs) {
+                if (entry.inv_mass <= 0.0f) continue;
+                auto& lt = m_registry.get<ecs::LocalTransform>(entry.handle);
+                auto& wt = m_registry.get<ecs::WorldTransform>(entry.handle);
+                lt.origin = entry.pos;
+                wt.pos = entry.pos;
+            }
         }
     }
 

@@ -496,6 +496,14 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             npc.run_speed = is_heli ? 850.0f : (is_flyer ? 220.0f : (is_antlion ? 260.0f : 160.0f));
             npc.walk_ref_speed = npc.walk_speed;
             npc.run_ref_speed = npc.run_speed;
+            if (util::equals_ignore_case(class_name, "npc_antlion_grub") ||
+                util::equals_ignore_case(class_name, "npc_headcrab")) {
+                npc.collision_radius = 10.0f;
+            } else if (util::equals_ignore_case(class_name, "npc_strider")) {
+                npc.collision_radius = 48.0f;
+            } else if (util::equals_ignore_case(class_name, "npc_abrams")) {
+                npc.collision_radius = 64.0f;
+            }
             npc.is_template = (spawn_flags & 2048) != 0;
             npc.sleeping = src.find_int("sleepstate").value_or(0) == 3;
             npc.hint_group = std::string(src.find_string("hintgroup").value_or(""));
@@ -606,6 +614,7 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             ss.repeatable = (spawn_flags & 4) != 0;
             ss.loop_in_post_idle = (spawn_flags & 256) != 0;
             ss.loop_action = src.find_int("m_bLoopActionSequence").value_or(0) != 0;
+            ss.disable_npc_collisions = src.find_int("m_bDisableNPCCollisions").value_or(0) != 0;
             ss.spawn_pending = (spawn_flags & 16) != 0 || target_name.empty();
             m_registry.emplace<ScriptedSequenceComponent>(h, std::move(ss));
             break;

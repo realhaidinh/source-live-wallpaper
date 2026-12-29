@@ -243,7 +243,9 @@ private:
     struct ActiveNpcPos {
         entt::entity handle = entt::null;
         glm::vec3 pos{ 0.0f };
-        float radius = 16.0f;
+        float radius = 30.0f;
+        float collision_radius = 16.0f;
+        float inv_mass = 1.0f;
     };
 
     static constexpr uint64_t k_default_rng_seed = 0x9E3779B97F4A7C15ull;

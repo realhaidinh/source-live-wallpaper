@@ -323,6 +323,7 @@ struct NpcComponent {
     float walk_ref_speed = 68.0f;
     float run_ref_speed = 160.0f;
     float separation_radius = 30.0f;
+    float collision_radius = 16.0f; // Source HULL_HUMAN half-width (32u min center-to-center)
     glm::vec3 velocity{ 0.0f };
 
     int32_t idle_seq = -1;
@@ -433,6 +434,7 @@ struct ScriptedSequenceComponent {
     bool repeatable = false;
     bool loop_in_post_idle = false;
     bool loop_action = false;
+    bool disable_npc_collisions = false;
     bool spawn_pending = false;
     bool started = false;
     bool move_only = false;

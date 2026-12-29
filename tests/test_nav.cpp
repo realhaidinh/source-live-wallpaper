@@ -474,16 +474,77 @@ TEST_CASE("M10: Local separation prevents two head-on ground NPCs from overlappi
     REQUIRE((b_h != entt::null));
 
     float max_lateral_offset = 0.0f;
+    float min_xy_dist = 1e9f;
     for (int i = 0; i < 100; ++i) {
         world.step(slw::sim::k_sim_dt);
         const glm::vec3 pa = world.registry().get<slw::ecs::LocalTransform>(a_h).origin;
         const glm::vec3 pb = world.registry().get<slw::ecs::LocalTransform>(b_h).origin;
         max_lateral_offset = std::max(max_lateral_offset, std::abs(pa.y - pb.y));
+        min_xy_dist = std::min(min_xy_dist, std::hypot(pa.x - pb.x, pa.y - pb.y));
     }
-    // Local separation pushes the two NPCs laterally apart as they pass each other
-    CHECK(max_lateral_offset > 8.0f);
+    // Local separation + hard collision depenetration keep passing NPCs from clipping
+    CHECK(max_lateral_offset > 24.0f);
+    CHECK(min_xy_dist >= 31.0f);
     CHECK(world.registry().get<slw::ecs::LocalTransform>(a_h).origin.x > 80.0f);
     CHECK(world.registry().get<slw::ecs::LocalTransform>(b_h).origin.x < -80.0f);
+}
+
+TEST_CASE("M10: Ground NPC hard collision prevents HECU shared-target and immovable clipping") {
+    // 1. Two HECU marines walking to the exact same path_corner never clip inside each other
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(make_entity("npc_human_grunt", "hecu_1", { -80, 0, 0 }, { { "target", "rally_pt" } }));
+        list.entities.push_back(make_entity("npc_human_medic", "hecu_2", { 80, 0, 0 }, { { "target", "rally_pt" } }));
+        list.entities.push_back(make_entity("path_corner", "rally_pt", { 0, 0, 0 }));
+
+        slw::sim::SimWorld world;
+        world.load(list);
+        world.set_navigation_data({}, make_flat_floor_bvh(0.0f));
+
+        const entt::entity h1 = world.find_first_handle_by_target("hecu_1");
+        const entt::entity h2 = world.find_first_handle_by_target("hecu_2");
+        REQUIRE((h1 != entt::null));
+        REQUIRE((h2 != entt::null));
+
+        float min_dist = 1e9f;
+        for (int i = 0; i < 80; ++i) {
+            world.step(slw::sim::k_sim_dt);
+            const glm::vec3 p1 = world.registry().get<slw::ecs::WorldTransform>(h1).pos;
+            const glm::vec3 p2 = world.registry().get<slw::ecs::WorldTransform>(h2).pos;
+            min_dist = std::min(min_dist, std::hypot(p1.x - p2.x, p1.y - p2.y));
+        }
+        CHECK(min_dist >= 31.0f);
+    }
+
+    // 2. Moving NPC avoids stationary/sleeping NPC without displacing it or clipping through it
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(make_entity("npc_human_grunt", "walker", { -100, 0, 0 }, { { "target", "dest" } }));
+        list.entities.push_back(make_entity("npc_human_commander", "blocker", { 0, 0, 0 }, { { "sleepstate", "3" } }));
+        list.entities.push_back(make_entity("path_corner", "dest", { 100, 0, 0 }));
+
+        slw::sim::SimWorld world;
+        world.load(list);
+        world.set_navigation_data({}, make_flat_floor_bvh(0.0f));
+
+        const entt::entity w_h = world.find_first_handle_by_target("walker");
+        const entt::entity b_h = world.find_first_handle_by_target("blocker");
+        REQUIRE((w_h != entt::null));
+        REQUIRE((b_h != entt::null));
+
+        float min_dist = 1e9f;
+        for (int i = 0; i < 120; ++i) {
+            world.step(slw::sim::k_sim_dt);
+            const glm::vec3 pw = world.registry().get<slw::ecs::WorldTransform>(w_h).pos;
+            const glm::vec3 pb = world.registry().get<slw::ecs::WorldTransform>(b_h).pos;
+            min_dist = std::min(min_dist, std::hypot(pw.x - pb.x, pw.y - pb.y));
+            // Blocker stays immovable at (0, 0)
+            CHECK(pb.x == doctest::Approx(0.0f).epsilon(1e-3));
+            CHECK(pb.y == doctest::Approx(0.0f).epsilon(1e-3));
+        }
+        CHECK(min_dist >= 31.0f);
+        CHECK(world.registry().get<slw::ecs::WorldTransform>(w_h).pos.x > 60.0f);
+    }
 }
 
 TEST_CASE("M10: scripted_sequence, aiscripted_schedule, and path_corner") {
