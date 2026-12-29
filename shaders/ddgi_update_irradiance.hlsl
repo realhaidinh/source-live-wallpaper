@@ -6,26 +6,6 @@ DdgiUpdatePushConstants g_pc;
 groupshared float3 gs_full[SLW_DDGI_IRR_INTERIOR][SLW_DDGI_IRR_INTERIOR];
 groupshared float3 gs_dyn[SLW_DDGI_IRR_INTERIOR][SLW_DDGI_IRR_INTERIOR];
 
-uint2 DdgiOctBorderToInterior(uint tx, uint ty, uint n)
-{
-    bool left = (tx == 0u);
-    bool right = (tx == n + 1u);
-    bool top = (ty == 0u);
-    bool bottom = (ty == n + 1u);
-
-    if ((left || right) && (top || bottom))
-    {
-        return uint2(left ? (n - 1u) : 0u, top ? (n - 1u) : 0u);
-    }
-    if (top || bottom)
-    {
-        uint ix = tx - 1u;
-        return uint2((n - 1u) - ix, top ? 0u : (n - 1u));
-    }
-    uint iy = ty - 1u;
-    return uint2(left ? 0u : (n - 1u), (n - 1u) - iy);
-}
-
 [numthreads(10, 10, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {

@@ -330,14 +330,16 @@ void DdgiVolume::record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipelin
         const glm::vec3 rot_row1(rot[0][1], rot[1][1], rot[2][1]);
         const glm::vec3 rot_row2(rot[0][2], rot[1][2], rot[2][2]);
 
+        const bool effective_full_reset = m_current_frame_full_reset || !m_textures_initialized_layout;
+
         uint32_t trace_flags = 0u;
         if (has_sky3d) {
             trace_flags |= k_ddgi_trace_flag_has_sky3d;
         }
-        if (m_textures_initialized_layout && !m_current_frame_full_reset) {
+        if (!effective_full_reset) {
             trace_flags |= k_ddgi_trace_flag_has_prev_dyn_atlas;
         }
-        if (m_current_frame_full_reset) {
+        if (effective_full_reset) {
             trace_flags |= k_ddgi_trace_flag_full_reset;
         }
 
@@ -394,12 +396,12 @@ void DdgiVolume::record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipelin
         // 4. Dispatch irradiance, visibility, and relocation/classification compute passes.
         //    All three read Ray-Hit A/B and write disjoint atlases (slots 10..13), so no inter-dispatch barrier is needed.
         DdgiUpdatePushConstantsGpu update_pc{};
-        update_pc.reset_delta_and_full = glm::ivec4(m_last_reset_delta, m_current_frame_full_reset ? 1 : 0);
+        update_pc.reset_delta_and_full = glm::ivec4(m_last_reset_delta, effective_full_reset ? 1 : 0);
         update_pc.rw_slots_a = glm::uvec4(ddgi_detail::k_ddgi_rw_slot_ray_hit_a, ddgi_detail::k_ddgi_rw_slot_ray_hit_b,
                                           ddgi_detail::k_ddgi_rw_slot_full_irr, ddgi_detail::k_ddgi_rw_slot_dyn_irr);
         update_pc.rw_slots_b = glm::uvec4(ddgi_detail::k_ddgi_rw_slot_visibility,
                                           ddgi_detail::k_ddgi_rw_slot_probe_data, m_frame_index, 0u);
-        update_pc.rot_row0 = glm::vec4(rot_row0, m_hysteresis);
+        update_pc.rot_row0 = glm::vec4(rot_row0, effective_full_reset ? 0.0f : m_hysteresis);
         update_pc.rot_row1 = glm::vec4(rot_row1, max_ray_dist);
         update_pc.rot_row2 = glm::vec4(rot_row2, m_spec.spacing);
 

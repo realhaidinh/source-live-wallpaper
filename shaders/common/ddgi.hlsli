@@ -41,6 +41,27 @@ float3 DdgiOctDecode(float2 oct)
     return (lenSq > 1e-12f) ? (v * rsqrt(lenSq)) : float3(0.0f, 0.0f, 1.0f);
 }
 
+// Maps a 1px octahedral tile border texel (tx, ty) in [0..n+1]^2 to its wrapped interior texel in [0..n-1]^2.
+uint2 DdgiOctBorderToInterior(uint tx, uint ty, uint n)
+{
+    bool left = (tx == 0u);
+    bool right = (tx == n + 1u);
+    bool top = (ty == 0u);
+    bool bottom = (ty == n + 1u);
+
+    if ((left || right) && (top || bottom))
+    {
+        return uint2(left ? (n - 1u) : 0u, top ? (n - 1u) : 0u);
+    }
+    if (top || bottom)
+    {
+        uint ix = tx - 1u;
+        return uint2((n - 1u) - ix, top ? 0u : (n - 1u));
+    }
+    uint iy = ty - 1u;
+    return uint2(left ? 0u : (n - 1u), (n - 1u) - iy);
+}
+
 int DdgiEuclidMod(int v, int m)
 {
     int r = v % m;

@@ -5,26 +5,6 @@ DdgiUpdatePushConstants g_pc;
 
 groupshared float2 gs_vis[SLW_DDGI_VIS_INTERIOR][SLW_DDGI_VIS_INTERIOR];
 
-uint2 DdgiOctBorderToInterior(uint tx, uint ty, uint n)
-{
-    bool left = (tx == 0u);
-    bool right = (tx == n + 1u);
-    bool top = (ty == 0u);
-    bool bottom = (ty == n + 1u);
-
-    if ((left || right) && (top || bottom))
-    {
-        return uint2(left ? (n - 1u) : 0u, top ? (n - 1u) : 0u);
-    }
-    if (top || bottom)
-    {
-        uint ix = tx - 1u;
-        return uint2((n - 1u) - ix, top ? 0u : (n - 1u));
-    }
-    uint iy = ty - 1u;
-    return uint2(left ? 0u : (n - 1u), (n - 1u) - iy);
-}
-
 [numthreads(9, 9, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
@@ -104,7 +84,11 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                     continue;
                 }
                 float cosAngle = max(dot(texelDir[i], rayDir), 0.0f);
-                float w = pow(cosAngle, 32.0f);
+                float c2 = cosAngle * cosAngle;
+                float c4 = c2 * c2;
+                float c8 = c4 * c4;
+                float c16 = c8 * c8;
+                float w = c16 * c16;
                 if (w > 1e-6f)
                 {
                     sumDist[i] += d * w;
