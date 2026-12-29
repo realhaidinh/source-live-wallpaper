@@ -609,6 +609,7 @@ bool read_particle_system(StreamBinaryReader& r, SceneParticleSystem& ps) {
         em.duration = std::max(0.0f, sanitize_float(em.duration, 0.0f));
     }
     for (auto& init : ps.def.initializers) {
+        if (init.local_space > 1u || init.scale_by_radius > 1u) return false;
         init.min_f = sanitize_float(init.min_f, 0.0f);
         init.max_f = sanitize_float(init.max_f, 0.0f);
         init.min_v = sanitize_vec3(init.min_v, glm::vec3(0.0f));
@@ -629,6 +630,7 @@ bool read_particle_system(StreamBinaryReader& r, SceneParticleSystem& ps) {
         op.rate_max = sanitize_float(op.rate_max, 0.0f);
         op.freq_min = sanitize_float(op.freq_min, 0.0f);
         op.freq_max = sanitize_float(op.freq_max, 0.0f);
+        op.max_velocity = sanitize_float(op.max_velocity, 0.0f);
     }
     for (auto& f : ps.def.forces) {
         f.min_force = sanitize_vec3(f.min_force, glm::vec3(0.0f));

@@ -15,6 +15,8 @@
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -761,6 +763,74 @@ TEST_CASE("Effect particle snapshot clamps cleanly at k_max_snapshot_particles a
     CHECK(snap.particles.size() <= 2048u);
 }
 
+TEST_CASE("Xen PCF keeps moving bursts alive and respects continuous rates and the shared budget") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "info_particle_system" "targetname" "swarm" "effect_name" "flies" "start_active" "1"}
+{"classname" "info_particle_system" "targetname" "flame" "effect_name" "fire" "start_active" "1"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    slw::sim::PcfSystemBinding flies{}, fire{};
+    flies.def.name = "flies";
+    flies.material_index = 1;
+    flies.def.emitters.push_back({ slw::formats::PcfEmitterKind::Instantaneously, 0, 24 });
+    flies.def.operators.push_back({ slw::formats::PcfOpKind::MovementBasic, { 0, 0, 1 } });
+    fire.def.name = "fire";
+    fire.material_index = 2;
+    fire.def.emitters.push_back({ slw::formats::PcfEmitterKind::Continuously, 200 });
+    slw::sim::SimSnapshot snap;
+    SUBCASE("full rate and no implicit one-second death for a persistent swarm") {
+        world.set_particle_detail(2);
+        world.set_pcf_data(std::array{ flies, fire });
+        world.step();
+        world.write_snapshot(snap);
+        CHECK(snap.particles.size() == 34u);
+        for (int i = 0; i < 99; ++i)
+            world.step();
+        world.write_snapshot(snap);
+        CHECK(std::count_if(snap.particles.begin(), snap.particles.end(),
+                            [](const auto& p) { return p.material_index == 1 && p.curr_pos.z > 0; }) == 24);
+        world.dispatch_input("swarm", "Stop");
+        world.step();
+        world.write_snapshot(snap);
+        CHECK(std::none_of(snap.particles.begin(), snap.particles.end(),
+                           [](const auto& p) { return p.material_index == 1; }));
+    }
+    SUBCASE("a reduced rope stays connected under particle pressure") {
+        world.set_particle_detail(0);
+        for (auto* binding : { &flies, &fire }) {
+            binding->def.emitters.clear();
+            binding->def.initial_particles = binding->def.max_particles = 4096;
+        }
+        flies.def.renderers.push_back({ slw::formats::PcfRendererKind::Rope });
+        flies.def.initializers.push_back({ slw::formats::PcfInitKind::PositionWithinSphere, 1, 10 });
+        world.set_pcf_data(std::array{ flies, fire });
+        world.step();
+        world.write_snapshot(snap);
+        const slw::sim::ParticleInstanceSnapshot* prev = nullptr;
+        for (const auto& p : snap.particles) {
+            if (p.material_index != 1) continue;
+            if (prev) REQUIRE(prev->curr_end == p.curr_pos);
+            prev = &p;
+        }
+        REQUIRE(prev != nullptr);
+    }
+    SUBCASE("one dense system cannot starve the next one") {
+        world.set_particle_detail(0);
+        for (auto* binding : { &flies, &fire }) {
+            binding->def.emitters.clear();
+            binding->def.initial_particles = binding->def.max_particles = 4096;
+        }
+        world.set_pcf_data(std::array{ flies, fire });
+        world.step();
+        world.write_snapshot(snap);
+        CHECK(snap.particles.size() == 2048u);
+        CHECK(std::count_if(snap.particles.begin(), snap.particles.end(),
+                            [](const auto& p) { return p.material_index == 1; }) == 1024);
+    }
+}
+
 TEST_CASE("info_particle_system .pcf runtime emits, moves, fades, triggers delayed child, and obeys Stop/Start/Kill") {
     const auto entities = slw::formats::parse_entity_lump(R"(
 {"classname" "info_particle_system" "targetname" "ps_main" "origin" "10 20 30"
@@ -1073,6 +1143,36 @@ TEST_CASE("info_particle_system SequenceLifetime advances frame_index and RSRC_S
     CHECK(snap.particles[0].frame_index == 3u);
     CHECK(snap.particles[0].uv_rect.x == doctest::Approx(0.5f));
     CHECK(snap.particles[0].uv_rect.y == doctest::Approx(0.5f));
+}
+
+TEST_CASE("Xen PCF distributes spillway particles along the control points before offsetting them") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "info_target" "targetname" "end" "origin" "100 0 0"}
+{"classname" "info_particle_system" "effect_name" "stream" "start_active" "1" "cpoint1" "end"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::PcfSystemBinding stream{};
+    stream.def.name = "stream";
+    stream.def.initial_particles = 32;
+    stream.def.initializers.push_back({ slw::formats::PcfInitKind::PositionAlongPath });
+    auto& offset = stream.def.initializers.emplace_back();
+    offset.kind = slw::formats::PcfInitKind::PositionOffset;
+    offset.min_v = offset.max_v = { 0, 0, 4 };
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    world.set_pcf_data({ &stream, 1 });
+    world.step();
+    slw::sim::SimSnapshot snap;
+    world.write_snapshot(snap);
+    REQUIRE(snap.particles.size() == 32u);
+    float lo = 100, hi = 0;
+    for (const auto& p : snap.particles) {
+        lo = std::min(lo, p.curr_pos.x);
+        hi = std::max(hi, p.curr_pos.x);
+        CHECK(p.curr_pos.z == doctest::Approx(4));
+    }
+    CHECK(lo < 25);
+    CHECK(hi > 75);
 }
 
 TEST_CASE("info_particle_system tracks cpoint1 and parent entity transforms dynamically") {

@@ -178,6 +178,36 @@ TEST_CASE("PCF manifest parser strips precache prefix and normalizes slashes") {
     CHECK((*res)[2] == "particles/c1a4x_blastpit.pcf");
 }
 
+TEST_CASE("Xen PCF parses spillway aliases and local velocity vectors") {
+    DmxV2Builder b;
+    const auto root = b.add_element("DmeElement", "root");
+    const auto fx = b.add_element("DmeParticleSystemDefinition", "spillway");
+    const auto life = b.add_element("DmeParticleOperator", "lifetime_random");
+    const auto vel = b.add_element("DmeParticleOperator", "Velocity Random");
+    b.add_vec3(vel, "speed_in_local_coordinate_system_min", 1000, 0, 0);
+    const auto path = b.add_element("DmeParticleOperator", "Position Along Path Random");
+    b.add_int(path, "end control point number", 1);
+    const auto offset = b.add_element("DmeParticleOperator", "Position Modify Offset Random");
+    b.add_vec3(offset, "offset min", 0, 0, 4);
+    const auto move = b.add_element("DmeParticleOperator", "basic_movement");
+    b.add_vec3(move, "gravity", 0, 0, -200);
+    const auto decay = b.add_element("DmeParticleOperator", "lifespan_decay");
+    const auto limit = b.add_element("DmeParticleOperator", "Movement Max Velocity");
+    b.add_float(limit, "Maximum Velocity", 40);
+    b.add_element_array(fx, "initializers", { life, vel, path, offset });
+    b.add_element_array(fx, "operators", { move, decay, limit });
+    b.add_element_array(root, "particleSystemDefinitions", { fx });
+    auto parsed = parse_pcf(b.build());
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->systems.size() == 1u);
+    const auto& def = parsed->systems.front();
+    REQUIRE(def.operators.size() == 3u);
+    CHECK(def.operators[2].max_velocity == 40.0f);
+    REQUIRE(def.initializers.size() == 4u);
+    CHECK(def.initializers[1].min_v.x == 1000.0f);
+    CHECK(def.initializers[3].min_v.z == 4.0f);
+}
+
 TEST_CASE("PCF binary DMX v2 parser extracts parent/child systems, operators, and ignores unknown ops/constraints") {
     DmxV2Builder b;
     const int32_t root = b.add_element("DmeElement", "untitled");

@@ -12,7 +12,7 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 **Current status:** M1–M11, M13 physics/ropes, map audio, graphics upgrades, and
 the hardware RT pipeline are implemented. [Black Mesa support](../superpowers/specs/2026-12-28-black-mesa-support-design.md)
 adds Steam game selection, VPK map discovery, terrain and lighting. The current scene cache
-is SLWC v22. IPC v3 requires complete payloads and matching protocol versions. Update the
+is SLWC v23. IPC v3 requires complete payloads and matching protocol versions. Update the
 daemon and settings UI together. **M12 Stabilization** remains pending.
 Durations above are original planning estimates, not a current remaining estimate.
 

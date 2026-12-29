@@ -5,12 +5,15 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <numeric>
 
 namespace slw::sim {
 
 namespace {
 
+constexpr int32_t k_max_pcf_particles = 4096;
 constexpr uint8_t k_max_pcf_child_depth = 8u;
 constexpr float k_two_pi = 6.28318530717958647692f;
 
@@ -142,7 +145,7 @@ void SimWorld::run_pcf_system(float fdt) {
     auto spawn_one_particle = [&](const PcfSystemBinding& binding, const std::array<glm::vec3, 8>& cp_pos,
                                   const std::array<glm::quat, 8>& cp_rot, PcfRuntimeInstance& inst) {
         const auto& def = binding.def;
-        const size_t max_p = static_cast<size_t>(std::clamp(def.max_particles, 1, 4096));
+        const size_t max_p = static_cast<size_t>(std::clamp(def.max_particles, 1, k_max_pcf_particles));
         if (inst.particles.size() >= max_p) return;
 
         PcfParticle p{};
@@ -205,10 +208,21 @@ void SimWorld::run_pcf_system(float fdt) {
                 p.pos = cp_pos[cp] + cp_rot[cp] * offset;
                 break;
             }
+            case formats::PcfInitKind::PositionAlongPath:
+                p.pos = glm::mix(cp_pos[clamp_cp_index(init.cp_index)], cp_pos[clamp_cp_index(init.end_cp_index)],
+                                 next_random_unit());
+                break;
+            case formats::PcfInitKind::PositionOffset: {
+                glm::vec3 offset = rand_vec3(init.min_v, init.max_v);
+                if (init.scale_by_radius) offset *= p.size;
+                if (init.local_space) offset = cp_rot[clamp_cp_index(init.cp_index)] * offset;
+                p.pos += offset;
+                break;
+            }
             case formats::PcfInitKind::VelocityRandom: {
                 const size_t cp = clamp_cp_index(init.cp_index);
                 const glm::vec3 v = rand_vec3(init.min_v, init.max_v);
-                p.vel += cp_rot[cp] * v;
+                p.vel += init.local_space ? cp_rot[cp] * v : v;
                 break;
             }
             case formats::PcfInitKind::SequenceRandom: {
@@ -281,6 +295,12 @@ void SimWorld::run_pcf_system(float fdt) {
         }
     };
 
+    const formats::PcfRenderer default_renderer{ formats::PcfRendererKind::AnimatedSprites };
+    const auto renderers_for = [&](const formats::PcfSystemDef& def) {
+        return def.renderers.empty() ? std::span<const formats::PcfRenderer>(&default_renderer, 1u)
+                                     : std::span<const formats::PcfRenderer>(def.renderers);
+    };
+    size_t requested = 0;
     auto view =
         m_registry
             ->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, ParticleSystemComponent>();
@@ -393,8 +413,6 @@ void SimWorld::run_pcf_system(float fdt) {
             }
         }
 
-        const glm::vec3 ambient = lookup_effect_ambient(id.value);
-
         // Step each runtime instance
         size_t inst_write = 0u;
         for (size_t idx = 0; idx < ps.instances.size(); ++idx) {
@@ -403,7 +421,7 @@ void SimWorld::run_pcf_system(float fdt) {
 
             const PcfSystemBinding& binding = m_pcf_systems[inst.binding_index];
             const formats::PcfSystemDef& def = binding.def;
-            const size_t max_p = static_cast<size_t>(std::clamp(def.max_particles, 1, 4096));
+            const size_t max_p = static_cast<size_t>(std::clamp(def.max_particles, 1, k_max_pcf_particles));
 
             if (inst.emitter_accum.size() != def.emitters.size()) {
                 inst.emitter_accum.assign(def.emitters.size(), 0.0f);
@@ -432,10 +450,11 @@ void SimWorld::run_pcf_system(float fdt) {
                         const bool started = (inst.elapsed + 1e-5f >= em.start_time);
                         const bool within_dur = (em.duration <= 0.0f) || (inst.elapsed < em.start_time + em.duration);
                         if (started && within_dur && em.emit_rate > 0.0f) {
-                            inst.emitter_accum[ei] =
-                                std::min(inst.emitter_accum[ei] + (em.emit_rate * rate_scale) * fdt, 4.0f);
-                            while (inst.emitter_accum[ei] >= 1.0f && inst.particles.size() < max_p) {
-                                inst.emitter_accum[ei] -= 1.0f;
+                            // Carry only the fractional remainder. A full system drops missed emissions.
+                            const float due = std::min(inst.emitter_accum[ei] + (em.emit_rate * rate_scale) * fdt,
+                                                       static_cast<float>(max_p));
+                            inst.emitter_accum[ei] = due - std::floor(due);
+                            for (size_t n = 0; n < static_cast<size_t>(due) && inst.particles.size() < max_p; ++n) {
                                 spawn_one_particle(binding, cp_pos, cp_rot, inst);
                             }
                         }
@@ -456,14 +475,16 @@ void SimWorld::run_pcf_system(float fdt) {
             }
             inst.elapsed += fdt;
 
-            // Check whether SequenceLifetime is active on this system
-            bool has_seq_lifetime = false;
-            for (const auto& op : def.operators) {
-                if (op.kind == formats::PcfOpKind::SequenceLifetime) {
-                    has_seq_lifetime = true;
-                    break;
-                }
-            }
+            // One-shot swarms without an authored lifetime live until Stop or restart.
+            // Keep the fallback lifetime for continuous effects and unsupported decay operators.
+            const bool persistent =
+                inst.emitting && ps.active && vis.enabled &&
+                std::none_of(def.emitters.begin(), def.emitters.end(),
+                             [](const auto& em) { return em.kind == formats::PcfEmitterKind::Continuously; }) &&
+                std::none_of(def.initializers.begin(), def.initializers.end(),
+                             [](const auto& init) { return init.kind == formats::PcfInitKind::LifetimeRandom; }) &&
+                std::none_of(def.operators.begin(), def.operators.end(),
+                             [](const auto& op) { return op.kind == formats::PcfOpKind::SequenceLifetime; });
 
             // 2. Forces & Operators per live particle
             size_t p_write = 0u;
@@ -519,6 +540,13 @@ void SimWorld::run_pcf_system(float fdt) {
 
                 for (const auto& op : def.operators) {
                     switch (op.kind) {
+                    case formats::PcfOpKind::MovementMaxVelocity: {
+                        const float speed = glm::length(p.vel);
+                        if (op.max_velocity > 0.0f && speed > op.max_velocity) {
+                            p.vel *= op.max_velocity / speed;
+                        }
+                        break;
+                    }
                     case formats::PcfOpKind::MovementBasic: {
                         p.vel += (op.gravity + accel) * fdt;
                         if (op.drag > 0.0f) {
@@ -641,8 +669,7 @@ void SimWorld::run_pcf_system(float fdt) {
                     if (killed) break;
                 }
 
-                // Always enforce lifespan decay as safety cap if no explicit decay operator was authored
-                if (!killed && !has_explicit_decay && p.age >= p.lifetime) {
+                if (!killed && !persistent && !has_explicit_decay && p.age >= p.lifetime) {
                     killed = true;
                 }
                 if (killed) continue;
@@ -656,27 +683,66 @@ void SimWorld::run_pcf_system(float fdt) {
             }
             inst.particles.resize(p_write);
 
-            // 3. Renderers -> append into shared m_effect_particles up to cap
-            if (!inst.particles.empty() && m_effect_particles.size() < cap) {
-                const formats::PcfRenderer default_renderer{ formats::PcfRendererKind::AnimatedSprites, 0, 0.1f, 2000.0f,
-                                                             0.0f, 1.0f, 3 };
-                const std::span<const formats::PcfRenderer> renderers =
-                    def.renderers.empty() ? std::span<const formats::PcfRenderer>(&default_renderer, 1u)
-                                          : std::span<const formats::PcfRenderer>(def.renderers);
+            if (p_write > 0) {
+                for (const auto& r : renderers_for(def)) {
+                    requested += r.kind == formats::PcfRendererKind::Rope ? p_write - 1u : p_write;
+                }
+            }
+            // Retain instance while still emitting or while particles remain alive
+            if (inst.emitting || !inst.particles.empty()) {
+                if (inst_write != idx) {
+                    ps.instances[inst_write] = std::move(inst);
+                }
+                ++inst_write;
+            }
+        }
+        ps.instances.resize(inst_write);
+    }
 
+    // Spread the remaining snapshot slots evenly across the live particles. In particular,
+    // a large bank of fire emitters must not crowd out the teleporter that follows them.
+    if (requested == 0 || m_effect_particles.size() >= cap) return;
+    const size_t budget = std::min(requested, cap - m_effect_particles.size());
+    size_t carry = requested / 2u;
+    std::array<uint16_t, k_max_pcf_particles> indices;
+    for (auto [h, id, wt, vis, ps] : view.each()) {
+        const glm::vec3 ambient = lookup_effect_ambient(id.value);
+        for (const auto& inst : ps.instances) {
+            if (!inst.particles.empty() && m_effect_particles.size() < cap) {
+                const auto& binding = m_pcf_systems[inst.binding_index];
+                const auto& def = binding.def;
+                const bool has_seq_lifetime =
+                    std::any_of(def.operators.begin(), def.operators.end(),
+                                [](const auto& op) { return op.kind == formats::PcfOpKind::SequenceLifetime; });
                 const uint16_t base_flags = binding.is_additive ? k_particle_flag_additive : 0u;
                 const glm::vec3 color_tint = binding.is_additive ? glm::vec3(1.0f) : ambient;
 
-                for (const auto& r : renderers) {
+                for (const auto& r : renderers_for(def)) {
                     if (m_effect_particles.size() >= cap) break;
 
-                    if (r.kind == formats::PcfRendererKind::Rope) {
-                        if (inst.particles.size() < 2u) continue;
+                    const bool rope = r.kind == formats::PcfRendererKind::Rope;
+                    const size_t count = inst.particles.size() - (rope ? 1u : 0u);
+                    carry += count * budget;
+                    const size_t quota = carry / requested;
+                    carry %= requested;
+                    if (quota == 0) continue;
+
+                    // Stable priorities keep surviving particles visible as older particles die.
+                    // Scramble the seed so selection does not favor one end of the fade range.
+                    if (!rope && quota < count) {
+                        std::iota(indices.data(), indices.data() + count, uint16_t{ 0 });
+                        const auto priority = [&](uint16_t index) {
+                            return std::bit_cast<uint32_t>(inst.particles[index].rand_seed) * 0x9e3779b9u;
+                        };
+                        std::nth_element(indices.data(), indices.data() + quota, indices.data() + count,
+                                         [&](uint16_t a, uint16_t b) { return priority(a) < priority(b); });
+                    }
+                    if (rope) {
+                        // Decimate vertices instead of dropping disconnected segments.
                         const float r_scale = std::max(0.01f, r.radius_scale);
-                        for (size_t pi = 0; pi + 1u < inst.particles.size(); ++pi) {
-                            if (m_effect_particles.size() >= cap) break;
-                            const PcfParticle& p0 = inst.particles[pi];
-                            const PcfParticle& p1 = inst.particles[pi + 1u];
+                        for (size_t pi = 0; pi < quota; ++pi) {
+                            const PcfParticle& p0 = inst.particles[pi * count / quota];
+                            const PcfParticle& p1 = inst.particles[(pi + 1u) * count / quota];
                             ParticleInstanceSnapshot dst{};
                             dst.prev_pos = p0.prev_pos;
                             dst.curr_pos = p0.pos;
@@ -697,8 +763,8 @@ void SimWorld::run_pcf_system(float fdt) {
                         const float r_scale = std::max(0.01f, r.radius_scale);
                         const float min_len = std::max(0.0f, r.min_length);
                         const float max_len = (r.max_length > min_len) ? r.max_length : std::max(min_len, 2000.0f);
-                        for (const PcfParticle& p : inst.particles) {
-                            if (m_effect_particles.size() >= cap) break;
+                        for (size_t pi = 0; pi < quota; ++pi) {
+                            const PcfParticle& p = inst.particles[quota == count ? pi : indices[pi]];
 
                             auto clamp_trail = [&](const glm::vec3& vel) noexcept -> glm::vec3 {
                                 glm::vec3 tv = vel * fdt;
@@ -733,8 +799,8 @@ void SimWorld::run_pcf_system(float fdt) {
                             world_aligned ? static_cast<uint16_t>(base_flags | k_particle_flag_world_aligned)
                                           : base_flags;
                         const float r_scale = std::max(0.01f, r.radius_scale);
-                        for (const PcfParticle& p : inst.particles) {
-                            if (m_effect_particles.size() >= cap) break;
+                        for (size_t pi = 0; pi < quota; ++pi) {
+                            const PcfParticle& p = inst.particles[quota == count ? pi : indices[pi]];
                             ParticleInstanceSnapshot dst{};
                             dst.prev_pos = p.prev_pos;
                             dst.curr_pos = p.pos;
@@ -758,16 +824,7 @@ void SimWorld::run_pcf_system(float fdt) {
                     }
                 }
             }
-
-            // Retain instance while still emitting or while particles remain alive
-            if (inst.emitting || !inst.particles.empty()) {
-                if (inst_write != idx) {
-                    ps.instances[inst_write] = std::move(inst);
-                }
-                ++inst_write;
-            }
         }
-        ps.instances.resize(inst_write);
     }
 }
 

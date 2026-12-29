@@ -408,8 +408,15 @@ void extract_emitter(const DmxElement& el, std::vector<PcfEmitter>& out) {
     }
 }
 
+// Black Mesa mixes older underscore identifiers and display names in the same PCF.
+std::string normalized_operator_name(const DmxElement& el) {
+    std::string name(operator_func_name(el));
+    std::replace(name.begin(), name.end(), '_', ' ');
+    return name;
+}
+
 void extract_initializer(const DmxElement& el, std::vector<PcfInitializer>& out) {
-    const std::string_view fn = operator_func_name(el);
+    const auto fn = normalized_operator_name(el);
     PcfInitializer init{};
     if (slw::util::equals_ignore_case(fn, "Lifetime Random")) {
         init.kind = PcfInitKind::LifetimeRandom;
@@ -448,11 +455,27 @@ void extract_initializer(const DmxElement& el, std::vector<PcfInitializer>& out)
         init.min_v = attr_vec3(el, "min", glm::vec3(0.0f));
         init.max_v = attr_vec3(el, "max", glm::vec3(0.0f));
         init.cp_index = attr_int_alt(el, "control point number", "control_point_number", 0);
+    } else if (slw::util::equals_ignore_case(fn, "Position Along Path Random")) {
+        init.kind = PcfInitKind::PositionAlongPath;
+        init.cp_index = attr_int(el, "start control point number", 0);
+        init.end_cp_index = attr_int(el, "end control point number", 1);
+    } else if (slw::util::equals_ignore_case(fn, "Position Modify Offset Random")) {
+        init.kind = PcfInitKind::PositionOffset;
+        init.cp_index = attr_int(el, "control_point_number", 0);
+        init.min_v = attr_vec3(el, "offset min", glm::vec3(0.0f));
+        init.max_v = attr_vec3(el, "offset max", glm::vec3(0.0f));
+        init.local_space = attr_bool(el, "offset in local space 0/1", false);
+        init.scale_by_radius = attr_bool(el, "offset proportional to radius 0/1", false);
     } else if (slw::util::equals_ignore_case(fn, "Velocity Random") ||
-               slw::util::equals_ignore_case(fn, "Velocity Noise")) {
+               slw::util::equals_ignore_case(fn, "Velocity Noise") ||
+               slw::util::equals_ignore_case(fn, "Initial Velocity Noise")) {
         init.kind = PcfInitKind::VelocityRandom;
-        init.min_v = attr_vec3_alt(el, "output minimum", "velocity_min", glm::vec3(0.0f));
-        init.max_v = attr_vec3_alt(el, "output maximum", "velocity_max", glm::vec3(0.0f));
+        init.local_space = attr_bool(el, "Apply Velocity in Local Space (0/1)",
+                                     !slw::util::equals_ignore_case(fn, "Initial Velocity Noise"));
+        init.min_v = attr_vec3_alt(el, "output minimum", "velocity_min",
+                                   attr_vec3(el, "speed_in_local_coordinate_system_min", glm::vec3(0.0f)));
+        init.max_v = attr_vec3_alt(el, "output maximum", "velocity_max",
+                                   attr_vec3(el, "speed_in_local_coordinate_system_max", glm::vec3(0.0f)));
         init.cp_index = attr_int_alt(el, "Control Point Number", "control_point_number", 0);
     } else if (slw::util::equals_ignore_case(fn, "Sequence Random")) {
         init.kind = PcfInitKind::SequenceRandom;
@@ -465,9 +488,13 @@ void extract_initializer(const DmxElement& el, std::vector<PcfInitializer>& out)
 }
 
 void extract_operator(const DmxElement& el, std::vector<PcfOperator>& out) {
-    const std::string_view fn = operator_func_name(el);
+    const auto fn = normalized_operator_name(el);
     PcfOperator op{};
-    if (slw::util::equals_ignore_case(fn, "Movement Basic")) {
+    if (slw::util::equals_ignore_case(fn, "Movement Max Velocity")) {
+        op.kind = PcfOpKind::MovementMaxVelocity;
+        op.max_velocity = attr_float(el, "Maximum Velocity", 0.0f);
+    } else if (slw::util::equals_ignore_case(fn, "Movement Basic") ||
+               slw::util::equals_ignore_case(fn, "Basic Movement")) {
         op.kind = PcfOpKind::MovementBasic;
         op.gravity = attr_vec3(el, "gravity", glm::vec3(0.0f));
         op.drag = attr_float(el, "drag", 0.0f);
@@ -504,7 +531,8 @@ void extract_operator(const DmxElement& el, std::vector<PcfOperator>& out) {
         op.end_time = attr_float(el, "fade_end_time", 1.0f);
     } else if (slw::util::equals_ignore_case(fn, "Rotation Basic")) {
         op.kind = PcfOpKind::RotationBasic;
-    } else if (slw::util::equals_ignore_case(fn, "Rotation Spin Roll")) {
+    } else if (slw::util::equals_ignore_case(fn, "Rotation Spin Roll") ||
+               slw::util::equals_ignore_case(fn, "Rotation Spin")) {
         op.kind = PcfOpKind::RotationSpinRoll;
         op.spin_rate_deg = attr_float(el, "spin_rate_degrees", 0.0f);
     } else if (slw::util::equals_ignore_case(fn, "Position Lock to Control Point") ||

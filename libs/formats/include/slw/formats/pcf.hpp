@@ -32,6 +32,8 @@ enum class PcfInitKind : uint8_t {
     PositionWithinBox,
     VelocityRandom,
     SequenceRandom,
+    PositionAlongPath,
+    PositionOffset,
 };
 
 enum class PcfOpKind : uint8_t {
@@ -50,6 +52,7 @@ enum class PcfOpKind : uint8_t {
     LifespanDecay,
     SequenceLifetime,
     OscillateScalar,
+    MovementMaxVelocity,
 };
 
 enum class PcfForceKind : uint8_t {
@@ -85,6 +88,9 @@ struct PcfInitializer {
     int32_t int_min = 0;
     int32_t int_max = 0;
     int32_t cp_index = 0;
+    int32_t end_cp_index = 1;
+    uint8_t local_space = 1;
+    uint8_t scale_by_radius = 0;
 };
 
 struct PcfOperator {
@@ -103,6 +109,7 @@ struct PcfOperator {
     float rate_max = 0.0f;
     float freq_min = 0.0f;
     float freq_max = 0.0f;
+    float max_velocity = 0.0f;
 };
 
 struct PcfForce {

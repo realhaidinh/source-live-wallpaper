@@ -688,7 +688,7 @@ TEST_CASE("FrustumCullSoa matches FrustumPlanes::intersects_aabb across sizes, b
 
 TEST_CASE("SLWC v18 round-trip preserves 4-way blend weights and Black Mesa material fields and rejects v17") {
     TempDirGuard tmp("slwc_v18");
-    CHECK(slw::scene::k_scene_cache_version == 22u);
+    CHECK(slw::scene::k_scene_cache_version == 23u);
 
     slw::scene::WorldScene src{};
     src.map_name = "bms_test_v18";
@@ -1272,7 +1272,7 @@ TEST_CASE("SceneCache v19 round-trips base_tex_fps and is_chemical_water") {
 
 TEST_CASE("SLWC v20 round-trips particle systems, sheet sequences, effect metadata, and rejects v19") {
     TempDirGuard tmp("slwc_v20");
-    CHECK(slw::scene::k_scene_cache_version == 22u);
+    CHECK(slw::scene::k_scene_cache_version == 23u);
 
     slw::scene::WorldScene src{};
     src.map_name = "maps/test_effects_v20.bsp";
