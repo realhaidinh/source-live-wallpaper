@@ -732,4 +732,15 @@ struct ClusterCullPushConstants
     uint maxTotalIndices;
 };
 
+// 96 bytes exact (matches DdgiUpdatePushConstantsGpu in ddgi_volume.hpp)
+struct DdgiUpdatePushConstants
+{
+    int4   resetDeltaAndFull; // xyz = resetDelta, w = fullReset ? 1 : 0
+    uint4  rwSlotsA;          // x = ray_hit_a, y = ray_hit_b, z = full_irr, w = dyn_irr
+    uint4  rwSlotsB;          // x = visibility, y = probe_data, z = frameIndex, w = flags
+    float4 rotRow0;           // xyz = random rotation row 0, w = hysteresis
+    float4 rotRow1;           // xyz = random rotation row 1, w = maxRayDist
+    float4 rotRow2;           // xyz = random rotation row 2, w = probeSpacing
+};
+
 #endif

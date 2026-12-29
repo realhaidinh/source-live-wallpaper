@@ -10,12 +10,16 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
+#include <volk.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 
 namespace slw::renderer {
+
+class RtPipeline;
 
 namespace ddgi_detail {
 
@@ -212,6 +216,8 @@ public:
 
     void reset_volume() noexcept;
     void begin_frame(const glm::vec3& cam_pos, const glm::vec3& cam_forward) noexcept;
+    void record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipeline, uint32_t tlas_slot, bool has_sky3d,
+                       uint32_t warmup_iterations = 1u);
 
     [[nodiscard]] bool is_ready() const noexcept { return m_resources_allocated && m_quality != DdgiQuality::Off; }
     [[nodiscard]] DdgiQuality quality() const noexcept { return m_quality; }
@@ -249,6 +255,14 @@ private:
     uint32_t m_dyn_irr_bindless_idx = 0u;
     uint32_t m_vis_bindless_idx = 0u;
     uint32_t m_probe_data_bindless_idx = 0u;
+
+    // Compute pipelines (loaded lazily when rhi.supports_ray_tracing())
+    rhi::PipelineHandle m_irr_pipe{};
+    rhi::PipelineHandle m_vis_pipe{};
+    rhi::PipelineHandle m_reloc_pipe{};
+    VkPipeline m_vk_irr_pipe = VK_NULL_HANDLE;
+    VkPipeline m_vk_vis_pipe = VK_NULL_HANDLE;
+    VkPipeline m_vk_reloc_pipe = VK_NULL_HANDLE;
 };
 
 } // namespace slw::renderer

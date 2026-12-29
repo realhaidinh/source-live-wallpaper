@@ -662,6 +662,31 @@ slw_add_hlsl_shader(
     OUT_NAME rt_water_prepass_ps
 )
 
+# DDGI probe volume update compute shaders (loaded lazily when VkDeviceContext::supports_ray_tracing())
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/ddgi_update_irradiance.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME ddgi_update_irradiance_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/ddgi_update_visibility.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME ddgi_update_visibility_cs
+)
+
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/ddgi_relocate_classify.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME ddgi_relocate_classify_cs
+)
+
 get_target_property(ALL_SPV slw_shaders SLW_COMPILED_SHADERS)
 add_custom_target(slw_shaders_build DEPENDS ${ALL_SPV})
 add_dependencies(slw_shaders slw_shaders_build)
