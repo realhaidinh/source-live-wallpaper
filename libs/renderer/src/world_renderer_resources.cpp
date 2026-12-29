@@ -910,6 +910,7 @@ void WorldRenderer::Impl::destroy_rt_resources(bool keep_pipeline) {
     kill_tex(rt_normal_mask_tex);
     kill_tex(rt_contact_vis_tex);
     kill_tex(rt_reflect_tex);
+    kill_tex(rt_reflect_hit_dist_tex);
     kill_tex(rt_water_depth_tex);
     kill_tex(rt_water_normal_tex);
     kill_tex(rt_water_reflect_tex);
@@ -1106,6 +1107,12 @@ VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t fu
         destroy_rt_resources();
         return r;
     }
+    if (auto r = make_tex(refl_w, refl_h, rhi::TextureFormat::R16Float,
+                          rhi::k_texture_usage_storage | rhi::k_texture_usage_sampled, rt_reflect_hit_dist_tex);
+        !r) {
+        destroy_rt_resources();
+        return r;
+    }
     if (auto r = make_tex(refl_w, refl_h, rhi::TextureFormat::D32Float,
                           rhi::k_texture_usage_depth_attachment | rhi::k_texture_usage_sampled, rt_water_depth_tex);
         !r) {
@@ -1126,6 +1133,7 @@ VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t fu
     }
 
     rhi->bind_global_rw_texture_2d_float(3u, rt_contact_vis_tex);
+    rhi->bind_global_rw_texture_2d_float(4u, rt_reflect_hit_dist_tex);
     rhi->bind_global_rw_texture_2d(6u, rt_reflect_tex);
     rhi->bind_global_rw_texture_2d(7u, rt_water_reflect_tex);
 

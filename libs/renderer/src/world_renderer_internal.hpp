@@ -1327,6 +1327,7 @@ struct WorldRenderer::Impl {
     rhi::TextureHandle rt_normal_mask_tex{};
     rhi::TextureHandle rt_contact_vis_tex{};
     rhi::TextureHandle rt_reflect_tex{};
+    rhi::TextureHandle rt_reflect_hit_dist_tex{};
     rhi::TextureHandle rt_water_depth_tex{};
     rhi::TextureHandle rt_water_normal_tex{};
     rhi::TextureHandle rt_water_reflect_tex{};
@@ -1334,6 +1335,7 @@ struct WorldRenderer::Impl {
     uint32_t rt_targets_h = 0u;
     uint32_t rt_refl_w = 0u;
     uint32_t rt_refl_h = 0u;
+    uint32_t rt_frame_index = 0u;
     bool rt_targets_allocated = false;
     bool rt_fallback_warned = false;
     std::vector<RtDynamicBrushFrameState> scratch_rt_brushes;

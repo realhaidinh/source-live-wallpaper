@@ -543,6 +543,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         const auto rt_norm_info = rhi->get_vk_texture(rt_normal_mask_tex);
         const auto rt_vis_info = rhi->get_vk_texture(rt_contact_vis_tex);
         const auto rt_refl_info = rhi->get_vk_texture(rt_reflect_tex);
+        const auto rt_refl_hit_dist_info = rhi->get_vk_texture(rt_reflect_hit_dist_tex);
 
         rhi::vk::VkDeviceContext::cmd_transition_image(
             cmd, rt_depth_info.image, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -724,6 +725,10 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
                 cmd, rt_refl_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
                 VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, rt_refl_hit_dist_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
 
             RtTracePushConstantsGpu pc{};
             pc.trace_width = rt_refl_w;
@@ -739,12 +744,20 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             pc.max_reflect_dist = 8192.0f;
             pc.z_near = camera.z_near;
             pc.z_far = camera.z_far;
+            pc.frame_index = rt_frame_index++;
+            pc.hit_dist_rw_slot = 4u;
             rt_pipeline.cmd_trace_opaque_reflect(cmd, rt_refl_w, rt_refl_h, pc);
 
             rhi::vk::VkDeviceContext::cmd_transition_image(
                 cmd, rt_refl_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
                 VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            rhi::vk::VkDeviceContext::cmd_transition_image(
+                cmd, rt_refl_hit_dist_info.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
+                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         }
     }

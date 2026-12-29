@@ -11,7 +11,7 @@
 
 namespace slw::renderer {
 
-// 48 bytes exact (matches RtTracePushConstants in shaders/common/types.hlsli)
+// 64 bytes exact (matches RtTracePushConstants in shaders/common/types.hlsli)
 struct RtTracePushConstantsGpu {
     uint32_t trace_width = 1u;
     uint32_t trace_height = 1u;
@@ -25,8 +25,12 @@ struct RtTracePushConstantsGpu {
     float max_reflect_dist = 8192.0f;
     float z_near = 4.0f;
     float z_far = 32768.0f;
+    uint32_t frame_index = 0u;
+    uint32_t hit_dist_rw_slot = 4u;
+    uint32_t _pad0 = 0u;
+    uint32_t _pad1 = 0u;
 };
-static_assert(sizeof(RtTracePushConstantsGpu) == 48);
+static_assert(sizeof(RtTracePushConstantsGpu) == 64);
 
 inline constexpr uint32_t k_rt_trace_flag_has_sky3d = 1u << 0u;
 inline constexpr uint32_t k_rt_trace_flag_half_res = 1u << 1u;

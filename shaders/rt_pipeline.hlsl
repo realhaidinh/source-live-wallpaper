@@ -4,7 +4,7 @@
 #include "common/ddgi.hlsli"
 
 // 96-byte unified push constant block shared across all raygen/hit/miss entry points.
-// Contact shadow / reflection RayGens interpret bytes 0..47 as RtTracePushConstants;
+// Contact shadow / reflection RayGens interpret bytes 0..63 as RtTracePushConstants;
 // RayGenDdgi and ClosestHitDdgi* interpret bytes 0..95 as DdgiTracePushConstants.
 struct RtUnifiedPushConstants
 {
@@ -32,6 +32,10 @@ RtTracePushConstants GetTracePc()
     pc.maxReflectDist = asfloat(g_pcRaw.d2.y);
     pc.zNear = asfloat(g_pcRaw.d2.z);
     pc.zFar = asfloat(g_pcRaw.d2.w);
+    pc.frameIndex = g_pcRaw.d3.x;
+    pc.hitDistRwSlot = g_pcRaw.d3.y;
+    pc._pad0 = g_pcRaw.d3.z;
+    pc._pad1 = g_pcRaw.d3.w;
     return pc;
 }
 
@@ -420,6 +424,42 @@ void RayGenContactShadow()
     g_rwTex2DFloat[g_pc.outRwSlot][px] = vis;
 }
 
+float InterleavedGradientNoiseRt(float2 pos)
+{
+    return frac(52.9829189f * frac(dot(pos, float2(0.06711056f, 0.00583715f))));
+}
+
+// Duff et al. 2017 branchless orthonormal basis from unit normal N.
+void BuildOrthonormalBasisRt(float3 N, out float3 T, out float3 B)
+{
+    float s = (N.z >= 0.0f) ? 1.0f : -1.0f;
+    float a = -1.0f / (s + N.z);
+    float b = N.x * N.y * a;
+    T = float3(1.0f + s * N.x * N.x * a, s * b, -s * N.x);
+    B = float3(b, s + N.y * N.y * a, -N.y);
+}
+
+// Heitz 2018: Sampling the GGX Distribution of Visible Normals (isotropic alpha).
+// Ve is view direction toward eye in local tangent space (Ve.z > 0).
+// u1 controls azimuth [0, 1); u2 controls projected disk radius^2 [0, 1) (trimmed for grazing tails).
+float3 SampleGgxVndfRt(float3 Ve, float alpha, float u1, float u2)
+{
+    float3 Vh = normalize(float3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+    float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+    float3 T1 = (lensq > 1e-7f) ? (float3(-Vh.y, Vh.x, 0.0f) * rsqrt(lensq)) : float3(1.0f, 0.0f, 0.0f);
+    float3 T2 = cross(Vh, T1);
+
+    float r = sqrt(saturate(u2));
+    float phi = 6.28318530718f * u1;
+    float t1 = r * cos(phi);
+    float t2 = r * sin(phi);
+    float s = 0.5f * (1.0f + Vh.z);
+    t2 = (1.0f - s) * sqrt(max(0.0f, 1.0f - t1 * t1)) + s * t2;
+
+    float3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0f, 1.0f - t1 * t1 - t2 * t2)) * Vh;
+    return normalize(float3(alpha * Nh.x, alpha * Nh.y, max(0.0f, Nh.z)));
+}
+
 [shader("raygeneration")]
 void RayGenOpaqueReflect()
 {
@@ -431,9 +471,11 @@ void RayGenOpaqueReflect()
     uint2 srcPx = halfRes ? min(px * 2u, g_pc.fullExtent - 1u) : px;
 
     float4 nMask = g_textures[g_pc.normalMaskTexIdx].Load(int3(srcPx, 0));
-    if (nMask.w <= 1e-3f)
+    float roughness = saturate(nMask.b);
+    if (nMask.w <= 1e-3f || roughness > 0.75f)
     {
         g_rwTex2D[g_pc.outRwSlot][px] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        g_rwTex2DFloat[g_pc.hitDistRwSlot][px] = 0.0f;
         return;
     }
 
@@ -441,6 +483,7 @@ void RayGenOpaqueReflect()
     if (rawD >= 0.99999f)
     {
         g_rwTex2D[g_pc.outRwSlot][px] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        g_rwTex2DFloat[g_pc.hitDistRwSlot][px] = 0.0f;
         return;
     }
 
@@ -450,17 +493,49 @@ void RayGenOpaqueReflect()
     float3 viewVec = worldPos - g_frame.camPosAndTime.xyz;
     float viewDist = max(length(viewVec), 1e-4f);
     float3 V = viewVec / viewDist;
-    float3 R = reflect(V, N);
+    float3 V_toEye = -V;
+
+    float3 R;
+    if (roughness < 0.04f)
+    {
+        R = reflect(V, N);
+    }
+    else
+    {
+        uint frameIdx = g_pc.frameIndex & 1023u;
+        float2 r2 = frac(float2(0.7548776662f, 0.5698402910f) * float(frameIdx));
+        float u1 = frac(InterleavedGradientNoiseRt(float2(px)) + r2.x);
+        float u2 = frac(InterleavedGradientNoiseRt(float2(px) + float2(17.0f, 31.0f)) + r2.y) * 0.90f;
+
+        float3 T, B;
+        BuildOrthonormalBasisRt(N, T, B);
+        float3 Ve = float3(dot(V_toEye, T), dot(V_toEye, B), dot(V_toEye, N));
+        if (Ve.z <= 1e-4f)
+        {
+            Ve = normalize(float3(Ve.xy, max(Ve.z, 0.05f)));
+        }
+
+        float alpha = roughness * roughness;
+        float3 H_local = SampleGgxVndfRt(Ve, alpha, u1, u2);
+        float3 H = normalize(H_local.x * T + H_local.y * B + H_local.z * N);
+        R = reflect(V, H);
+    }
+
+    // Hemisphere guard: guarantee dot(R, N) > 0.01f to prevent below-hemisphere self-hits on bumped surfaces.
+    float rdn = dot(R, N);
+    if (rdn <= 0.01f)
+    {
+        R = normalize(R + (0.02f - rdn) * N);
+    }
 
     float3 origin = worldPos + N * max(0.5f, viewDist * 0.001f);
     float hitT = g_pc.maxReflectDist;
     float3 col = TraceReflectionRayWithDist(origin, R, viewDist, hitT);
 
     // Suppress concave-mirror focal caustics (when a smooth concave wall focuses reflected rays
-    // near hitT == R/2, horizontal magnification explodes). Smoothly fade RT confidence into the
-    // cubemap only inside the focal caustic zone while keeping normal reflections 100% sharp.
-    float confidence = 1.0f;
-    if (hitT < g_pc.maxReflectDist * 0.95f && srcPx.x >= 2u && srcPx.x + 2u < g_pc.fullExtent.x)
+    // near hitT == R/2, horizontal magnification explodes). Attenuate smoothly as roughness increases.
+    float causticConf = 1.0f;
+    if (roughness < 0.2f && hitT < g_pc.maxReflectDist * 0.95f && srcPx.x >= 2u && srcPx.x + 2u < g_pc.fullExtent.x)
     {
         uint2 pxL = uint2(srcPx.x - 2u, srcPx.y);
         uint2 pxR = uint2(srcPx.x + 2u, srcPx.y);
@@ -486,21 +561,23 @@ void RayGenOpaqueReflect()
                         if (concaveKappa > 1e-4f)
                         {
                             float conv = abs(1.0f - 2.0f * concaveKappa * hitT);
-                            confidence = smoothstep(0.15f, 0.55f, conv);
+                            causticConf = smoothstep(0.15f, 0.55f, conv);
                         }
                     }
                 }
             }
         }
     }
+    float confidence = lerp(1.0f, causticConf, saturate(1.0f - roughness * 5.0f));
 
-    // Soft-compress extreme HDR sky fireflies on high-frequency bumped surfaces (no TAA/denoiser).
+    // Soft-compress extreme HDR sky fireflies on high-frequency bumped surfaces.
     float peak = max(col.r, max(col.g, col.b));
     if (peak > 2.5f)
     {
         col *= (2.5f + (peak - 2.5f) / (1.0f + (peak - 2.5f) * 0.5f)) / peak;
     }
     g_rwTex2D[g_pc.outRwSlot][px] = float4(col, confidence);
+    g_rwTex2DFloat[g_pc.hitDistRwSlot][px] = hitT;
 }
 
 [shader("raygeneration")]

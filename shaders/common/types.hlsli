@@ -363,7 +363,7 @@ static const uint SLW_RT_MASK_ALL     = 0xFFu;
 [[vk::binding(28, 0)]] StructuredBuffer<RtGeometryMeta> g_rtGeometries;
 [[vk::binding(29, 0)]] ByteAddressBuffer g_rtGeoBuffers[6]; // 0=world_vb, 1=world_ib, 2=prop_vb, 3=prop_ib, 4=skinned_vb, 5=skinned_rt_ib
 
-// 48 bytes exact (matches RtTracePushConstantsGpu in rt_pipeline.hpp)
+// 64 bytes exact (matches RtTracePushConstantsGpu in rt_pipeline.hpp)
 struct RtTracePushConstants
 {
     uint2  traceExtent;
@@ -376,6 +376,10 @@ struct RtTracePushConstants
     float  maxReflectDist;
     float  zNear;
     float  zFar;
+    uint   frameIndex;
+    uint   hitDistRwSlot;
+    uint   _pad0;
+    uint   _pad1;
 };
 
 // 96 bytes exact (matches DdgiTracePushConstantsGpu in rt_pipeline.hpp)
