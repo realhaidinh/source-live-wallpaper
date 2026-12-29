@@ -281,7 +281,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         m_static_world_blas = *res;
         if (m_static_world_blas.is_valid()) {
             const uint32_t inst_meta_idx = static_cast<uint32_t>(instance_metas.size());
-            instance_metas.push_back(rt_detail::RtInstanceMetaGpu{ geom_base, rt_detail::k_rt_class_world, 0u, 0u });
+            instance_metas.push_back(
+                rt_detail::make_rt_instance_meta(geom_base, rt_detail::k_rt_class_world, 0u, false));
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = identity_tlas_transform();
             inst.instanceCustomIndex = inst_meta_idx & 0xFFFFFFu;
@@ -309,7 +310,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             if (res->is_valid()) {
                 const uint32_t inst_meta_idx = static_cast<uint32_t>(instance_metas.size());
                 instance_metas.push_back(
-                    rt_detail::RtInstanceMetaGpu{ geom_base, rt_detail::k_rt_class_world, 0u, 0u });
+                    rt_detail::make_rt_instance_meta(geom_base, rt_detail::k_rt_class_world, 0u, true));
                 m_dynamic_brush_lookup[db.entity_id] = m_dynamic_brush_blases.size();
                 m_dynamic_brush_blases.push_back(DynamicBrushBlas{
                     .entity_id = db.entity_id,
@@ -356,10 +357,11 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         }
         if (blas_addr == 0) return {};
 
+        const bool is_dynamic = allow_dynamic && rp.entity_id != UINT32_MAX;
         const uint32_t inst_meta_idx = static_cast<uint32_t>(instance_metas.size());
-        instance_metas.push_back(rt_detail::RtInstanceMetaGpu{ gbase, geom_class, 0u, 0u });
+        instance_metas.push_back(rt_detail::make_rt_instance_meta(gbase, geom_class, 0u, is_dynamic));
 
-        if (!allow_dynamic || rp.entity_id == UINT32_MAX) {
+        if (!is_dynamic) {
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = rt_detail::build_tlas_transform(rp.model_pos, rp.model_quat);
             inst.instanceCustomIndex = inst_meta_idx & 0xFFFFFFu;
@@ -412,7 +414,7 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
         if (m_sky3d_world_blas.is_valid()) {
             const uint32_t inst_meta_idx = static_cast<uint32_t>(instance_metas.size());
             instance_metas.push_back(
-                rt_detail::RtInstanceMetaGpu{ geom_base, rt_detail::k_rt_class_sky3d_world, 0u, 0u });
+                rt_detail::make_rt_instance_meta(geom_base, rt_detail::k_rt_class_sky3d_world, 0u, false));
             VkAccelerationStructureInstanceKHR inst{};
             inst.transform = identity_tlas_transform();
             inst.instanceCustomIndex = inst_meta_idx & 0xFFFFFFu;
@@ -600,8 +602,8 @@ VoidResult RtScene::build_static(const RtStaticSceneInput& input) {
             entry.vertex_count = se.vertex_count;
             const uint32_t skinned_geom_base = static_cast<uint32_t>(geometry_metas.size());
             entry.instance_meta_index = static_cast<uint32_t>(instance_metas.size());
-            instance_metas.push_back(rt_detail::RtInstanceMetaGpu{
-                skinned_geom_base, rt_detail::k_rt_class_skinned_prop, se.src_vertex_offset, 0u });
+            instance_metas.push_back(rt_detail::make_rt_instance_meta(
+                skinned_geom_base, rt_detail::k_rt_class_skinned_prop, se.src_vertex_offset, true));
             entry.batches = std::move(valid_batches);
             for (auto& b : entry.batches) {
                 b.first_index += idx_base;

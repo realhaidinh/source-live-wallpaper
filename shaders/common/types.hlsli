@@ -281,7 +281,7 @@ struct PropDrawData
 [[vk::binding(18, 0)]] RWTexture3D<float4> g_froxelIntegratedRW;
 [[vk::binding(19, 0)]] Texture3D<float4> g_froxelIntegratedSampled;
 [[vk::binding(20, 0)]] Texture3D<float4> g_froxelScatterSampled[2];
-[[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[8];
+[[vk::binding(21, 0)]] RWTexture2D<float4> g_rwTex2D[16];
 [[vk::binding(22, 0)]] StructuredBuffer<CubemapProbeData> g_cubemapProbes;
 [[vk::binding(23, 0)]] RWTexture2D<float> g_rwTex2DFloat[4];
 #if defined(SLW_RT_CONTACT) || defined(SLW_RT_PIPELINE)
@@ -337,6 +337,8 @@ static const uint SLW_RT_CLASS_SKY3D_PROP   = 4u;
 
 static const uint SLW_RT_GEOM_FLAG_INDEX_U16  = 1u << 0u;
 static const uint SLW_RT_GEOM_FLAG_ALPHA_TEST = 1u << 1u;
+
+static const uint SLW_RT_INST_FLAG_DYNAMIC = 1u << 0u;
 
 static const uint SLW_RT_MASK_STATIC  = 0x01u;
 static const uint SLW_RT_MASK_DYNAMIC = 0x02u;

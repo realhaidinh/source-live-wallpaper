@@ -835,7 +835,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
     //   binding 18: 1 storage 3D image (froxel integrated RW, CS)
     //   binding 19: 1 sampled 3D image (froxel integrated sampled, FS|CS)
     //   binding 20: 2 sampled 3D images (froxel scatter ping-pong sampled, CS)
-    //   binding 21: 8 storage 2D images (RWTexture2D<float4> for compute bloom/post, CS, UPDATE_AFTER_BIND)
+    //   binding 21: k_rw_tex2d_slots (16) storage 2D images (RWTexture2D<float4> for compute bloom/post/DDGI, CS|RayGen, UPDATE_AFTER_BIND)
     //   binding 22: 1 global storage buffer (CubemapProbeData[], FS)
     //   binding 23: 4 storage 2D images (RWTexture2D<float> for Hi-Z/depth/contact shadow, CS, UPDATE_AFTER_BIND)
     {
@@ -958,7 +958,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
 
         bindings[21].binding = 21;
         bindings[21].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        bindings[21].descriptorCount = 8;
+        bindings[21].descriptorCount = k_rw_tex2d_slots;
         bindings[21].stageFlags =
             VK_SHADER_STAGE_COMPUTE_BIT | (m_impl->supports_ray_tracing ? VK_SHADER_STAGE_RAYGEN_BIT_KHR : 0u);
 

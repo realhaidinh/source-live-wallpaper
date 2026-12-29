@@ -28,6 +28,8 @@ inline constexpr uint32_t k_rt_class_sky3d_prop = 4u;
 inline constexpr uint32_t k_rt_geom_flag_index_u16 = 1u << 0u;
 inline constexpr uint32_t k_rt_geom_flag_alpha_test = 1u << 1u;
 
+inline constexpr uint32_t k_rt_inst_flag_dynamic = 1u << 0u;
+
 inline constexpr uint32_t k_rt_mask_static = 0x01u;
 inline constexpr uint32_t k_rt_mask_dynamic = 0x02u;
 inline constexpr uint32_t k_rt_mask_all = 0xFFu;
@@ -40,6 +42,16 @@ struct RtInstanceMetaGpu {
     uint32_t flags = 0u;
 };
 static_assert(sizeof(RtInstanceMetaGpu) == 16);
+
+[[nodiscard]] inline RtInstanceMetaGpu make_rt_instance_meta(uint32_t geom_base, uint32_t geom_class,
+                                                             uint32_t extra_index, bool is_dynamic) noexcept {
+    return RtInstanceMetaGpu{
+        geom_base,
+        geom_class,
+        extra_index,
+        is_dynamic ? k_rt_inst_flag_dynamic : 0u,
+    };
+}
 
 // 64 bytes exact (matches RtGeometryMeta in shaders/common/types.hlsli)
 struct RtGeometryMetaGpu {

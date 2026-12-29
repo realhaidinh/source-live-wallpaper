@@ -952,7 +952,7 @@ void VkDeviceContext::bind_global_froxel_textures(TextureHandle scatter_a, Textu
 
 void VkDeviceContext::bind_global_rw_texture_2d(uint32_t slot, TextureHandle handle) {
     if (!m_impl || m_impl->device == VK_NULL_HANDLE || m_impl->bindless_set == VK_NULL_HANDLE) return;
-    if (slot >= 8u || !handle.is_valid()) return;
+    if (slot >= k_rw_tex2d_slots || !handle.is_valid()) return;
     const VkImageView view = get_vk_texture_view(handle);
     if (view == VK_NULL_HANDLE) return;
 

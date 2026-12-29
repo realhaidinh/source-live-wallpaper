@@ -224,4 +224,41 @@ TEST_CASE("GpuWorldVertex unorm8x4 blend weight packing and GPU struct sizes") {
     CHECK((hl2.packed_blend_weights >> 16u) == 16384u);
     CHECK((hl2.packed_blend_weights & 0xFFFFu) == 16384u);
 }
+
+TEST_CASE("RHI storage image slot count and RT dynamic instance metadata flag") {
+    using namespace slw::renderer::rt_detail;
+
+    CHECK(slw::rhi::vk::k_rw_tex2d_slots == 16u);
+    CHECK(k_rt_inst_flag_dynamic == (1u << 0u));
+
+    const auto static_world = make_rt_instance_meta(10u, k_rt_class_world, 0u, false);
+    CHECK(static_world.geom_base == 10u);
+    CHECK(static_world.geom_class == k_rt_class_world);
+    CHECK(static_world.extra_index == 0u);
+    CHECK(static_world.flags == 0u);
+
+    const auto dyn_brush = make_rt_instance_meta(10u, k_rt_class_world, 0u, true);
+    CHECK(dyn_brush.geom_base == 10u);
+    CHECK(dyn_brush.geom_class == k_rt_class_world);
+    CHECK(dyn_brush.extra_index == 0u);
+    CHECK(dyn_brush.flags == k_rt_inst_flag_dynamic);
+
+    const auto static_prop = make_rt_instance_meta(20u, k_rt_class_rigid_prop, 0u, false);
+    CHECK(static_prop.geom_base == 20u);
+    CHECK(static_prop.geom_class == k_rt_class_rigid_prop);
+    CHECK(static_prop.extra_index == 0u);
+    CHECK(static_prop.flags == 0u);
+
+    const auto dyn_prop = make_rt_instance_meta(20u, k_rt_class_rigid_prop, 0u, true);
+    CHECK(dyn_prop.geom_base == 20u);
+    CHECK(dyn_prop.geom_class == k_rt_class_rigid_prop);
+    CHECK(dyn_prop.extra_index == 0u);
+    CHECK(dyn_prop.flags == k_rt_inst_flag_dynamic);
+
+    const auto skinned = make_rt_instance_meta(30u, k_rt_class_skinned_prop, 5u, true);
+    CHECK(skinned.geom_base == 30u);
+    CHECK(skinned.geom_class == k_rt_class_skinned_prop);
+    CHECK(skinned.extra_index == 5u);
+    CHECK(skinned.flags == k_rt_inst_flag_dynamic);
+}
 #endif
