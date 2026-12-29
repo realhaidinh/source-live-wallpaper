@@ -1908,6 +1908,55 @@ TEST_CASE("synthesize_roughness_map folds Toksvig normal variance monotonically 
     CHECK(avg_m3 >= avg_m2 - 0.01f);
 }
 
+TEST_CASE("synthesize_roughness_map preserves subpixel variance at the 512 cap and across coarser mips") {
+    using namespace slw::formats;
+    using namespace slw::scene;
+
+    VtfTexture bump{};
+    bump.gpu_format = GpuTextureFormat::Bc5;
+    bump.header.width = bump.header.height = 1024;
+    bump.pixel_data.resize(1024u * 1024u);
+    bump.slices.push_back({ 0u, 0u, 0u, 1024u, 1024u, 1u, 0u, bump.pixel_data.size() });
+    // BC5 red alternates +/-0.6, green is near zero. The mean normal has length 0.8.
+    for (size_t offset = 0; offset < bump.pixel_data.size(); offset += 16u) {
+        bump.pixel_data[offset] = std::byte{ 204 };
+        bump.pixel_data[offset + 1] = std::byte{ 51 };
+        bump.pixel_data[offset + 8] = std::byte{ 128 };
+        for (uint32_t i = 0; i < 16; ++i) {
+            if (((i + i / 4) & 1) != 0) {
+                bump.pixel_data[offset + 2 + i * 3 / 8] |= static_cast<std::byte>(1u << (i * 3 % 8));
+            }
+        }
+    }
+    RoughnessSynthInputs inputs{};
+    inputs.base_roughness = 0.08f;
+    inputs.bump_tex = &bump;
+    const auto out = synthesize_roughness_map(inputs);
+    REQUIRE(out.header.width == 512u);
+    REQUIRE(out.header.height == 512u);
+    REQUIRE(out.slices.size() == 10u);
+    // sqrt(0.08^2 + 0.2 / 0.8) quantizes to 129 at every mip. Don't compound the variance.
+    for (const auto& slice : out.slices) {
+        CAPTURE(slice.mip_level);
+        const auto pixels = out.slice_data(slice.mip_level);
+        CHECK(std::all_of(pixels.begin(), pixels.end(), [](std::byte b) { return b == std::byte{ 129 }; }));
+    }
+}
+
+TEST_CASE("synthesize_roughness_map leaves unsupported and truncated inputs on the material scalar") {
+    using namespace slw::formats;
+    VtfTexture bump{};
+    bump.gpu_format = GpuTextureFormat::Bc2;
+    bump.pixel_data.resize(16u);
+    bump.slices.push_back({ 0u, 0u, 0u, 4u, 4u, 1u, 0u, 16u });
+    slw::scene::RoughnessSynthInputs inputs{};
+    inputs.bump_tex = &bump;
+    CHECK(slw::scene::synthesize_roughness_map(inputs).slices.empty());
+    bump.gpu_format = GpuTextureFormat::Bc5;
+    bump.slices[0].width = bump.slices[0].height = 8192u;
+    CHECK(slw::scene::synthesize_roughness_map(inputs).slices.empty());
+}
+
 TEST_CASE("synthesize_roughness_map handles BC-compressed masks/normals and mismatched dimensions") {
     using namespace slw::formats;
     using namespace slw::scene;

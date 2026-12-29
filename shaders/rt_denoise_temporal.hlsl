@@ -123,7 +123,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float4 prevHist;
     float4 prevMoments;
     bool historyValid = false;
-    if ((g_pc.flags & 1u) == 0u && roughness >= 0.04f)
+    // A rejected geometric footprint has zero hit distance. Keep its cubemap
+    // fallback instead of reviving radiance from a previously valid surface.
+    if ((g_pc.flags & 1u) == 0u && roughness >= 0.04f && hitT > 0.0f)
     {
         float3 n = DecodeOctSnorm(nMask.xy);
         if ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_STATIC_CAM) != 0u)

@@ -460,6 +460,36 @@ float3 SampleGgxVndfRt(float3 Ve, float alpha, float u1, float u2)
     return normalize(float3(alpha * Nh.x, alpha * Nh.y, max(0.0f, Nh.z)));
 }
 
+// Hardware depth is affine over a rasterized triangle. Require matching slopes
+// on both sides of each axis so silhouettes fall back to the cubemap.
+bool OpaqueGeometricNormalRt(uint2 px, float depth, float3 worldPos, float3 toEye, out float3 geomN)
+{
+    RtTracePushConstants pc = GetTracePc();
+    geomN = 0.0f;
+    if (any(px == 0u) || any(px + 1u >= pc.fullExtent)) return false;
+
+    int2 p = int2(px);
+    float2 before = float2(g_textures[pc.depthTexIdx].Load(int3(p - int2(1, 0), 0)).r,
+                           g_textures[pc.depthTexIdx].Load(int3(p - int2(0, 1), 0)).r);
+    float2 after = float2(g_textures[pc.depthTexIdx].Load(int3(p + int2(1, 0), 0)).r,
+                          g_textures[pc.depthTexIdx].Load(int3(p + int2(0, 1), 0)).r);
+    float2 slope = (after - before) * 0.5f;
+    float2 error = abs((after - depth) - (depth - before));
+    if (any(max(before, after) >= 0.99999f) || any(error > 3.6e-7f + abs(slope) * 0.1f)) return false;
+
+    // Differentiate the homogeneous divide. Both tangents share the same
+    // positive scale, which cancels when normalizing the cross product.
+    float2 stepNdc = float2(2.0f, -2.0f) / float2(pc.fullExtent);
+    float4 dx = mul(g_frame.invViewProj, float4(stepNdc.x, 0.0f, slope.x, 0.0f));
+    float4 dy = mul(g_frame.invViewProj, float4(0.0f, stepNdc.y, slope.y, 0.0f));
+    float3 n = cross(dx.xyz - worldPos * dx.w, dy.xyz - worldPos * dy.w);
+    float lenSq = dot(n, n);
+    if (!(lenSq > 1e-24f)) return false;
+    geomN = n * rsqrt(lenSq);
+    if (dot(geomN, toEye) < 0.0f) geomN = -geomN;
+    return dot(geomN, toEye) > 1e-3f;
+}
+
 [shader("raygeneration")]
 void RayGenOpaqueReflect()
 {
@@ -494,6 +524,13 @@ void RayGenOpaqueReflect()
     float viewDist = max(length(viewVec), 1e-4f);
     float3 V = viewVec / viewDist;
     float3 V_toEye = -V;
+    float3 geomN;
+    if (!OpaqueGeometricNormalRt(srcPx, rawD, worldPos, V_toEye, geomN) || dot(N, geomN) <= 0.0f)
+    {
+        g_rwTex2D[g_pc.outRwSlot][px] = 0.0f;
+        g_rwTex2DFloat[g_pc.hitDistRwSlot][px] = 0.0f;
+        return;
+    }
 
     float3 R;
     if (roughness < 0.04f)
@@ -521,14 +558,19 @@ void RayGenOpaqueReflect()
         R = reflect(V, H);
     }
 
-    // Hemisphere guard: guarantee dot(R, N) > 0.01f to prevent below-hemisphere self-hits on bumped surfaces.
-    float rdn = dot(R, N);
-    if (rdn <= 0.01f)
+    // A steep bump can point a valid shading-space ray back through the triangle.
+    // The two normals share a hemisphere, so each correction preserves the other.
+    R += max(0.0f, 0.02f - dot(R, N)) * N;
+    R += max(0.0f, 0.02f - dot(R, geomN)) * geomN;
+    if (dot(R, R) < 1e-3f)
     {
-        R = normalize(R + (0.02f - rdn) * N);
+        g_rwTex2D[g_pc.outRwSlot][px] = 0.0f;
+        g_rwTex2DFloat[g_pc.hitDistRwSlot][px] = 0.0f;
+        return;
     }
+    R = normalize(R);
 
-    float3 origin = worldPos + N * max(0.5f, viewDist * 0.001f);
+    float3 origin = worldPos + geomN * max(0.5f, viewDist * 0.001f);
     float hitT = g_pc.maxReflectDist;
     float3 col = TraceReflectionRayWithDist(origin, R, viewDist, hitT);
 

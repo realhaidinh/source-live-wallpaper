@@ -1275,5 +1275,45 @@ TEST_CASE("SLWC v24 round-trips SceneMaterial roughness fields and R8Unorm textu
     REQUIRE(loaded->materials.size() == 1u);
     CHECK(loaded->materials[0].roughness_texture_idx == 0u);
     CHECK(loaded->materials[0].base_roughness == doctest::Approx(0.27f));
-}
 
+    auto& tex = orig.textures[0];
+    SUBCASE("short but in-bounds R8 data even when unreferenced") {
+        orig.materials.clear();
+        tex.texture.slices[0].data_size = 1u;
+    }
+    SUBCASE("oversized slice footprint") {
+        tex.texture.slices[1].width = 8192u;
+    }
+    SUBCASE("overlapping offsets") {
+        tex.texture.slices[2].data_offset = 0u;
+    }
+    SUBCASE("duplicate mip") {
+        tex.texture.slices[2].mip_level = 1u;
+    }
+    SUBCASE("missing mip") {
+        tex.texture.slices.pop_back();
+    }
+    SUBCASE("bad layer") {
+        tex.texture.slices[0].face = 1u;
+    }
+    SUBCASE("invalid roughness reference") {
+        orig.materials[0].roughness_texture_idx = 1u;
+    }
+    SUBCASE("cubemap reference") {
+        tex.is_cubemap = true;
+        tex.texture.gpu_format = slw::formats::GpuTextureFormat::Bc1Rgb;
+        tex.texture.header.faces = 6;
+    }
+    SUBCASE("ordinary color texture reference") {
+        tex.texture.gpu_format = slw::formats::GpuTextureFormat::Rgba8;
+    }
+    SUBCASE("scalar material without a texture") {
+        orig.materials[0].roughness_texture_idx = slw::scene::k_invalid_index;
+        orig.textures.clear();
+        REQUIRE(slw::scene::save_scene_cache(cache_path, orig, k_fp, opts).has_value());
+        REQUIRE(slw::scene::load_scene_cache(cache_path, k_fp, opts).has_value());
+        return;
+    }
+    REQUIRE(slw::scene::save_scene_cache(cache_path, orig, k_fp, opts).has_value());
+    CHECK_FALSE(slw::scene::load_scene_cache(cache_path, k_fp, opts).has_value());
+}

@@ -3,10 +3,12 @@
 #include "slw/core/hash.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/string_util.hpp"
+#include "slw/scene/roughness_synth.hpp"
 
 #include <lz4.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstring>
 #include <fstream>
@@ -515,12 +517,44 @@ bool is_valid_gpu_texture_format(formats::GpuTextureFormat fmt) noexcept {
     return false;
 }
 
+// Generated R8 maps are single-layer, tightly packed, complete 2D mip chains.
+// A slice can be in bounds yet too short for the image extent copied by Vulkan.
+bool read_roughness_data(StreamBinaryReader& r, SceneTexture& t) {
+    const auto& h = t.texture.header;
+    uint32_t width = h.width;
+    uint32_t height = h.height;
+    if (!t.decoded || t.is_cubemap || t.is_srgb || t.texture.is_hdr_linear || h.faces != 1u || h.frames != 1u ||
+        h.depth != 1u || width == 0u || height == 0u || std::max(width, height) > k_max_roughness_dimension ||
+        h.mipmap_count != std::bit_width(std::max(width, height)) ||
+        !r.read_pod_vector(t.texture.slices, h.mipmap_count) || t.texture.slices.size() != h.mipmap_count) {
+        return false;
+    }
+    // Both dimensions are capped at 512. The complete R8 chain fits in 349525 bytes.
+    uint32_t offset = 0;
+    for (uint32_t level = 0; level < h.mipmap_count; ++level) {
+        const auto& slice = t.texture.slices[level];
+        const uint32_t bytes = width * height;
+        if (slice.mip_level != level || slice.frame != 0u || slice.face != 0u || slice.depth != 1u ||
+            slice.width != width || slice.height != height || slice.data_offset != offset || slice.data_size != bytes) {
+            return false;
+        }
+        offset += bytes;
+        width = std::max(1u, width / 2u);
+        height = std::max(1u, height / 2u);
+    }
+    return r.read_pod_vector(t.texture.pixel_data, offset) && offset == t.texture.pixel_data.size();
+}
+
 bool read_texture(StreamBinaryReader& r, SceneTexture& t) {
     if (!r.read_string(t.vtf_path) || !r.read_bool(t.is_srgb) || !r.read_bool(t.is_cubemap) ||
         !r.read_bool(t.decoded) || !r.read_pod(t.source_id) || !r.read_pod(t.texture.header) ||
         !r.read_pod(t.texture.gpu_format) || !is_valid_gpu_texture_format(t.texture.gpu_format) ||
-        !r.read_bool(t.texture.is_hdr_linear) || !r.read_pod_vector(t.texture.slices) ||
-        !r.read_pod_vector(t.texture.pixel_data, 128u * 1024u * 1024u)) {
+        !r.read_bool(t.texture.is_hdr_linear)) {
+        return false;
+    }
+    if (t.texture.gpu_format == formats::GpuTextureFormat::R8Unorm) {
+        if (!read_roughness_data(r, t)) return false;
+    } else if (!r.read_pod_vector(t.texture.slices) || !r.read_pod_vector(t.texture.pixel_data, 128u * 1024u * 1024u)) {
         return false;
     }
     // Validate slice offsets against pixel_data size to defend against malformed cache files.
@@ -979,8 +1013,8 @@ bool read_skeleton(StreamBinaryReader& r, formats::ParsedSkeleton& s,
 
 uint32_t hash_build_options(const SceneBuildOptions& options) noexcept {
     uint32_t h = util::k_fnv1a_32_basis;
-    // Invalidate scenes built before scripted spawn poses and NPC equipment geometry.
-    constexpr uint32_t k_scene_builder_revision = 4u;
+    // Rebuild older v24 scenes whose capped normal maps lost Toksvig variance.
+    constexpr uint32_t k_scene_builder_revision = 5u;
     h = util::fnv1a_32_update(h, k_scene_builder_revision);
     h = util::fnv1a_32_update(h, options.decode_textures ? 1u : 0u);
     h = util::fnv1a_32_update(h, options.initial_lightmap_atlas_size);
@@ -1351,6 +1385,13 @@ Result<WorldScene> load_scene_cache(const std::filesystem::path& cache_path, uin
     for (auto& t : scene.textures) {
         if (!read_texture(r, t)) {
             return make_error(ErrorCode::InvalidFormat, "Corrupt texture entry in cache");
+        }
+    }
+    for (const auto& m : scene.materials) {
+        const auto idx = m.roughness_texture_idx;
+        if (idx != k_invalid_index && (idx >= scene.textures.size() ||
+                                       scene.textures[idx].texture.gpu_format != formats::GpuTextureFormat::R8Unorm)) {
+            return make_error(ErrorCode::InvalidFormat, "Invalid roughness texture reference in cache");
         }
     }
 

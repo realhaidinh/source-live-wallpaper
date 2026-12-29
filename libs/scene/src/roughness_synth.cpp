@@ -22,7 +22,6 @@ namespace {
 
 constexpr float k_min_roughness = 0.04f;
 constexpr float k_max_roughness = 0.95f;
-constexpr uint32_t k_max_synth_dim = 512u;
 
 struct DecodedImage {
     uint32_t width = 0;
@@ -138,223 +137,143 @@ void decode_bc4_block(std::span<const std::byte> data, size_t offset, std::array
     }
 }
 
-[[nodiscard]] DecodedImage decode_vtf_mip0(const formats::VtfTexture* tex) {
-    DecodedImage img{};
-    if (!tex || tex->slices.empty()) {
-        return img;
-    }
-
-    const formats::VtfMipSlice* mip0_slice = nullptr;
-    for (const auto& s : tex->slices) {
-        if (s.mip_level == 0u && s.frame == 0u && s.face == 0u) {
-            mip0_slice = &s;
-            break;
-        }
-    }
-    if (!mip0_slice || mip0_slice->width == 0u || mip0_slice->height == 0u || mip0_slice->width > 16384u ||
-        mip0_slice->height > 16384u) {
-        return img;
-    }
-
+[[nodiscard]] DecodedImage decode_vtf_mip0(const formats::VtfTexture* tex, bool normals = false) {
+    if (!tex) return {};
     const auto slice = tex->slice_data(0u, 0u, 0u);
-    if (slice.empty()) {
-        return img;
+    if (slice.empty()) return {};
+    const auto mip = std::find_if(tex->slices.begin(), tex->slices.end(),
+                                  [](const auto& s) { return s.mip_level == 0u && s.frame == 0u && s.face == 0u; });
+    if (mip == tex->slices.end() || !mip->width || !mip->height || mip->width > 16384u || mip->height > 16384u) {
+        return {};
     }
-
-    const uint32_t w = mip0_slice->width;
-    const uint32_t h = mip0_slice->height;
-    const size_t pixel_count = static_cast<size_t>(w) * h;
 
     using formats::GpuTextureFormat;
-    switch (tex->gpu_format) {
-    case GpuTextureFormat::Rgba8: {
-        if (!util::has_array_range(slice, 0u, pixel_count, 4u)) {
-            return img;
-        }
-        img.width = w;
-        img.height = h;
-        img.pixels.resize(pixel_count);
-        for (size_t i = 0u; i < pixel_count; ++i) {
-            const size_t off = i * 4u;
-            img.pixels[i] = glm::vec4(static_cast<float>(std::to_integer<uint8_t>(slice[off + 0u])) / 255.0f,
-                                      static_cast<float>(std::to_integer<uint8_t>(slice[off + 1u])) / 255.0f,
-                                      static_cast<float>(std::to_integer<uint8_t>(slice[off + 2u])) / 255.0f,
-                                      static_cast<float>(std::to_integer<uint8_t>(slice[off + 3u])) / 255.0f);
-        }
-        return img;
-    }
-    case GpuTextureFormat::Rg8Snorm: {
-        if (!util::has_array_range(slice, 0u, pixel_count, 2u)) {
-            return img;
-        }
-        img.width = w;
-        img.height = h;
-        img.pixels.resize(pixel_count);
-        for (size_t i = 0u; i < pixel_count; ++i) {
-            const size_t off = i * 2u;
-            const auto sx = static_cast<int8_t>(std::to_integer<uint8_t>(slice[off + 0u]));
-            const auto sy = static_cast<int8_t>(std::to_integer<uint8_t>(slice[off + 1u]));
-            const float nx = std::clamp(static_cast<float>(sx) / 127.0f, -1.0f, 1.0f);
-            const float ny = std::clamp(static_cast<float>(sy) / 127.0f, -1.0f, 1.0f);
-            const float nz = std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
-            img.pixels[i] = glm::vec4(nx * 0.5f + 0.5f, ny * 0.5f + 0.5f, nz * 0.5f + 0.5f, 1.0f);
-        }
-        return img;
-    }
+    const auto format = tex->gpu_format;
+    uint32_t block_dim = 1;
+    size_t stride = 0;
+    switch (format) {
+    case GpuTextureFormat::Rgba8:
+        stride = 4u;
+        break;
+    case GpuTextureFormat::Rg8Snorm:
+        stride = 2u;
+        break;
+    case GpuTextureFormat::R8Unorm:
+        stride = 1u;
+        break;
     case GpuTextureFormat::Bc1Rgb:
-    case GpuTextureFormat::Bc1Rgba: {
-        const uint32_t bx_count = (w + 3u) / 4u;
-        const uint32_t by_count = (h + 3u) / 4u;
-        const size_t block_count = static_cast<size_t>(bx_count) * by_count;
-        if (!util::has_array_range(slice, 0u, block_count, 8u)) {
-            return img;
-        }
-        img.width = w;
-        img.height = h;
-        img.pixels.resize(pixel_count);
-        const bool allow_alpha = (tex->gpu_format == GpuTextureFormat::Bc1Rgba);
-        std::array<glm::vec4, 16> block_texels{};
-        for (uint32_t by = 0u; by < by_count; ++by) {
-            for (uint32_t bx = 0u; bx < bx_count; ++bx) {
-                const size_t blk_off = (static_cast<size_t>(by) * bx_count + bx) * 8u;
-                if (!util::has_range(slice, blk_off, 8u)) {
-                    return DecodedImage{};
-                }
-                decode_bc1_block(slice, blk_off, false, allow_alpha, block_texels);
-                for (uint32_t py = 0u; py < 4u; ++py) {
-                    const uint32_t dst_y = by * 4u + py;
-                    if (dst_y >= h) continue;
-                    for (uint32_t px = 0u; px < 4u; ++px) {
-                        const uint32_t dst_x = bx * 4u + px;
-                        if (dst_x >= w) continue;
-                        img.pixels[static_cast<size_t>(dst_y) * w + dst_x] = block_texels[py * 4u + px];
-                    }
-                }
-            }
-        }
-        return img;
-    }
-    case GpuTextureFormat::Bc3: {
-        const uint32_t bx_count = (w + 3u) / 4u;
-        const uint32_t by_count = (h + 3u) / 4u;
-        const size_t block_count = static_cast<size_t>(bx_count) * by_count;
-        if (!util::has_array_range(slice, 0u, block_count, 16u)) {
-            return img;
-        }
-        img.width = w;
-        img.height = h;
-        img.pixels.resize(pixel_count);
-        std::array<float, 16> alpha_vals{};
-        std::array<glm::vec4, 16> color_texels{};
-        for (uint32_t by = 0u; by < by_count; ++by) {
-            for (uint32_t bx = 0u; bx < bx_count; ++bx) {
-                const size_t blk_off = (static_cast<size_t>(by) * bx_count + bx) * 16u;
-                if (!util::has_range(slice, blk_off, 16u)) {
-                    return DecodedImage{};
-                }
-                decode_bc4_block(slice, blk_off, alpha_vals);
-                decode_bc1_block(slice, blk_off + 8u, true, false, color_texels);
-                for (uint32_t py = 0u; py < 4u; ++py) {
-                    const uint32_t dst_y = by * 4u + py;
-                    if (dst_y >= h) continue;
-                    for (uint32_t px = 0u; px < 4u; ++px) {
-                        const uint32_t dst_x = bx * 4u + px;
-                        if (dst_x >= w) continue;
-                        glm::vec4 c = color_texels[py * 4u + px];
-                        c.a = alpha_vals[py * 4u + px];
-                        img.pixels[static_cast<size_t>(dst_y) * w + dst_x] = c;
-                    }
-                }
-            }
-        }
-        return img;
-    }
-    case GpuTextureFormat::Bc4: {
-        const uint32_t bx_count = (w + 3u) / 4u;
-        const uint32_t by_count = (h + 3u) / 4u;
-        const size_t block_count = static_cast<size_t>(bx_count) * by_count;
-        if (!util::has_array_range(slice, 0u, block_count, 8u)) {
-            return img;
-        }
-        img.width = w;
-        img.height = h;
-        img.pixels.resize(pixel_count);
-        std::array<float, 16> red_vals{};
-        for (uint32_t by = 0u; by < by_count; ++by) {
-            for (uint32_t bx = 0u; bx < bx_count; ++bx) {
-                const size_t blk_off = (static_cast<size_t>(by) * bx_count + bx) * 8u;
-                if (!util::has_range(slice, blk_off, 8u)) {
-                    return DecodedImage{};
-                }
-                decode_bc4_block(slice, blk_off, red_vals);
-                for (uint32_t py = 0u; py < 4u; ++py) {
-                    const uint32_t dst_y = by * 4u + py;
-                    if (dst_y >= h) continue;
-                    for (uint32_t px = 0u; px < 4u; ++px) {
-                        const uint32_t dst_x = bx * 4u + px;
-                        if (dst_x >= w) continue;
-                        const float r = red_vals[py * 4u + px];
-                        img.pixels[static_cast<size_t>(dst_y) * w + dst_x] = glm::vec4(r, r, r, 1.0f);
-                    }
-                }
-            }
-        }
-        return img;
-    }
-    case GpuTextureFormat::Bc5: {
-        const uint32_t bx_count = (w + 3u) / 4u;
-        const uint32_t by_count = (h + 3u) / 4u;
-        const size_t block_count = static_cast<size_t>(bx_count) * by_count;
-        if (!util::has_array_range(slice, 0u, block_count, 16u)) {
-            return img;
-        }
-        img.width = w;
-        img.height = h;
-        img.pixels.resize(pixel_count);
-        std::array<float, 16> x_vals{};
-        std::array<float, 16> y_vals{};
-        for (uint32_t by = 0u; by < by_count; ++by) {
-            for (uint32_t bx = 0u; bx < bx_count; ++bx) {
-                const size_t blk_off = (static_cast<size_t>(by) * bx_count + bx) * 16u;
-                if (!util::has_range(slice, blk_off, 16u)) {
-                    return DecodedImage{};
-                }
-                decode_bc4_block(slice, blk_off, x_vals);
-                decode_bc4_block(slice, blk_off + 8u, y_vals);
-                for (uint32_t py = 0u; py < 4u; ++py) {
-                    const uint32_t dst_y = by * 4u + py;
-                    if (dst_y >= h) continue;
-                    for (uint32_t px = 0u; px < 4u; ++px) {
-                        const uint32_t dst_x = bx * 4u + px;
-                        if (dst_x >= w) continue;
-                        const float rx = x_vals[py * 4u + px];
-                        const float ry = y_vals[py * 4u + px];
-                        const float nx = rx * 2.0f - 1.0f;
-                        const float ny = ry * 2.0f - 1.0f;
-                        const float nz = std::sqrt(std::max(0.0f, 1.0f - nx * nx - ny * ny));
-                        img.pixels[static_cast<size_t>(dst_y) * w + dst_x] = glm::vec4(rx, ry, nz * 0.5f + 0.5f, 1.0f);
-                    }
-                }
-            }
-        }
-        return img;
-    }
-    case GpuTextureFormat::R8Unorm: {
-        if (!util::has_range(slice, 0u, pixel_count)) {
-            return img;
-        }
-        img.width = w;
-        img.height = h;
-        img.pixels.resize(pixel_count);
-        for (size_t i = 0u; i < pixel_count; ++i) {
-            const float r = static_cast<float>(std::to_integer<uint8_t>(slice[i])) / 255.0f;
-            img.pixels[i] = glm::vec4(r, r, r, 1.0f);
-        }
-        return img;
-    }
+    case GpuTextureFormat::Bc1Rgba:
+    case GpuTextureFormat::Bc4:
+        block_dim = 4u;
+        stride = 8u;
+        break;
+    case GpuTextureFormat::Bc3:
+    case GpuTextureFormat::Bc5:
+        block_dim = 4u;
+        stride = 16u;
+        break;
     default:
-        return img;
+        return {};
     }
+
+    const uint32_t w = mip->width;
+    const uint32_t h = mip->height;
+    const uint32_t blocks_x = (w + block_dim - 1u) / block_dim;
+    const uint32_t blocks_y = (h + block_dim - 1u) / block_dim;
+    if (!util::has_array_range(slice, 0u, static_cast<size_t>(blocks_x) * blocks_y, stride)) return {};
+
+    // Stream texels directly into a capped box filter. Even a 16K input uses at most
+    // 512 x 512 float4s plus one BC block. Normalize source normals before averaging,
+    // retaining the mean length for Toksvig and alpha for $normalmapalphaenvmapmask.
+    DecodedImage img{};
+    img.width = std::min(w, k_max_roughness_dimension);
+    img.height = std::min(h, k_max_roughness_dimension);
+    img.pixels.resize(static_cast<size_t>(img.width) * img.height, glm::vec4(0.0f));
+    const bool reduce = w != img.width || h != img.height;
+    const auto store = [&](uint32_t x, uint32_t y, glm::vec4 c) {
+        if (normals) {
+            const glm::vec3 n = glm::vec3(c) * 2.0f - 1.0f;
+            const float len = glm::length(n);
+            c = glm::vec4(len > 1e-4f ? n / len : glm::vec3(0.0f, 0.0f, 1.0f), c.a);
+        }
+        if (reduce) {
+            img.pixels[static_cast<size_t>(y * img.height / h) * img.width + x * img.width / w] += c;
+        } else {
+            img.pixels[static_cast<size_t>(y) * w + x] = c;
+        }
+    };
+    const auto normal_z = [](float x, float y) {
+        return std::sqrt(std::max(0.0f, 1.0f - x * x - y * y));
+    };
+    if (block_dim == 1u) {
+        for (uint32_t y = 0; y < h; ++y) {
+            for (uint32_t x = 0; x < w; ++x) {
+                const size_t off = (static_cast<size_t>(y) * w + x) * stride;
+                const auto channel = [&](size_t i) {
+                    return std::to_integer<uint8_t>(slice[off + i]) / 255.0f;
+                };
+                if (format == GpuTextureFormat::Rgba8) {
+                    store(x, y, { channel(0), channel(1), channel(2), channel(3) });
+                } else if (format == GpuTextureFormat::Rg8Snorm) {
+                    const float nx = std::max(-1.0f, std::to_integer<int8_t>(slice[off]) / 127.0f);
+                    const float ny = std::max(-1.0f, std::to_integer<int8_t>(slice[off + 1]) / 127.0f);
+                    store(x, y, { nx * 0.5f + 0.5f, ny * 0.5f + 0.5f, normal_z(nx, ny) * 0.5f + 0.5f, 1.0f });
+                } else {
+                    store(x, y, glm::vec4(glm::vec3(channel(0)), 1.0f));
+                }
+            }
+        }
+    } else {
+        std::array<glm::vec4, 16> colors{};
+        std::array<float, 16> first{}, second{};
+        for (uint32_t by = 0; by < blocks_y; ++by) {
+            for (uint32_t bx = 0; bx < blocks_x; ++bx) {
+                const size_t off = (static_cast<size_t>(by) * blocks_x + bx) * stride;
+                if (format == GpuTextureFormat::Bc1Rgb || format == GpuTextureFormat::Bc1Rgba) {
+                    decode_bc1_block(slice, off, false, format == GpuTextureFormat::Bc1Rgba, colors);
+                } else {
+                    decode_bc4_block(slice, off, first);
+                    if (format == GpuTextureFormat::Bc3) decode_bc1_block(slice, off + 8u, true, false, colors);
+                    if (format == GpuTextureFormat::Bc5) decode_bc4_block(slice, off + 8u, second);
+                }
+                for (uint32_t py = 0; py < 4u && by * 4u + py < h; ++py) {
+                    for (uint32_t px = 0; px < 4u && bx * 4u + px < w; ++px) {
+                        const size_t i = py * 4u + px;
+                        glm::vec4 c;
+                        if (format == GpuTextureFormat::Bc4) {
+                            c = glm::vec4(glm::vec3(first[i]), 1.0f);
+                        } else if (format == GpuTextureFormat::Bc5) {
+                            const float nz = normal_z(first[i] * 2.0f - 1.0f, second[i] * 2.0f - 1.0f);
+                            c = glm::vec4(first[i], second[i], nz * 0.5f + 0.5f, 1.0f);
+                        } else {
+                            c = colors[i];
+                            if (format == GpuTextureFormat::Bc3) c.a = first[i];
+                        }
+                        store(bx * 4u + px, by * 4u + py, c);
+                    }
+                }
+            }
+        }
+    }
+
+    if (reduce) {
+        // Bin i contains source indices [ceil(i * src/dst), ceil((i+1) * src/dst)).
+        const auto count = [](uint32_t i, uint32_t src, uint32_t dst) {
+            return ((i + 1u) * src + dst - 1u) / dst - (i * src + dst - 1u) / dst;
+        };
+        for (uint32_t y = 0; y < img.height; ++y) {
+            const uint32_t rows = count(y, h, img.height);
+            for (uint32_t x = 0; x < img.width; ++x) {
+                img.pixels[static_cast<size_t>(y) * img.width + x] /= static_cast<float>(rows * count(x, w, img.width));
+            }
+        }
+    }
+    return img;
+}
+
+[[nodiscard]] float toksvig_variance(glm::vec3 mean) noexcept {
+    const float len = std::min(glm::length(mean), 1.0f);
+    return (1.0f - len) / std::max(len, 1e-4f);
 }
 
 [[nodiscard]] uint32_t wrap_index(int32_t i, uint32_t dim) noexcept {
@@ -425,7 +344,7 @@ bool material_needs_roughness_map(const RoughnessSynthInputs& in) noexcept {
 
 formats::VtfTexture synthesize_roughness_map(const RoughnessSynthInputs& in) {
     const DecodedImage base_img = in.base_alpha_env_map_mask ? decode_vtf_mip0(in.base_tex) : DecodedImage{};
-    const DecodedImage bump_img = decode_vtf_mip0(in.bump_tex);
+    const DecodedImage bump_img = decode_vtf_mip0(in.bump_tex, !in.bump_is_ssbump);
     const DecodedImage env_mask_img = decode_vtf_mip0(in.env_mask_tex);
     const DecodedImage phong_exp_img = decode_vtf_mip0(in.phong_exp_tex);
 
@@ -438,8 +357,9 @@ formats::VtfTexture synthesize_roughness_map(const RoughnessSynthInputs& in) {
         }
     }
 
-    const uint32_t out_w = std::clamp(max_w == 0u ? 1u : max_w, 1u, k_max_synth_dim);
-    const uint32_t out_h = std::clamp(max_h == 0u ? 1u : max_h, 1u, k_max_synth_dim);
+    if (max_w == 0u || max_h == 0u) return {};
+    const uint32_t out_w = max_w;
+    const uint32_t out_h = max_h;
 
     const bool has_toksvig_normals = bump_img.valid() && !in.bump_is_ssbump;
     const size_t mip0_count = static_cast<size_t>(out_w) * out_h;
@@ -483,10 +403,7 @@ formats::VtfTexture synthesize_roughness_map(const RoughnessSynthInputs& in) {
             cur_r_sq[idx] = r * r;
 
             if (has_toksvig_normals) {
-                const glm::vec4 s = sample_bilinear(bump_img, u, v);
-                glm::vec3 n(s.r * 2.0f - 1.0f, s.g * 2.0f - 1.0f, s.b * 2.0f - 1.0f);
-                const float len = glm::length(n);
-                cur_normals[idx] = (len > 1e-4f) ? (n / len) : glm::vec3(0.0f, 0.0f, 1.0f);
+                cur_normals[idx] = glm::vec3(sample_bilinear(bump_img, u, v));
             }
         }
     }
@@ -514,7 +431,10 @@ formats::VtfTexture synthesize_roughness_map(const RoughnessSynthInputs& in) {
         const size_t offset = out.pixel_data.size();
         out.pixel_data.resize(offset + mip0_count);
         for (size_t i = 0u; i < mip0_count; ++i) {
-            out.pixel_data[offset + i] = quantize_roughness(std::sqrt(std::clamp(cur_r_sq[i], 0.0f, 1.0f)));
+            // Add variance only on emission. Coarser levels filter the underlying
+            // roughness and mean normals separately to avoid counting it twice.
+            const float variance = has_toksvig_normals ? toksvig_variance(cur_normals[i]) : 0.0f;
+            out.pixel_data[offset + i] = quantize_roughness(std::sqrt(std::clamp(cur_r_sq[i] + variance, 0.0f, 1.0f)));
         }
         out.slices.push_back(formats::VtfMipSlice{
             .mip_level = mip_level,
@@ -565,9 +485,7 @@ formats::VtfTexture synthesize_roughness_map(const RoughnessSynthInputs& in) {
                     const glm::vec3 n_avg =
                         0.25f * (cur_normals[i00] + cur_normals[i10] + cur_normals[i01] + cur_normals[i11]);
                     next_normals[dst_idx] = n_avg;
-                    const float n_len = std::min(glm::length(n_avg), 1.0f);
-                    const float sigma_sq = (1.0f - n_len) / std::max(n_len, 1e-4f);
-                    r_mip_sq += sigma_sq;
+                    r_mip_sq += toksvig_variance(n_avg);
                 }
 
                 const float r_mip = std::sqrt(std::clamp(r_mip_sq, 0.0f, 1.0f));

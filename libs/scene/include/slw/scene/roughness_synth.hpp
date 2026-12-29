@@ -5,6 +5,8 @@
 
 namespace slw::scene {
 
+inline constexpr uint32_t k_max_roughness_dimension = 512u;
+
 struct RoughnessSynthInputs {
     float base_roughness = 0.45f;
     bool phong = false;

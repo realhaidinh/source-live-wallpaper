@@ -81,6 +81,13 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
     float2 baseUv = (wd.flags & SLW_MAT_4WAY_BLEND) != 0u ? input.uv * UnpackHalf2(wd.packedTex2Scroll) : input.uv;
     float2 uv1 = baseUv + UnpackHalf2(wd.packedBaseScroll) * g_frame.camPosAndTime.w;
 
+    // Keep implicit derivatives in draw-uniform control flow, before alpha discard and mask tests.
+    float roughness = saturate(wd.baseRoughness);
+    if (wd.roughnessTexIndex != 0xFFFFFFFFu)
+    {
+        roughness = saturate(SampleBindless2D(wd.roughnessTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv1).r);
+    }
+
     float baseAlpha = 1.0f;
     if ((wd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_BASE_ALPHA_MASK)) != 0u)
     {
@@ -141,12 +148,6 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
         }
     }
 
-    float roughness = saturate(wd.baseRoughness);
-    if (reflectMask > 0.0f && wd.roughnessTexIndex != 0xFFFFFFFFu)
-    {
-        roughness = saturate(SampleBindless2D(wd.roughnessTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv1).r);
-    }
-
     return float4(EncodeOctSnorm(N), roughness, reflectMask);
 }
 #else
@@ -198,6 +199,12 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
 {
     PropDrawData pd = g_propDraws[input.drawIndex];
     float2 uv = input.uv + UnpackHalf2(pd.packedBaseScroll) * g_frame.camPosAndTime.w;
+    float roughness = saturate(pd.baseRoughness);
+    if (pd.roughnessTexIndex != 0xFFFFFFFFu)
+    {
+        roughness = saturate(SampleBindless2D(pd.roughnessTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv).r);
+    }
+
     float baseAlpha = 1.0f;
     if ((pd.flags & (SLW_MAT_ALPHA_TEST | SLW_MAT_BASE_ALPHA_MASK)) != 0u)
     {
@@ -258,12 +265,6 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
         {
             reflectMask = saturate(mask);
         }
-    }
-
-    float roughness = saturate(pd.baseRoughness);
-    if (reflectMask > 0.0f && pd.roughnessTexIndex != 0xFFFFFFFFu)
-    {
-        roughness = saturate(SampleBindless2D(pd.roughnessTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv).r);
     }
 
     return float4(EncodeOctSnorm(N), roughness, reflectMask);
