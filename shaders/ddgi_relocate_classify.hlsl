@@ -24,11 +24,22 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         gridCoord, g_pc.resetDeltaAndFull.xyz, g_pc.resetDeltaAndFull.w, dims);
     if (inReset)
     {
-        g_rwTex2D[probeDataSlot][atlasXY] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        // -1.0f marks a freshly reset/scrolled probe as Active while requesting one classification pass.
+        g_rwTex2D[probeDataSlot][atlasXY] = float4(0.0f, 0.0f, 0.0f, -1.0f);
         return;
     }
 
     float4 prevData = g_rwTex2D[probeDataSlot][atlasXY];
+    bool inWarmup = (g_pc.rotRow0.w < 0.90f);
+    bool needsInitialClassify = (prevData.w < -0.5f);
+    if (!inWarmup && !needsInitialClassify)
+    {
+        // Lock probe offset and Active/Inactive classification once settled so probes
+        // never jitter or flip state frame-to-frame in tight indoor tunnels.
+        g_rwTex2D[probeDataSlot][atlasXY] = prevData;
+        return;
+    }
+
     float3 offset = prevData.xyz;
 
     float3x3 randomRot = float3x3(g_pc.rotRow0.xyz, g_pc.rotRow1.xyz, g_pc.rotRow2.xyz);
@@ -90,15 +101,12 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
     float minFrontDist = 0.2f * spacing;
     float maxOffset = 0.45f * spacing;
     float3 deltaOffset = float3(0.0f, 0.0f, 0.0f);
-    bool inWarmup = (g_pc.rotRow0.w < 0.90f);
 
-    // Only relocate probes that are inside geometry (backfaceRatio > 0.25) or still settling during warmup.
-    // Never pull settled probes back toward their grid center each frame, which causes continuous jitter.
-    if (backfaceCount > 0u && backfaceRatio > 0.25f)
+    if (backfaceCount > 0u && backfaceRatio > 0.15f)
     {
         deltaOffset = closestBackDir * (closestBackDist + 0.1f * spacing);
     }
-    else if (inWarmup && closestFrontDist < minFrontDist)
+    else if (closestFrontDist < minFrontDist)
     {
         float pushDist = minFrontDist - closestFrontDist;
         if (farthestFrontDist > minFrontDist && dot(closestFrontDir, farthestFrontDir) <= 0.0f)
@@ -118,9 +126,8 @@ void CSMain(uint3 tid : SV_DispatchThreadID)
         targetOffset *= (maxOffset / offsetLen);
     }
 
-    // Schmitt-trigger classification hysteresis prevents probes near walls from flipping Active/Inactive
-    // every frame due to random ray rotation. Keep open-air probes active so sky/distant bounce never pops.
-    bool wasInactive = (prevData.w > 0.5f);
-    bool inactive = wasInactive ? (backfaceRatio > 0.15f) : (backfaceRatio > 0.30f);
+    // Deactivate probes trapped inside walls or outside watertight BSP hulls (seeing >15% back-faces)
+    // so void probes cannot leak skybox radiance into dark indoor tunnels.
+    bool inactive = (backfaceRatio > 0.15f);
     g_rwTex2D[probeDataSlot][atlasXY] = float4(targetOffset, inactive ? 1.0f : 0.0f);
 }

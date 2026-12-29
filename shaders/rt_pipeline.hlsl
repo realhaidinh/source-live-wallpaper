@@ -575,7 +575,8 @@ void RayGenDdgi()
     if (!inResetSlice && probeDataTexIdx != 0u)
     {
         float4 pData = g_textures[NonUniformResourceIndex(probeDataTexIdx)].Load(int3(atlasXY, 0));
-        if (pData.w > 0.5f && (((dpc.tlasAndFrame.y + probeIdx) % 32u) != 0u))
+        // Skip probes classified inactive once warmup has completed; reset slices re-enable them automatically.
+        if (pData.w > 0.5f && (g_frame.ddgiParams.w >= 0.90f))
         {
             uint2 outPx = uint2(rayIdx, probeIdx);
             g_rwTex2D[dpc.rwSlotsAndFlags.x][outPx] = float4(0.0f, 0.0f, 0.0f, 1e6f);

@@ -73,7 +73,7 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             }
 
             float3 rayDir = DdgiFibonacciSphereDir(r, raysPerProbe, randomRot);
-            float d = min(abs(hitT), maxVisDist);
+            float d = (hitT < 0.0f) ? 0.0f : min(hitT, maxVisDist);
             float d2 = d * d;
 
             [unroll]
@@ -86,9 +86,7 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                 float cosAngle = max(dot(texelDir[i], rayDir), 0.0f);
                 float c2 = cosAngle * cosAngle;
                 float c4 = c2 * c2;
-                float c8 = c4 * c4;
-                float c16 = c8 * c8;
-                float w = c16 * c16;
+                float w = c4 * c4; // cos^8 averages multiple rays per texel for stable Chebyshev visibility
                 if (w > 1e-6f)
                 {
                     sumDist[i] += d * w;
@@ -100,7 +98,8 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
         bool inReset = DdgiIsProbeInResetSlice(
             gridCoord, g_pc.resetDeltaAndFull.xyz, g_pc.resetDeltaAndFull.w, dims);
-        float hysteresis = inReset ? 0.0f : saturate(g_pc.rotRow0.w);
+        float rawHysteresis = inReset ? 0.0f : saturate(g_pc.rotRow0.w);
+        float hysteresis = (rawHysteresis >= 0.95f) ? 0.975f : rawHysteresis;
 
         [unroll]
         for (uint i = 0u; i < 4u; ++i)

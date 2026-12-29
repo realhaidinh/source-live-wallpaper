@@ -16,10 +16,10 @@ float3 DdgiTemporalBlendIrradiance(float3 prevIrr, float3 newIrr, float hysteres
     float relChange = maxDiff / baseRef;
 
     // During steady state (hysteresis >= 0.8), damp abrupt single-frame spikes from random ray rotation.
-    float effHysteresis = hysteresis;
-    if (hysteresis >= 0.8f && relChange > 0.25f)
+    float effHysteresis = (hysteresis >= 0.95f) ? 0.975f : hysteresis;
+    if (effHysteresis >= 0.8f && relChange > 0.25f)
     {
-        effHysteresis = max(hysteresis, 0.985f);
+        effHysteresis = max(effHysteresis, 0.99f);
     }
     return lerp(newIrr, prevIrr, effHysteresis);
 }
