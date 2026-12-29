@@ -1015,7 +1015,7 @@ void draw_ui(UiAppState& app) {
 
                 // Group 2: Detail Levels
                 ImGui::TextColored(k_vgui_gold, "DETAIL LEVELS");
-                ImGui::BeginChild("VguiDetailGroup", ImVec2(0, 294.0f), ImGuiChildFlags_Borders);
+                ImGui::BeginChild("VguiDetailGroup", ImVec2(0, 324.0f), ImGuiChildFlags_Borders);
                 if (ImGui::BeginTable("VguiDetailTable", 2, ImGuiTableFlags_SizingStretchProp)) {
                     ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, 210.0f);
                     ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
@@ -1094,6 +1094,32 @@ void draw_ui(UiAppState& app) {
                     ImGui::TextUnformatted("RT material reflections");
                     ImGui::TableSetColumnIndex(1);
                     ImGui::Checkbox("##RtMatRefl", &app.edit_graphics.rt_material_reflections);
+
+                    static constexpr const char* k_ddgi_labels[] = {
+                        "Off",
+                        "Low",
+                        "High",
+                    };
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextUnformatted("Global Illumination (DDGI)");
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    if (ImGui::BeginCombo("##DdgiQuality",
+                                          k_ddgi_labels[static_cast<size_t>(app.edit_graphics.ddgi_quality)])) {
+                        for (int i = 0; i < 3; ++i) {
+                            const auto val = static_cast<slw::DdgiQuality>(i);
+                            if (ImGui::Selectable(k_ddgi_labels[i], app.edit_graphics.ddgi_quality == val)) {
+                                app.edit_graphics.ddgi_quality = val;
+                            }
+                        }
+                        ImGui::EndCombo();
+                    }
+                    if (ImGui::IsItemHovered()) {
+                        ImGui::SetTooltip("Hardware ray-traced dynamic diffuse GI. Requires a Vulkan ray-tracing GPU; "
+                                          "falls back automatically otherwise.");
+                    }
 
                     draw_level_row("Particle / effect detail", "##ParticleDetail", app.edit_graphics.particle_detail);
 

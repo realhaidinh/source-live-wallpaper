@@ -204,6 +204,25 @@ std::string_view to_toml_string(VolumetricQuality v) noexcept {
     return "off";
 }
 
+Result<DdgiQuality> parse_ddgi_quality(std::string_view v) {
+    if (util::equals_ignore_case(v, "off")) return DdgiQuality::Off;
+    if (util::equals_ignore_case(v, "low")) return DdgiQuality::Low;
+    if (util::equals_ignore_case(v, "high")) return DdgiQuality::High;
+    return make_error(ErrorCode::ConfigError, "Invalid graphics.ddgi_quality '{}'", v);
+}
+
+std::string_view to_toml_string(DdgiQuality v) noexcept {
+    switch (v) {
+    case DdgiQuality::Off:
+        return "off";
+    case DdgiQuality::Low:
+        return "low";
+    case DdgiQuality::High:
+        return "high";
+    }
+    return "off";
+}
+
 Result<ColorGradePreset> parse_color_grade_preset(std::string_view v) {
     if (util::equals_ignore_case(v, "none")) return ColorGradePreset::None;
     if (util::equals_ignore_case(v, "warm_cinematic")) return ColorGradePreset::WarmCinematic;
@@ -337,7 +356,8 @@ bool is_valid_graphics_config(const GraphicsConfig& cfg) noexcept {
            static_cast<uint8_t>(cfg.particle_detail) <= static_cast<uint8_t>(QualityLevel::High) &&
            static_cast<uint8_t>(cfg.water_reflection_quality) <= static_cast<uint8_t>(WaterReflectionQuality::High) &&
            static_cast<uint8_t>(cfg.shadow_quality) <= static_cast<uint8_t>(ShadowQuality::RtContact) &&
-           static_cast<uint8_t>(cfg.volumetric_quality) <= static_cast<uint8_t>(VolumetricQuality::Froxel);
+           static_cast<uint8_t>(cfg.volumetric_quality) <= static_cast<uint8_t>(VolumetricQuality::Froxel) &&
+           static_cast<uint8_t>(cfg.ddgi_quality) <= static_cast<uint8_t>(DdgiQuality::High);
 }
 
 Result<Config> parse_config(std::string_view toml_text) {
@@ -582,6 +602,13 @@ Result<Config> parse_config(std::string_view toml_text) {
             }
             cfg.graphics.rt_material_reflections = *b;
         }
+        if (auto dq = get_str("ddgi_quality"); !dq) {
+            return std::unexpected(dq.error());
+        } else if (*dq) {
+            auto r = parse_ddgi_quality(**dq);
+            if (!r) return std::unexpected(r.error());
+            cfg.graphics.ddgi_quality = *r;
+        }
         if (auto cg = get_str("color_grade"); !cg) {
             return std::unexpected(cg.error());
         } else if (*cg) {
@@ -680,6 +707,7 @@ std::string serialize_config(const Config& cfg) {
         gfx_tbl.insert("volumetrics", to_toml_string(cfg.graphics.volumetric_quality));
         gfx_tbl.insert("bloom", cfg.graphics.enable_bloom);
         gfx_tbl.insert("rt_material_reflections", cfg.graphics.rt_material_reflections);
+        gfx_tbl.insert("ddgi_quality", to_toml_string(cfg.graphics.ddgi_quality));
         gfx_tbl.insert("color_grade", to_toml_string(cfg.graphics.color_grade));
         if (!cfg.graphics.lut_path.empty()) {
             gfx_tbl.insert("lut_path", cfg.graphics.lut_path);

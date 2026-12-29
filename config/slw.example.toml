@@ -88,6 +88,8 @@ volumetrics = "off"
 bloom = false
 # Enable ray-traced reflections on shiny $envmap materials (falls back to cubemaps on non-RT GPUs)
 rt_material_reflections = false
+# Dynamic diffuse global illumination (falls back automatically on non-RT GPUs)
+ddgi_quality = "off" # "off", "low", "high" (requires Vulkan ray tracing)
 # none | warm_cinematic | cold_teal | high_contrast | vintage_film
 color_grade = "none"
 # Optional external .cube or 32^3 Source .raw LUT file path

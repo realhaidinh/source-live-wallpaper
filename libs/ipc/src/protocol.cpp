@@ -228,10 +228,11 @@ bool read_graphics_enhancements(util::BinaryReader& r, GraphicsConfig& g) {
 }
 
 std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
-    util::BinaryWriter w(13u);
+    util::BinaryWriter w(14u);
     write_graphics_config(w, p.graphics);
     write_graphics_enhancements(w, p.graphics);
     w.write_bool(p.graphics.rt_material_reflections);
+    w.write_pod(static_cast<uint8_t>(p.graphics.ddgi_quality));
     w.write_bool(p.persist);
     return w.take_bytes();
 }
@@ -239,10 +240,13 @@ std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
 Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     SetGraphicsPayload p{};
+    uint8_t ddgi_q = 0;
     if (!read_graphics_config(r, p.graphics) || !read_graphics_enhancements(r, p.graphics) ||
-        !r.read_bool(p.graphics.rt_material_reflections) || !r.read_bool(p.persist) || !r.at_end()) {
+        !r.read_bool(p.graphics.rt_material_reflections) || !r.read_pod(ddgi_q) ||
+        ddgi_q > static_cast<uint8_t>(DdgiQuality::High) || !r.read_bool(p.persist) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
     }
+    p.graphics.ddgi_quality = static_cast<DdgiQuality>(ddgi_q);
     return p;
 }
 
@@ -389,6 +393,7 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     write_audio_upgrade_fields(w, cfg.audio_ambience_volume, cfg.audio_music_volume, cfg.audio_sfx_volume,
                                cfg.audio_dialogue_volume, cfg.audio_output_mode, cfg.audio_acoustics_quality);
     w.write_bool(cfg.graphics.rt_material_reflections);
+    w.write_pod(static_cast<uint8_t>(cfg.graphics.ddgi_quality));
     w.write_string(cfg.game);
     return w.take_bytes();
 }
@@ -420,12 +425,15 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
         !read_graphics_enhancements(r, cfg.graphics)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid graphics or audio settings in ConfigData");
     }
+    uint8_t ddgi_q = 0;
     if (!read_audio_upgrade_fields(r, cfg.audio_ambience_volume, cfg.audio_music_volume, cfg.audio_sfx_volume,
                                    cfg.audio_dialogue_volume, cfg.audio_output_mode, cfg.audio_acoustics_quality) ||
-        !r.read_bool(cfg.graphics.rt_material_reflections) || !r.read_string(cfg.game, k_max_str_bytes) ||
+        !r.read_bool(cfg.graphics.rt_material_reflections) || !r.read_pod(ddgi_q) ||
+        ddgi_q > static_cast<uint8_t>(DdgiQuality::High) || !r.read_string(cfg.game, k_max_str_bytes) ||
         !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid extended settings or game in ConfigData");
     }
+    cfg.graphics.ddgi_quality = static_cast<DdgiQuality>(ddgi_q);
     return cfg;
 }
 

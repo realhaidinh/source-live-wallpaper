@@ -29,7 +29,7 @@ void check_payload_boundaries(const std::vector<std::byte>& bytes, auto deserial
 } // namespace
 
 TEST_CASE("IPC frame encoding, decoding, and 1 MiB cap enforcement (M8)") {
-    CHECK(slw::ipc::k_protocol_version == 3u);
+    CHECK(slw::ipc::k_protocol_version == 4u);
     const auto payload = slw::ipc::serialize_load_map(slw::ipc::LoadMapPayload{ "background03", true });
     auto encoded = slw::ipc::encode_frame(slw::ipc::MsgType::LoadMap, payload, slw::ipc::k_flag_none);
     REQUIRE(encoded.has_value());
@@ -150,7 +150,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     sg.graphics.enable_bloom = true;
     sg.persist = true;
     const auto sg_bytes = slw::ipc::serialize_set_graphics(sg);
-    REQUIRE(sg_bytes.size() == 13u);
+    REQUIRE(sg_bytes.size() == 14u);
     auto sg_frame = slw::ipc::encode_frame(slw::ipc::MsgType::SetGraphics, sg_bytes, slw::ipc::k_flag_none);
     REQUIRE(sg_frame.has_value());
     auto sg_dec = slw::ipc::decode_frame(*sg_frame);
@@ -165,23 +165,44 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     sg_rt.graphics.shadow_quality = slw::ShadowQuality::RtContact;
     sg_rt.graphics.water_detail = slw::WaterDetail::RayTraced;
     sg_rt.graphics.rt_material_reflections = true;
+    sg_rt.graphics.ddgi_quality = slw::DdgiQuality::High;
     const auto sg_rt_bytes = slw::ipc::serialize_set_graphics(sg_rt);
-    REQUIRE(sg_rt_bytes.size() == 13u);
+    REQUIRE(sg_rt_bytes.size() == 14u);
     auto sg_rt_out = slw::ipc::deserialize_set_graphics(sg_rt_bytes);
     REQUIRE(sg_rt_out.has_value());
     CHECK(sg_rt_out->graphics.shadow_quality == slw::ShadowQuality::RtContact);
     CHECK(sg_rt_out->graphics.water_detail == slw::WaterDetail::RayTraced);
     CHECK(sg_rt_out->graphics.rt_material_reflections == true);
+    CHECK(sg_rt_out->graphics.ddgi_quality == slw::DdgiQuality::High);
 
     check_payload_boundaries(sg_rt_bytes, slw::ipc::deserialize_set_graphics);
 
-    for (size_t i = 0; i < 12u; ++i) {
+    for (size_t i = 0; i < 13u; ++i) {
         auto mutated = sg_bytes;
         mutated[i] = std::byte{ 99 };
         auto res = slw::ipc::deserialize_set_graphics(mutated);
         CHECK(!res.has_value());
         if (!res.has_value()) {
             CHECK(res.error().code == slw::ErrorCode::InvalidFormat);
+        }
+    }
+
+    // ConfigData round-trips ddgi_quality and rejects out-of-range ddgi_quality byte
+    {
+        slw::Config ddgi_cfg = cfg;
+        ddgi_cfg.graphics.ddgi_quality = slw::DdgiQuality::High;
+        const auto ddgi_bytes = slw::ipc::serialize_config_data(ddgi_cfg);
+        auto ddgi_out = slw::ipc::deserialize_config_data(ddgi_bytes);
+        REQUIRE(ddgi_out.has_value());
+        CHECK(ddgi_out->graphics.ddgi_quality == slw::DdgiQuality::High);
+        check_payload_boundaries(ddgi_bytes, slw::ipc::deserialize_config_data);
+
+        slw::Config bad_ddgi_cfg = ddgi_cfg;
+        bad_ddgi_cfg.graphics.ddgi_quality = static_cast<slw::DdgiQuality>(99);
+        auto bad_ddgi_out = slw::ipc::deserialize_config_data(slw::ipc::serialize_config_data(bad_ddgi_cfg));
+        CHECK(!bad_ddgi_out.has_value());
+        if (!bad_ddgi_out.has_value()) {
+            CHECK(bad_ddgi_out.error().code == slw::ErrorCode::InvalidFormat);
         }
     }
 

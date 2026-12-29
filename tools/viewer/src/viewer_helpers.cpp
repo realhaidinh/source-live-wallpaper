@@ -52,6 +52,7 @@ void print_usage() {
                "  --filter <mode>       Texture filter: bilinear | trilinear | aniso4x | aniso8x | aniso16x\n"
                "  --shadows <mode>      Dynamic shadows: off | contact | dynamic | high\n"
                "  --volumetrics <mode>  Volumetric light: off | screen_space | froxel\n"
+               "  --ddgi <mode>         Global illumination (DDGI): off | low | high\n"
                "  --bloom               Enable lightweight HDR bloom\n"
                "  --override-file <p>   Load per-map visual override TOML file\n"
                "  --test-graphics-switch Exercise live in-place 4x->1x->2x->1440p switching offscreen\n"
@@ -271,6 +272,19 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             }
         } else if (arg == "--rt-materials") {
             opt.graphics.rt_material_reflections = true;
+        } else if (arg == "--ddgi") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "off"))
+                opt.graphics.ddgi_quality = slw::DdgiQuality::Off;
+            else if (slw::util::equals_ignore_case(val, "low"))
+                opt.graphics.ddgi_quality = slw::DdgiQuality::Low;
+            else if (slw::util::equals_ignore_case(val, "high"))
+                opt.graphics.ddgi_quality = slw::DdgiQuality::High;
+            else {
+                std::println(stderr, "Invalid --ddgi value: '{}'", val);
+                return false;
+            }
         } else if (arg == "--water-refl") {
             const char* val = require_value(i, arg);
             if (!val) return false;

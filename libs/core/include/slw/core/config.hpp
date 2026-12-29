@@ -75,6 +75,12 @@ enum class VolumetricQuality : uint8_t {
     Froxel = 2,
 };
 
+enum class DdgiQuality : uint8_t {
+    Off = 0,
+    Low = 1,
+    High = 2,
+};
+
 enum class ColorGradePreset : uint8_t {
     None = 0,
     WarmCinematic = 1,
@@ -107,6 +113,7 @@ struct GraphicsConfig {
     VolumetricQuality volumetric_quality = VolumetricQuality::Off;
     bool enable_bloom = false;
     bool rt_material_reflections = false;
+    DdgiQuality ddgi_quality = DdgiQuality::Off;
     ColorGradePreset color_grade = ColorGradePreset::None;
     std::string lut_path; // Optional external .cube or Source .raw 3D LUT file
     float lut_strength = 0.8f;

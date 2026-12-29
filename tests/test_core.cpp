@@ -807,3 +807,59 @@ TEST_CASE("Config::game parsing, normalization, defaults, and round-trip") {
         CHECK(bad_game.error().code == slw::ErrorCode::ConfigError);
     }
 }
+
+TEST_CASE("GraphicsConfig DdgiQuality defaults, TOML parsing, round-trip, and validation") {
+    const slw::GraphicsConfig defaults{};
+    CHECK(defaults.ddgi_quality == slw::DdgiQuality::Off);
+    CHECK(slw::is_valid_graphics_config(defaults));
+
+    // Presets keep DDGI off by default (opt-in like rt_material_reflections)
+    for (auto p : { slw::QualityPreset::Low, slw::QualityPreset::Medium, slw::QualityPreset::High }) {
+        const auto g = slw::graphics_preset_config(p);
+        CHECK(g.ddgi_quality == slw::DdgiQuality::Off);
+    }
+
+    // Parse off / low / high
+    auto parsed_off = slw::parse_config("[graphics]\nddgi_quality = \"off\"\n");
+    REQUIRE(parsed_off.has_value());
+    CHECK(parsed_off->graphics.ddgi_quality == slw::DdgiQuality::Off);
+    CHECK(slw::is_valid_graphics_config(parsed_off->graphics));
+
+    auto parsed_low = slw::parse_config("[graphics]\nddgi_quality = \"low\"\n");
+    REQUIRE(parsed_low.has_value());
+    CHECK(parsed_low->graphics.ddgi_quality == slw::DdgiQuality::Low);
+    CHECK(slw::is_valid_graphics_config(parsed_low->graphics));
+
+    auto parsed_high = slw::parse_config("[graphics]\nddgi_quality = \"high\"\n");
+    REQUIRE(parsed_high.has_value());
+    CHECK(parsed_high->graphics.ddgi_quality == slw::DdgiQuality::High);
+    CHECK(slw::is_valid_graphics_config(parsed_high->graphics));
+
+    // Reject unknown string and non-string values with ConfigError
+    for (const std::string_view bad_toml : {
+             std::string_view("[graphics]\nddgi_quality = \"ultra\"\n"),
+             std::string_view("[graphics]\nddgi_quality = 1\n"),
+         }) {
+        auto r = slw::parse_config(bad_toml);
+        CHECK(!r.has_value());
+        if (!r.has_value()) {
+            CHECK(r.error().code == slw::ErrorCode::ConfigError);
+        }
+    }
+
+    // Serialize round-trip for Low and High
+    for (const auto q : { slw::DdgiQuality::Low, slw::DdgiQuality::High }) {
+        slw::Config cfg{};
+        cfg.graphics.ddgi_quality = q;
+        CHECK(slw::detect_graphics_preset(cfg.graphics) == slw::QualityPreset::Custom);
+        const std::string text = slw::serialize_config(cfg);
+        auto reparsed = slw::parse_config(text);
+        REQUIRE(reparsed.has_value());
+        CHECK(reparsed->graphics.ddgi_quality == q);
+    }
+
+    // Out-of-range enum rejected by is_valid_graphics_config
+    slw::GraphicsConfig bad_enum = defaults;
+    bad_enum.ddgi_quality = static_cast<slw::DdgiQuality>(99);
+    CHECK(!slw::is_valid_graphics_config(bad_enum));
+}
