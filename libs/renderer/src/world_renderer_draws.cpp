@@ -1,4 +1,5 @@
 #include "world_renderer_internal.hpp"
+#include "prop_tint.hpp"
 
 namespace slw::renderer {
 

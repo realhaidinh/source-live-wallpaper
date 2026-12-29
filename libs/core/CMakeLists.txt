@@ -3,6 +3,7 @@ add_library(slw_core STATIC
     src/crc32.cpp
     src/triangle_bvh.cpp
     src/thread_pool.cpp
+    src/toml_impl.cpp
     src/config.cpp
     src/map_override.cpp
 )

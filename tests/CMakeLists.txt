@@ -5,8 +5,10 @@ add_executable(slw_tests
     test_bsp.cpp
     test_materials.cpp
     test_scene.cpp
+    test_scene_effects.cpp
     test_compact_indices.cpp
     test_sim.cpp
+    test_sim_npcs.cpp
     test_physics.cpp
     test_ecs.cpp
     test_ipc.cpp
@@ -14,6 +16,7 @@ add_executable(slw_tests
     test_nav.cpp
     test_ambient.cpp
     test_audio.cpp
+    test_audio_engine.cpp
     test_map_override.cpp
     test_pcf.cpp
 )
@@ -55,6 +58,7 @@ slw_stage_steam_audio_dll(slw_tests)
 
 if(WIN32)
     add_executable(slw_rhi_tests
+        test_main.cpp
         test_rhi.cpp
         test_rt_scene.cpp
     )
@@ -75,5 +79,6 @@ if(WIN32)
             slw_renderer
             doctest::doctest
     )
+    slw_reuse_pch(slw_rhi_tests slw_tests)
     add_test(NAME slw_rhi_tests COMMAND slw_rhi_tests)
 endif()

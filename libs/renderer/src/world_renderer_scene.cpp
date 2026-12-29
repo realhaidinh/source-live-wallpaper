@@ -1,4 +1,7 @@
 #include "world_renderer_internal.hpp"
+#include "compact_indices.hpp"
+#include "prop_tint.hpp"
+#include "slw/core/binary_reader.hpp"
 
 namespace slw::renderer {
 

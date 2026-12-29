@@ -1,4 +1,5 @@
 #include "world_renderer_internal.hpp"
+#include "shadow_cascade.hpp"
 
 #include <limits>
 

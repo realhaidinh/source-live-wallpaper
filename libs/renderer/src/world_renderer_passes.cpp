@@ -1,4 +1,6 @@
 #include "world_renderer_internal.hpp"
+#include "monitor_light_culling.hpp"
+#include "shadow_cascade.hpp"
 
 namespace slw::renderer {
 

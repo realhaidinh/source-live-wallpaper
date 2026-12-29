@@ -1,5 +1,7 @@
 add_executable(slw-daemon WIN32
     src/main.cpp
+    src/daemon_loader.cpp
+    src/daemon_render.cpp
 )
 
 add_dependencies(slw-daemon slw_shaders)

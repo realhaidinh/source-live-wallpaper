@@ -4,6 +4,8 @@
 #include "slw/sim/nav_collision.hpp"
 #include "slw/sim/nav_graph.hpp"
 #include "slw/sim/sim_world.hpp"
+#include "slw/sim/sim_components.hpp"
+#include <entt/entity/registry.hpp>
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"
 

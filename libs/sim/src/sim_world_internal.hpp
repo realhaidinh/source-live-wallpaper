@@ -1,7 +1,10 @@
 #pragma once
 
 #include "slw/core/string_util.hpp"
+#include "slw/sim/sim_components.hpp"
 #include "slw/sim/sim_world.hpp"
+
+#include <entt/entity/registry.hpp>
 
 #include <cstdint>
 #include <optional>

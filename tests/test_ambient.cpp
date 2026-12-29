@@ -9,6 +9,8 @@
 #include "slw/scene/skeleton_pose.hpp"
 #include "slw/sim/sim_thread.hpp"
 #include "slw/sim/sim_world.hpp"
+#include "slw/sim/sim_components.hpp"
+#include <entt/entity/registry.hpp>
 #include "slw/sim/triple_buffer.hpp"
 #include "slw/vfs/steam.hpp"
 #include "slw/vfs/vfs.hpp"

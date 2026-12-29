@@ -2,6 +2,10 @@ add_library(slw_scene STATIC
     src/lightmap_atlas.cpp
     src/scene_ir.cpp
     src/scene_builder.cpp
+    src/scene_builder_materials.cpp
+    src/scene_builder_geometry.cpp
+    src/scene_builder_props.cpp
+    src/scene_builder_effects.cpp
     src/scene_cache.cpp
     src/skeleton_pose.cpp
 )

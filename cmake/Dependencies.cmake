@@ -92,6 +92,7 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/mackron/miniaudio.git
     GIT_TAG        0.11.26
     GIT_SHALLOW    TRUE
+    EXCLUDE_FROM_ALL
 )
 
 FetchContent_MakeAvailable(glm miniz xz tomlplusplus entt lz4 miniaudio)

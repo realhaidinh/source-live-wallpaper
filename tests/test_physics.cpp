@@ -1,6 +1,8 @@
 #include "slw/scene/scene_builder.hpp"
 #include "slw/scene/skeleton_pose.hpp"
 #include "slw/sim/sim_world.hpp"
+#include "slw/sim/sim_components.hpp"
+#include <entt/entity/registry.hpp>
 #include "slw/vfs/steam.hpp"
 #include <algorithm>
 #include <cmath>

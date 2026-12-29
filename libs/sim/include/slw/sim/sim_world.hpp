@@ -12,13 +12,13 @@
 #include "slw/sim/entity_io.hpp"
 #include "slw/sim/nav_collision.hpp"
 #include "slw/sim/nav_graph.hpp"
-#include "slw/sim/sim_components.hpp"
 #include "slw/sim/sim_snapshot.hpp"
 
-#include <entt/entity/registry.hpp>
+#include <entt/entity/fwd.hpp>
 #include <glm/vec3.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -71,9 +71,21 @@ struct PcfSystemBinding {
     std::vector<formats::VtfSheetSequence> sheet_sequences;
 };
 
+struct AnimComponent;
+struct EnvSparkComponent;
+struct NpcComponent;
+struct PointTeslaComponent;
+
 // Fixed 20 Hz deterministic Source Entity I/O & rigid-motion simulation world (pure EnTT SimRegistry).
 class SimWorld {
 public:
+    SimWorld();
+    ~SimWorld();
+    SimWorld(SimWorld&&) = delete;
+    SimWorld& operator=(SimWorld&&) = delete;
+    SimWorld(const SimWorld&) = delete;
+    SimWorld& operator=(const SimWorld&) = delete;
+
     void clear();
 
     // Loads BSP entities into SimRegistry, attaches optional brush bounds (keyed by entity index in list.entities),
@@ -140,8 +152,8 @@ public:
 
     [[nodiscard]] double sim_time() const noexcept { return m_sim_time; }
     [[nodiscard]] uint64_t tick_index() const noexcept { return m_tick_index; }
-    [[nodiscard]] entt::registry& registry() noexcept { return m_registry; }
-    [[nodiscard]] const entt::registry& registry() const noexcept { return m_registry; }
+    [[nodiscard]] entt::registry& registry() noexcept;
+    [[nodiscard]] const entt::registry& registry() const noexcept;
     [[nodiscard]] entt::entity find_entity(uint32_t external_id) const noexcept;
     [[nodiscard]] entt::entity find_first_handle_by_target(std::string_view target_name) const noexcept;
     [[nodiscard]] uint32_t find_first_entity_by_target(std::string_view target_name) const noexcept;
@@ -253,7 +265,7 @@ private:
     std::vector<SimSkeletonMeta> m_skeletons;
     std::vector<WaterSurfaceBox> m_water_surfaces;
     physics::World m_physics;
-    entt::registry m_registry;
+    std::unique_ptr<entt::registry> m_registry;
     ecs::EntityHandleTable m_entity_handles;
     std::unordered_map<std::string, std::vector<entt::entity>, util::TransparentStringHash, std::equal_to<>>
         m_target_index;

@@ -12,7 +12,7 @@
 namespace slw::sim {
 
 void SimWorld::run_timer_system() {
-    auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, LogicTimerComponent, EntityIoComponent>();
+    auto view = m_registry->view<const ecs::EntityId, const ecs::Visibility, LogicTimerComponent, EntityIoComponent>();
     for (auto [h, id, vis, tm, io] : view.each()) {
         if (!vis.alive || !vis.enabled) continue;
         if (m_sim_time + 1e-6 >= tm.next_fire_at) {
@@ -28,7 +28,7 @@ void SimWorld::run_timer_system() {
 void SimWorld::run_door_system(float fdt) {
     auto view =
         m_registry
-            .view<const ecs::EntityId, const ecs::Visibility, DoorComponent, ecs::LocalTransform, EntityIoComponent>();
+            ->view<const ecs::EntityId, const ecs::Visibility, DoorComponent, ecs::LocalTransform, EntityIoComponent>();
     for (auto [h, id, vis, dc, lt, io] : view.each()) {
         if (!vis.alive) continue;
         if (dc.auto_close_at >= 0.0 && m_sim_time >= dc.auto_close_at) {
@@ -62,7 +62,7 @@ void SimWorld::run_door_system(float fdt) {
 }
 
 void SimWorld::run_rotating_system(float fdt) {
-    auto view = m_registry.view<const ecs::Visibility, const RotatingComponent, ecs::LocalTransform>();
+    auto view = m_registry->view<const ecs::Visibility, const RotatingComponent, ecs::LocalTransform>();
     for (auto [h, vis, rc, lt] : view.each()) {
         if (!vis.alive || !rc.active || std::abs(rc.speed) <= 1e-4f) continue;
         const float delta_rad = glm::radians(rc.speed * fdt);
@@ -72,7 +72,7 @@ void SimWorld::run_rotating_system(float fdt) {
 }
 
 void SimWorld::run_track_train_system(float fdt) {
-    auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, TrackTrainComponent, ecs::LocalTransform>();
+    auto view = m_registry->view<const ecs::EntityId, const ecs::Visibility, TrackTrainComponent, ecs::LocalTransform>();
     for (auto [h, id, vis, tc, lt] : view.each()) {
         if (!vis.alive || std::abs(tc.speed) <= 1e-4f) continue;
         auto orient_to_path = [&](glm::vec3 direction) {
@@ -92,16 +92,16 @@ void SimWorld::run_track_train_system(float fdt) {
             entt::entity goal_h = entt::null;
             if (forward) {
                 goal_h = tc.next_track;
-            } else if (tc.current_track != entt::null && m_registry.valid(tc.current_track)) {
-                if (const auto* pt = m_registry.try_get<PathTrackComponent>(tc.current_track)) {
+            } else if (tc.current_track != entt::null && m_registry->valid(tc.current_track)) {
+                if (const auto* pt = m_registry->try_get<PathTrackComponent>(tc.current_track)) {
                     goal_h = pt->prev_track;
                 }
             }
-            if (goal_h == entt::null || !m_registry.valid(goal_h)) {
+            if (goal_h == entt::null || !m_registry->valid(goal_h)) {
                 tc.speed = 0.0f;
                 break;
             }
-            const auto& node_lt = m_registry.get<ecs::LocalTransform>(goal_h);
+            const auto& node_lt = m_registry->get<ecs::LocalTransform>(goal_h);
             const glm::vec3 goal = node_lt.origin + glm::vec3(0.0f, 0.0f, tc.height);
             const glm::vec3 delta = goal - lt.origin;
             const float dist = glm::length(delta);
@@ -110,8 +110,8 @@ void SimWorld::run_track_train_system(float fdt) {
                 rem -= dist;
                 if (dist > 1e-3f) orient_to_path(forward ? (delta / dist) : (-delta / dist));
                 tc.current_track = goal_h;
-                const uint32_t node_ext_id = m_registry.get<ecs::EntityId>(goal_h).value;
-                auto* node_io = m_registry.try_get<EntityIoComponent>(goal_h);
+                const uint32_t node_ext_id = m_registry->get<ecs::EntityId>(goal_h).value;
+                auto* node_io = m_registry->try_get<EntityIoComponent>(goal_h);
                 if (node_io) {
                     m_io_queue.fire_output_list(m_sim_time, id.value, node_ext_id, node_io->outputs, "OnPass");
                 }
@@ -127,7 +127,7 @@ void SimWorld::run_track_train_system(float fdt) {
                         break;
                     }
                 }
-                const auto* node_pt = m_registry.try_get<PathTrackComponent>(goal_h);
+                const auto* node_pt = m_registry->try_get<PathTrackComponent>(goal_h);
                 if (!forward && (!node_pt || node_pt->prev_track == entt::null)) {
                     tc.speed = 0.0f;
                     break;
@@ -145,32 +145,32 @@ void SimWorld::run_track_train_system(float fdt) {
 void SimWorld::set_water_surfaces(std::vector<WaterSurfaceBox> surfaces) {
     m_water_surfaces = std::move(surfaces);
     if (m_water_surfaces.empty()) {
-        m_registry.clear<BuoyancyComponent>();
+        m_registry->clear<BuoyancyComponent>();
         return;
     }
 
-    auto view = m_registry.view<const ecs::EntityId, const ecs::NameTag, const EntityKindTag, const EntityIoComponent,
+    auto view = m_registry->view<const ecs::EntityId, const ecs::NameTag, const EntityKindTag, const EntityIoComponent,
                                 const ecs::WorldTransform, const ecs::Visibility>();
     for (auto [h, id, tag, kind_tag, io, wt, vis] : view.each()) {
         if (!vis.alive || m_physics.owns(id.value) || kind_tag.kind != SimEntityKind::PropPhysics) {
-            m_registry.remove<BuoyancyComponent>(h);
+            m_registry->remove<BuoyancyComponent>(h);
             continue;
         }
         // Skip parented props so buoyancy does not fight parent hierarchy transforms.
-        if (!tag.parent_name.empty() || m_registry.any_of<ecs::ParentLink>(h)) {
-            m_registry.remove<BuoyancyComponent>(h);
+        if (!tag.parent_name.empty() || m_registry->any_of<ecs::ParentLink>(h)) {
+            m_registry->remove<BuoyancyComponent>(h);
             continue;
         }
         // Skip anchored props with SF_PHYSPROP_MOTIONDISABLED (bit 8).
         const auto sf_opt = find_prop(&io, "spawnflags");
         const int32_t sf = sf_opt ? util::parse_int(*sf_opt).value_or(0) : 0;
         if ((sf & 8) != 0) {
-            m_registry.remove<BuoyancyComponent>(h);
+            m_registry->remove<BuoyancyComponent>(h);
             continue;
         }
 
         // Preserve original spawn home_pos/rest_angles across repeated set_water_surfaces() calls.
-        const auto* existing_bc = m_registry.try_get<BuoyancyComponent>(h);
+        const auto* existing_bc = m_registry->try_get<BuoyancyComponent>(h);
         const glm::vec3 check_pos = existing_bc ? existing_bc->home_pos : wt.pos;
         const glm::vec3 check_ang = existing_bc ? existing_bc->rest_angles : wt.angles;
 
@@ -187,7 +187,7 @@ void SimWorld::set_water_surfaces(std::vector<WaterSurfaceBox> surfaces) {
         }
 
         if (!inside_water) {
-            m_registry.remove<BuoyancyComponent>(h);
+            m_registry->remove<BuoyancyComponent>(h);
             continue;
         }
         if (existing_bc) continue;
@@ -201,7 +201,7 @@ void SimWorld::set_water_surfaces(std::vector<WaterSurfaceBox> surfaces) {
         const bool is_crate = mdl_opt.has_value() && util::to_lower_ascii(*mdl_opt).find("crate") != std::string::npos;
         bc.bob_amp = is_crate ? 1.4f : 1.9f;
         bc.tilt_amp = is_crate ? 4.5f : 7.5f;
-        m_registry.emplace<BuoyancyComponent>(h, bc);
+        m_registry->emplace<BuoyancyComponent>(h, bc);
     }
 }
 
@@ -258,7 +258,7 @@ void SimWorld::run_buoyancy_system(float fdt) {
     const float h_dt = clamped_dt / static_cast<float>(substeps);
 
     // Gather strongest active helicopter rotor wash over water to push & rock floating props.
-    const RotorWashQuery wash = find_strongest_rotor_wash(m_registry, m_water_surfaces);
+    const RotorWashQuery wash = find_strongest_rotor_wash(*m_registry, m_water_surfaces);
     const bool has_wash = wash.active;
     const glm::vec3 wash_pos = wash.curr_water_pos;
     const float wash_strength = wash.curr_strength;
@@ -266,7 +266,7 @@ void SimWorld::run_buoyancy_system(float fdt) {
     if (has_wash) m_physics.rotor_wash(wash_pos, wash_radius, wash_strength, clamped_dt);
 
     const float t = static_cast<float>(m_sim_time);
-    auto view = m_registry.view<const ecs::Visibility, BuoyancyComponent, ecs::LocalTransform>();
+    auto view = m_registry->view<const ecs::Visibility, BuoyancyComponent, ecs::LocalTransform>();
     for (auto [h, vis, bc, lt] : view.each()) {
         if (!vis.alive) continue;
 
@@ -330,7 +330,7 @@ void SimWorld::run_buoyancy_system(float fdt) {
 }
 
 void SimWorld::run_fog_lerp_system() {
-    auto view = m_registry.view<const ecs::Visibility, FogControllerComponent>();
+    auto view = m_registry->view<const ecs::Visibility, FogControllerComponent>();
     for (auto [h, vis, fc] : view.each()) {
         if (!vis.alive || fc.lerp_start_time < 0.0 || fc.lerp_duration <= 1e-4f) continue;
         const float t =
@@ -397,7 +397,7 @@ void SimWorld::set_skeleton_data(std::span<const formats::ParsedSkeleton> skelet
             ac.prev_pose_params[p] = ac.pose_params[p];
         }
 
-        if (const auto* io = m_registry.try_get<EntityIoComponent>(h)) {
+        if (const auto* io = m_registry->try_get<EntityIoComponent>(h)) {
             if (auto min_t = find_prop(io, "MinAnimTime")) {
                 if (auto v = util::parse_float(*min_t); v && *v > 0.0f) ac.min_anim_time = *v;
             }
@@ -411,8 +411,8 @@ void SimWorld::set_skeleton_data(std::span<const formats::ParsedSkeleton> skelet
                 m_sim_time + ac.min_anim_time + span * (static_cast<float>(next_random()) / 4294967296.0f);
         }
 
-        m_registry.emplace_or_replace<AnimComponent>(h, ac);
-        if (auto* npc = m_registry.try_get<NpcComponent>(h)) {
+        m_registry->emplace_or_replace<AnimComponent>(h, ac);
+        if (auto* npc = m_registry->try_get<NpcComponent>(h)) {
             resolve_npc_sequences(h, *npc, ac);
         }
     }
@@ -446,8 +446,8 @@ void SimWorld::start_sequence_on_entity(entt::entity handle, AnimComponent& ac, 
     }
     ac.finished = false;
 
-    if (auto* io = m_registry.try_get<EntityIoComponent>(handle)) {
-        const uint32_t ent_id = m_registry.get<ecs::EntityId>(handle).value;
+    if (auto* io = m_registry->try_get<EntityIoComponent>(handle)) {
+        const uint32_t ent_id = m_registry->get<ecs::EntityId>(handle).value;
         m_io_queue.fire_output_list(m_sim_time, activator_id, ent_id, io->outputs, "OnAnimationBegun");
     }
 }
@@ -480,16 +480,16 @@ bool SimWorld::emit_sound_event(SimSoundEvent ev) {
 }
 
 void SimWorld::emit_bird_vocal(entt::entity bird_handle, uint32_t* stimulus_burst_counter) {
-    if (bird_handle == entt::null || !m_registry.valid(bird_handle)) return;
-    auto* bc = m_registry.try_get<BirdComponent>(bird_handle);
-    const auto* id = m_registry.try_get<ecs::EntityId>(bird_handle);
-    const auto* wt = m_registry.try_get<ecs::WorldTransform>(bird_handle);
+    if (bird_handle == entt::null || !m_registry->valid(bird_handle)) return;
+    auto* bc = m_registry->try_get<BirdComponent>(bird_handle);
+    const auto* id = m_registry->try_get<ecs::EntityId>(bird_handle);
+    const auto* wt = m_registry->try_get<ecs::WorldTransform>(bird_handle);
     if (!bc || !id || !wt) return;
     if (m_sim_time - bc->last_vocal_time < 1.5) return;
     if (stimulus_burst_counter && *stimulus_burst_counter >= 3u) return;
 
     std::string_view sound_name = "NPC_Crow.Alert";
-    if (const auto* names = m_registry.try_get<ecs::NameTag>(bird_handle)) {
+    if (const auto* names = m_registry->try_get<ecs::NameTag>(bird_handle)) {
         if (util::equals_ignore_case(names->class_name, "npc_pigeon")) {
             sound_name = "NPC_Pigeon.Idle";
         } else if (util::equals_ignore_case(names->class_name, "npc_seagull")) {
@@ -518,7 +518,7 @@ void SimWorld::run_npc_ambient_audio_system() {
     bool has_metropolice = false;
     glm::vec3 pa_pos(0.0f);
 
-    auto view = m_registry.view<const ecs::EntityId, const ecs::NameTag, const ecs::WorldTransform,
+    auto view = m_registry->view<const ecs::EntityId, const ecs::NameTag, const ecs::WorldTransform,
                                 const ecs::Visibility, NpcComponent>();
     for (auto [h, id, names, wt, vis, npc] : view.each()) {
         if (!vis.alive || !vis.visible || npc.is_template) {
@@ -634,8 +634,8 @@ void SimWorld::run_npc_ambient_audio_system() {
         } else if (m_sim_time >= m_next_overwatch_pa_time) {
             // Prefer an explicit jumbotron/PA speaker target if present on the map
             const entt::entity spk_h = find_first_handle_by_target("speaker_breencast_jumbotron4");
-            if (spk_h != entt::null && m_registry.valid(spk_h)) {
-                if (const auto* swt = m_registry.try_get<ecs::WorldTransform>(spk_h)) {
+            if (spk_h != entt::null && m_registry->valid(spk_h)) {
+                if (const auto* swt = m_registry->try_get<ecs::WorldTransform>(spk_h)) {
                     pa_pos = swt->pos;
                 }
             }
@@ -668,7 +668,7 @@ void SimWorld::run_npc_ambient_audio_system() {
 void SimWorld::run_choreographed_scene_system(float fdt) {
     auto view =
         m_registry
-            .view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, ChoreographedSceneComponent>();
+            ->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, ChoreographedSceneComponent>();
     for (auto [h, id, wt, vis, cs] : view.each()) {
         if (!vis.alive || !cs.playing || cs.paused) continue;
 
@@ -702,8 +702,8 @@ void SimWorld::run_choreographed_scene_system(float fdt) {
             if (speaker_h == entt::null && !cs.targets[0].empty()) {
                 speaker_h = find_first_handle_by_target(cs.targets[0]);
             }
-            if (speaker_h != entt::null && m_registry.valid(speaker_h)) {
-                if (const auto* swt = m_registry.try_get<ecs::WorldTransform>(speaker_h)) {
+            if (speaker_h != entt::null && m_registry->valid(speaker_h)) {
+                if (const auto* swt = m_registry->try_get<ecs::WorldTransform>(speaker_h)) {
                     speak_pos = swt->pos;
                 }
             }
@@ -723,7 +723,7 @@ void SimWorld::run_choreographed_scene_system(float fdt) {
 
         if (cs.next_event_idx >= scene.speak_events.size() && cs.elapsed >= scene.duration) {
             cs.playing = false;
-            if (auto* io = m_registry.try_get<EntityIoComponent>(h)) {
+            if (auto* io = m_registry->try_get<EntityIoComponent>(h)) {
                 m_io_queue.fire_output_list(m_sim_time, id.value, id.value, io->outputs, "OnCompletion");
             }
         }
@@ -731,7 +731,7 @@ void SimWorld::run_choreographed_scene_system(float fdt) {
 }
 
 void SimWorld::run_anim_system(float fdt) {
-    auto view = m_registry.view<const ecs::EntityId, const ecs::Visibility, AnimComponent>();
+    auto view = m_registry->view<const ecs::EntityId, const ecs::Visibility, AnimComponent>();
     for (auto [h, id, vis, ac] : view.each()) {
         if (!vis.alive || ac.skeleton_index >= m_skeletons.size()) continue;
         const auto& skel = m_skeletons[ac.skeleton_index];
@@ -763,7 +763,7 @@ void SimWorld::run_anim_system(float fdt) {
 
             // Detect MDL animation sound/footstep event crossings on forward playback
             if (delta_cycle > 0.0f && !seq_meta.events.empty()) {
-                const auto* wt = m_registry.try_get<ecs::WorldTransform>(h);
+                const auto* wt = m_registry->try_get<ecs::WorldTransform>(h);
                 const glm::vec3 ev_pos = wt ? wt->pos : glm::vec3(0.0f);
                 for (const auto& sev : seq_meta.events) {
                     const float ec = sev.cycle;
@@ -862,7 +862,7 @@ void SimWorld::run_anim_system(float fdt) {
 
             if (!seq_meta.looping && ac.cycle >= 1.0f && !ac.finished) {
                 ac.finished = true;
-                if (auto* io = m_registry.try_get<EntityIoComponent>(h)) {
+                if (auto* io = m_registry->try_get<EntityIoComponent>(h)) {
                     m_io_queue.fire_output_list(m_sim_time, id.value, id.value, io->outputs, "OnAnimationDone");
                 }
                 if (!ac.hold_animation && ac.seq != ac.default_seq && ac.default_seq >= 0 &&
@@ -899,13 +899,13 @@ void SimWorld::run_anim_system(float fdt) {
 
 void SimWorld::run_audio_system() {
     // 1. Update ambient_generic resolved world positions (following SourceEntityName safely)
-    auto ag_view = m_registry.view<const ecs::WorldTransform, const ecs::Visibility, AmbientGenericComponent>();
+    auto ag_view = m_registry->view<const ecs::WorldTransform, const ecs::Visibility, AmbientGenericComponent>();
     for (auto [h, wt, vis, ag] : ag_view.each()) {
         if (!vis.alive) continue;
         glm::vec3 pos = wt.pos;
-        if (ag.source_entity != entt::null && m_registry.valid(ag.source_entity)) {
-            const auto* src_vis = m_registry.try_get<ecs::Visibility>(ag.source_entity);
-            const auto* src_wt = m_registry.try_get<ecs::WorldTransform>(ag.source_entity);
+        if (ag.source_entity != entt::null && m_registry->valid(ag.source_entity)) {
+            const auto* src_vis = m_registry->try_get<ecs::Visibility>(ag.source_entity);
+            const auto* src_wt = m_registry->try_get<ecs::WorldTransform>(ag.source_entity);
             if (src_vis && src_vis->alive && src_wt) {
                 pos = src_wt->pos;
             }
@@ -924,7 +924,7 @@ void SimWorld::run_audio_system() {
 
     auto sc_view =
         m_registry
-            .view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const SoundscapeComponent>();
+            ->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, const SoundscapeComponent>();
     for (auto [h, id, wt, vis, sc] : sc_view.each()) {
         if (!vis.alive || !vis.enabled) continue;
         sole_enabled = h;
@@ -954,16 +954,16 @@ void SimWorld::run_audio_system() {
         chosen = sole_enabled;
     }
     m_soundscape = {};
-    if (chosen != entt::null && m_registry.valid(chosen)) {
-        const auto& id = m_registry.get<ecs::EntityId>(chosen);
-        const auto& sc = m_registry.get<SoundscapeComponent>(chosen);
+    if (chosen != entt::null && m_registry->valid(chosen)) {
+        const auto& id = m_registry->get<ecs::EntityId>(chosen);
+        const auto& sc = m_registry->get<SoundscapeComponent>(chosen);
         m_soundscape.entity_id = static_cast<int32_t>(id.value);
         m_soundscape.active = true;
         for (size_t p = 0; p < 8; ++p) {
             const entt::entity pe = sc.position_entities[p];
-            if (pe != entt::null && m_registry.valid(pe)) {
-                const auto* p_vis = m_registry.try_get<ecs::Visibility>(pe);
-                const auto* p_wt = m_registry.try_get<ecs::WorldTransform>(pe);
+            if (pe != entt::null && m_registry->valid(pe)) {
+                const auto* p_vis = m_registry->try_get<ecs::Visibility>(pe);
+                const auto* p_wt = m_registry->try_get<ecs::WorldTransform>(pe);
                 if (p_vis && p_vis->alive && p_wt) {
                     m_soundscape.positions[p] = p_wt->pos;
                     m_soundscape.position_valid_mask |= static_cast<uint8_t>(1u << p);

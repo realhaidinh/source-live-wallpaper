@@ -1,5 +1,6 @@
 add_executable(slw-viewer
     src/main.cpp
+    src/viewer_helpers.cpp
 )
 
 add_dependencies(slw-viewer slw_shaders)

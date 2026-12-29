@@ -22,6 +22,8 @@ set(SLW_PCH_HEADERS
     <glm/vec2.hpp>
     <glm/vec3.hpp>
     <glm/vec4.hpp>
+    <glm/mat4x4.hpp>
+    <glm/gtc/quaternion.hpp>
 )
 
 function(slw_reuse_pch TARGET_NAME PCH_OWNER)

@@ -306,7 +306,7 @@ void SimWorld::run_effects_system(float fdt) {
     {
         auto view =
             m_registry
-                .view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, PointTeslaComponent>();
+                ->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, PointTeslaComponent>();
         for (auto [h, id, wt, vis, tesla] : view.each()) {
             if (!vis.alive) {
                 tesla.bolts.clear();
@@ -376,7 +376,7 @@ void SimWorld::run_effects_system(float fdt) {
     // 2. env_fire
     {
         auto view =
-            m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, EnvFireComponent>();
+            m_registry->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, EnvFireComponent>();
         for (auto [h, id, wt, vis, fire] : view.each()) {
             fire.prev_light_intensity = fire.curr_light_intensity;
 
@@ -531,7 +531,7 @@ void SimWorld::run_effects_system(float fdt) {
     // 3. env_steam
     {
         auto view =
-            m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, EnvSteamComponent>();
+            m_registry->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, EnvSteamComponent>();
         for (auto [h, id, wt, vis, steam] : view.each()) {
             if (!vis.alive) {
                 steam.active = false;
@@ -582,7 +582,7 @@ void SimWorld::run_effects_system(float fdt) {
     // 4. env_spark
     {
         auto view =
-            m_registry.view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, EnvSparkComponent>();
+            m_registry->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, EnvSparkComponent>();
         for (auto [h, id, wt, vis, spark] : view.each()) {
             if (!vis.alive) {
                 spark.active = false;

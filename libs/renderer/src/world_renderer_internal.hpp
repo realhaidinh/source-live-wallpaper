@@ -1,12 +1,7 @@
 #pragma once
 
-#include "compact_indices.hpp"
-#include "monitor_light_culling.hpp"
-#include "prop_tint.hpp"
 #include "rt_pipeline.hpp"
 #include "rt_scene.hpp"
-#include "shadow_cascade.hpp"
-#include "slw/core/binary_reader.hpp"
 #include "slw/core/log.hpp"
 #include "slw/core/math.hpp"
 #include "slw/core/thread_pool.hpp"

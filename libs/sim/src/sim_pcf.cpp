@@ -103,7 +103,7 @@ void SimWorld::set_pcf_data(std::span<const PcfSystemBinding> systems) {
         m_pcf_name_to_index[util::to_lower_ascii(m_pcf_systems[i].def.name)] = static_cast<uint32_t>(i);
     }
 
-    auto view = m_registry.view<ParticleSystemComponent>();
+    auto view = m_registry->view<ParticleSystemComponent>();
     for (auto [h, ps] : view.each()) {
         ps.instances.clear();
         ps.pending_children.clear();
@@ -283,7 +283,7 @@ void SimWorld::run_pcf_system(float fdt) {
 
     auto view =
         m_registry
-            .view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, ParticleSystemComponent>();
+            ->view<const ecs::EntityId, const ecs::WorldTransform, const ecs::Visibility, ParticleSystemComponent>();
     for (auto [h, id, wt, vis, ps] : view.each()) {
         if (!vis.alive) {
             ps.active = false;
@@ -301,14 +301,14 @@ void SimWorld::run_pcf_system(float fdt) {
         cp_rot[0] = wt.rot;
         for (size_t k = 0; k < 7u; ++k) {
             const entt::entity ch = ps.cpoint_entities[k];
-            bool valid_cp = (ch != entt::null && m_registry.valid(ch));
+            bool valid_cp = (ch != entt::null && m_registry->valid(ch));
             if (valid_cp) {
-                if (const auto* cvis = m_registry.try_get<ecs::Visibility>(ch); cvis && !cvis->alive) {
+                if (const auto* cvis = m_registry->try_get<ecs::Visibility>(ch); cvis && !cvis->alive) {
                     valid_cp = false;
                 }
             }
             if (valid_cp) {
-                const auto& cwt = m_registry.get<ecs::WorldTransform>(ch);
+                const auto& cwt = m_registry->get<ecs::WorldTransform>(ch);
                 cp_pos[k + 1u] = cwt.pos;
                 cp_rot[k + 1u] = cwt.rot;
             } else {

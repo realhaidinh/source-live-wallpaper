@@ -19,16 +19,16 @@ void SimWorld::dispatch_input(std::string_view target, std::string_view input, s
 }
 
 void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
-    if (handle == entt::null || !m_registry.valid(handle)) return;
-    auto& vis = m_registry.get<ecs::Visibility>(handle);
+    if (handle == entt::null || !m_registry->valid(handle)) return;
+    auto& vis = m_registry->get<ecs::Visibility>(handle);
     if (!vis.alive) return;
-    if (const auto* npc = m_registry.try_get<NpcComponent>(handle); npc && npc->is_template) {
+    if (const auto* npc = m_registry->try_get<NpcComponent>(handle); npc && npc->is_template) {
         return; // Template NPCs are blueprint-only and ignore runtime Entity I/O
     }
 
-    const uint32_t ent_id = m_registry.get<ecs::EntityId>(handle).value;
-    const SimEntityKind kind = m_registry.get<EntityKindTag>(handle).kind;
-    auto* io = m_registry.try_get<EntityIoComponent>(handle);
+    const uint32_t ent_id = m_registry->get<ecs::EntityId>(handle).value;
+    const SimEntityKind kind = m_registry->get<EntityKindTag>(handle).kind;
+    auto* io = m_registry->try_get<EntityIoComponent>(handle);
 
     // Generic lifecycle & hierarchy inputs
     if (util::equals_ignore_case(ev.input, "Kill")) {
@@ -44,22 +44,22 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
     if (util::equals_ignore_case(ev.input, "Enable")) {
         vis.enabled = true;
         if (vis.render_tracked) vis.visible = true;
-        if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+        if (auto* cc = m_registry->try_get<CameraControlComponent>(handle)) {
             cc->active = true;
             m_active_cam = handle;
-        } else if (auto* tm = m_registry.try_get<LogicTimerComponent>(handle)) {
+        } else if (auto* tm = m_registry->try_get<LogicTimerComponent>(handle)) {
             const float interval =
                 tm->use_random
                     ? (tm->lower + (tm->upper - tm->lower) * (static_cast<float>(next_random()) / 4294967296.0f))
                     : tm->refire;
             tm->next_fire_at = m_sim_time + std::max(0.05f, interval);
-        } else if (auto* ef = m_registry.try_get<EnvFireComponent>(handle)) {
+        } else if (auto* ef = m_registry->try_get<EnvFireComponent>(handle)) {
             ef->active = true;
             if (ef->remaining_health <= 0.0f) ef->remaining_health = ef->health;
             if ((ef->spawn_flags & 8) != 0 || ef->fire_attack <= 1e-3f) ef->growth_t = 1.0f;
-        } else if (auto* es = m_registry.try_get<EnvSteamComponent>(handle)) {
+        } else if (auto* es = m_registry->try_get<EnvSteamComponent>(handle)) {
             es->active = true;
-        } else if (auto* ps = m_registry.try_get<ParticleSystemComponent>(handle)) {
+        } else if (auto* ps = m_registry->try_get<ParticleSystemComponent>(handle)) {
             ps->active = true;
             ps->pending_start = true;
         }
@@ -68,19 +68,19 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
     if (util::equals_ignore_case(ev.input, "Disable")) {
         vis.enabled = false;
         if (vis.render_tracked) vis.visible = false;
-        if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+        if (auto* cc = m_registry->try_get<CameraControlComponent>(handle)) {
             cc->active = false;
             if (m_active_cam == handle) m_active_cam = entt::null;
-        } else if (auto* ef = m_registry.try_get<EnvFireComponent>(handle)) {
+        } else if (auto* ef = m_registry->try_get<EnvFireComponent>(handle)) {
             ef->active = false;
             ef->growth_t = 0.0f;
-        } else if (auto* es = m_registry.try_get<EnvSteamComponent>(handle)) {
+        } else if (auto* es = m_registry->try_get<EnvSteamComponent>(handle)) {
             es->active = false;
-        } else if (auto* pt = m_registry.try_get<PointTeslaComponent>(handle)) {
+        } else if (auto* pt = m_registry->try_get<PointTeslaComponent>(handle)) {
             pt->active = false;
-        } else if (auto* sp = m_registry.try_get<EnvSparkComponent>(handle)) {
+        } else if (auto* sp = m_registry->try_get<EnvSparkComponent>(handle)) {
             sp->active = false;
-        } else if (auto* ps = m_registry.try_get<ParticleSystemComponent>(handle)) {
+        } else if (auto* ps = m_registry->try_get<ParticleSystemComponent>(handle)) {
             ps->active = false;
             ps->pending_start = false;
             for (auto& inst : ps->instances) {
@@ -94,17 +94,17 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         if (vis.enabled) {
             vis.enabled = false;
             if (vis.render_tracked) vis.visible = false;
-            if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+            if (auto* cc = m_registry->try_get<CameraControlComponent>(handle)) {
                 cc->active = false;
                 if (m_active_cam == handle) m_active_cam = entt::null;
             }
         } else {
             vis.enabled = true;
             if (vis.render_tracked) vis.visible = true;
-            if (auto* cc = m_registry.try_get<CameraControlComponent>(handle)) {
+            if (auto* cc = m_registry->try_get<CameraControlComponent>(handle)) {
                 cc->active = true;
                 m_active_cam = handle;
-            } else if (auto* tm = m_registry.try_get<LogicTimerComponent>(handle)) {
+            } else if (auto* tm = m_registry->try_get<LogicTimerComponent>(handle)) {
                 const float interval =
                     tm->use_random
                         ? (tm->lower + (tm->upper - tm->lower) * (static_cast<float>(next_random()) / 4294967296.0f))
@@ -117,9 +117,9 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
     auto detach_parent = [&]() {
         const uint32_t done = next_hierarchy_stamp();
         update_entity_world_transform(handle, done - 1u, done);
-        const auto& wt = m_registry.get<ecs::WorldTransform>(handle);
-        auto& lt = m_registry.get<ecs::LocalTransform>(handle);
-        m_registry.remove<ecs::ParentLink>(handle);
+        const auto& wt = m_registry->get<ecs::WorldTransform>(handle);
+        auto& lt = m_registry->get<ecs::LocalTransform>(handle);
+        m_registry->remove<ecs::ParentLink>(handle);
         m_physics.sync_parent({ ent_id, wt.pos, wt.rot }, false);
         lt.origin = wt.pos;
         lt.angles = wt.angles;
@@ -153,7 +153,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::LogicTimer:
-        if (auto* tm = m_registry.try_get<LogicTimerComponent>(handle)) {
+        if (auto* tm = m_registry->try_get<LogicTimerComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "FireTimer") && vis.enabled && io) {
                 m_io_queue.fire_output_list(m_sim_time, ev.activator_id, ent_id, io->outputs, "OnTimer");
             } else if (util::equals_ignore_case(ev.input, "RefireTime")) {
@@ -165,7 +165,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::LogicCase:
-        if (auto* lc = m_registry.try_get<LogicCaseComponent>(handle); lc && io) {
+        if (auto* lc = m_registry->try_get<LogicCaseComponent>(handle); lc && io) {
             if (util::equals_ignore_case(ev.input, "InValue")) {
                 bool matched = false;
                 for (uint32_t c = 0; c < 16; ++c) {
@@ -223,7 +223,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::MathCounter:
-        if (auto* mc = m_registry.try_get<MathCounterComponent>(handle); mc && io) {
+        if (auto* mc = m_registry->try_get<MathCounterComponent>(handle); mc && io) {
             auto update_val = [&](float new_val, bool fire) {
                 const bool has_bounds = (mc->max_val > mc->min_val);
                 if (has_bounds) new_val = std::clamp(new_val, mc->min_val, mc->max_val);
@@ -255,17 +255,17 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
 
     case SimEntityKind::PointTemplate:
         if (util::equals_ignore_case(ev.input, "ForceSpawn")) {
-            if (const auto* pt = m_registry.try_get<PointTemplateComponent>(handle)) {
+            if (const auto* pt = m_registry->try_get<PointTemplateComponent>(handle)) {
                 for (const auto& t_name : pt->template_names) {
                     const auto it = m_target_index.find(util::to_lower_ascii(t_name));
                     if (it == m_target_index.end()) continue;
                     for (entt::entity t_h : it->second) {
-                        if (auto* t_vis = m_registry.try_get<ecs::Visibility>(t_h)) {
+                        if (auto* t_vis = m_registry->try_get<ecs::Visibility>(t_h)) {
                             t_vis->alive = true;
                             t_vis->enabled = true;
                             if (t_vis->render_tracked) t_vis->visible = true;
                         }
-                        if (auto* t_npc = m_registry.try_get<NpcComponent>(t_h); t_npc && !t_npc->is_template) {
+                        if (auto* t_npc = m_registry->try_get<NpcComponent>(t_h); t_npc && !t_npc->is_template) {
                             release_npc_hint(t_h);
                             t_npc->goal_kind = NpcGoalKind::None;
                             t_npc->goal_entity = entt::null;
@@ -302,19 +302,19 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                             }
                             t_npc->last_progress_pos = spawn_pos;
                             const glm::quat spawn_rot = qangle_to_quat(t_npc->spawn_angles);
-                            if (auto* t_lt = m_registry.try_get<ecs::LocalTransform>(t_h)) {
+                            if (auto* t_lt = m_registry->try_get<ecs::LocalTransform>(t_h)) {
                                 t_lt->origin = spawn_pos;
                                 t_lt->angles = t_npc->spawn_angles;
                                 t_lt->local_quat = spawn_rot;
                             }
-                            if (auto* t_wt = m_registry.try_get<ecs::WorldTransform>(t_h)) {
+                            if (auto* t_wt = m_registry->try_get<ecs::WorldTransform>(t_h)) {
                                 t_wt->pos = spawn_pos;
                                 t_wt->prev_pos = spawn_pos;
                                 t_wt->angles = t_npc->spawn_angles;
                                 t_wt->rot = spawn_rot;
                                 t_wt->prev_rot = spawn_rot;
                             }
-                            if (auto* t_ac = m_registry.try_get<AnimComponent>(t_h)) {
+                            if (auto* t_ac = m_registry->try_get<AnimComponent>(t_h)) {
                                 t_ac->seq = t_ac->default_seq;
                                 t_ac->prev_seq = -1;
                                 t_ac->cycle = 0.0f;
@@ -325,7 +325,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                                 t_ac->hold_animation = false;
                                 t_ac->finished = false;
                             }
-                            if (auto* t_bird = m_registry.try_get<BirdComponent>(t_h)) {
+                            if (auto* t_bird = m_registry->try_get<BirdComponent>(t_h)) {
                                 t_bird->state = BirdState::IdleOnGround;
                                 t_bird->home_pos = t_npc->spawn_origin;
                                 t_bird->fly_velocity = glm::vec3(0.0f);
@@ -354,7 +354,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::EnvFogController:
-        if (auto* fc = m_registry.try_get<FogControllerComponent>(handle)) {
+        if (auto* fc = m_registry->try_get<FogControllerComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "TurnOn")) {
                 fc->enabled = true;
                 m_active_fog = handle;
@@ -435,7 +435,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::EnvTonemapController:
-        if (auto* tc = m_registry.try_get<TonemapControllerComponent>(handle)) {
+        if (auto* tc = m_registry->try_get<TonemapControllerComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "SetAutoExposureMin")) {
                 if (auto v = util::parse_float(ev.parameter); v && *v > 0.0f) {
                     tc->auto_exposure_min = std::clamp(*v, 0.01f, 32.0f);
@@ -468,7 +468,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::EnvSprite:
-        if (auto* sc = m_registry.try_get<SpriteComponent>(handle)) {
+        if (auto* sc = m_registry->try_get<SpriteComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "ShowSprite")) {
                 vis.visible = true;
                 vis.enabled = true;
@@ -499,8 +499,8 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::Light: {
-        auto* lc = m_registry.try_get<ecs::LightComponent>(handle);
-        auto* ls = m_registry.try_get<ecs::LightStyle>(handle);
+        auto* lc = m_registry->try_get<ecs::LightComponent>(handle);
+        auto* ls = m_registry->try_get<ecs::LightStyle>(handle);
         if (!lc) break;
         if (util::equals_ignore_case(ev.input, "TurnOn")) {
             lc->on = true;
@@ -536,7 +536,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
 
     case SimEntityKind::FuncDoor:
     case SimEntityKind::FuncDoorRotating:
-        if (auto* dc = m_registry.try_get<DoorComponent>(handle)) {
+        if (auto* dc = m_registry->try_get<DoorComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "Lock")) {
                 dc->locked = true;
             } else if (util::equals_ignore_case(ev.input, "Unlock")) {
@@ -555,7 +555,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::FuncRotating:
-        if (auto* rc = m_registry.try_get<RotatingComponent>(handle)) {
+        if (auto* rc = m_registry->try_get<RotatingComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "Start") || util::equals_ignore_case(ev.input, "StartForward")) {
                 rc->active = true;
                 rc->speed = rc->initial_sign * rc->max_speed;
@@ -576,7 +576,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::FuncTracktrain:
-        if (auto* tc = m_registry.try_get<TrackTrainComponent>(handle)) {
+        if (auto* tc = m_registry->try_get<TrackTrainComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "StartForward")) {
                 tc->speed = std::max(1.0f, tc->max_speed);
             } else if (util::equals_ignore_case(ev.input, "StartBackward")) {
@@ -593,12 +593,12 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
             } else if (util::equals_ignore_case(ev.input, "TeleportToPathTrack")) {
                 const entt::entity track_h = find_first_handle_by_target(ev.parameter);
                 if (track_h != entt::null) {
-                    const auto& tr_wt = m_registry.get<ecs::WorldTransform>(track_h);
-                    auto& lt = m_registry.get<ecs::LocalTransform>(handle);
-                    auto& wt = m_registry.get<ecs::WorldTransform>(handle);
+                    const auto& tr_wt = m_registry->get<ecs::WorldTransform>(track_h);
+                    auto& lt = m_registry->get<ecs::LocalTransform>(handle);
+                    auto& wt = m_registry->get<ecs::WorldTransform>(handle);
                     lt.origin = tr_wt.pos + glm::vec3(0.0f, 0.0f, tc->height);
                     tc->current_track = track_h;
-                    const auto* tr_io = m_registry.try_get<EntityIoComponent>(track_h);
+                    const auto* tr_io = m_registry->try_get<EntityIoComponent>(track_h);
                     if (auto next_name = find_prop(tr_io, "target"); next_name && !next_name->empty()) {
                         tc->next_track = find_first_handle_by_target(*next_name);
                     } else {
@@ -614,15 +614,15 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::ChoreographedScene:
-        if (auto* cs = m_registry.try_get<ChoreographedSceneComponent>(handle)) {
-            const uint32_t ent_id = m_registry.get<ecs::EntityId>(handle).value;
+        if (auto* cs = m_registry->try_get<ChoreographedSceneComponent>(handle)) {
+            const uint32_t ent_id = m_registry->get<ecs::EntityId>(handle).value;
             if (util::equals_ignore_case(ev.input, "Start")) {
                 cs->playing = true;
                 cs->paused = false;
                 cs->elapsed = 0.0f;
                 cs->next_event_idx = 0u;
                 cs->play_seq += 1u;
-                if (auto* io = m_registry.try_get<EntityIoComponent>(handle)) {
+                if (auto* io = m_registry->try_get<EntityIoComponent>(handle)) {
                     m_io_queue.fire_output_list(m_sim_time, ev.activator_id, ent_id, io->outputs, "OnStart");
                 }
             } else if (util::equals_ignore_case(ev.input, "Pause")) {
@@ -639,7 +639,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                     stop_ev.category = AudioCategory::Dialogue;
                     stop_ev.is_stop_entity = true;
                     emit_sound_event(stop_ev);
-                    if (auto* io = m_registry.try_get<EntityIoComponent>(handle)) {
+                    if (auto* io = m_registry->try_get<EntityIoComponent>(handle)) {
                         m_io_queue.fire_output_list(m_sim_time, ev.activator_id, ent_id, io->outputs, "OnCanceled");
                     }
                 }
@@ -648,7 +648,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::AmbientGeneric:
-        if (auto* ag = m_registry.try_get<AmbientGenericComponent>(handle)) {
+        if (auto* ag = m_registry->try_get<AmbientGenericComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "PlaySound")) {
                 ag->playing = true;
                 ag->play_seq += 1u;
@@ -689,13 +689,13 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
     case SimEntityKind::Npc:
         if (kind == SimEntityKind::Npc) {
             if (util::equals_ignore_case(ev.input, "Wake")) {
-                if (auto* npc = m_registry.try_get<NpcComponent>(handle)) {
+                if (auto* npc = m_registry->try_get<NpcComponent>(handle)) {
                     npc->sleeping = false;
                 }
                 break;
             }
             if (util::equals_ignore_case(ev.input, "Agitate")) {
-                if (auto* grub = m_registry.try_get<AntlionGrubComponent>(handle)) {
+                if (auto* grub = m_registry->try_get<AntlionGrubComponent>(handle)) {
                     const float duration = util::parse_float(ev.parameter).value_or(0.0f);
                     if (std::isfinite(duration) && duration > 0.0f) {
                         grub->agitated_until = std::max(grub->agitated_until, m_sim_time + duration);
@@ -711,7 +711,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                 start_npc_jump_at_target(handle, ev.parameter);
                 break;
             }
-            if (auto* npc = m_registry.try_get<NpcComponent>(handle); npc && npc->is_helicopter && !npc->is_template) {
+            if (auto* npc = m_registry->try_get<NpcComponent>(handle); npc && npc->is_helicopter && !npc->is_template) {
                 if (util::equals_ignore_case(ev.input, "Activate")) {
                     break;
                 }
@@ -731,8 +731,8 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                             if (start_pt != entt::null) {
                                 npc->initial_path_target.clear();
                             }
-                        } else if (npc->heli_last_track != entt::null && m_registry.valid(npc->heli_last_track)) {
-                            if (const auto* io = m_registry.try_get<EntityIoComponent>(npc->heli_last_track)) {
+                        } else if (npc->heli_last_track != entt::null && m_registry->valid(npc->heli_last_track)) {
+                            if (const auto* io = m_registry->try_get<EntityIoComponent>(npc->heli_last_track)) {
                                 if (auto next_name = find_prop(io, "target"); next_name && !next_name->empty()) {
                                     const entt::entity cand = find_first_handle_by_target(*next_name);
                                     if (cand != npc->heli_last_track) {
@@ -756,7 +756,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                 }
             }
         }
-        if (auto* ac = m_registry.try_get<AnimComponent>(handle); ac && ac->skeleton_index < m_skeletons.size()) {
+        if (auto* ac = m_registry->try_get<AnimComponent>(handle); ac && ac->skeleton_index < m_skeletons.size()) {
             const auto& skel = m_skeletons[ac->skeleton_index];
             auto find_seq = [&](std::string_view name) -> int32_t {
                 for (size_t i = 0; i < skel.sequences.size(); ++i) {
@@ -805,27 +805,27 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
 
     case SimEntityKind::EnvPhysImpact:
         if (util::equals_ignore_case(ev.input, "Impact")) {
-            if (const auto* pi = m_registry.try_get<PhysImpactComponent>(handle)) {
+            if (const auto* pi = m_registry->try_get<PhysImpactComponent>(handle)) {
                 entt::entity tgt = entt::null;
                 if (!pi->target_name.empty()) {
                     const entt::entity named = find_first_handle_by_target(pi->target_name);
-                    if (named != entt::null && m_registry.valid(named)) {
-                        const auto* t_vis = m_registry.try_get<ecs::Visibility>(named);
+                    if (named != entt::null && m_registry->valid(named)) {
+                        const auto* t_vis = m_registry->try_get<ecs::Visibility>(named);
                         if (t_vis && t_vis->alive &&
-                            (m_registry.any_of<BuoyancyComponent>(named) ||
-                             m_physics.owns(m_registry.get<ecs::EntityId>(named).value))) {
+                            (m_registry->any_of<BuoyancyComponent>(named) ||
+                             m_physics.owns(m_registry->get<ecs::EntityId>(named).value))) {
                             tgt = named;
                         }
                     }
                     // Do not fall back to unrelated nearby props when target_name was explicitly specified.
                 } else {
-                    const auto& imp_wt = m_registry.get<ecs::WorldTransform>(handle);
+                    const auto& imp_wt = m_registry->get<ecs::WorldTransform>(handle);
                     if (m_physics.impact(imp_wt.pos, math::qangle_to_basis(imp_wt.angles).forward, pi->distance,
                                          pi->magnitude, pi->spawn_flags))
                         break;
                     float best_d2 = pi->distance * pi->distance;
                     auto b_view =
-                        m_registry.view<const ecs::Visibility, const ecs::WorldTransform, const BuoyancyComponent>();
+                        m_registry->view<const ecs::Visibility, const ecs::WorldTransform, const BuoyancyComponent>();
                     for (auto [bh, bvis, bwt, bc] : b_view.each()) {
                         (void)bc;
                         if (!bvis.alive) continue;
@@ -837,14 +837,14 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                         }
                     }
                 }
-                if (tgt != entt::null && m_registry.valid(tgt)) {
-                    const auto target_id = m_registry.get<ecs::EntityId>(tgt).value;
+                if (tgt != entt::null && m_registry->valid(tgt)) {
+                    const auto target_id = m_registry->get<ecs::EntityId>(tgt).value;
                     if (m_physics.owns(target_id)) {
-                        auto delta = m_registry.get<ecs::WorldTransform>(tgt).pos -
-                                     m_registry.get<ecs::WorldTransform>(handle).pos;
-                        m_physics.impact(m_registry.get<ecs::WorldTransform>(handle).pos, delta, pi->distance,
+                        auto delta = m_registry->get<ecs::WorldTransform>(tgt).pos -
+                                     m_registry->get<ecs::WorldTransform>(handle).pos;
+                        m_physics.impact(m_registry->get<ecs::WorldTransform>(handle).pos, delta, pi->distance,
                                          pi->magnitude, pi->spawn_flags);
-                    } else if (auto* bc = m_registry.try_get<BuoyancyComponent>(tgt)) {
+                    } else if (auto* bc = m_registry->try_get<BuoyancyComponent>(tgt)) {
                         const float r1 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
                         const float r2 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
                         const float r3 = (static_cast<float>(next_random() & 0xFFFFu) / 32767.5f) - 1.0f;
@@ -861,7 +861,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::NpcTemplateMaker:
-        if (auto* mk = m_registry.try_get<NpcMakerComponent>(handle)) {
+        if (auto* mk = m_registry->try_get<NpcMakerComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "Spawn")) {
                 spawn_npc_from_maker(handle, false, ev.activator_id);
             } else if (util::equals_ignore_case(ev.input, "ForceSpawn") ||
@@ -885,7 +885,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::InfoNodeHint:
-        if (auto* hn = m_registry.try_get<HintNodeComponent>(handle)) {
+        if (auto* hn = m_registry->try_get<HintNodeComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "EnableHint")) {
                 hn->disabled = false;
             } else if (util::equals_ignore_case(ev.input, "DisableHint")) {
@@ -895,7 +895,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::AiGoalActBusy:
-        if (auto* ab = m_registry.try_get<AiGoalActBusyComponent>(handle)) {
+        if (auto* ab = m_registry->try_get<AiGoalActBusyComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "Activate")) {
                 ab->active = true;
             } else if (util::equals_ignore_case(ev.input, "Deactivate")) {
@@ -903,9 +903,9 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
             } else if (util::equals_ignore_case(ev.input, "ForceThisNPCToActBusy")) {
                 // In Source Engine, ForceThisNPCToActBusy targets !activator and its parameter is the optional hint name.
                 const entt::entity act_h = find_entity(ev.activator_id);
-                if (act_h != entt::null && m_registry.valid(act_h)) {
-                    const auto* c_npc = m_registry.try_get<NpcComponent>(act_h);
-                    const auto* c_vis = m_registry.try_get<ecs::Visibility>(act_h);
+                if (act_h != entt::null && m_registry->valid(act_h)) {
+                    const auto* c_npc = m_registry->try_get<NpcComponent>(act_h);
+                    const auto* c_vis = m_registry->try_get<ecs::Visibility>(act_h);
                     if (c_npc && !c_npc->is_template && c_vis && c_vis->alive) {
                         start_act_busy_for_npc(handle, act_h, ev.parameter);
                     }
@@ -924,9 +924,9 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                     const auto it = m_target_index.find(util::to_lower_ascii(first_tok));
                     if (it != m_target_index.end()) {
                         for (entt::entity cand : it->second) {
-                            if (!m_registry.valid(cand)) continue;
-                            const auto* c_npc = m_registry.try_get<NpcComponent>(cand);
-                            const auto* c_vis = m_registry.try_get<ecs::Visibility>(cand);
+                            if (!m_registry->valid(cand)) continue;
+                            const auto* c_npc = m_registry->try_get<NpcComponent>(cand);
+                            const auto* c_vis = m_registry->try_get<ecs::Visibility>(cand);
                             if (c_npc && !c_npc->is_template && c_vis && c_vis->alive) {
                                 npc_h = cand;
                                 break;
@@ -936,7 +936,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                 }
                 if (npc_h == entt::null) {
                     const entt::entity act_h = find_entity(ev.activator_id);
-                    if (act_h != entt::null && m_registry.valid(act_h) && m_registry.any_of<NpcComponent>(act_h)) {
+                    if (act_h != entt::null && m_registry->valid(act_h) && m_registry->any_of<NpcComponent>(act_h)) {
                         npc_h = act_h;
                     }
                 }
@@ -949,9 +949,9 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                     const auto it = m_target_index.find(util::to_lower_ascii(ev.parameter));
                     if (it != m_target_index.end()) {
                         for (entt::entity cand : it->second) {
-                            if (!m_registry.valid(cand)) continue;
-                            const auto* c_npc = m_registry.try_get<NpcComponent>(cand);
-                            const auto* c_vis = m_registry.try_get<ecs::Visibility>(cand);
+                            if (!m_registry->valid(cand)) continue;
+                            const auto* c_npc = m_registry->try_get<NpcComponent>(cand);
+                            const auto* c_vis = m_registry->try_get<ecs::Visibility>(cand);
                             if (c_npc && !c_npc->is_template && c_vis && c_vis->alive) {
                                 npc_h = cand;
                                 break;
@@ -961,7 +961,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
                 }
                 if (npc_h == entt::null) {
                     const entt::entity act_h = find_entity(ev.activator_id);
-                    if (act_h != entt::null && m_registry.valid(act_h) && m_registry.any_of<NpcComponent>(act_h)) {
+                    if (act_h != entt::null && m_registry->valid(act_h) && m_registry->any_of<NpcComponent>(act_h)) {
                         npc_h = act_h;
                     }
                 }
@@ -989,7 +989,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::PointTesla:
-        if (auto* pt = m_registry.try_get<PointTeslaComponent>(handle)) {
+        if (auto* pt = m_registry->try_get<PointTeslaComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "TurnOn")) {
                 pt->active = true;
                 pt->next_spark_time = m_sim_time;
@@ -1002,7 +1002,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::EnvFire:
-        if (auto* ef = m_registry.try_get<EnvFireComponent>(handle)) {
+        if (auto* ef = m_registry->try_get<EnvFireComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "StartFire")) {
                 vis.enabled = true;
                 ef->active = true;
@@ -1016,7 +1016,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::EnvSteam:
-        if (auto* es = m_registry.try_get<EnvSteamComponent>(handle)) {
+        if (auto* es = m_registry->try_get<EnvSteamComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "TurnOn")) {
                 vis.enabled = true;
                 es->active = true;
@@ -1031,7 +1031,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::EnvSpark:
-        if (auto* sp = m_registry.try_get<EnvSparkComponent>(handle)) {
+        if (auto* sp = m_registry->try_get<EnvSparkComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "StartSpark")) {
                 vis.enabled = true;
                 sp->active = true;
@@ -1051,7 +1051,7 @@ void SimWorld::apply_input(entt::entity handle, const SimIoEvent& ev) {
         break;
 
     case SimEntityKind::InfoParticleSystem:
-        if (auto* ps = m_registry.try_get<ParticleSystemComponent>(handle)) {
+        if (auto* ps = m_registry->try_get<ParticleSystemComponent>(handle)) {
             if (util::equals_ignore_case(ev.input, "Start")) {
                 vis.enabled = true;
                 ps->active = true;
@@ -1081,16 +1081,16 @@ void SimWorld::update_camera_snapshot() {
     m_camera.prev_angles = m_camera.curr_angles;
     m_camera.prev_fov43 = m_camera.curr_fov43;
 
-    if (m_active_cam != entt::null && m_registry.valid(m_active_cam)) {
-        const auto& wt = m_registry.get<ecs::WorldTransform>(m_active_cam);
-        const auto& cc = m_registry.get<CameraControlComponent>(m_active_cam);
+    if (m_active_cam != entt::null && m_registry->valid(m_active_cam)) {
+        const auto& wt = m_registry->get<ecs::WorldTransform>(m_active_cam);
+        const auto& cc = m_registry->get<CameraControlComponent>(m_active_cam);
         m_camera.active = true;
         m_camera.curr_origin = wt.pos;
         m_camera.curr_angles = wt.angles;
         if (!cc.target_name.empty()) {
             const entt::entity t_h = find_first_handle_by_target(cc.target_name);
-            if (t_h != entt::null && m_registry.valid(t_h)) {
-                m_camera.curr_angles = math::direction_to_qangle(m_registry.get<ecs::WorldTransform>(t_h).pos - wt.pos);
+            if (t_h != entt::null && m_registry->valid(t_h)) {
+                m_camera.curr_angles = math::direction_to_qangle(m_registry->get<ecs::WorldTransform>(t_h).pos - wt.pos);
             }
         }
         m_camera.curr_fov43 = cc.fov43;
@@ -1099,32 +1099,32 @@ void SimWorld::update_camera_snapshot() {
         m_camera.curr_fov43 = m_default_fov43;
     }
 
-    if (m_active_zoom != entt::null && m_registry.valid(m_active_zoom)) {
-        m_camera.curr_fov43 = m_registry.get<ZoomControlComponent>(m_active_zoom).fov43;
+    if (m_active_zoom != entt::null && m_registry->valid(m_active_zoom)) {
+        m_camera.curr_fov43 = m_registry->get<ZoomControlComponent>(m_active_zoom).fov43;
     }
 }
 
 void SimWorld::update_fog_snapshot() {
-    if (m_active_fog != entt::null && m_registry.valid(m_active_fog)) {
-        const auto* vis = m_registry.try_get<ecs::Visibility>(m_active_fog);
+    if (m_active_fog != entt::null && m_registry->valid(m_active_fog)) {
+        const auto* vis = m_registry->try_get<ecs::Visibility>(m_active_fog);
         if (!vis || !vis->alive) {
             m_active_fog = entt::null;
             return;
         }
-        const auto& f = m_registry.get<FogControllerComponent>(m_active_fog);
+        const auto& f = m_registry->get<FogControllerComponent>(m_active_fog);
         m_fog = FogSnapshot{ true,  f.enabled, f.blend, f.radial,      f.color, f.color2,
                              f.dir, f.start,   f.end,   f.max_density, f.far_z };
     }
 }
 
 void SimWorld::update_tonemap_snapshot() {
-    if (m_active_tonemap != entt::null && m_registry.valid(m_active_tonemap)) {
-        const auto* vis = m_registry.try_get<ecs::Visibility>(m_active_tonemap);
+    if (m_active_tonemap != entt::null && m_registry->valid(m_active_tonemap)) {
+        const auto* vis = m_registry->try_get<ecs::Visibility>(m_active_tonemap);
         if (!vis || !vis->alive) {
             m_active_tonemap = entt::null;
             return;
         }
-        const auto& t = m_registry.get<TonemapControllerComponent>(m_active_tonemap);
+        const auto& t = m_registry->get<TonemapControllerComponent>(m_active_tonemap);
         m_tonemap = TonemapSnapshot{ true, t.auto_exposure_min, t.auto_exposure_max, t.tonemap_rate, t.bloom_scale };
     }
 }
@@ -1133,7 +1133,7 @@ void SimWorld::emit_physics_outputs() {
     for (const auto& event : m_physics.take_outputs()) {
         const auto h = find_entity(event.entity);
         if (h == entt::null) continue;
-        if (auto* io = m_registry.try_get<EntityIoComponent>(h))
+        if (auto* io = m_registry->try_get<EntityIoComponent>(h))
             m_io_queue.fire_output_list(m_sim_time, event.entity, event.entity, io->outputs, event.name);
     }
 }
@@ -1155,7 +1155,7 @@ void SimWorld::drain_ready_events(uint32_t& io_processed) {
 
         if (!ev.target.empty() && ev.target.back() == '*') {
             m_scratch_targets.clear();
-            auto view = m_registry.view<const ecs::NameTag, const ecs::Visibility>();
+            auto view = m_registry->view<const ecs::NameTag, const ecs::Visibility>();
             for (auto [h, tag, vis] : view.each()) {
                 if (vis.alive && target_name_matches(ev.target, tag.target_name)) {
                     m_scratch_targets.push_back(h);
@@ -1167,7 +1167,7 @@ void SimWorld::drain_ready_events(uint32_t& io_processed) {
             }
             for (entt::entity h : m_scratch_targets) {
                 if (io_processed >= k_max_events_per_tick) break;
-                if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
+                if (m_registry->valid(h) && m_registry->get<ecs::Visibility>(h).alive) {
                     io_processed += 1u;
                     apply_input(h, ev);
                 }
@@ -1185,7 +1185,7 @@ void SimWorld::drain_ready_events(uint32_t& io_processed) {
             m_scratch_targets.assign(it->second.begin(), it->second.end());
             for (entt::entity h : m_scratch_targets) {
                 if (io_processed >= k_max_events_per_tick) break;
-                if (m_registry.valid(h) && m_registry.get<ecs::Visibility>(h).alive) {
+                if (m_registry->valid(h) && m_registry->get<ecs::Visibility>(h).alive) {
                     io_processed += 1u;
                     apply_input(h, ev);
                 }

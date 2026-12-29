@@ -1,4 +1,4 @@
-#include "slw/sim/sim_world.hpp"
+#include "sim_world_internal.hpp"
 
 #include "slw/core/string_util.hpp"
 
@@ -59,23 +59,23 @@ void SimWorld::initialize_ropes(const formats::EntityList& list) {
         if (found == rope_nodes.end()) continue;
         const entt::entity end = found->second;
         if (start == entt::null || end == entt::null || start == end) continue;
-        const auto& end_name = m_registry.get<ecs::NameTag>(end);
-        if (m_registry.get<ecs::NameTag>(start).parent_name.empty() && end_name.parent_name.empty()) continue;
+        const auto& end_name = m_registry->get<ecs::NameTag>(end);
+        if (m_registry->get<ecs::NameTag>(start).parent_name.empty() && end_name.parent_name.empty()) continue;
         const float slack = source.find_float("Slack").value_or(0.0f);
         RopeComponent rope{};
         rope.end = end;
-        rope.simulation.reset(m_registry.get<ecs::WorldTransform>(start).pos,
-                              m_registry.get<ecs::WorldTransform>(end).pos, slack,
+        rope.simulation.reset(m_registry->get<ecs::WorldTransform>(start).pos,
+                              m_registry->get<ecs::WorldTransform>(end).pos, slack,
                               physics::rope_node_count(source.find_int("Subdiv").value_or(2)));
-        if (rope.simulation.node_count() >= 2u) m_registry.emplace<RopeComponent>(start, std::move(rope));
+        if (rope.simulation.node_count() >= 2u) m_registry->emplace<RopeComponent>(start, std::move(rope));
     }
 }
 
 void SimWorld::run_rope_system(float dt) {
-    auto ropes = m_registry.view<RopeComponent, const ecs::WorldTransform, const ecs::Visibility>();
+    auto ropes = m_registry->view<RopeComponent, const ecs::WorldTransform, const ecs::Visibility>();
     for (auto [handle, rope, start, visibility] : ropes.each()) {
-        if (!visibility.alive || !m_registry.valid(rope.end)) continue;
-        const auto* end = m_registry.try_get<ecs::WorldTransform>(rope.end);
+        if (!visibility.alive || !m_registry->valid(rope.end)) continue;
+        const auto* end = m_registry->try_get<ecs::WorldTransform>(rope.end);
         if (end) rope.simulation.step(start.pos, end->pos, dt);
     }
 }
