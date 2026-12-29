@@ -309,7 +309,13 @@ struct DmxElement {
     const DmxAttr* a = el.find_attr(key);
     if (!a || a->is_array) return fallback;
     if (a->base_type == static_cast<uint8_t>(DmxAttrType::Int)) return a->int_val;
-    if (a->base_type == static_cast<uint8_t>(DmxAttrType::Float)) return static_cast<int32_t>(a->float_val);
+    if (a->base_type == static_cast<uint8_t>(DmxAttrType::Float)) {
+        if (!std::isfinite(a->float_val)) return fallback;
+        const double clamped = std::clamp(static_cast<double>(a->float_val),
+                                          static_cast<double>(std::numeric_limits<int32_t>::min()),
+                                          static_cast<double>(std::numeric_limits<int32_t>::max()));
+        return static_cast<int32_t>(clamped);
+    }
     if (a->base_type == static_cast<uint8_t>(DmxAttrType::Bool)) return a->bool_val ? 1 : 0;
     return fallback;
 }
@@ -323,7 +329,9 @@ struct DmxElement {
 [[nodiscard]] float attr_float(const DmxElement& el, std::string_view key, float fallback) noexcept {
     const DmxAttr* a = el.find_attr(key);
     if (!a || a->is_array) return fallback;
-    if (a->base_type == static_cast<uint8_t>(DmxAttrType::Float)) return a->float_val;
+    if (a->base_type == static_cast<uint8_t>(DmxAttrType::Float)) {
+        return std::isfinite(a->float_val) ? a->float_val : fallback;
+    }
     if (a->base_type == static_cast<uint8_t>(DmxAttrType::Int)) return static_cast<float>(a->int_val);
     return fallback;
 }
@@ -355,7 +363,8 @@ struct DmxElement {
     if (!a || a->is_array) return fallback;
     if (a->base_type == static_cast<uint8_t>(DmxAttrType::Vec3) ||
         a->base_type == static_cast<uint8_t>(DmxAttrType::QAngle)) {
-        return a->vec3_val;
+        const glm::vec3 v = a->vec3_val;
+        return (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z)) ? v : fallback;
     }
     return fallback;
 }
@@ -371,7 +380,8 @@ struct DmxElement {
     if (!a || a->is_array) return fallback;
     if (a->base_type == static_cast<uint8_t>(DmxAttrType::Color) ||
         a->base_type == static_cast<uint8_t>(DmxAttrType::Vec4)) {
-        return a->vec4_val;
+        const glm::vec4 v = a->vec4_val;
+        return (std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w)) ? v : fallback;
     }
     return fallback;
 }

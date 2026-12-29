@@ -390,7 +390,7 @@ void SimWorld::run_effects_system(float fdt) {
 
             const bool infinite = (fire.spawn_flags & 1) != 0;
             const bool smokeless = (fire.spawn_flags & 2) != 0;
-            const bool has_glow = (fire.spawn_flags & 32) != 0;
+            const bool has_glow = (fire.spawn_flags & 32) == 0;
 
             if (fire.active && vis.enabled) {
                 if (!infinite) {

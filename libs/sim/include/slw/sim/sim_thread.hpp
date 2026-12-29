@@ -53,6 +53,11 @@ public:
     void set_interaction_state(const SimInteractionState& state);
     void push_screen_click(float norm_x, float norm_y, float aspect);
 
+    void set_particle_detail(uint8_t level) noexcept {
+        m_particle_detail.store(level, std::memory_order_relaxed);
+        m_particle_detail_dirty.store(true, std::memory_order_release);
+    }
+
     [[nodiscard]] bool is_running() const noexcept { return m_running.load(std::memory_order_acquire); }
 
 private:
@@ -64,6 +69,8 @@ private:
     const PauseState* m_pause_state = nullptr;
 
     std::atomic<bool> m_running{ false };
+    std::atomic<uint8_t> m_particle_detail{ 2u };
+    std::atomic<bool> m_particle_detail_dirty{ false };
     std::mutex m_wake_mutex;
     std::condition_variable m_wake_cv;
     std::mutex m_interaction_mutex;

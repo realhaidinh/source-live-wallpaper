@@ -1082,6 +1082,7 @@ int main(int argc, char** argv) {
                 tesla_mats.push_back(slw::sim::EffectMaterialBinding{ tm.entity_id, tm.material_index });
             }
             sim_world.set_effect_data(effect_defaults, effect_ambients, tesla_mats);
+            sim_world.set_particle_detail(static_cast<uint8_t>(opt.graphics.particle_detail));
             if (!scene_res->particle_systems.empty()) {
                 std::vector<slw::sim::PcfSystemBinding> pcf_bindings;
                 pcf_bindings.reserve(scene_res->particle_systems.size());

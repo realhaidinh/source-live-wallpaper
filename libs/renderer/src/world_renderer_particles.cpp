@@ -30,7 +30,12 @@ void WorldRenderer::Impl::upload_and_draw_particles(VkCommandBuffer cmd,
     for (const DynamicParticleState& p : particles) {
         const bool p_sky3d = (p.flags & k_particle_render_flag_sky3d) != 0u;
         if (p_sky3d != is_sky3d) continue;
-        if (p.alpha <= 1e-4f || p.size <= 1e-5f) continue;
+        if (!(p.alpha > 1e-4f) || !(p.size > 1e-5f)) continue;
+        if (!std::isfinite(p.pos.x) || !std::isfinite(p.pos.y) || !std::isfinite(p.pos.z)) continue;
+        if ((p.flags & (k_particle_render_flag_ribbon | k_particle_render_flag_world_aligned)) != 0u &&
+            (!std::isfinite(p.end.x) || !std::isfinite(p.end.y) || !std::isfinite(p.end.z))) {
+            continue;
+        }
 
         uint32_t tex_index = 0xFFFFFFFFu;
         float overbright = 1.0f;

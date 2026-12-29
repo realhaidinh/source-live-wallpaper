@@ -82,6 +82,9 @@ void SimThread::apply_pending_interactions() {
                                      state_copy.camera_fov43);
         m_world->set_cursor_look(state_copy.cursor);
     }
+    if (m_particle_detail_dirty.exchange(false, std::memory_order_acq_rel)) {
+        m_world->set_particle_detail(m_particle_detail.load(std::memory_order_relaxed));
+    }
     for (const auto& c : clicks) {
         m_world->handle_screen_click(c.norm_x, c.norm_y, c.aspect);
     }

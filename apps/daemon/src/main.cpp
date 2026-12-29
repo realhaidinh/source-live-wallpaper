@@ -888,6 +888,7 @@ struct RenderRuntime {
         sim_world.clear();
         dynamic_transforms.clear();
         dynamic_sprites.clear();
+        dynamic_particles.clear();
         dynamic_lights.clear();
         dynamic_anims.clear();
         dynamic_ropes.clear();
@@ -1010,6 +1011,7 @@ struct RenderRuntime {
                 tesla_mats.push_back(slw::sim::EffectMaterialBinding{ tm.entity_id, tm.material_index });
             }
             sim_world.set_effect_data(effect_defaults, effect_ambients, tesla_mats);
+            sim_world.set_particle_detail(static_cast<uint8_t>(loaded.config.graphics.particle_detail));
             if (!scene.particle_systems.empty()) {
                 std::vector<slw::sim::PcfSystemBinding> pcf_bindings;
                 pcf_bindings.reserve(scene.particle_systems.size());
@@ -1057,6 +1059,7 @@ struct RenderRuntime {
         }
         dynamic_transforms.clear();
         dynamic_sprites.clear();
+        dynamic_particles.clear();
         dynamic_lights.clear();
         dynamic_anims.clear();
         dynamic_ropes.clear();
@@ -1416,6 +1419,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 }
                 slw::log::error("Graphics config update failed: {}", gr.error().message);
             }
+            rt.sim_thread.set_particle_detail(static_cast<uint8_t>(cfg_copy.graphics.particle_detail));
             const std::string req_game = slw::util::to_lower_ascii(cfg_copy.game);
             const bool game_changed =
                 !cfg_copy.game_dir.empty()

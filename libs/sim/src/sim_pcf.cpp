@@ -232,9 +232,13 @@ void SimWorld::run_pcf_system(float fdt) {
         inst.particles.push_back(p);
     };
 
+    constexpr size_t k_max_pcf_instances_per_entity = 64u;
+    constexpr size_t k_max_pcf_pending_children = 128u;
+
     auto activate_instance = [&](auto&& self, ParticleSystemComponent& ps, uint32_t binding_index, uint8_t depth,
                                  const std::array<uint32_t, 9>& parent_ancestors, bool is_root) -> void {
         if (binding_index >= m_pcf_systems.size() || depth > k_max_pcf_child_depth) return;
+        if (ps.instances.size() >= k_max_pcf_instances_per_entity) return;
         if (!is_root && has_ancestor(parent_ancestors, static_cast<uint8_t>(depth - 1u), binding_index)) {
             return;
         }
@@ -263,13 +267,15 @@ void SimWorld::run_pcf_system(float fdt) {
                 if (child.delay <= 1e-5f) {
                     self(self, ps, child_idx, static_cast<uint8_t>(depth + 1u), ancestors, false);
                 } else {
-                    PcfPendingChild pc{};
-                    pc.binding_index = child_idx;
-                    pc.delay_remaining = child.delay;
-                    pc.depth = static_cast<uint8_t>(depth + 1u);
-                    pc.end_cap = false;
-                    pc.ancestors = ancestors;
-                    ps.pending_children.push_back(pc);
+                    if (ps.pending_children.size() < k_max_pcf_pending_children) {
+                        PcfPendingChild pc{};
+                        pc.binding_index = child_idx;
+                        pc.delay_remaining = child.delay;
+                        pc.depth = static_cast<uint8_t>(depth + 1u);
+                        pc.end_cap = false;
+                        pc.ancestors = ancestors;
+                        ps.pending_children.push_back(pc);
+                    }
                 }
             }
         }
@@ -426,7 +432,8 @@ void SimWorld::run_pcf_system(float fdt) {
                         const bool started = (inst.elapsed + 1e-5f >= em.start_time);
                         const bool within_dur = (em.duration <= 0.0f) || (inst.elapsed < em.start_time + em.duration);
                         if (started && within_dur && em.emit_rate > 0.0f) {
-                            inst.emitter_accum[ei] += (em.emit_rate * rate_scale) * fdt;
+                            inst.emitter_accum[ei] =
+                                std::min(inst.emitter_accum[ei] + (em.emit_rate * rate_scale) * fdt, 4.0f);
                             while (inst.emitter_accum[ei] >= 1.0f && inst.particles.size() < max_p) {
                                 inst.emitter_accum[ei] -= 1.0f;
                                 spawn_one_particle(binding, cp_pos, cp_rot, inst);

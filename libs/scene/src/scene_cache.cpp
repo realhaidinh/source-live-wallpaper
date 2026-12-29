@@ -460,13 +460,13 @@ bool read_material(StreamBinaryReader& r, SceneMaterial& m) {
     }
     if (!std::isfinite(m.overbright_factor) || m.overbright_factor < 0.0f) {
         m.overbright_factor = 1.0f;
-    } else if (m.overbright_factor > 64.0f) {
-        m.overbright_factor = 64.0f;
+    } else if (m.overbright_factor > 16.0f) {
+        m.overbright_factor = 16.0f;
     }
     if (!std::isfinite(m.add_self) || m.add_self < 0.0f) {
         m.add_self = 0.0f;
-    } else if (m.add_self > 64.0f) {
-        m.add_self = 64.0f;
+    } else if (m.add_self > 1.0f) {
+        m.add_self = 1.0f;
     }
     return true;
 }
