@@ -21,17 +21,17 @@ the renderer, Vulkan RHI, and simulation source-file ownership tables.
 
 ```text
 apps/
-  daemon/        slw-daemon (Win32 tray + desktop host + Render/Sim threads + Named Pipe IPC)
+  daemon/        slw-daemon (main.cpp tray/IPC + daemon_loader.cpp async loader + daemon_render.cpp render thread)
   ui/            slw-ui (standalone Dear ImGui + Win32/D3D11 settings app, launched on demand)
 libs/
-  core/          Error/std::expected, logging, TOML config/map overrides, math (QAngle), thread pool, PauseState, triangle BVH, slw::util
+  core/          Error/std::expected, logging, TOML config/map overrides (single-TU toml_impl.cpp), math (QAngle), thread pool, PauseState, triangle BVH, slw::util
   vfs/           Steam discovery, gameinfo.txt, VPK v1/v2, BSP Pakfile (Stored/Deflate/LZMA), loose files
   formats/       Bounds-checked binary parsers: bsp, vmt (recursive Patch, Refract/$detail/$halflambert/$envmapfresnel), vtf, entity, mdl, vhv, ani, ain, phy, vcd, audio_scripts
   audio/         Portable miniaudio + dynamically loaded Steam Audio (Embree) engine (soundscripts, soundscapes, acoustics pathing, streaming LRU, equal-power/HRTF)
   ecs/           Shared EnTT (ENTT_NOEXCEPTION) components & Source lightstyle evaluator
   physics/       Portable Jolt Physics 5.3.0 rigid bodies/constraints, buoyancy, rotor wash, Verlet rope solver
-  scene/         Scene IR, LightmapAtlasPacker, scene_builder, scene_cache (SLWC v17), skeleton_pose
-  sim/           Portable 20 Hz SimWorld (sim_world*.cpp + sim_ai.cpp + sim_rope.cpp), EntityIoQueue, TripleBuffer, SimThread
+  scene/         Scene IR, LightmapAtlasPacker, scene_builder*.cpp (5 modular TUs), scene_cache (SLWC v17), skeleton_pose
+  sim/           Portable 20 Hz SimWorld (sim_world*.cpp + sim_ai.cpp + sim_effects.cpp + sim_pcf.cpp + sim_rope.cpp, Pimpl'd EnTT registry), EntityIoQueue, TripleBuffer, SimThread
   ipc/           Framed Named Pipe protocol (\\.\pipe\slw_ipc, user-SID restricted)
   rhi/           interface/ (handles/types) + vulkan/ (vk_device.cpp lifecycle, vk_resources.cpp resources/descriptors/AS, vk_pipelines.cpp pipelines)
   renderer/      Modular WorldRenderer (world_renderer*.cpp, pure EnTT RenderRegistry, clustered forward 16x9x24, water, GPU skinning, rt_scene + rt_pipeline)

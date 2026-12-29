@@ -84,6 +84,7 @@ Implementation files live in `libs/renderer/src/`:
 | `world_renderer_resources.cpp` | Render targets, shadows, volumetrics, RT resources, color LUTs |
 | `world_renderer_scene.cpp` | Scene upload/unload, GPU geometry and material preparation |
 | `world_renderer_draws.cpp` | Draw-data allocation and world/prop/skybox/sprite recording helpers |
+| `world_renderer_particles.cpp` | Billboard/sprite/PCF particle sorting and instanced draw recording |
 | `world_renderer_frame.cpp` | Per-frame preparation, culling, lighting, animation, pass orchestration |
 | `world_renderer_passes.cpp` | Scene passes, including water and RT integration |
 | `world_renderer_post.cpp` | Exposure, bloom, tonemap, post AA |
@@ -120,11 +121,14 @@ Implementation files live in `libs/sim/src/`:
 
 | File | Responsibility |
 | --- | --- |
-| `sim_world.cpp` | Loading/lifecycle, hierarchy, tick orchestration, snapshots, light styles, stress entities |
-| `sim_world_internal.hpp` | Shared private entity-property and rotor-wash helpers |
+| `sim_world.cpp` | Lifecycle (`entt::registry` Pimpl), hierarchy, tick orchestration, snapshots, light styles, stress entities |
+| `sim_world_load.cpp` | BSP entity classification and component spawning (`SimWorld::load`) |
+| `sim_world_internal.hpp` | Shared private EnTT/component includes, entity-property, and rotor-wash helpers |
 | `sim_world_io.cpp` | Input dispatch, entity I/O, camera/fog/tonemap snapshots, physics outputs |
 | `sim_world_systems.cpp` | Timers/motion, buoyancy, fog interpolation, animation, choreography, audio events |
 | `sim_ai.cpp` | Scripted/ambient NPC behavior and interaction |
+| `sim_effects.cpp` | Native Source point/env effects (tesla, fire, steam, sparks) |
+| `sim_pcf.cpp` | Binary `.pcf` particle system emitter/operator simulation |
 | `sim_rope.cpp` | Rope setup, simulation, and snapshot integration |
 | `nav_graph.cpp` | Navigation graph queries and pathfinding |
 | `entity_io.cpp` | Timed entity event queue |
@@ -139,14 +143,31 @@ solver lives in `libs/physics/src/rope.cpp`. Physics runs three 60 Hz substeps p
 
 ### Scene loading and shared geometry
 
-`scene_builder.cpp` assembles `WorldScene` through the VFS and format parsers.
-`scene_cache.cpp` serializes it; the current `SLWC` version is **17**, defined by
-`k_scene_cache_version` in
+Scene assembly (`libs/scene/src/`) is split across five translation units sharing
+`scene_builder_internal.hpp`:
+
+| File | Responsibility |
+| --- | --- |
+| `scene_builder.cpp` | Top-level `build_world_scene` / `load_world_scene_from_vfs` orchestration and `.ain` loading |
+| `scene_builder_materials.cpp` | VMT/VTF/cubemap resolution, parallel texture decode flush, 2D skybox |
+| `scene_builder_geometry.cpp` | Worldspawn/brush face emission, lightmap packing, batch flattening, collision |
+| `scene_builder_props.cpp` | Static props (`.mdl`/`.vvd`/`.vtx`/`.vhv`), `prop_dynamic`, and NPC skeletons |
+| `scene_builder_effects.cpp` | `env_sprite`, native Source effects, `.pcf` particle systems, and ropes |
+
+`scene_cache.cpp` serializes `WorldScene`; the current `SLWC` version is **17**,
+defined by `k_scene_cache_version` in
 [scene_cache.hpp](../libs/scene/include/slw/scene/scene_cache.hpp).
 `lightmap_atlas.cpp` packs lightmaps, `skeleton_pose.cpp` evaluates skeletal poses,
 and `scene_ir.cpp` provides scene visibility helpers. Shared triangle BVH code is
 in `libs/core/src/triangle_bvh.cpp`; simulation-specific navigation/collision
 adapters are in `libs/sim/include/slw/sim/nav_collision.hpp`.
+
+### Applications, tools, and core build splits
+
+- `apps/daemon/src/`: `main.cpp` (Win32 entry point, CLI, tray/IPC callbacks), `daemon_loader.cpp` (`AsyncMapLoader`, VFS/cache/config helpers), `daemon_render.cpp` (`RenderRuntime`, render loop, re-init test), sharing `daemon_internal.hpp`.
+- `tools/viewer/src/`: `main.cpp` (window/Vulkan/sim loop) and `viewer_helpers.cpp/.hpp` (CLI parsing, BMP capture, `--preview-model` scene builder).
+- `libs/core/src/`: `toml_impl.cpp` compiles `toml++` once (`TOML_HEADER_ONLY=0`) for `config.cpp` and `map_override.cpp`.
+- `cmake/Dependencies.cmake`: `miniaudio` is fetched `EXCLUDE_FROM_ALL` so only `libs/audio/src/miniaudio_impl.c` compiles the stripped-down audio backend.
 
 ## Documentation map
 
