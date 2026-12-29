@@ -545,6 +545,62 @@ TEST_CASE("M10: Ground NPC hard collision prevents HECU shared-target and immova
         CHECK(min_dist >= 31.0f);
         CHECK(world.registry().get<slw::ecs::WorldTransform>(w_h).pos.x > 60.0f);
     }
+
+    // 3. Antlion worker is not steered off-path by non-blocking npc_antlion_grubs, and radial maker retries onto ground
+    {
+        slw::formats::EntityList list{};
+        list.entities.push_back(make_entity("npc_antlion_grub", "grub_near", { 0, 12, 0 }));
+        list.entities.push_back(make_entity("npc_antlion", "worker_walk", { -80, 0, 0 },
+                                            { { "spawnflags", "262144" }, { "target", "worker_goal" } }));
+        list.entities.push_back(make_entity("path_corner", "worker_goal", { 80, 0, 0 }));
+
+        // Narrow floor strip only covering x in [-100, 100], y in [-20, 20] (chasm outside)
+        slw::sim::NavCollisionBvh strip_bvh;
+        const std::vector<glm::vec3> strip_verts = {
+            { -100, -20, 0 }, { 100, -20, 0 }, { 100, 20, 0 },
+            { -100, -20, 0 }, { 100, 20, 0 },  { -100, 20, 0 },
+        };
+        strip_bvh.build_from_triangles(strip_verts);
+
+        list.entities.push_back(make_entity("npc_antlion", "ant_tpl", { 0, 0, 0 }, { { "spawnflags", "264192" } }));
+        list.entities.push_back(make_entity("npc_template_maker", "ant_mk", { 0, 0, 80 },
+                                            {
+                                                { "TemplateName", "ant_tpl" },
+                                                { "Radius", "128" },
+                                                { "MaxNPCCount", "4" },
+                                                { "MaxLiveChildren", "4" },
+                                                { "StartDisabled", "1" },
+                                            }));
+
+        slw::sim::SimWorld world;
+        world.load(list);
+        world.set_navigation_data({}, std::move(strip_bvh));
+
+        const entt::entity w_h = world.find_first_handle_by_target("worker_walk");
+        REQUIRE((w_h != entt::null));
+        for (int i = 0; i < 60; ++i)
+            world.step(slw::sim::k_sim_dt);
+        // Worker walked straight along y = 0 past grub_near without lateral deflection
+        const glm::vec3 wp = world.registry().get<slw::ecs::WorldTransform>(w_h).pos;
+        CHECK(wp.x > 55.0f);
+        CHECK(std::abs(wp.y) < 4.0f);
+
+        // Radial maker spawns must land grounded at z = 0 on the narrow strip (never floating at z = 80)
+        for (int s = 0; s < 3; ++s) {
+            world.dispatch_input("ant_mk", "Spawn");
+            world.step(slw::sim::k_sim_dt);
+        }
+        int spawned_ant_count = 0;
+        auto view = world.registry().view<const slw::ecs::WorldTransform, const slw::ecs::Visibility,
+                                          const slw::sim::NpcComponent>();
+        for (auto [h, wt, vis, npc] : view.each()) {
+            if (!vis.alive || npc.is_template || h == w_h) continue;
+            if (world.registry().any_of<slw::sim::AntlionGrubComponent>(h)) continue;
+            ++spawned_ant_count;
+            CHECK(wt.pos.z == doctest::Approx(0.0f).epsilon(1e-2));
+        }
+        CHECK(spawned_ant_count == 3);
+    }
 }
 
 TEST_CASE("M10: scripted_sequence, aiscripted_schedule, and path_corner") {

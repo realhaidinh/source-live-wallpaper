@@ -496,8 +496,10 @@ void SimWorld::load(const formats::EntityList& list, const std::vector<EntityBou
             npc.run_speed = is_heli ? 850.0f : (is_flyer ? 220.0f : (is_antlion ? 260.0f : 160.0f));
             npc.walk_ref_speed = npc.walk_speed;
             npc.run_ref_speed = npc.run_speed;
-            if (util::equals_ignore_case(class_name, "npc_antlion_grub") ||
-                util::equals_ignore_case(class_name, "npc_headcrab")) {
+            if (util::equals_ignore_case(class_name, "npc_antlion_grub")) {
+                npc.separation_radius = 0.0f;
+                npc.collision_radius = 0.0f;
+            } else if (util::equals_ignore_case(class_name, "npc_headcrab")) {
                 npc.collision_radius = 10.0f;
             } else if (util::equals_ignore_case(class_name, "npc_strider")) {
                 npc.collision_radius = 48.0f;

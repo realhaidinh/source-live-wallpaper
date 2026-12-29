@@ -507,17 +507,45 @@ entt::entity SimWorld::spawn_npc_from_maker(entt::entity maker_handle, bool forc
             spawn_angles = d_wt.angles;
             dest.next_available_time = m_sim_time + std::max(0.0f, dest.reuse_delay);
         }
-    } else if (maker->radius > 1.0f) {
-        const float angle = (static_cast<float>(next_random()) / 4294967296.0f) * 6.2831853f;
-        const float dist = std::sqrt(static_cast<float>(next_random()) / 4294967296.0f) * maker->radius;
-        spawn_pos.x += std::cos(angle) * dist;
-        spawn_pos.y += std::sin(angle) * dist;
+    }
+
+    bool spawn_grounded = false;
+    if (maker->radius > 1.0f && maker->destination_group.empty()) {
+        const glm::vec3 base_pos = spawn_pos;
+        if (tpl_npc->hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+            for (int attempt = 0; attempt < 8; ++attempt) {
+                const float angle = (static_cast<float>(next_random()) / 4294967296.0f) * 6.2831853f;
+                const float dist = std::sqrt(static_cast<float>(next_random()) / 4294967296.0f) * maker->radius;
+                glm::vec3 cand(base_pos.x + std::cos(angle) * dist, base_pos.y + std::sin(angle) * dist, base_pos.z);
+                if (auto hit = m_collision_bvh.trace_ground(cand, 48.0f, 192.0f)) {
+                    cand.z = hit->z;
+                    spawn_pos = cand;
+                    spawn_grounded = true;
+                    break;
+                }
+            }
+            if (!spawn_grounded) {
+                if (auto hit = m_collision_bvh.trace_ground(base_pos, 48.0f, 192.0f)) {
+                    spawn_pos = glm::vec3(base_pos.x, base_pos.y, hit->z);
+                    spawn_grounded = true;
+                } else if (auto hit = m_collision_bvh.trace_ground(tpl_npc->spawn_origin, 48.0f, 192.0f)) {
+                    spawn_pos = glm::vec3(tpl_npc->spawn_origin.x, tpl_npc->spawn_origin.y, hit->z);
+                    spawn_grounded = true;
+                }
+            }
+        } else {
+            const float angle = (static_cast<float>(next_random()) / 4294967296.0f) * 6.2831853f;
+            const float dist = std::sqrt(static_cast<float>(next_random()) / 4294967296.0f) * maker->radius;
+            spawn_pos.x += std::cos(angle) * dist;
+            spawn_pos.y += std::sin(angle) * dist;
+        }
     }
 
     // Ground the spawn point on solid world geometry
-    if (tpl_npc->hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
+    if (!spawn_grounded && tpl_npc->hull == NpcHullKind::Ground && !m_collision_bvh.empty()) {
         if (auto hit = m_collision_bvh.trace_ground(spawn_pos, 48.0f, 192.0f)) {
             spawn_pos.z = hit->z;
+            spawn_grounded = true;
         }
     }
 
@@ -1339,7 +1367,10 @@ void SimWorld::run_npc_navigation_system(float fdt) {
     if (fdt <= 0.0f) return;
 
     auto npc_disables_collision = [&](entt::entity eh, const NpcComponent& n) -> bool {
-        if (n.jumping || n.falling || m_registry.any_of<ecs::ParentLink>(eh)) return true;
+        if (n.jumping || n.falling || m_registry.any_of<ecs::ParentLink>(eh) ||
+            m_registry.any_of<AntlionGrubComponent>(eh)) {
+            return true;
+        }
         if (n.goal_kind == NpcGoalKind::ScriptedSequence && n.goal_entity != entt::null &&
             m_registry.valid(n.goal_entity)) {
             if (const auto* ss = m_registry.try_get<ScriptedSequenceComponent>(n.goal_entity);
