@@ -72,7 +72,7 @@ std::vector<std::byte> build_synthetic_vtf(uint32_t minor_ver, uint16_t width, u
     }
     if (minor_ver >= 3u) {
         const uint32_t num_res = 1u;
-        std::memcpy(out.data() + 76, &num_res, 4);
+        std::memcpy(out.data() + 68, &num_res, 4);
         // Resource 0: tag 0x30 0x00 0x00 (high-res image), flags 0, offset = header_size
         out[80] = std::byte{ 0x30 };
         out[81] = std::byte{ 0x00 };
@@ -1591,7 +1591,7 @@ TEST_CASE("VTF v7.3+ RSRC_SHEET sprite-sheet parsing (v0, v1, and malformed fall
         std::memcpy(out.data() + 63, &depth, 2);
 
         const uint32_t num_res = 2u;
-        std::memcpy(out.data() + 76, &num_res, 4);
+        std::memcpy(out.data() + 68, &num_res, 4);
         // Resource 0: high-res image (0x30, 0x00, 0x00)
         out[80] = std::byte{ 0x30 };
         std::memcpy(out.data() + 84, &header_size, 4);

@@ -350,7 +350,7 @@ std::vector<VtfSheetSequence> parse_vtf_sheet_resource(std::span<const std::byte
         return {};
     }
 
-    const uint32_t num_resources = util::read_le<uint32_t>(vtf_bytes, 76u);
+    const uint32_t num_resources = util::read_le<uint32_t>(vtf_bytes, 68u);
     if (num_resources > k_max_vtf_resources || !util::has_array_range(h.header_size, 80u, num_resources, 8u) ||
         !util::has_array_range(vtf_bytes, 80u, num_resources, 8u)) {
         return {};
@@ -624,7 +624,7 @@ Result<VtfHeader> inspect_vtf_header(std::span<const std::byte> vtf_bytes) {
         if (h.header_size < 80 || vtf_bytes.size() < 80) {
             return make_error(ErrorCode::OutOfBounds, "VTF v7.3+ header smaller than 80 bytes");
         }
-        const uint32_t num_resources = util::read_le<uint32_t>(vtf_bytes, 76);
+        const uint32_t num_resources = util::read_le<uint32_t>(vtf_bytes, 68);
         if (num_resources > k_max_vtf_resources) {
             return make_error(ErrorCode::InvalidFormat, "VTF resource count {} exceeds safety cap", num_resources);
         }

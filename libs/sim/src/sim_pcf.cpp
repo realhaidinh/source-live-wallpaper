@@ -214,7 +214,8 @@ void SimWorld::run_pcf_system(float fdt) {
             case formats::PcfInitKind::SequenceRandom: {
                 const int32_t lo = std::min(init.int_min, init.int_max);
                 const int32_t hi = std::max(init.int_min, init.int_max);
-                p.sequence_index = lo + static_cast<int32_t>(next_random() % static_cast<uint32_t>(hi - lo + 1));
+                const uint64_t span = static_cast<uint64_t>(static_cast<int64_t>(hi) - static_cast<int64_t>(lo)) + 1ull;
+                p.sequence_index = static_cast<int32_t>(static_cast<int64_t>(lo) + static_cast<int64_t>(next_random() % span));
                 break;
             }
             case formats::PcfInitKind::Unknown:
@@ -410,8 +411,9 @@ void SimWorld::run_pcf_system(float fdt) {
                 if (!inst.initial_emitted) {
                     inst.initial_emitted = true;
                     if (def.initial_particles > 0) {
+                        const int32_t clamped_init = std::min(def.initial_particles, static_cast<int32_t>(max_p));
                         const int32_t count = std::max<int32_t>(
-                            1, static_cast<int32_t>(std::round(static_cast<float>(def.initial_particles) * rate_scale)));
+                            1, static_cast<int32_t>(std::round(static_cast<float>(clamped_init) * rate_scale)));
                         for (int32_t n = 0; n < count && inst.particles.size() < max_p; ++n) {
                             spawn_one_particle(binding, cp_pos, cp_rot, inst);
                         }
@@ -434,8 +436,9 @@ void SimWorld::run_pcf_system(float fdt) {
                         if (!inst.emitter_fired[ei] && inst.elapsed + 1e-5f >= em.start_time) {
                             inst.emitter_fired[ei] = true;
                             if (em.num_to_emit > 0) {
+                                const int32_t clamped_emit = std::min(em.num_to_emit, static_cast<int32_t>(max_p));
                                 const int32_t count = std::max<int32_t>(
-                                    1, static_cast<int32_t>(std::round(static_cast<float>(em.num_to_emit) * rate_scale)));
+                                    1, static_cast<int32_t>(std::round(static_cast<float>(clamped_emit) * rate_scale)));
                                 for (int32_t n = 0; n < count && inst.particles.size() < max_p; ++n) {
                                     spawn_one_particle(binding, cp_pos, cp_rot, inst);
                                 }
