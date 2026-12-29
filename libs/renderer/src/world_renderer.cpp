@@ -570,6 +570,9 @@ void WorldRenderer::Impl::destroy_pipelines() {
     for (size_t i = 0; i < monitor_world_translucent_pipe.size(); ++i) {
         kill(monitor_world_translucent_pipe[i], vk_monitor_world_translucent_pipe[i]);
     }
+    for (size_t i = 0; i < monitor_world_translucent_cull_back_pipe.size(); ++i) {
+        kill(monitor_world_translucent_cull_back_pipe[i], vk_monitor_world_translucent_cull_back_pipe[i]);
+    }
     for (size_t i = 0; i < monitor_prop_translucent_pipe.size(); ++i) {
         kill(monitor_prop_translucent_pipe[i], vk_monitor_prop_translucent_pipe[i]);
         kill(monitor_skinned_translucent_pipe[i], vk_monitor_skinned_translucent_pipe[i]);
@@ -1197,6 +1200,18 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
                 !r) {
                 shutdown();
                 return r;
+            }
+            // As in the main pass, decals stay two-sided. Alpha and additive brushes honor $nocull.
+            if (i < m_impl->monitor_world_translucent_cull_back_pipe.size()) {
+                d.cull_mode = rhi::CullMode::Back;
+                if (auto r = assign_pipe(m_impl->monitor_world_translucent_cull_back_pipe[i],
+                                         m_impl->vk_monitor_world_translucent_cull_back_pipe[i],
+                                         rhi.create_graphics_pipeline(d));
+                    !r) {
+                    shutdown();
+                    return r;
+                }
+                d.cull_mode = rhi::CullMode::None;
             }
         }
         for (size_t i = 0; i < world_mon_blends.size(); ++i) {

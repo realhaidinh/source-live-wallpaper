@@ -8,10 +8,28 @@
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <span>
 #include <thread>
 #include <vector>
 
+namespace {
+
+void check_payload_boundaries(const std::vector<std::byte>& bytes, auto deserialize) {
+    CAPTURE(bytes.size());
+    REQUIRE_FALSE(bytes.empty());
+    for (size_t length = 0; length < bytes.size(); ++length) {
+        CAPTURE(length);
+        CHECK_FALSE(deserialize(std::span(bytes).first(length)).has_value());
+    }
+    auto extended = bytes;
+    extended.push_back(std::byte{ 0 });
+    CHECK_FALSE(deserialize(extended).has_value());
+}
+
+} // namespace
+
 TEST_CASE("IPC frame encoding, decoding, and 1 MiB cap enforcement (M8)") {
+    CHECK(slw::ipc::k_protocol_version == 3u);
     const auto payload = slw::ipc::serialize_load_map(slw::ipc::LoadMapPayload{ "background03", true });
     auto encoded = slw::ipc::encode_frame(slw::ipc::MsgType::LoadMap, payload, slw::ipc::k_flag_none);
     REQUIRE(encoded.has_value());
@@ -75,17 +93,9 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(tel_out->probe_count == 128u);
     CHECK(tel_out->audio_active_voices == 7u);
 
-    // Backward-compatible legacy TelemetryPayload without trailing 11-byte audio stats + 8-byte empty game strings
-    constexpr size_t k_empty_game_tail = sizeof(uint32_t) * 2u;
-    REQUIRE(tel_bytes.size() > 11u + k_empty_game_tail);
-    auto legacy_tel = slw::ipc::deserialize_telemetry(
-        std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - (11u + k_empty_game_tail)));
-    REQUIRE(legacy_tel.has_value());
-    CHECK(legacy_tel->current_map == "background02");
-    CHECK(legacy_tel->steam_audio_active == false);
-    CHECK(legacy_tel->probe_count == 0u);
-    CHECK(legacy_tel->current_game.empty());
-    CHECK(legacy_tel->current_game_dir.empty());
+    CHECK(tel_out->current_game.empty());
+    CHECK(tel_out->current_game_dir.empty());
+    check_payload_boundaries(tel_bytes, slw::ipc::deserialize_telemetry);
 
     // ConfigData with custom GraphicsConfig
     slw::Config cfg{};
@@ -110,37 +120,21 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     REQUIRE(cfg_out->camera_override.has_value());
     CHECK(cfg_out->camera_override->fov == doctest::Approx(85.0f));
     CHECK(cfg_out->graphics == cfg.graphics);
+    CHECK(cfg_out->game.empty());
+    check_payload_boundaries(cfg_bytes, slw::ipc::deserialize_config_data);
 
     cfg.game = "bms";
     const auto game_bytes = slw::ipc::serialize_config_data(cfg);
     auto game_cfg = slw::ipc::deserialize_config_data(game_bytes);
     REQUIRE(game_cfg.has_value());
     CHECK(game_cfg->game == "bms");
-    CHECK_FALSE(slw::ipc::deserialize_config_data(std::span(game_bytes).first(game_bytes.size() - 1)).has_value());
+    CHECK(game_bytes.size() == cfg_bytes.size() + cfg.game.size());
+    check_payload_boundaries(game_bytes, slw::ipc::deserialize_config_data);
 
-    // Legacy ConfigData without trailing 8 graphics bytes + 7 audio bytes + 1 pause_when_occluded byte + 3 enh bytes + 18 audio-upgrade bytes + 1 rt_mat_refl byte
-    constexpr size_t k_audio_upgrade_tail = 18u + 1u;
-    constexpr size_t k_post_gfx_tail = 7u + 1u + 3u + k_audio_upgrade_tail;
-    REQUIRE(cfg_bytes.size() > 8u + k_post_gfx_tail);
-    auto legacy_cfg = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (8u + k_post_gfx_tail)));
-    REQUIRE(legacy_cfg.has_value());
-    CHECK(legacy_cfg->graphics == slw::graphics_preset_config(slw::QualityPreset::High));
-    CHECK(legacy_cfg->enable_audio == true);
-    CHECK(legacy_cfg->pause_when_occluded == true);
-
-    // Legacy 7-byte GraphicsConfig (no water_reflection_quality, audio, or pause_when_occluded)
-    auto legacy7_cfg = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (1u + k_post_gfx_tail)));
-    REQUIRE(legacy7_cfg.has_value());
-    CHECK(legacy7_cfg->graphics.water_detail == cfg.graphics.water_detail);
-    CHECK(legacy7_cfg->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
-    CHECK(legacy7_cfg->pause_when_occluded == true);
-
-    // Corrupted graphics enum byte is rejected
-    auto bad_cfg_bytes = cfg_bytes;
-    bad_cfg_bytes[cfg_bytes.size() - 1u - k_post_gfx_tail] = std::byte{ 99 };
-    auto bad_cfg = slw::ipc::deserialize_config_data(bad_cfg_bytes);
+    // Corrupted graphics enum byte is rejected.
+    auto bad_cfg_input = cfg;
+    bad_cfg_input.graphics.water_reflection_quality = static_cast<slw::WaterReflectionQuality>(99);
+    auto bad_cfg = slw::ipc::deserialize_config_data(slw::ipc::serialize_config_data(bad_cfg_input));
     CHECK(!bad_cfg.has_value());
     if (!bad_cfg.has_value()) {
         CHECK(bad_cfg.error().code == slw::ErrorCode::InvalidFormat);
@@ -179,31 +173,7 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
     CHECK(sg_rt_out->graphics.water_detail == slw::WaterDetail::RayTraced);
     CHECK(sg_rt_out->graphics.rt_material_reflections == true);
 
-    // Legacy 12-byte SetGraphics payload (no rt_material_reflections byte) defaults rt_material_reflections to false
-    std::vector<std::byte> legacy12_sg(sg_rt_bytes.begin(), sg_rt_bytes.begin() + 11);
-    legacy12_sg.push_back(sg_rt_bytes.back());
-    auto legacy12_sg_out = slw::ipc::deserialize_set_graphics(legacy12_sg);
-    REQUIRE(legacy12_sg_out.has_value());
-    CHECK(legacy12_sg_out->graphics.rt_material_reflections == false);
-    CHECK(legacy12_sg_out->persist == true);
-
-    // Legacy 9-byte SetGraphics payload (no shadows/volumetrics/bloom) defaults those to Off/Off/false
-    std::vector<std::byte> legacy9_sg(sg_bytes.begin(), sg_bytes.begin() + 8);
-    legacy9_sg.push_back(sg_bytes.back());
-    auto legacy9_sg_out = slw::ipc::deserialize_set_graphics(legacy9_sg);
-    REQUIRE(legacy9_sg_out.has_value());
-    CHECK(legacy9_sg_out->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
-    CHECK(legacy9_sg_out->graphics.shadow_quality == slw::ShadowQuality::Off);
-    CHECK(legacy9_sg_out->graphics.volumetric_quality == slw::VolumetricQuality::Off);
-    CHECK(legacy9_sg_out->graphics.enable_bloom == false);
-
-    // Legacy 8-byte SetGraphics payload defaults water_reflection_quality to High
-    std::vector<std::byte> legacy_sg(sg_bytes.begin(), sg_bytes.begin() + 7);
-    legacy_sg.push_back(sg_bytes.back());
-    auto legacy_sg_out = slw::ipc::deserialize_set_graphics(legacy_sg);
-    REQUIRE(legacy_sg_out.has_value());
-    CHECK(legacy_sg_out->graphics.water_reflection_quality == slw::WaterReflectionQuality::High);
-    CHECK(legacy_sg_out->persist == true);
+    check_payload_boundaries(sg_rt_bytes, slw::ipc::deserialize_set_graphics);
 
     for (size_t i = 0; i < 12u; ++i) {
         auto mutated = sg_bytes;
@@ -214,7 +184,6 @@ TEST_CASE("IPC payload serialization round-trip (M8)") {
             CHECK(res.error().code == slw::ErrorCode::InvalidFormat);
         }
     }
-    CHECK(!slw::ipc::deserialize_set_graphics(std::span<const std::byte>(sg_bytes.data(), 3u)).has_value());
 
     // MapList & MonitorList
     std::vector<std::string> maps = { "background01", "background02", "d1_trainstation_01" };
@@ -310,7 +279,7 @@ TEST_CASE("IPC list deserializers reject truncated huge counts") {
     CHECK(!slw::ipc::deserialize_monitor_list(buf).has_value());
 }
 
-TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigData") {
+TEST_CASE("IPC SetAudio, ConfigData and SetSettings round-trip and validation") {
     slw::ipc::SetAudioPayload in{};
     in.enable_audio = false;
     in.audio_volume = 0.35f;
@@ -335,9 +304,6 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad)).has_value());
     bad.audio_volume = std::numeric_limits<float>::quiet_NaN();
     CHECK(!slw::ipc::deserialize_set_audio(slw::ipc::serialize_set_audio(bad)).has_value());
-
-    // Truncated payload rejected
-    CHECK(!slw::ipc::deserialize_set_audio(std::span<const std::byte>(encoded.data(), 3)).has_value());
 
     // Extended SetAudio round-trip with category volumes, output mode, and acoustics quality
     slw::ipc::SetAudioPayload ext{};
@@ -364,16 +330,7 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(ext_decoded->audio_output_mode == slw::AudioOutputMode::Speakers);
     CHECK(ext_decoded->audio_acoustics_quality == slw::AcousticsQuality::Low);
 
-    // Backward-compatible legacy 8-byte SetAudio payload defaults new fields
-    auto legacy_sa = slw::ipc::deserialize_set_audio(std::span<const std::byte>(ext_encoded.data(), 8u));
-    REQUIRE(legacy_sa.has_value());
-    CHECK(legacy_sa->audio_volume == doctest::Approx(0.7f));
-    CHECK(legacy_sa->audio_ambience_volume == doctest::Approx(1.0f));
-    CHECK(legacy_sa->audio_music_volume == doctest::Approx(0.8f));
-    CHECK(legacy_sa->audio_sfx_volume == doctest::Approx(1.0f));
-    CHECK(legacy_sa->audio_dialogue_volume == doctest::Approx(1.0f));
-    CHECK(legacy_sa->audio_output_mode == slw::AudioOutputMode::Headphones);
-    CHECK(legacy_sa->audio_acoustics_quality == slw::AcousticsQuality::High);
+    check_payload_boundaries(ext_encoded, slw::ipc::deserialize_set_audio);
 
     // Out-of-range category float and invalid enum rejected in SetAudio
     {
@@ -426,58 +383,9 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(cfg_dec->audio_output_mode == slw::AudioOutputMode::Speakers);
     CHECK(cfg_dec->audio_acoustics_quality == slw::AcousticsQuality::Off);
 
-    // Backward-compatible ConfigData without trailing 1-byte rt_material_reflections defaults it to false
-    REQUIRE(cfg_bytes.size() > 1u);
-    auto pre_rt_dec = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - 1u));
-    REQUIRE(pre_rt_dec.has_value());
-    CHECK(pre_rt_dec->graphics.rt_material_reflections == false);
+    check_payload_boundaries(cfg_bytes, slw::ipc::deserialize_config_data);
 
-    // Backward-compatible ConfigData without trailing 18-byte audio upgrade + 1-byte rt_material_reflections defaults new fields
-    constexpr size_t k_upgrade_bytes = 18u + 1u;
-    REQUIRE(cfg_bytes.size() > k_upgrade_bytes);
-    auto pre_upgrade_dec = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - k_upgrade_bytes));
-    REQUIRE(pre_upgrade_dec.has_value());
-    CHECK(pre_upgrade_dec->graphics.enable_bloom == true);
-    CHECK(pre_upgrade_dec->audio_ambience_volume == doctest::Approx(1.0f));
-    CHECK(pre_upgrade_dec->audio_music_volume == doctest::Approx(0.8f));
-    CHECK(pre_upgrade_dec->audio_sfx_volume == doctest::Approx(1.0f));
-    CHECK(pre_upgrade_dec->audio_dialogue_volume == doctest::Approx(1.0f));
-    CHECK(pre_upgrade_dec->audio_output_mode == slw::AudioOutputMode::Headphones);
-    CHECK(pre_upgrade_dec->audio_acoustics_quality == slw::AcousticsQuality::High);
-
-    // Backward-compatible ConfigData without trailing 3-byte graphics enhancement + 18-byte audio upgrade
-    REQUIRE(cfg_bytes.size() > 3u + k_upgrade_bytes);
-    auto pre_enh_dec = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (3u + k_upgrade_bytes)));
-    REQUIRE(pre_enh_dec.has_value());
-    CHECK(pre_enh_dec->pause_when_occluded == false);
-    CHECK(pre_enh_dec->graphics.shadow_quality == slw::ShadowQuality::Off);
-    CHECK(pre_enh_dec->graphics.volumetric_quality == slw::VolumetricQuality::Off);
-    CHECK(pre_enh_dec->graphics.enable_bloom == false);
-
-    // Backward-compatible ConfigData without trailing 1-byte pause_when_occluded + 3-byte enh + 18-byte audio upgrade
-    REQUIRE(cfg_bytes.size() > 4u + k_upgrade_bytes);
-    auto pre_pwo_dec = slw::ipc::deserialize_config_data(
-        std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (4u + k_upgrade_bytes)));
-    REQUIRE(pre_pwo_dec.has_value());
-    CHECK(pre_pwo_dec->enable_audio == false);
-    CHECK(pre_pwo_dec->pause_when_occluded == true);
-
-    // Backward-compatible legacy ConfigData without trailing 7-byte audio + 1-byte pwo + 3-byte enh + 18-byte upgrade
-    REQUIRE(cfg_bytes.size() > 11u + k_upgrade_bytes);
-    auto legacy_span = std::span<const std::byte>(cfg_bytes.data(), cfg_bytes.size() - (11u + k_upgrade_bytes));
-    auto legacy_dec = slw::ipc::deserialize_config_data(legacy_span);
-    REQUIRE(legacy_dec.has_value());
-    CHECK(legacy_dec->map == "background02");
-    CHECK(legacy_dec->enable_audio == true);
-    CHECK(legacy_dec->audio_volume == doctest::Approx(0.5f));
-    CHECK(legacy_dec->auto_mute_other_audio == true);
-    CHECK(legacy_dec->mute_when_paused == true);
-    CHECK(legacy_dec->pause_when_occluded == true);
-
-    // SetSettings round-trip and backward compatibility for pause_when_occluded
+    // SetSettings round-trip
     slw::ipc::SetSettingsPayload ss{};
     ss.exposure = 1.5f;
     ss.pause_on_battery = false;
@@ -492,14 +400,10 @@ TEST_CASE("IPC SetAudio round-trip, validation, and backward-compatible ConfigDa
     CHECK(ss_dec->pause_when_occluded == false);
     CHECK(ss_dec->pause_on_battery == false);
 
-    // Legacy SetSettings without trailing 1-byte pause_when_occluded defaults to true
-    auto ss_legacy = slw::ipc::deserialize_set_settings(
-        std::span<const std::byte>(ss_bytes.data(), ss_bytes.size() - 1u));
-    REQUIRE(ss_legacy.has_value());
-    CHECK(ss_legacy->pause_when_occluded == true);
+    check_payload_boundaries(ss_bytes, slw::ipc::deserialize_set_settings);
 }
 
-TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds checks") {
+TEST_CASE("IPC multi-game protocol round-trip and bounds checks") {
     // MsgType::ListGames / MsgType::GameList frame encoding & GameList round-trip
     const std::vector<slw::ipc::GameEntry> games = {
         { "hl2", "Half-Life 2", "E:/Steam/Half-Life 2/hl2", false },
@@ -540,7 +444,7 @@ TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds 
     REQUIRE(gl_empty.has_value());
     CHECK(gl_empty->empty());
 
-    // ListMapsPayload round-trip & empty span legacy caller support
+    // ListMapsPayload round-trip
     slw::ipc::ListMapsPayload lmp{};
     lmp.game = "bms";
     lmp.game_dir = "";
@@ -550,12 +454,15 @@ TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds 
     CHECK(lmp_out->game == "bms");
     CHECK(lmp_out->game_dir.empty());
 
-    auto lmp_legacy = slw::ipc::deserialize_list_maps({});
-    REQUIRE(lmp_legacy.has_value());
-    CHECK(lmp_legacy->game.empty());
-    CHECK(lmp_legacy->game_dir.empty());
+    check_payload_boundaries(lmp_bytes, slw::ipc::deserialize_list_maps);
+    const auto default_maps = slw::ipc::serialize_list_maps({});
+    REQUIRE(default_maps.size() == 2u * sizeof(uint32_t));
+    auto default_request = slw::ipc::deserialize_list_maps(default_maps);
+    REQUIRE(default_request.has_value());
+    CHECK(default_request->game.empty());
+    CHECK(default_request->game_dir.empty());
 
-    // LoadMapPayload round-trip with game / game_dir and legacy backward compatibility
+    // LoadMapPayload round-trip with game / game_dir
     slw::ipc::LoadMapPayload lm{};
     lm.map_name = "background16";
     lm.persist = true;
@@ -569,15 +476,7 @@ TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds 
     CHECK(lm_out->game == "bms");
     CHECK(lm_out->game_dir.empty());
 
-    // Legacy LoadMapPayload without trailing game/game_dir (4 + 12 + 1 = 17 bytes)
-    constexpr size_t k_legacy_lm_size = sizeof(uint32_t) + 12u + 1u;
-    REQUIRE(lm_bytes.size() > k_legacy_lm_size);
-    auto lm_legacy = slw::ipc::deserialize_load_map(std::span<const std::byte>(lm_bytes.data(), k_legacy_lm_size));
-    REQUIRE(lm_legacy.has_value());
-    CHECK(lm_legacy->map_name == "background16");
-    CHECK(lm_legacy->persist == true);
-    CHECK(lm_legacy->game.empty());
-    CHECK(lm_legacy->game_dir.empty());
+    check_payload_boundaries(lm_bytes, slw::ipc::deserialize_load_map);
 
     // TelemetryPayload round-trip with current_game / current_game_dir
     slw::ipc::TelemetryPayload tel{};
@@ -592,15 +491,7 @@ TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds 
     CHECK(tel_out->current_game == "bms");
     CHECK(tel_out->current_game_dir == "E:/Steam/Black Mesa/bms");
 
-    // Legacy TelemetryPayload with audio stats but without trailing current_game / current_game_dir
-    const size_t game_tail_bytes = sizeof(uint32_t) + tel.current_game.size() + sizeof(uint32_t) + tel.current_game_dir.size();
-    REQUIRE(tel_bytes.size() > game_tail_bytes);
-    auto tel_pre_game = slw::ipc::deserialize_telemetry(
-        std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - game_tail_bytes));
-    REQUIRE(tel_pre_game.has_value());
-    CHECK(tel_pre_game->current_map == "background16");
-    CHECK(tel_pre_game->current_game.empty());
-    CHECK(tel_pre_game->current_game_dir.empty());
+    check_payload_boundaries(tel_bytes, slw::ipc::deserialize_telemetry);
 
     // Truncated-buffer & huge-count rejection tests
     CHECK(!slw::ipc::deserialize_game_list(std::span<const std::byte>(gl_bytes.data(), gl_bytes.size() - 1u))
@@ -612,16 +503,4 @@ TEST_CASE("IPC multi-game protocol round-trip, legacy compatibility, and bounds 
         std::memcpy(buf.data(), &huge_games, sizeof(huge_games));
         CHECK(!slw::ipc::deserialize_game_list(buf).has_value());
     }
-
-    CHECK(!slw::ipc::deserialize_list_maps(std::span<const std::byte>(lmp_bytes.data(), lmp_bytes.size() - 1u))
-               .has_value());
-    CHECK(!slw::ipc::deserialize_list_maps(std::span<const std::byte>(lmp_bytes.data(), 2u)).has_value());
-
-    CHECK(!slw::ipc::deserialize_load_map(std::span<const std::byte>(lm_bytes.data(), lm_bytes.size() - 1u))
-               .has_value());
-    CHECK(!slw::ipc::deserialize_load_map(std::span<const std::byte>(lm_bytes.data(), 2u)).has_value());
-
-    CHECK(!slw::ipc::deserialize_telemetry(std::span<const std::byte>(tel_bytes.data(), tel_bytes.size() - 1u))
-               .has_value());
-    CHECK(!slw::ipc::deserialize_telemetry(std::span<const std::byte>(tel_bytes.data(), 8u)).has_value());
 }

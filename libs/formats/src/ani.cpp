@@ -475,6 +475,16 @@ void merge_included_skeleton(ParsedSkeleton& dst, const ParsedSkeleton& src) {
         bone_map[sb] = dst.find_bone(src.bones[sb].name);
     }
 
+    // Source keeps the first definition and drops attachments without a matching root bone.
+    for (const auto& attachment : src.attachments) {
+        if (dst.attachments.size() >= k_max_model_attachments) break;
+        if (attachment.bone < 0 || static_cast<size_t>(attachment.bone) >= bone_map.size()) continue;
+        const int32_t bone = bone_map[static_cast<size_t>(attachment.bone)];
+        if (bone < 0 || dst.find_attachment(attachment.name) >= 0) continue;
+        dst.attachments.push_back(attachment);
+        dst.attachments.back().bone = bone;
+    }
+
     // 2. Merge pose parameters (deduplicate by name).
     std::vector<int32_t> pose_map(src.pose_params.size(), -1);
     for (size_t sp = 0; sp < src.pose_params.size(); ++sp) {
@@ -891,7 +901,8 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
     // 1b. Local Attachments (mstudioattachment_t: 92 bytes, numlocalattachments @ 240, localattachmentindex @ 244)
     const int32_t num_attachments = util::read_le<int32_t>(mdl_bytes, 240);
     const int32_t attachment_index = util::read_le<int32_t>(mdl_bytes, 244);
-    if (num_attachments > 0 && num_attachments <= 256 && attachment_index >= 0 &&
+    if (num_attachments > 0 && static_cast<size_t>(num_attachments) <= k_max_model_attachments &&
+        attachment_index >= 0 &&
         util::has_array_range(mdl_bytes, static_cast<size_t>(attachment_index), static_cast<size_t>(num_attachments),
                               k_mdl_attachment_size)) {
         out.attachments.reserve(static_cast<size_t>(num_attachments));
@@ -903,6 +914,8 @@ Result<ParsedSkeleton> parse_model_skeleton(std::string_view model_path, std::sp
             if (abs_name >= 0 && static_cast<size_t>(abs_name) < mdl_bytes.size()) {
                 ad.name = util::read_cstr_bounded(mdl_bytes, static_cast<size_t>(abs_name));
             }
+            constexpr uint32_t k_attachment_flag_world_align = 0x10000u;
+            ad.world_align = (util::read_le<uint32_t>(mdl_bytes, ao + 4) & k_attachment_flag_world_align) != 0u;
             const int32_t local_bone = util::read_le<int32_t>(mdl_bytes, ao + 8);
             ad.bone = (local_bone >= 0 && local_bone < num_bones) ? local_bone : -1;
             // Source matrix3x4_t is row-major (3 rows x 4 floats) starting at ao + 12.

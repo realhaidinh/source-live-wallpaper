@@ -175,7 +175,7 @@ private:
     uint32_t intern_light_style_pattern(std::string_view pattern);
     void run_npc_maker_system();
     void run_act_busy_system();
-    void run_scripted_sequence_system();
+    void run_scripted_sequence_system(float fdt);
     void run_ambient_fsm_system();
     void run_bird_system(float fdt);
     void run_npc_navigation_system(float fdt);

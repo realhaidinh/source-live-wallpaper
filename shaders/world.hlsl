@@ -244,9 +244,7 @@ float4 PSMain(VSOutput input) : SV_Target0
 
     if ((wd.flags & SLW_MAT_DECAL_MODULATE) != 0u)
     {
-        // Source DecalModulate: 2 * src * dst where 0.5 is neutral (no lightmap or fog washout).
-        float3 modRgb = lerp(float3(0.5f, 0.5f, 0.5f), baseRgb, saturate(outAlpha));
-        return float4(modRgb, 1.0f);
+        return ModulateOutput(baseRgb, outAlpha, wd.flags);
     }
 
     if ((wd.flags & SLW_MAT_HAS_DETAIL) != 0u)

@@ -19,6 +19,36 @@
 #include <cmath>
 #include <thread>
 
+TEST_CASE("World-aligned attachments rotate their position but preserve world axes") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "prop_dynamic" "targetname" "root" "origin" "10 0 0" "angles" "0 90 0"}
+{"classname" "info_target" "targetname" "child" "parentname" "root"}
+)");
+    REQUIRE(entities.has_value());
+    slw::formats::ParsedSkeleton skeleton{};
+    skeleton.bones.emplace_back().pos = { 2, 0, 0 };
+    auto& attachment = skeleton.attachments.emplace_back();
+    attachment.name = "socket";
+    attachment.local_pos = { 3, 0, 0 };
+    attachment.world_align = true;
+    SUBCASE("bone space") { attachment.bone = 0; }
+    SUBCASE("model space") { attachment.bone = -1; }
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    world.dispatch_input("child", "SetParentAttachment", "socket");
+    slw::sim::EntitySkeletonBinding binding{};
+    binding.entity_id = world.find_first_entity_by_target("root");
+    binding.skeleton_index = 0;
+    world.set_skeleton_data({ &skeleton, 1 }, { &binding, 1 });
+    world.step();
+    const auto child = world.find_first_handle_by_target("child");
+    REQUIRE((child != entt::null));
+    const auto& wt = world.registry().get<slw::ecs::WorldTransform>(child);
+    CHECK(wt.pos.x == doctest::Approx(10.0f));
+    CHECK(wt.pos.y == doctest::Approx(attachment.bone == 0 ? 5.0f : 3.0f));
+    CHECK(std::abs(wt.rot.w) == doctest::Approx(1.0f));
+}
+
 TEST_CASE("Vertical tracktrains preserve piston orientation with no-pitch spawn flag") {
     const auto entities = slw::formats::parse_entity_lump(R"(
 {"classname" "path_track" "targetname" "bottom" "target" "top" "origin" "0 0 0"}

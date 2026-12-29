@@ -14,6 +14,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 
 using namespace slw;
@@ -340,10 +341,56 @@ TEST_CASE("M9: SimWorld prop_dynamic SetAnimation, crossfade, OnAnimationDone, a
     CHECK(mc.value == doctest::Approx(1.0f));
 }
 
-TEST_CASE("M9: SceneCache v3 round-trip preserves skeletons and skinned geometry") {
+TEST_CASE("MDL attachments preserve world alignment and remap included bones by name") {
+    constexpr int32_t k_bone = 408;
+    constexpr int32_t k_attachment = k_bone + 216;
+    std::vector<std::byte> mdl(k_attachment + 92 + 9);
+    std::memcpy(mdl.data(), "IDST", 4);
+    auto put = [&](size_t offset, int32_t value) {
+        std::memcpy(mdl.data() + offset, &value, sizeof(value));
+    };
+    put(4, 48);
+    put(156, 1);
+    put(160, k_bone);
+    put(k_bone, k_attachment + 92 - k_bone);
+    put(k_bone + 4, -1);
+    put(240, 1);
+    put(244, k_attachment);
+    put(k_attachment, 96);
+    put(k_attachment + 4, 0x10000);
+    const float matrix[12] = { 0, -1, 0, 3, 1, 0, 0, 4, 0, 0, 1, 5 };
+    std::memcpy(mdl.data() + k_attachment + 12, matrix, sizeof(matrix));
+    std::memcpy(mdl.data() + k_attachment + 92, "ARM\0grip", 9);
+    auto parsed = formats::parse_model_skeleton("models/child.mdl", mdl);
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->attachments.size() == 1u);
+    CHECK(parsed->attachments[0].world_align);
+    CHECK(parsed->attachments[0].bone == 0);
+    CHECK(parsed->attachments[0].local_pos == glm::vec3(3, 4, 5));
+    CHECK((parsed->attachments[0].local_rot * glm::vec3(1, 0, 0)).y == doctest::Approx(1.0f));
+
+    auto root = make_synthetic_skeleton();
+    root.attachments.push_back({ "local", 0 });
+    root.include_models.push_back({ "", "models/child.mdl" });
+    parsed->attachments.push_back({ "LOCAL", 0 });
+    parsed->bones.emplace_back().name = "missing";
+    parsed->attachments.push_back({ "unmapped", 1 });
+    formats::SkeletonIncludeCache cache;
+    cache.parsed_includes.emplace("models/child.mdl", std::make_shared<formats::ParsedSkeleton>(std::move(*parsed)));
+    vfs::FileSystem fs;
+    formats::merge_model_skeleton_includes(fs, root, &cache);
+    REQUIRE(root.attachments.size() == 2u);
+    CHECK(root.attachments[0].bone == 0);
+    CHECK(root.find_attachment("GRIP") == 1);
+    CHECK(root.attachments[1].bone == 1);
+    CHECK(root.attachments[1].world_align);
+}
+
+TEST_CASE("M9: SceneCache round-trip preserves skeletons, attachments and skinned geometry") {
     scene::WorldScene src{};
     src.map_name = "test_skinned_cache";
     src.skeletons.push_back(make_synthetic_skeleton());
+    src.skeletons[0].attachments.push_back({ "grip", 1, { 1, 2, 3 }, { 0, 0, 1, 0 }, true });
     scene::SkinnedVertex sv{};
     sv.position = glm::vec3(1.0f, 2.0f, 3.0f);
     sv.normal = glm::vec3(0.0f, 0.0f, 1.0f);
@@ -366,6 +413,13 @@ TEST_CASE("M9: SceneCache v3 round-trip preserves skeletons and skinned geometry
     REQUIRE(load_res.has_value());
     REQUIRE(load_res->skeletons.size() == 1u);
     CHECK(load_res->skeletons[0].bones.size() == 2u);
+    REQUIRE(load_res->skeletons[0].attachments.size() == 1u);
+    const auto& grip = load_res->skeletons[0].attachments.front();
+    CHECK(grip.name == "grip");
+    CHECK(grip.bone == 1);
+    CHECK(grip.local_pos == glm::vec3(1, 2, 3));
+    CHECK(grip.local_rot == glm::quat(0, 0, 1, 0));
+    CHECK(grip.world_align);
     CHECK(load_res->skeletons[0].sequences.size() == 5u);
     CHECK(load_res->skeletons[0].pose_params.size() == 1u);
     REQUIRE(load_res->skinned_vertices.size() == 3u);

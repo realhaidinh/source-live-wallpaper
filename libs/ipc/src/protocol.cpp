@@ -22,7 +22,7 @@ void write_graphics_config(util::BinaryWriter& w, const GraphicsConfig& g) {
     w.write_pod(static_cast<uint8_t>(g.water_reflection_quality));
 }
 
-bool read_graphics_config(util::BinaryReader& r, GraphicsConfig& g, bool read_ext = true) {
+bool read_graphics_config(util::BinaryReader& r, GraphicsConfig& g) {
     uint8_t res = 0;
     uint8_t aa = 0;
     uint8_t tf = 0;
@@ -42,13 +42,9 @@ bool read_graphics_config(util::BinaryReader& r, GraphicsConfig& g, bool read_ex
     out.lighting_detail = static_cast<QualityLevel>(ld);
     out.water_detail = static_cast<WaterDetail>(wd);
     out.particle_detail = static_cast<QualityLevel>(pd);
-    if (read_ext && !r.at_end()) {
-        uint8_t wrq = 0;
-        if (!r.read_pod(wrq)) {
-            return false;
-        }
-        out.water_reflection_quality = static_cast<WaterReflectionQuality>(wrq);
-    }
+    uint8_t wrq = 0;
+    if (!r.read_pod(wrq)) return false;
+    out.water_reflection_quality = static_cast<WaterReflectionQuality>(wrq);
     if (!is_valid_graphics_config(out)) {
         return false;
     }
@@ -146,13 +142,9 @@ std::vector<std::byte> serialize_load_map(const LoadMapPayload& p) {
 Result<LoadMapPayload> deserialize_load_map(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     LoadMapPayload p{};
-    if (!r.read_string(p.map_name, k_max_str_bytes) || !r.read_bool(p.persist)) {
+    if (!r.read_string(p.map_name, k_max_str_bytes) || !r.read_bool(p.persist) ||
+        !r.read_string(p.game, k_max_str_bytes) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid LoadMap payload");
-    }
-    if (r.remaining() > 0) {
-        if (!r.read_string(p.game, k_max_str_bytes) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.at_end()) {
-            return make_error(ErrorCode::InvalidFormat, "Invalid LoadMap game fields");
-        }
     }
     return p;
 }
@@ -209,13 +201,9 @@ Result<SetSettingsPayload> deserialize_set_settings(std::span<const std::byte> b
     util::BinaryReader r(bytes);
     SetSettingsPayload p{};
     if (!r.read_pod(p.exposure) || !r.read_bool(p.pause_on_battery) || !r.read_string(p.monitor, k_max_str_bytes) ||
-        !r.read_bool(p.enable_disk_cache) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.read_bool(p.persist)) {
+        !r.read_bool(p.enable_disk_cache) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.read_bool(p.persist) ||
+        !r.read_bool(p.pause_when_occluded) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings payload");
-    }
-    if (!r.at_end()) {
-        if (!r.read_bool(p.pause_when_occluded) || !r.at_end()) {
-            return make_error(ErrorCode::InvalidFormat, "Invalid SetSettings pause_when_occluded flag");
-        }
     }
     return p;
 }
@@ -251,20 +239,8 @@ std::vector<std::byte> serialize_set_graphics(const SetGraphicsPayload& p) {
 Result<SetGraphicsPayload> deserialize_set_graphics(std::span<const std::byte> bytes) {
     util::BinaryReader r(bytes);
     SetGraphicsPayload p{};
-    if (bytes.size() != 8u && bytes.size() != 9u && bytes.size() != 12u && bytes.size() != 13u) {
-        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
-    }
-    const bool has_ext = (bytes.size() >= 9u);
-    if (!read_graphics_config(r, p.graphics, has_ext)) {
-        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
-    }
-    if (bytes.size() >= 12u && !read_graphics_enhancements(r, p.graphics)) {
-        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics enhancement payload");
-    }
-    if (bytes.size() == 13u && !r.read_bool(p.graphics.rt_material_reflections)) {
-        return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics rt_material_reflections payload");
-    }
-    if (!r.read_bool(p.persist) || !r.at_end()) {
+    if (!read_graphics_config(r, p.graphics) || !read_graphics_enhancements(r, p.graphics) ||
+        !r.read_bool(p.graphics.rt_material_reflections) || !r.read_bool(p.persist) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid SetGraphics payload");
     }
     return p;
@@ -332,12 +308,10 @@ Result<SetAudioPayload> deserialize_set_audio(std::span<const std::byte> bytes) 
     if (!is_valid_unit_float(p.audio_volume)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in SetAudio payload");
     }
-    if (!r.at_end()) {
-        if (!read_audio_upgrade_fields(r, p.audio_ambience_volume, p.audio_music_volume, p.audio_sfx_volume,
-                                       p.audio_dialogue_volume, p.audio_output_mode, p.audio_acoustics_quality) ||
-            !r.at_end()) {
-            return make_error(ErrorCode::InvalidFormat, "Invalid extended audio fields in SetAudio payload");
-        }
+    if (!read_audio_upgrade_fields(r, p.audio_ambience_volume, p.audio_music_volume, p.audio_sfx_volume,
+                                   p.audio_dialogue_volume, p.audio_output_mode, p.audio_acoustics_quality) ||
+        !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid extended audio fields in SetAudio payload");
     }
     return p;
 }
@@ -380,18 +354,11 @@ Result<TelemetryPayload> deserialize_telemetry(std::span<const std::byte> bytes)
         !r.read_bool(p.last_load_cache_hit)) {
         return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry payload");
     }
-    if (!r.at_end()) {
-        if (!r.read_bool(p.steam_audio_active) || !r.read_bool(p.embree_active) ||
-            !r.read_bool(p.probe_bake_in_progress) || !r.read_pod(p.probe_count) ||
-            !r.read_pod(p.audio_active_voices)) {
-            return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry audio stats tail");
-        }
-        if (r.remaining() > 0) {
-            if (!r.read_string(p.current_game, k_max_str_bytes) ||
-                !r.read_string(p.current_game_dir, k_max_str_bytes) || !r.at_end()) {
-                return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry game fields tail");
-            }
-        }
+    if (!r.read_bool(p.steam_audio_active) || !r.read_bool(p.embree_active) || !r.read_bool(p.probe_bake_in_progress) ||
+        !r.read_pod(p.probe_count) || !r.read_pod(p.audio_active_voices) ||
+        !r.read_string(p.current_game, k_max_str_bytes) || !r.read_string(p.current_game_dir, k_max_str_bytes) ||
+        !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid Telemetry audio or game fields");
     }
     return p;
 }
@@ -422,7 +389,7 @@ std::vector<std::byte> serialize_config_data(const Config& cfg) {
     write_audio_upgrade_fields(w, cfg.audio_ambience_volume, cfg.audio_music_volume, cfg.audio_sfx_volume,
                                cfg.audio_dialogue_volume, cfg.audio_output_mode, cfg.audio_acoustics_quality);
     w.write_bool(cfg.graphics.rt_material_reflections);
-    if (!cfg.game.empty()) w.write_string(cfg.game);
+    w.write_string(cfg.game);
     return w.take_bytes();
 }
 
@@ -447,48 +414,17 @@ Result<Config> deserialize_config_data(std::span<const std::byte> bytes) {
         }
         cfg.camera_override = cam;
     }
-    if (!r.at_end()) {
-        const bool has_gfx_ext = (r.remaining() >= 8u);
-        if (!read_graphics_config(r, cfg.graphics, has_gfx_ext)) {
-            return make_error(ErrorCode::InvalidFormat, "Invalid graphics config in ConfigData");
-        }
-        if (!r.at_end()) {
-            if (!r.read_bool(cfg.enable_audio) || !r.read_pod(cfg.audio_volume) ||
-                !r.read_bool(cfg.auto_mute_other_audio) || !r.read_bool(cfg.mute_when_paused)) {
-                return make_error(ErrorCode::InvalidFormat, "Invalid audio config in ConfigData");
-            }
-            if (!std::isfinite(cfg.audio_volume) || cfg.audio_volume < 0.0f || cfg.audio_volume > 1.0f) {
-                return make_error(ErrorCode::InvalidFormat, "Invalid audio_volume in ConfigData");
-            }
-            if (!r.at_end()) {
-                if (!r.read_bool(cfg.pause_when_occluded)) {
-                    return make_error(ErrorCode::InvalidFormat, "Invalid pause_when_occluded in ConfigData");
-                }
-                if (!r.at_end()) {
-                    if (!read_graphics_enhancements(r, cfg.graphics)) {
-                        return make_error(ErrorCode::InvalidFormat,
-                                          "Invalid graphics enhancements in ConfigData");
-                    }
-                    if (!r.at_end()) {
-                        if (!read_audio_upgrade_fields(r, cfg.audio_ambience_volume, cfg.audio_music_volume,
-                                                       cfg.audio_sfx_volume, cfg.audio_dialogue_volume,
-                                                       cfg.audio_output_mode, cfg.audio_acoustics_quality)) {
-                            return make_error(ErrorCode::InvalidFormat,
-                                              "Invalid extended audio config in ConfigData");
-                        }
-                        if (!r.at_end()) {
-                            if (!r.read_bool(cfg.graphics.rt_material_reflections)) {
-                                return make_error(ErrorCode::InvalidFormat,
-                                                  "Invalid rt_material_reflections in ConfigData");
-                            }
-                            if (!r.at_end() && (!r.read_string(cfg.game, k_max_str_bytes) || !r.at_end())) {
-                                return make_error(ErrorCode::InvalidFormat, "Invalid game in ConfigData");
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if (!read_graphics_config(r, cfg.graphics) || !r.read_bool(cfg.enable_audio) || !r.read_pod(cfg.audio_volume) ||
+        !is_valid_unit_float(cfg.audio_volume) || !r.read_bool(cfg.auto_mute_other_audio) ||
+        !r.read_bool(cfg.mute_when_paused) || !r.read_bool(cfg.pause_when_occluded) ||
+        !read_graphics_enhancements(r, cfg.graphics)) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid graphics or audio settings in ConfigData");
+    }
+    if (!read_audio_upgrade_fields(r, cfg.audio_ambience_volume, cfg.audio_music_volume, cfg.audio_sfx_volume,
+                                   cfg.audio_dialogue_volume, cfg.audio_output_mode, cfg.audio_acoustics_quality) ||
+        !r.read_bool(cfg.graphics.rt_material_reflections) || !r.read_string(cfg.game, k_max_str_bytes) ||
+        !r.at_end()) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid extended settings or game in ConfigData");
     }
     return cfg;
 }
@@ -539,9 +475,6 @@ std::vector<std::byte> serialize_list_maps(const ListMapsPayload& p) {
 
 Result<ListMapsPayload> deserialize_list_maps(std::span<const std::byte> bytes) {
     ListMapsPayload p{};
-    if (bytes.empty()) {
-        return p;
-    }
     util::BinaryReader r(bytes);
     if (!r.read_string(p.game, k_max_str_bytes) || !r.read_string(p.game_dir, k_max_str_bytes) || !r.at_end()) {
         return make_error(ErrorCode::InvalidFormat, "Invalid ListMaps payload");

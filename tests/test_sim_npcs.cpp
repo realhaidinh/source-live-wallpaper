@@ -473,6 +473,46 @@ TEST_CASE("Headcrab NPC resolves Run1/ACT_RUN as walking locomotion when ACT_WAL
     CHECK(npc.run_seq == 2);
 }
 
+TEST_CASE("Ground NPC sidesteps a wall blocking an axis-aligned approach") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "npc_human_security" "targetname" "guard" "origin" "0 0 0" "target" "destination"}
+{"classname" "path_corner" "targetname" "destination" "origin" "100 0 0"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const std::vector<glm::vec3> vertices{ { 16.5f, -20, 0 }, { 16.5f, -20, 80 }, { 16.5f, 20, 80 }, { 16.5f, 20, 0 } };
+    const std::vector<uint32_t> indices{ 0, 1, 2, 0, 2, 3 };
+    slw::sim::NavCollisionBvh wall;
+    wall.build(vertices, indices);
+    world.set_navigation_data({}, std::move(wall));
+    const auto actor = world.find_first_handle_by_target("guard");
+    REQUIRE((actor != entt::null));
+    world.step();
+    const auto& pos = world.registry().get<slw::ecs::WorldTransform>(actor).pos;
+    CHECK(pos.x == doctest::Approx(0.0f));
+    CHECK(std::abs(pos.y) > 0.0f);
+}
+
+TEST_CASE("Scripted final approach and yaw use the simulation step duration") {
+    const auto entities = slw::formats::parse_entity_lump(R"(
+{"classname" "npc_human_security" "targetname" "guard" "origin" "0 0 0"}
+{"classname" "scripted_sequence" "targetname" "seat" "m_iszEntity" "guard"
+ "origin" "12 0 0" "angles" "0 90 0" "m_fMoveTo" "1"}
+)");
+    REQUIRE(entities.has_value());
+    slw::sim::SimWorld world;
+    world.load(*entities);
+    const auto actor = world.find_first_handle_by_target("guard");
+    REQUIRE((actor != entt::null));
+    world.dispatch_input("seat", "MoveToPosition");
+    world.step(); // Already within the navigation arrival radius.
+    world.step(0.01);
+    const auto& transform = world.registry().get<slw::ecs::WorldTransform>(actor);
+    CHECK(transform.pos.x == doctest::Approx(0.68f));
+    CHECK(transform.angles.y == doctest::Approx(3.6f));
+}
+
 TEST_CASE("Scripted sequence MoveToPosition without pre-action idle moves and releases actor") {
     const auto entities = slw::formats::parse_entity_lump(R"(
 {"classname" "npc_human_security" "targetname" "guard" "origin" "0 0 0"}

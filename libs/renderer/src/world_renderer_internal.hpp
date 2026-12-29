@@ -49,7 +49,7 @@ constexpr uint32_t k_mat_flag_sky3d = 1u << 16u;
 constexpr uint32_t k_mat_flag_water_above = 1u << 17u;
 constexpr uint32_t k_mat_flag_4way_blend = 1u << 17u; // World-only alias of water_above.
 constexpr uint32_t k_mat_flag_water_fog = 1u << 18u;
-constexpr uint32_t k_mat_flag_decal_modulate = 1u << 18u; // World-only alias of water_fog.
+constexpr uint32_t k_mat_flag_decal_modulate = 1u << 18u; // Non-water alias of water_fog.
 constexpr uint32_t k_mat_flag_has_normal = 1u << 19u;
 constexpr uint32_t k_mat_flag_has_depth_tex = 1u << 20u;
 constexpr uint32_t k_mat_flag_lightmapped_reflective = 1u << 20u; // World-only alias of has_depth_tex.
@@ -1208,6 +1208,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle monitor_skinned_prop_pipe{};
     std::array<std::array<rhi::PipelineHandle, 2>, 3> monitor_special_prop_pipe{};
     std::array<rhi::PipelineHandle, 3> monitor_world_translucent_pipe{};
+    std::array<rhi::PipelineHandle, 2> monitor_world_translucent_cull_back_pipe{};
     std::array<rhi::PipelineHandle, 3> monitor_prop_translucent_pipe{};
     std::array<rhi::PipelineHandle, 3> monitor_skinned_translucent_pipe{};
     rhi::PipelineHandle refl_world_no_cull_pipe{};
@@ -1353,6 +1354,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_monitor_skinned_prop_pipe = VK_NULL_HANDLE;
     std::array<std::array<VkPipeline, 2>, 3> vk_monitor_special_prop_pipe{};
     std::array<VkPipeline, 3> vk_monitor_world_translucent_pipe{};
+    std::array<VkPipeline, 2> vk_monitor_world_translucent_cull_back_pipe{};
     std::array<VkPipeline, 3> vk_monitor_prop_translucent_pipe{};
     std::array<VkPipeline, 3> vk_monitor_skinned_translucent_pipe{};
     VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;

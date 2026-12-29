@@ -765,6 +765,7 @@ void write_skeleton(StreamBinaryWriter& w, const formats::ParsedSkeleton& s,
         w.write_pod(a.bone);
         w.write_pod(a.local_pos);
         w.write_pod(a.local_rot);
+        w.write_bool(a.world_align);
     }
 
     const uint32_t pp_count = static_cast<uint32_t>(s.pose_params.size());
@@ -853,10 +854,15 @@ bool read_skeleton(StreamBinaryReader& r, formats::ParsedSkeleton& s,
     }
 
     uint32_t att_count = 0;
-    if (!r.read_pod(att_count) || att_count > 256u || att_count > r.remaining() / 24u) return false;
+    constexpr size_t k_min_attachment_bytes =
+        sizeof(uint32_t) + sizeof(int32_t) + sizeof(glm::vec3) + sizeof(glm::quat) + sizeof(uint8_t);
+    if (!r.read_pod(att_count) || att_count > formats::k_max_model_attachments ||
+        att_count > r.remaining() / k_min_attachment_bytes)
+        return false;
     s.attachments.resize(att_count);
     for (auto& a : s.attachments) {
-        if (!r.read_string(a.name) || !r.read_pod(a.bone) || !r.read_pod(a.local_pos) || !r.read_pod(a.local_rot)) {
+        if (!r.read_string(a.name) || !r.read_pod(a.bone) || !r.read_pod(a.local_pos) || !r.read_pod(a.local_rot) ||
+            !r.read_bool(a.world_align)) {
             return false;
         }
         if (a.bone < -1 || a.bone >= static_cast<int32_t>(s.bones.size())) a.bone = -1;

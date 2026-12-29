@@ -1145,7 +1145,7 @@ void SimWorld::cancel_scripted_sequence(entt::entity seq_handle) {
     }
 }
 
-void SimWorld::run_scripted_sequence_system() {
+void SimWorld::run_scripted_sequence_system(float fdt) {
     auto view = m_registry->view<const ecs::EntityId, const ecs::Visibility, ScriptedSequenceComponent>();
     for (auto [sh, s_id, s_vis, ss] : view.each()) {
         if (s_vis.alive && ss.spawn_pending) {
@@ -1201,14 +1201,13 @@ void SimWorld::run_scripted_sequence_system() {
                 }
                 const float yaw_err = std::abs(math::wrap_angle_deg(goal.angles.y - local.angles.y));
                 if (rem_dist > 1.0f || yaw_err > 3.0f) {
-                    const float max_step = std::max(30.0f, npc->walk_speed) * static_cast<float>(k_sim_dt);
+                    const float max_step = std::max(30.0f, npc->walk_speed) * fdt;
                     if (rem_dist > max_step) {
                         local.origin += to_goal * (max_step / rem_dist);
                     } else {
                         local.origin = goal.pos;
                     }
-                    local.angles.y =
-                        math::move_yaw_toward(local.angles.y, goal.angles.y, 360.0f * static_cast<float>(k_sim_dt));
+                    local.angles.y = math::move_yaw_toward(local.angles.y, goal.angles.y, 360.0f * fdt);
                     local.local_quat = qangle_to_quat(local.angles);
                     auto& world = m_registry->get<ecs::WorldTransform>(nh);
                     world.pos = local.origin;
@@ -1781,10 +1780,11 @@ void SimWorld::run_npc_navigation_system(float fdt) {
                     if (wall_blocked(step_delta.x, step_delta.y)) {
                         const float sx = step_delta.x;
                         const float sy = step_delta.y;
-                        if (!wall_blocked(sx, 0.0f)) {
+                        // A zero-length slide would suppress both sidesteps on axis-aligned approaches.
+                        if (std::abs(sx) > 1e-5f && !wall_blocked(sx, 0.0f)) {
                             step_delta.y = 0.0f;
                             npc.velocity.y = 0.0f;
-                        } else if (!wall_blocked(0.0f, sy)) {
+                        } else if (std::abs(sy) > 1e-5f && !wall_blocked(0.0f, sy)) {
                             step_delta.x = 0.0f;
                             npc.velocity.x = 0.0f;
                         } else if (!wall_blocked(-sy, sx)) {

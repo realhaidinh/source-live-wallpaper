@@ -3,6 +3,13 @@
 
 #include "common/types.hlsli"
 
+// The fixed blend equation is 2 * src * dst. Halve the input for single modulation.
+float4 ModulateOutput(float3 baseRgb, float alpha, uint flags)
+{
+    float scale = (flags & SLW_MAT_MOD2X) != 0u ? 1.0f : 0.5f;
+    return float4(lerp(float3(0.5f, 0.5f, 0.5f), baseRgb * scale, saturate(alpha)), 1.0f);
+}
+
 // Wave-scalarized bindless 2D texture sample: skips RDNA3 waterfall loop when all lanes share one texture.
 // WaveActiveAllEqual(texIdx) is wave-uniform, preserving exact quad ddx/ddy derivatives.
 float4 SampleBindless2D(uint texIdx, uint samplerIdx, float2 uv)
@@ -192,7 +199,8 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
         {
             int2 p = clamp(basePx + int2(dx, dy), int2(0, 0), rtMax);
             float4 s = g_textures[rtTexIdx].Load(int3(p, 0));
-            if (s.a <= 1e-3f) continue;
+            // Water has binary validity. Opaque rays can be valid with zero confidence.
+            if (normTexIdx == 0xFFFFFFFFu && s.a <= 1e-3f) continue;
 
             float bw = ((dx == 0) ? (1.0f - f.x) : f.x) * ((dy == 0) ? (1.0f - f.y) : f.y);
             float w = max(bw, 1e-3f);
@@ -200,26 +208,29 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
             {
                 int2 dp = (normTexIdx != 0xFFFFFFFFu) ? clamp(p * 2, int2(0, 0), fullMax) : p;
                 float tapD = g_textures[depthTexIdx].Load(int3(dp, 0)).r;
+                if (tapD >= 0.99999f) continue;
                 float linTap = (zNear * zFar) / max(zFar - tapD * (zFar - zNear), 1e-4f);
                 w *= exp(-abs(linTap - linFrag) * invDepthSigma);
             }
             if (normTexIdx != 0xFFFFFFFFu)
             {
                 int2 np = clamp(p * 2, int2(0, 0), fullMax);
-                float3 tapN = g_textures[normTexIdx].Load(int3(np, 0)).xyz;
-                float nd = saturate(dot(shadingNormal, tapN));
+                float4 tapN = g_textures[normTexIdx].Load(int3(np, 0));
+                if (tapN.w <= 1e-3f) continue;
+                float nd = saturate(dot(shadingNormal, tapN.xyz));
                 w *= nd * nd;
             }
-            sumCol += s.rgb * w;
+            // Filter premultiplied radiance so rejected rays cannot tint their neighbors.
+            sumCol += s.rgb * (s.a * w);
             sumA += s.a * w;
             sumW += w;
         }
     }
-    if (sumW <= 1e-4f)
+    if (sumW <= 1e-4f || sumA <= 1e-3f * sumW)
     {
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return float4(sumCol / sumW, saturate(sumA / sumW));
+    return float4(sumCol / sumA, saturate(sumA / sumW));
 }
 
 #endif

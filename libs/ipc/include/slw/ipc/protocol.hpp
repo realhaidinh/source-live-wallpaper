@@ -14,7 +14,8 @@
 
 namespace slw::ipc {
 
-inline constexpr uint32_t k_protocol_version = 2u;
+// UI and daemon require identical layouts. Bump this when changing a payload.
+inline constexpr uint32_t k_protocol_version = 3u;
 inline constexpr uint32_t k_max_payload_bytes = 1024u * 1024u; // 1 MiB cap (Spec v3.1 Section 10)
 inline constexpr size_t k_frame_header_bytes = 8u;
 inline constexpr wchar_t k_default_pipe_name[] = L"\\\\.\\pipe\\slw_ipc";

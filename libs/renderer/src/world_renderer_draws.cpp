@@ -697,15 +697,20 @@ void WorldRenderer::Impl::draw_translucent_interleaved(
             if (batch.index_count == 0 || batch.material_index >= gpu_materials.size()) continue;
             const GpuMaterial& mat = gpu_materials[batch.material_index];
             const bool force_no_cull = mat.no_cull || camera.debug_no_cull;
-            const VkPipeline pipe =
-                monitor_pass
-                    ? vk_monitor_world_translucent_pipe[mat.decal_modulate ? 2u : (mat.additive ? 1u : 0u)]
-                    : (mat.decal_modulate
+            VkPipeline pipe;
+            if (monitor_pass) {
+                const size_t blend = mat.additive ? 1u : 0u;
+                pipe = mat.decal_modulate ? vk_monitor_world_translucent_pipe[2]
+                       : force_no_cull    ? vk_monitor_world_translucent_pipe[blend]
+                                          : vk_monitor_world_translucent_cull_back_pipe[blend];
+            } else {
+                pipe = mat.decal_modulate
                            ? vk_world_decal_modulate_pipe
-                           : (mat.additive ? (force_no_cull ? vk_world_additive_no_cull_pipe
-                                                            : vk_world_additive_cull_back_pipe)
-                                           : (force_no_cull ? vk_world_translucent_no_cull_pipe
-                                                            : vk_world_translucent_cull_back_pipe)));
+                           : (mat.additive
+                                  ? (force_no_cull ? vk_world_additive_no_cull_pipe : vk_world_additive_cull_back_pipe)
+                                  : (force_no_cull ? vk_world_translucent_no_cull_pipe
+                                                   : vk_world_translucent_cull_back_pipe));
+            }
             if (pipe == VK_NULL_HANDLE) continue;
 
             const uint32_t draw_idx = alloc_world_draw(build_world_draw_data(batch, cb, mat, camera));

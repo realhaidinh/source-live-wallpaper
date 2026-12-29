@@ -161,7 +161,7 @@ bool SimWorld::compute_parent_attachment_transform(entt::entity parent_handle, i
     const auto& att = skel.attachments[static_cast<size_t>(attachment_index)];
     if (att.bone < 0 || static_cast<size_t>(att.bone) >= skel.bones.size()) {
         out_world_pos = p_wt->pos + p_wt->rot * att.local_pos;
-        out_world_rot = glm::normalize(p_wt->rot * att.local_rot);
+        out_world_rot = att.world_align ? glm::quat(1, 0, 0, 0) : glm::normalize(p_wt->rot * att.local_rot);
         return true;
     }
 
@@ -256,7 +256,7 @@ bool SimWorld::compute_parent_attachment_transform(entt::entity parent_handle, i
     const glm::vec3 att_model_pos = model_pos + model_rot * att.local_pos;
     const glm::quat att_model_rot = glm::normalize(model_rot * att.local_rot);
     out_world_pos = p_wt->pos + p_wt->rot * att_model_pos;
-    out_world_rot = glm::normalize(p_wt->rot * att_model_rot);
+    out_world_rot = att.world_align ? glm::quat(1, 0, 0, 0) : glm::normalize(p_wt->rot * att_model_rot);
     return true;
 }
 
@@ -466,7 +466,7 @@ void SimWorld::step(double dt) {
     run_fog_lerp_system();
     run_npc_maker_system();
     run_act_busy_system();
-    run_scripted_sequence_system();
+    run_scripted_sequence_system(fdt);
     drain_ready_events(processed);
     run_ambient_fsm_system();
     run_bird_system(fdt);

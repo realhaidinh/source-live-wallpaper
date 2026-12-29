@@ -204,11 +204,14 @@ struct SequenceDesc {
     [[nodiscard]] bool is_delta() const noexcept { return (flags & k_studio_delta) != 0u; }
 };
 
+inline constexpr size_t k_max_model_attachments = 256u;
+
 struct AttachmentDesc {
     std::string name;
     int32_t bone = -1;
     glm::vec3 local_pos{ 0.0f };
     glm::quat local_rot{ 1.0f, 0.0f, 0.0f, 0.0f };
+    bool world_align = false;
 };
 
 struct IncludeModelRef {
