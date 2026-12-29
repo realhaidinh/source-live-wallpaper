@@ -6,6 +6,15 @@ DdgiUpdatePushConstants g_pc;
 groupshared float3 gs_full[SLW_DDGI_IRR_INTERIOR][SLW_DDGI_IRR_INTERIOR];
 groupshared float3 gs_dyn[SLW_DDGI_IRR_INTERIOR][SLW_DDGI_IRR_INTERIOR];
 
+// Avoid pow(0, e) -> exp2(e * log2(0)) NaN lowering on strict SPIR-V drivers.
+float3 DdgiSafePow(float3 v, float e)
+{
+    return float3(
+        (v.x > 1e-6f) ? pow(max(v.x, 1e-6f), e) : 0.0f,
+        (v.y > 1e-6f) ? pow(max(v.y, 1e-6f), e) : 0.0f,
+        (v.z > 1e-6f) ? pow(max(v.z, 1e-6f), e) : 0.0f);
+}
+
 [numthreads(10, 10, 1)]
 void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
@@ -75,14 +84,18 @@ void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
         if (hysteresis > 0.0f)
         {
-            float3 prevFull = max(g_rwTex2D[g_pc.rwSlotsA.z][dstPx].rgb, 0.0f);
-            float3 prevDyn = max(g_rwTex2D[g_pc.rwSlotsA.w][dstPx].rgb, 0.0f);
+            float3 rawPrevFull = g_rwTex2D[g_pc.rwSlotsA.z][dstPx].rgb;
+            float3 rawPrevDyn = g_rwTex2D[g_pc.rwSlotsA.w][dstPx].rgb;
+            float3 prevFull = all(isfinite(rawPrevFull)) ? max(rawPrevFull, 0.0f) : float3(0.0f, 0.0f, 0.0f);
+            float3 prevDyn = all(isfinite(rawPrevDyn)) ? max(rawPrevDyn, 0.0f) : float3(0.0f, 0.0f, 0.0f);
             if (sumWeight > 1e-4f)
             {
                 const float kGamma = 5.0f;
                 const float kInvGamma = 1.0f / 5.0f;
-                newFull = pow(max(lerp(pow(newFull, kInvGamma), pow(prevFull, kInvGamma), hysteresis), 0.0f), kGamma);
-                newDyn = pow(max(lerp(pow(newDyn, kInvGamma), pow(prevDyn, kInvGamma), hysteresis), 0.0f), kGamma);
+                float3 blendFull = lerp(DdgiSafePow(newFull, kInvGamma), DdgiSafePow(prevFull, kInvGamma), hysteresis);
+                float3 blendDyn = lerp(DdgiSafePow(newDyn, kInvGamma), DdgiSafePow(prevDyn, kInvGamma), hysteresis);
+                newFull = DdgiSafePow(max(blendFull, 0.0f), kGamma);
+                newDyn = DdgiSafePow(max(blendDyn, 0.0f), kGamma);
             }
             else
             {

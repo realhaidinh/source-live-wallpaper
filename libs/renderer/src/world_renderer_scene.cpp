@@ -1446,6 +1446,7 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     m_impl->froxel_history_reset_pending = true;
     m_impl->has_prev_frame_camera = false;
     m_impl->ddgi_volume.reset_volume();
+    m_impl->ddgi_failed_quality.reset();
     m_impl->has_scene = true;
     m_impl->ensure_lut_texture();
     m_initial_camera = scene.initial_camera;

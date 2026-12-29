@@ -575,6 +575,13 @@ void RayGenDdgi()
     if (!inResetSlice && probeDataTexIdx != 0u)
     {
         float4 pData = g_textures[NonUniformResourceIndex(probeDataTexIdx)].Load(int3(atlasXY, 0));
+        if (pData.w > 0.5f && (((dpc.tlasAndFrame.y + probeIdx) % 32u) != 0u))
+        {
+            uint2 outPx = uint2(rayIdx, probeIdx);
+            g_rwTex2D[dpc.rwSlotsAndFlags.x][outPx] = float4(0.0f, 0.0f, 0.0f, 1e6f);
+            g_rwTex2D[dpc.rwSlotsAndFlags.y][outPx] = float4(0.0f, 0.0f, 0.0f, 1.0f);
+            return;
+        }
         probeOffset = pData.xyz;
     }
 

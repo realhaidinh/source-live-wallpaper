@@ -1295,6 +1295,7 @@ struct WorldRenderer::Impl {
     RtScene rt_scene{};
     RtPipeline rt_pipeline{};
     DdgiVolume ddgi_volume{};
+    std::optional<DdgiQuality> ddgi_failed_quality;
     rhi::PipelineHandle rt_prepass_world_cull_pipe{};
     rhi::PipelineHandle rt_prepass_world_nocull_pipe{};
     rhi::PipelineHandle rt_prepass_prop_cull_pipe{};

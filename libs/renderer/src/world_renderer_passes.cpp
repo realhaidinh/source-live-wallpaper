@@ -975,7 +975,8 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         auto update_feed_globals = [&](const FrameGlobalsGpu& globals) {
             VkBufferMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
             barrier.srcStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
+                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit |
+                                   VK_PIPELINE_STAGE_2_CLEAR_BIT;
             barrier.srcAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
             barrier.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             barrier.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -989,7 +990,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
             barrier.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
             barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             barrier.dstStageMask = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
-                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                                   VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | rt_stage_bit;
             barrier.dstAccessMask = VK_ACCESS_2_UNIFORM_READ_BIT;
             vkCmdPipelineBarrier2(cmd, &dependency);
         };
@@ -1362,7 +1363,7 @@ void WorldRenderer::Impl::record_scene_passes(FrameRecordContext& ctx) {
         }
         if (has_scene && has_any_prop_geo && !world_prop_alpha_test.empty()) {
             const bool baked_coverage = use_msaa && simple_prop_lighting && !contact_depth && !rt_contact_active &&
-                                        !has_non_baked_dir && !debug_clusters;
+                                        !has_non_baked_dir && !debug_clusters && !ddgi_active;
             const auto alpha_lighting = baked_coverage ? PropLighting::BakedCoverage : prop_lighting;
             draw_prop_batch_list(cmd, world_prop_alpha_test, pvb, pib, svb, sib, world_view_proj, camera.origin,
                                  scene::RenderPassKind::AlphaTest, camera, draw_calls, pipe_binds, push_bytes, false,

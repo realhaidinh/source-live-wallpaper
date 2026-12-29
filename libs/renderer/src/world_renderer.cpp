@@ -1794,6 +1794,9 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
     const bool ddgi_changed = cfg.ddgi_quality != m_impl->graphics.ddgi_quality;
     m_impl->graphics = cfg;
     m_impl->froxel_history_reset_pending = true;
+    if (ddgi_changed) {
+        m_impl->ddgi_failed_quality.reset();
+    }
 
     if (shadows_changed) {
         ensure_idle();
@@ -1801,12 +1804,17 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
             return sr;
         }
     }
+    const bool ddgi_latched_failed =
+        m_impl->ddgi_failed_quality.has_value() && *m_impl->ddgi_failed_quality == cfg.ddgi_quality;
     if (ddgi_changed ||
-        (cfg.ddgi_quality != DdgiQuality::Off && m_impl->rhi->supports_ray_tracing() && !m_impl->ddgi_volume.is_ready())) {
+        (cfg.ddgi_quality != DdgiQuality::Off && !ddgi_latched_failed && m_impl->rhi->supports_ray_tracing() &&
+         !m_impl->ddgi_volume.is_ready())) {
         ensure_idle();
         if (auto dr = m_impl->ensure_ddgi_resources(); !dr) {
+            m_impl->ddgi_failed_quality = cfg.ddgi_quality;
             return dr;
         }
+        m_impl->ddgi_failed_quality.reset();
     }
     if (m_impl->target_width > 0 && m_impl->target_height > 0) {
         ensure_idle();
@@ -1952,6 +1960,7 @@ void WorldRenderer::shutdown() {
         m_impl->rhi->destroy_texture(m_impl->white_fallback_tex);
         m_impl->white_fallback_tex = {};
     }
+    m_impl->ddgi_failed_quality.reset();
     m_impl->rhi = nullptr;
     m_initial_camera.reset();
     m_stats = {};

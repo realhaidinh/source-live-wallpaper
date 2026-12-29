@@ -924,10 +924,15 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     const auto [rt_refl_w, rt_refl_h] =
         rt_half_res ? rt_detail::compute_half_res_extent(rw, rh) : std::pair<uint32_t, uint32_t>{ rw, rh };
 
-    if (want_rt_ddgi && has_rt_hw && (!m_impl->ddgi_volume.is_ready() || !m_impl->rt_pipeline.is_initialized())) {
+    const bool ddgi_latched_failed =
+        m_impl->ddgi_failed_quality.has_value() && *m_impl->ddgi_failed_quality == gfx.ddgi_quality;
+    if (want_rt_ddgi && has_rt_hw && !ddgi_latched_failed &&
+        (!m_impl->ddgi_volume.is_ready() || !m_impl->rt_pipeline.is_initialized())) {
         rhi->wait_idle();
         if (auto dr = m_impl->ensure_ddgi_resources(); !dr) {
-            log::warn("Failed to initialize DDGI resources ({}); disabling DDGI for this frame", dr.error().message);
+            m_impl->ddgi_failed_quality = gfx.ddgi_quality;
+            log::warn("Failed to initialize DDGI resources ({}); disabling DDGI until quality or scene changes",
+                      dr.error().message);
         }
     } else if (!want_rt_ddgi && m_impl->ddgi_volume.is_ready()) {
         rhi->wait_idle();
