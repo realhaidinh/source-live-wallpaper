@@ -50,7 +50,7 @@ inline constexpr uint32_t k_ddgi_trace_flag_has_prev_dyn_atlas = 1u << 1u;
 inline constexpr uint32_t k_ddgi_trace_flag_full_reset = 1u << 2u;
 
 // Lazily manages the unified VK_KHR_ray_tracing_pipeline and its aligned Shader Binding Table (SBT)
-// for contact shadows, opaque material reflections, and water reflections.
+// for contact shadows, opaque material reflections, water reflections, and DDGI probe tracing.
 class RtPipeline {
 public:
     RtPipeline() = default;

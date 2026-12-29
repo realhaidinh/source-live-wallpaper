@@ -627,16 +627,13 @@ void RayGenDdgi()
                 payload);
         }
 
-        if (payload.hit == 0u)
+        if (payload.hit != 1u)
         {
             payload.fullRadiance = Sample2DSkyboxRt(rayDir);
-            payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
+            payload.hit = 0u;
         }
-        else
-        {
-            // 3D skybox is treated as distant environment lighting, not a local dynamic emitter or occluder.
-            payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
-        }
+        // 3D skybox / 2D skybox is treated as distant environment lighting, not a local dynamic emitter or occluder.
+        payload.dynamicRadiance = float3(0.0f, 0.0f, 0.0f);
         payload.hitT = maxRayDist;
     }
 

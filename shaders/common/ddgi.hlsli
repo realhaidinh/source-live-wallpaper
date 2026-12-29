@@ -235,7 +235,7 @@ float4 SampleDdgiIrradiance(
 
     float3 avgIrr = sumIrr / sumWeight;
     avgIrr = avgIrr * avgIrr;
-    return float4(avgIrr, saturate(sumWeight) * edgeFade);
+    return float4(avgIrr, smoothstep(0.0f, 0.1f, sumWeight) * edgeFade);
 }
 
 #endif
