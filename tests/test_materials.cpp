@@ -5,6 +5,7 @@
 #include "slw/formats/mdl.hpp"
 #include "slw/formats/vmt.hpp"
 #include "slw/formats/vtf.hpp"
+#include "slw/scene/roughness_synth.hpp"
 #include "slw/scene/scene_cache.hpp"
 #include "slw/scene/scene_ir.hpp"
 #include "slw/vfs/steam.hpp"
@@ -1764,4 +1765,264 @@ TEST_CASE("VTF v7.3+ RSRC_SHEET sprite-sheet parsing (v0, v1, and malformed fall
         REQUIRE(parsed_oob.has_value());
         CHECK(parsed_oob->sheet_sequences.empty());
     }
+}
+
+TEST_CASE("derive_base_roughness maps surfaceprop, phongexponent, and envmapcontrast") {
+    using slw::formats::VmtMaterial;
+    using slw::scene::derive_base_roughness;
+    using slw::scene::material_needs_roughness_map;
+    using slw::scene::RoughnessSynthInputs;
+
+    VmtMaterial glass{};
+    glass.surface_prop = "glass";
+    CHECK(derive_base_roughness(glass) < 0.15f);
+
+    VmtMaterial metal{};
+    metal.surface_prop = "metal";
+    const float r_metal = derive_base_roughness(metal);
+    CHECK(r_metal >= 0.20f);
+    CHECK(r_metal <= 0.42f);
+
+    VmtMaterial combine_metal{};
+    combine_metal.surface_prop = "combine_metal";
+    const float r_combine = derive_base_roughness(combine_metal);
+    CHECK(r_combine >= 0.20f);
+    CHECK(r_combine <= 0.42f);
+
+    VmtMaterial concrete{};
+    concrete.surface_prop = "concrete";
+    CHECK(derive_base_roughness(concrete) > 0.50f);
+
+    VmtMaterial brick{};
+    brick.surface_prop = "brick";
+    CHECK(derive_base_roughness(brick) > 0.50f);
+
+    // Phong exponent mapping: sqrt(2 / (exp + 2))
+    VmtMaterial phong_mat{};
+    phong_mat.surface_prop = "concrete";
+    phong_mat.phong = true;
+    phong_mat.phong_exponent = 100.0f;
+    const float expected_phong = std::sqrt(2.0f / 102.0f);
+    CHECK(derive_base_roughness(phong_mat) == doctest::Approx(expected_phong).epsilon(0.02));
+
+    // Higher env_map_contrast lowers roughness relative to 0.0f
+    VmtMaterial low_contrast{};
+    low_contrast.surface_prop = "metal";
+    low_contrast.env_map_contrast = 0.0f;
+
+    VmtMaterial high_contrast = low_contrast;
+    high_contrast.env_map_contrast = 1.0f;
+    CHECK(derive_base_roughness(high_contrast) < derive_base_roughness(low_contrast));
+
+    // material_needs_roughness_map predicate
+    RoughnessSynthInputs empty_in{};
+    CHECK(!material_needs_roughness_map(empty_in));
+
+    slw::formats::VtfTexture dummy_tex{};
+    RoughnessSynthInputs base_only{};
+    base_only.base_tex = &dummy_tex;
+    base_only.base_alpha_env_map_mask = false;
+    CHECK(!material_needs_roughness_map(base_only));
+
+    base_only.base_alpha_env_map_mask = true;
+    CHECK(material_needs_roughness_map(base_only));
+
+    RoughnessSynthInputs bump_only{};
+    bump_only.bump_tex = &dummy_tex;
+    CHECK(material_needs_roughness_map(bump_only));
+}
+
+TEST_CASE("synthesize_roughness_map folds Toksvig normal variance monotonically across mips") {
+    using namespace slw::formats;
+    using namespace slw::scene;
+
+    // 8x8 RGBA8 checkerboard tangent-space normal map: alternating (+0.6, 0, 0.8) and (-0.6, 0, 0.8)
+    VtfTexture normal_tex{};
+    normal_tex.header.width = 8;
+    normal_tex.header.height = 8;
+    normal_tex.header.depth = 1;
+    normal_tex.header.frames = 1;
+    normal_tex.header.faces = 1;
+    normal_tex.header.mipmap_count = 1;
+    normal_tex.gpu_format = GpuTextureFormat::Rgba8;
+    normal_tex.pixel_data.resize(8u * 8u * 4u);
+
+    auto encode_snorm_to_u8 = [](float v) -> std::byte {
+        const float u = std::clamp(v * 0.5f + 0.5f, 0.0f, 1.0f);
+        return static_cast<std::byte>(static_cast<uint8_t>(std::lround(u * 255.0f)));
+    };
+
+    for (uint32_t y = 0; y < 8u; ++y) {
+        for (uint32_t x = 0; x < 8u; ++x) {
+            const float nx = (((x + y) & 1u) == 0u) ? 0.6f : -0.6f;
+            const size_t idx = (static_cast<size_t>(y) * 8u + x) * 4u;
+            normal_tex.pixel_data[idx + 0] = encode_snorm_to_u8(nx);
+            normal_tex.pixel_data[idx + 1] = encode_snorm_to_u8(0.0f);
+            normal_tex.pixel_data[idx + 2] = encode_snorm_to_u8(0.8f);
+            normal_tex.pixel_data[idx + 3] = std::byte{ 255 };
+        }
+    }
+    normal_tex.slices.push_back(VtfMipSlice{
+        .mip_level = 0,
+        .frame = 0,
+        .face = 0,
+        .width = 8,
+        .height = 8,
+        .depth = 1,
+        .data_offset = 0,
+        .data_size = normal_tex.pixel_data.size(),
+    });
+
+    RoughnessSynthInputs in{};
+    in.base_roughness = 0.08f;
+    in.bump_tex = &normal_tex;
+
+    const VtfTexture out = synthesize_roughness_map(in);
+    CHECK(out.gpu_format == GpuTextureFormat::R8Unorm);
+    CHECK(out.header.width == 8u);
+    CHECK(out.header.height == 8u);
+    CHECK(out.header.depth == 1u);
+    CHECK(out.header.frames == 1u);
+    CHECK(out.header.mipmap_count == 4u);
+    CHECK(out.slices.size() == 4u);
+    CHECK(!out.is_hdr_linear);
+
+    auto avg_roughness = [&](uint32_t mip) -> float {
+        const auto data = out.slice_data(mip);
+        REQUIRE(!data.empty());
+        double sum = 0.0;
+        for (std::byte b : data) {
+            sum += static_cast<double>(std::to_integer<uint8_t>(b)) / 255.0;
+        }
+        return static_cast<float>(sum / static_cast<double>(data.size()));
+    };
+
+    const float avg_m0 = avg_roughness(0);
+    const float avg_m1 = avg_roughness(1);
+    const float avg_m2 = avg_roughness(2);
+    const float avg_m3 = avg_roughness(3);
+
+    CHECK(avg_m0 == doctest::Approx(0.08f).epsilon(0.02));
+    CHECK(avg_m1 > avg_m0 + 0.10f);
+    CHECK(avg_m2 >= avg_m1 - 0.01f);
+    CHECK(avg_m3 >= avg_m2 - 0.01f);
+}
+
+TEST_CASE("synthesize_roughness_map handles BC-compressed masks/normals and mismatched dimensions") {
+    using namespace slw::formats;
+    using namespace slw::scene;
+
+    // 1. 16x16 BC5 normal map (4x4 blocks = 16 blocks * 16 bytes = 256 bytes, flat normal (0, 0, 1))
+    VtfTexture bc5_normal{};
+    bc5_normal.header.width = 16;
+    bc5_normal.header.height = 16;
+    bc5_normal.header.depth = 1;
+    bc5_normal.header.frames = 1;
+    bc5_normal.header.faces = 1;
+    bc5_normal.header.mipmap_count = 1;
+    bc5_normal.gpu_format = GpuTextureFormat::Bc5;
+    bc5_normal.pixel_data.resize(16u * 16u, std::byte{ 0 });
+    for (size_t blk = 0; blk < 16u; ++blk) {
+        const size_t off = blk * 16u;
+        // Red (X) BC4 block: r0=128, r1=128, indices=0
+        bc5_normal.pixel_data[off + 0] = std::byte{ 128 };
+        bc5_normal.pixel_data[off + 1] = std::byte{ 128 };
+        // Green (Y) BC4 block: g0=128, g1=128, indices=0
+        bc5_normal.pixel_data[off + 8] = std::byte{ 128 };
+        bc5_normal.pixel_data[off + 9] = std::byte{ 128 };
+    }
+    bc5_normal.slices.push_back(VtfMipSlice{
+        .mip_level = 0,
+        .width = 16,
+        .height = 16,
+        .data_offset = 0,
+        .data_size = bc5_normal.pixel_data.size(),
+    });
+
+    // 2. 8x8 BC1Rgb $envmapmask (2x2 blocks = 4 blocks * 8 bytes = 32 bytes)
+    // Top row of blocks (y in [0, 3]) = bright white (1.0), bottom row (y in [4, 7]) = dark black (0.0)
+    VtfTexture bc1_mask{};
+    bc1_mask.header.width = 8;
+    bc1_mask.header.height = 8;
+    bc1_mask.header.depth = 1;
+    bc1_mask.header.frames = 1;
+    bc1_mask.header.faces = 1;
+    bc1_mask.header.mipmap_count = 1;
+    bc1_mask.gpu_format = GpuTextureFormat::Bc1Rgb;
+    bc1_mask.pixel_data.resize(4u * 8u, std::byte{ 0 });
+    for (uint32_t by = 0; by < 2u; ++by) {
+        for (uint32_t bx = 0; bx < 2u; ++bx) {
+            const size_t off = (static_cast<size_t>(by) * 2u + bx) * 8u;
+            const uint16_t c0 = 0xFFFFu;
+            const uint16_t c1 = 0x0000u;
+            const uint32_t idx_bits = (by == 0u) ? 0x00000000u : 0x55555555u;
+            std::memcpy(bc1_mask.pixel_data.data() + off + 0, &c0, 2);
+            std::memcpy(bc1_mask.pixel_data.data() + off + 2, &c1, 2);
+            std::memcpy(bc1_mask.pixel_data.data() + off + 4, &idx_bits, 4);
+        }
+    }
+    bc1_mask.slices.push_back(VtfMipSlice{
+        .mip_level = 0,
+        .width = 8,
+        .height = 8,
+        .data_offset = 0,
+        .data_size = bc1_mask.pixel_data.size(),
+    });
+
+    // 3. 4x4 BC3 $phongexponenttexture (1 block * 16 bytes)
+    VtfTexture bc3_phong{};
+    bc3_phong.header.width = 4;
+    bc3_phong.header.height = 4;
+    bc3_phong.header.depth = 1;
+    bc3_phong.header.frames = 1;
+    bc3_phong.header.faces = 1;
+    bc3_phong.header.mipmap_count = 1;
+    bc3_phong.gpu_format = GpuTextureFormat::Bc3;
+    bc3_phong.pixel_data.resize(16u, std::byte{ 0 });
+    bc3_phong.pixel_data[0] = std::byte{ 255 };
+    bc3_phong.pixel_data[1] = std::byte{ 255 };
+    const uint16_t p_c0 = 0x8410u; // ~0.5 gray => exp ~75 => base_r ~0.16
+    const uint16_t p_c1 = 0x0000u;
+    std::memcpy(bc3_phong.pixel_data.data() + 8, &p_c0, 2);
+    std::memcpy(bc3_phong.pixel_data.data() + 10, &p_c1, 2);
+    bc3_phong.slices.push_back(VtfMipSlice{
+        .mip_level = 0,
+        .width = 4,
+        .height = 4,
+        .data_offset = 0,
+        .data_size = bc3_phong.pixel_data.size(),
+    });
+
+    RoughnessSynthInputs in{};
+    in.base_roughness = 0.40f;
+    in.phong = true;
+    in.bump_tex = &bc5_normal;
+    in.env_mask_tex = &bc1_mask;
+    in.phong_exp_tex = &bc3_phong;
+
+    const VtfTexture out = synthesize_roughness_map(in);
+    CHECK(out.gpu_format == GpuTextureFormat::R8Unorm);
+    CHECK(out.header.width == 16u);
+    CHECK(out.header.height == 16u);
+    CHECK(out.header.mipmap_count == 5u); // 16, 8, 4, 2, 1
+    REQUIRE(out.slices.size() == 5u);
+
+    const auto mip0 = out.slice_data(0);
+    REQUIRE(mip0.size() == 16u * 16u);
+
+    // Top half (bright env mask) should be smoother (lower roughness) than bottom half (dark env mask)
+    double top_sum = 0.0;
+    double bot_sum = 0.0;
+    for (uint32_t y = 0; y < 16u; ++y) {
+        for (uint32_t x = 0; x < 16u; ++x) {
+            const uint8_t v = std::to_integer<uint8_t>(mip0[static_cast<size_t>(y) * 16u + x]);
+            CHECK(v > 0u);
+            const double r = static_cast<double>(v) / 255.0;
+            if (y < 6u) top_sum += r;
+            if (y >= 10u) bot_sum += r;
+        }
+    }
+    const double top_avg = top_sum / (6.0 * 16.0);
+    const double bot_avg = bot_sum / (6.0 * 16.0);
+    CHECK(top_avg < bot_avg - 0.15);
 }

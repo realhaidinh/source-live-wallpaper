@@ -1,5 +1,6 @@
 add_library(slw_scene STATIC
     src/lightmap_atlas.cpp
+    src/roughness_synth.cpp
     src/scene_ir.cpp
     src/scene_builder.cpp
     src/scene_builder_materials.cpp
