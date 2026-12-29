@@ -215,7 +215,7 @@ struct FrameGlobalsData
 [[vk::binding(10, 0)]] StructuredBuffer<ClusterGridEntry> g_clusterGrid;
 [[vk::binding(11, 0)]] StructuredBuffer<uint> g_clusterIndices;
 #endif
-// 128 bytes exact (per-draw payload for World multi-draw indirect)
+// 144 bytes exact (per-draw payload for World multi-draw indirect)
 struct WorldDrawData
 {
     uint   baseTexIndex;
@@ -247,9 +247,13 @@ struct WorldDrawData
     uint   packedUvScale2;         // f16x2 (layer_uv_scale[1].x, layer_uv_scale[1].y)
     uint   packedUvScale3;         // f16x2 (layer_uv_scale[2].x, layer_uv_scale[2].y)
     uint   packedUvScale4;         // f16x2 (layer_uv_scale[3].x, layer_uv_scale[3].y)
+    uint   roughnessTexIndex;      // 0xFFFFFFFFu when scalar
+    float  baseRoughness;
+    uint   _padRough0;
+    uint   _padRough1;
 };
 
-// 176 bytes exact (per-draw payload for Prop multi-draw indirect)
+// 192 bytes exact (per-draw payload for Prop multi-draw indirect)
 struct PropDrawData
 {
     uint   baseTexIndex;
@@ -276,6 +280,10 @@ struct PropDrawData
     uint   packedEnvFresnelRG;     // f16x2 (fresnelMin, fresnelMax)
     float  envFresnelExp;
     uint   packedBaseScroll;       // f16x2 (baseScroll.x, baseScroll.y)
+    uint   roughnessTexIndex;      // 0xFFFFFFFFu when scalar
+    float  baseRoughness;
+    uint   _padRough0;
+    uint   _padRough1;
 };
 
 [[vk::binding(12, 0)]] StructuredBuffer<float4> g_boneMatrices;
@@ -481,6 +489,16 @@ static const uint SLW_TONEMAP_FLAG_BLOOM       = 1u << 2u;
 float2 UnpackHalf2(uint packed)
 {
     return float2(f16tof32(packed & 0xFFFFu), f16tof32((packed >> 16u) & 0xFFFFu));
+}
+
+float2 EncodeOctSnorm(float3 n)
+{
+    float2 p = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6f);
+    if (n.z < 0.0f)
+    {
+        p = (1.0f - abs(p.yx)) * select(p >= 0.0f, float2(1.0f, 1.0f), float2(-1.0f, -1.0f));
+    }
+    return clamp(p, -1.0f, 1.0f);
 }
 
 float3 DecodeOctSnorm(float2 e)

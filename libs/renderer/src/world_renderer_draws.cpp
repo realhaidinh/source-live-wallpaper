@@ -130,6 +130,8 @@ WorldDrawDataGpu WorldRenderer::Impl::build_world_draw_data(const RenderWorldBat
     wd.packed_uv_scale2 = mat.packed_uv_scale2;
     wd.packed_uv_scale3 = mat.packed_uv_scale3;
     wd.packed_uv_scale4 = mat.packed_uv_scale4;
+    wd.roughness_tex_index = mat.roughness_tex_bindless;
+    wd.base_roughness = mat.base_roughness;
     return wd;
 }
 
@@ -182,6 +184,8 @@ bool WorldRenderer::Impl::build_prop_draw_data(entt::entity e, const RenderPropB
     pd.packed_env_fresnel_rg = mat.packed_env_fresnel_rg;
     pd.env_fresnel_exp = mat.env_fresnel_exp;
     pd.packed_base_scroll = mat.packed_base_scroll;
+    pd.roughness_tex_index = mat.roughness_tex_bindless;
+    pd.base_roughness = mat.base_roughness;
 
     const bool is_eye_mat = (mat.prop_extra_flags & (k_prop_flag_shader_eyes | k_prop_flag_shader_eye_refract)) != 0u;
     const bool is_teeth_mat = (mat.prop_extra_flags & k_prop_flag_shader_teeth) != 0u;

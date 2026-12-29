@@ -338,14 +338,7 @@ void RayGenContactShadow()
         return;
     }
 
-    float3 N = g_textures[g_pc.normalMaskTexIdx].Load(int3(px, 0)).xyz;
-    float nLenSq = dot(N, N);
-    if (nLenSq < 1e-4f)
-    {
-        g_rwTex2DFloat[g_pc.outRwSlot][px] = 1.0f;
-        return;
-    }
-    N *= rsqrt(nLenSq);
+    float3 N = DecodeOctSnorm(g_textures[g_pc.normalMaskTexIdx].Load(int3(px, 0)).xy);
 
     float3 sunDir = g_frame.sunDirAndIntensity.xyz;
     float facing = dot(N, sunDir);
@@ -453,7 +446,7 @@ void RayGenOpaqueReflect()
 
     float2 uv = (float2(srcPx) + 0.5f) / float2(g_pc.fullExtent);
     float3 worldPos = ReconstructWorldPos(uv, rawD);
-    float3 N = normalize(nMask.xyz);
+    float3 N = DecodeOctSnorm(nMask.xy);
     float3 viewVec = worldPos - g_frame.camPosAndTime.xyz;
     float viewDist = max(length(viewVec), 1e-4f);
     float3 V = viewVec / viewDist;
@@ -479,8 +472,8 @@ void RayGenOpaqueReflect()
             float dR = g_textures[g_pc.depthTexIdx].Load(int3(pxR, 0)).r;
             if (dL < 0.99999f && dR < 0.99999f)
             {
-                float3 nLu = normalize(nL.xyz);
-                float3 nRu = normalize(nR.xyz);
+                float3 nLu = DecodeOctSnorm(nL.xy);
+                float3 nRu = DecodeOctSnorm(nR.xy);
                 if (dot(nLu, N) > 0.97f && dot(nRu, N) > 0.97f)
                 {
                     float3 pL = ReconstructWorldPos((float2(pxL) + 0.5f) / float2(g_pc.fullExtent), dL);

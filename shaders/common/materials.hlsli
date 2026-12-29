@@ -217,7 +217,8 @@ float4 SampleRtReflection(float2 fragPosXY, float fragRawDepth, float3 shadingNo
                 int2 np = clamp(p * 2, int2(0, 0), fullMax);
                 float4 tapN = g_textures[normTexIdx].Load(int3(np, 0));
                 if (tapN.w <= 1e-3f) continue;
-                float nd = saturate(dot(shadingNormal, tapN.xyz));
+                float3 tapNormal = DecodeOctSnorm(tapN.xy);
+                float nd = saturate(dot(shadingNormal, tapNormal));
                 w *= nd * nd;
             }
             // Filter premultiplied radiance so rejected rays cannot tint their neighbors.

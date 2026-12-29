@@ -141,7 +141,13 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
         }
     }
 
-    return float4(N, reflectMask);
+    float roughness = saturate(wd.baseRoughness);
+    if (reflectMask > 0.0f && wd.roughnessTexIndex != 0xFFFFFFFFu)
+    {
+        roughness = saturate(SampleBindless2D(wd.roughnessTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv1).r);
+    }
+
+    return float4(EncodeOctSnorm(N), roughness, reflectMask);
 }
 #else
 PrepassVSOutput VSMain(PropVSInput input)
@@ -254,6 +260,12 @@ float4 PSMain(PrepassVSOutput input) : SV_Target0
         }
     }
 
-    return float4(N, reflectMask);
+    float roughness = saturate(pd.baseRoughness);
+    if (reflectMask > 0.0f && pd.roughnessTexIndex != 0xFFFFFFFFu)
+    {
+        roughness = saturate(SampleBindless2D(pd.roughnessTexIndex, SLW_SAMPLER_LINEAR_WRAP_ANISO, uv).r);
+    }
+
+    return float4(EncodeOctSnorm(N), roughness, reflectMask);
 }
 #endif

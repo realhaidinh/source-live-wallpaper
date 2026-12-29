@@ -516,6 +516,14 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
         } else {
             gm.detail_tex_bindless = 0u;
         }
+        if (m.roughness_texture_idx != scene::k_invalid_index &&
+            m.roughness_texture_idx < m_impl->scene_textures.size() &&
+            m_impl->scene_textures[m.roughness_texture_idx].is_valid()) {
+            gm.roughness_tex_bindless = tex_bindless[m.roughness_texture_idx];
+        } else {
+            gm.roughness_tex_bindless = rhi::k_invalid_bindless_index;
+        }
+        gm.base_roughness = m.base_roughness;
         gm.detail_scale = m.detail_scale;
         gm.detail_blend_factor = m.detail_blend_factor;
         gm.detail_blend_mode = static_cast<uint32_t>(std::max(0, m.detail_blend_mode));

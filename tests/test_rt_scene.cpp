@@ -168,7 +168,8 @@ TEST_CASE("RtScene rigid prop BLAS key deduplicates across light entries and fil
 
 TEST_CASE("GpuWorldVertex unorm8x4 blend weight packing and GPU struct sizes") {
     CHECK(sizeof(slw::renderer::GpuWorldVertex) == 32u);
-    CHECK(sizeof(slw::renderer::WorldDrawDataGpu) == 128u);
+    CHECK(sizeof(slw::renderer::WorldDrawDataGpu) == 144u);
+    CHECK(sizeof(slw::renderer::PropDrawDataGpu) == 192u);
     CHECK(sizeof(slw::renderer::rt_detail::RtGeometryMetaGpu) == 64u);
 
     constexpr float k_eps = 1.0f / 255.0f + 1e-5f;

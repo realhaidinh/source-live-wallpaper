@@ -669,7 +669,7 @@ struct FrameGlobalsGpu {
 };
 static_assert(sizeof(FrameGlobalsGpu) == 848);
 
-// 128 bytes (matches WorldDrawData in shaders/common/types.hlsli)
+// 144 bytes (matches WorldDrawData in shaders/common/types.hlsli)
 struct WorldDrawDataGpu {
     uint32_t base_tex_index = 0;
     uint32_t base_tex2_index = 0;
@@ -700,10 +700,14 @@ struct WorldDrawDataGpu {
     uint32_t packed_uv_scale2 = 0;
     uint32_t packed_uv_scale3 = 0;
     uint32_t packed_uv_scale4 = 0;
+    uint32_t roughness_tex_index = rhi::k_invalid_bindless_index;
+    float base_roughness = 0.45f;
+    uint32_t _pad_rough0 = 0;
+    uint32_t _pad_rough1 = 0;
 };
-static_assert(sizeof(WorldDrawDataGpu) == 128u);
+static_assert(sizeof(WorldDrawDataGpu) == 144u);
 
-// 176 bytes (matches PropDrawData in shaders/common/types.hlsli)
+// 192 bytes (matches PropDrawData in shaders/common/types.hlsli)
 struct PropDrawDataGpu {
     uint32_t base_tex_index = 0;
     uint32_t flags = 0;
@@ -729,8 +733,12 @@ struct PropDrawDataGpu {
     uint32_t packed_env_fresnel_rg = 0;
     float env_fresnel_exp = 5.0f;
     uint32_t packed_base_scroll = 0u;
+    uint32_t roughness_tex_index = rhi::k_invalid_bindless_index;
+    float base_roughness = 0.45f;
+    uint32_t _pad_rough0 = 0;
+    uint32_t _pad_rough1 = 0;
 };
-static_assert(sizeof(PropDrawDataGpu) == 176);
+static_assert(sizeof(PropDrawDataGpu) == 192u);
 
 struct ProjectedTextureGpu {
     glm::vec3 origin{ 0.0f };
@@ -929,6 +937,8 @@ struct GpuMaterial {
     uint32_t iris_tex_bindless = 0;
     uint32_t cornea_tex_bindless = 0;
     uint32_t ambient_occl_tex_bindless = 0;
+    uint32_t roughness_tex_bindless = rhi::k_invalid_bindless_index;
+    float base_roughness = 0.45f;
     bool has_iris_tex = false;
     glm::vec3 ambient_occl_color{ 0.33f, 0.33f, 0.33f };
     float dilation = 0.5f;
