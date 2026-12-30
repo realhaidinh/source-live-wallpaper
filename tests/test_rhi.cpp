@@ -1,8 +1,213 @@
 #include <doctest/doctest.h>
 
+#include "ddgi_volume.hpp"
+#include "rt_pipeline.hpp"
+#include "rt_scene.hpp"
+#include "slw/rhi/device.hpp"
 #include "slw/rhi/handles.hpp"
 #include "slw/rhi/types.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
+
+namespace {
+
+class MockCommandList final : public slw::rhi::ICommandList {
+public:
+    uint32_t barrier_calls = 0u;
+    uint32_t last_image_barriers = 0u;
+    slw::rhi::ImageLayout last_old_layout = slw::rhi::ImageLayout::Undefined;
+    slw::rhi::ImageLayout last_new_layout = slw::rhi::ImageLayout::Undefined;
+
+    void pipeline_barrier(const slw::rhi::BarrierBatch& batch) noexcept override {
+        ++barrier_calls;
+        last_image_barriers = static_cast<uint32_t>(batch.image_barriers.size());
+        if (!batch.image_barriers.empty()) {
+            last_old_layout = batch.image_barriers[0].old_layout;
+            last_new_layout = batch.image_barriers[0].new_layout;
+        }
+    }
+    void begin_rendering(const slw::rhi::RenderingInfo&) noexcept override {}
+    void end_rendering() noexcept override {}
+    void set_viewport(const slw::rhi::Viewport&) noexcept override {}
+    void set_scissor(const slw::rhi::Rect2D&) noexcept override {}
+    void set_negative_y_viewport_and_scissor(uint32_t, uint32_t) noexcept override {}
+    void bind_pipeline(slw::rhi::PipelineBindPoint, slw::rhi::PipelineHandle) noexcept override {}
+    void bind_global_descriptors(slw::rhi::PipelineBindPoint) noexcept override {}
+    void push_constants(slw::rhi::PipelineBindPoint, uint32_t, uint32_t, uint32_t, const void*) noexcept override {}
+    void bind_vertex_buffer(uint32_t, slw::rhi::BufferHandle, uint64_t) noexcept override {}
+    void bind_index_buffer(slw::rhi::BufferHandle, uint64_t, slw::rhi::IndexType) noexcept override {}
+    void draw(uint32_t, uint32_t, uint32_t, uint32_t) noexcept override {}
+    void draw_indexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) noexcept override {}
+    void draw_indexed_indirect(slw::rhi::BufferHandle, uint64_t, uint32_t, uint32_t) noexcept override {}
+    void dispatch(uint32_t, uint32_t, uint32_t) noexcept override {}
+    void update_buffer(slw::rhi::BufferHandle, uint64_t, uint64_t, const void*) noexcept override {}
+    void fill_buffer(slw::rhi::BufferHandle, uint64_t, uint64_t, uint32_t) noexcept override {}
+    void copy_image(slw::rhi::TextureHandle, slw::rhi::ImageLayout, slw::rhi::TextureHandle, slw::rhi::ImageLayout,
+                    const slw::rhi::ImageCopyRegion&) noexcept override {}
+    void reset_query_pool(slw::rhi::QueryPoolHandle, uint32_t, uint32_t) noexcept override {}
+    void write_timestamp(uint64_t, slw::rhi::QueryPoolHandle, uint32_t) noexcept override {}
+    void begin_query(slw::rhi::QueryPoolHandle, uint32_t) noexcept override {}
+    void end_query(slw::rhi::QueryPoolHandle, uint32_t) noexcept override {}
+    void build_acceleration_structure(const slw::rhi::AccelerationStructureBuildDesc&,
+                                      std::span<const slw::rhi::AccelerationStructureBuildRange>) noexcept override {}
+    void trace_rays(const slw::rhi::StridedDeviceAddressRegion&, const slw::rhi::StridedDeviceAddressRegion&,
+                    const slw::rhi::StridedDeviceAddressRegion&, const slw::rhi::StridedDeviceAddressRegion&, uint32_t,
+                    uint32_t, uint32_t) noexcept override {}
+};
+
+class MockDevice final : public slw::rhi::IDevice {
+public:
+    MockCommandList cmd_list{};
+
+    void shutdown() override {}
+    void save_pipeline_cache() const override {}
+    slw::VoidResult resize_swapchain(uint32_t, uint32_t) override { return {}; }
+    slw::VoidResult set_prefer_mailbox_present(bool) override { return {}; }
+    void wait_idle() const override {}
+    slw::Result<bool> begin_frame(slw::rhi::FrameContext& out) override {
+        out.cmd = &cmd_list;
+        out.swapchain_texture = slw::rhi::TextureHandle{ 0u, 1u };
+        out.width = 1280u;
+        out.height = 720u;
+        return true;
+    }
+    slw::VoidResult end_frame_and_present(const slw::rhi::FrameContext&) override { return {}; }
+    slw::Result<slw::rhi::BufferHandle> create_buffer(const slw::rhi::BufferDesc&,
+                                                      std::span<const std::byte>) override {
+        return slw::rhi::BufferHandle{ 0u, 1u };
+    }
+    void destroy_buffer(slw::rhi::BufferHandle) override {}
+    slw::Result<slw::rhi::TextureHandle> create_texture(const slw::rhi::TextureDesc&,
+                                                        std::span<const slw::rhi::TextureSubresourceUpload>) override {
+        return slw::rhi::TextureHandle{ 0u, 1u };
+    }
+    void destroy_texture(slw::rhi::TextureHandle) override {}
+    slw::Result<slw::rhi::PipelineHandle> create_graphics_pipeline(const slw::rhi::GraphicsPipelineDesc&) override {
+        return slw::rhi::PipelineHandle{ 0u, 1u };
+    }
+    slw::Result<slw::rhi::PipelineHandle> create_compute_pipeline(const slw::rhi::ComputePipelineDesc&) override {
+        return slw::rhi::PipelineHandle{ 0u, 1u };
+    }
+    slw::Result<slw::rhi::PipelineHandle>
+    create_ray_tracing_pipeline(const slw::rhi::RayTracingPipelineDesc&) override {
+        return slw::rhi::PipelineHandle{ 0u, 1u };
+    }
+    slw::VoidResult get_ray_tracing_shader_group_handles(slw::rhi::PipelineHandle, uint32_t, uint32_t,
+                                                         std::span<std::byte>) const override {
+        return {};
+    }
+    void destroy_pipeline(slw::rhi::PipelineHandle) override {}
+    slw::Result<slw::rhi::AccelerationStructureHandle> create_acceleration_structure(slw::rhi::AccelerationStructureType,
+                                                                                     uint64_t,
+                                                                                     std::string_view) override {
+        return slw::rhi::AccelerationStructureHandle{ 0u, 1u };
+    }
+    void destroy_acceleration_structure(slw::rhi::AccelerationStructureHandle) override {}
+    slw::rhi::AccelerationStructureBuildSizes
+    get_acceleration_structure_build_sizes(const slw::rhi::AccelerationStructureBuildDesc&,
+                                           std::span<const uint32_t>) const noexcept override {
+        return {};
+    }
+    slw::Result<slw::rhi::QueryPoolHandle> create_query_pool(const slw::rhi::QueryPoolDesc&) override {
+        return slw::rhi::QueryPoolHandle{ 0u, 1u };
+    }
+    void destroy_query_pool(slw::rhi::QueryPoolHandle) override {}
+    bool get_query_pool_results(slw::rhi::QueryPoolHandle, uint32_t, uint32_t, std::span<uint64_t>) const override {
+        return false;
+    }
+    void* get_buffer_mapped_ptr(slw::rhi::BufferHandle) const noexcept override { return nullptr; }
+    slw::rhi::DeviceAddress get_buffer_device_address(slw::rhi::BufferHandle) const noexcept override { return 0u; }
+    slw::rhi::DeviceAddress get_as_device_address(slw::rhi::AccelerationStructureHandle) const noexcept override {
+        return 0u;
+    }
+    slw::rhi::TextureInfo get_texture_info(slw::rhi::TextureHandle) const noexcept override { return {}; }
+    uint32_t get_bindless_index(slw::rhi::TextureHandle) const noexcept override { return 0u; }
+    slw::VoidResult readback_texture_bgra8(slw::rhi::TextureHandle, slw::rhi::ImageLayout, std::vector<uint8_t>&,
+                                           uint32_t&, uint32_t&) override {
+        return {};
+    }
+    slw::VoidResult submit_one_shot(const std::function<void(slw::rhi::ICommandList&)>& fn) override {
+        if (fn) fn(cmd_list);
+        return {};
+    }
+    void bind_global_storage_buffer(slw::rhi::BufferHandle) override {}
+    void bind_global_uniform_buffer(slw::rhi::BufferHandle) override {}
+    void bind_global_exposure_buffer(slw::rhi::BufferHandle) override {}
+    void bind_global_water_materials_buffer(slw::rhi::BufferHandle) override {}
+    void bind_global_depth_msaa(slw::rhi::TextureHandle) override {}
+    slw::VoidResult set_texture_filter(slw::rhi::TextureFilter) override { return {}; }
+    void bind_global_lights_buffer(slw::rhi::BufferHandle) override {}
+    void bind_global_cluster_buffers(slw::rhi::BufferHandle, slw::rhi::BufferHandle, slw::rhi::BufferHandle) override {}
+    void bind_global_bone_matrices_buffer(slw::rhi::BufferHandle) override {}
+    void bind_global_cubemap_probes_buffer(slw::rhi::BufferHandle) override {}
+    void bind_global_draw_data_buffers(slw::rhi::BufferHandle, slw::rhi::BufferHandle) override {}
+    void bind_global_shadow_resources(slw::rhi::BufferHandle, slw::rhi::TextureHandle) override {}
+    void bind_global_froxel_textures(slw::rhi::TextureHandle, slw::rhi::TextureHandle,
+                                     slw::rhi::TextureHandle) override {}
+    void bind_global_rw_texture_2d(uint32_t, slw::rhi::TextureHandle) override {}
+    void bind_global_rw_texture_2d_float(uint32_t, slw::rhi::TextureHandle) override {}
+    void bind_global_tlas(uint32_t, slw::rhi::AccelerationStructureHandle) override {}
+    void bind_global_rt_skin_buffers(slw::rhi::BufferHandle,
+                                     std::span<const slw::rhi::BufferHandle, slw::rhi::k_rt_ring_slots>) override {}
+    void bind_global_rt_scene_buffers(
+        slw::rhi::BufferHandle, slw::rhi::BufferHandle,
+        std::span<const slw::rhi::BufferHandle, slw::rhi::k_rt_geo_buffer_count>) override {}
+    slw::rhi::TextureFormat swapchain_format() const noexcept override { return slw::rhi::TextureFormat::Bgra8Srgb; }
+    uint32_t swapchain_width() const noexcept override { return 1280u; }
+    uint32_t swapchain_height() const noexcept override { return 720u; }
+    bool supports_format_as_hdr_color_target(slw::rhi::TextureFormat) const noexcept override { return true; }
+    bool supports_format_as_storage_image(slw::rhi::TextureFormat) const noexcept override { return true; }
+    slw::rhi::SampleCount clamp_supported_msaa(slw::rhi::SampleCount r, slw::rhi::TextureFormat) const noexcept override {
+        return r;
+    }
+    bool supports_sampled_depth(slw::rhi::SampleCount) const noexcept override { return true; }
+    bool supports_sampled_msaa_depth() const noexcept override { return true; }
+    bool supports_demote_to_helper_invocation() const noexcept override { return false; }
+    bool supports_multi_draw_indirect() const noexcept override { return false; }
+    bool supports_ray_query() const noexcept override { return false; }
+    bool supports_ray_tracing() const noexcept override { return false; }
+    slw::rhi::RtPipelineProperties rt_pipeline_properties() const noexcept override { return {}; }
+    uint32_t min_as_scratch_alignment() const noexcept override { return 256u; }
+    float timestamp_period_ns() const noexcept override { return 1.0f; }
+    uint32_t timestamp_valid_bits() const noexcept override { return 64u; }
+    void begin_upload_batch() override {}
+    slw::VoidResult end_upload_batch() override { return {}; }
+    void trim_upload_staging() override {}
+};
+
+} // namespace
+
+TEST_CASE("Abstract RHI IDevice and ICommandList work headlessly with mock backend") {
+    MockDevice mock_dev;
+    slw::rhi::IDevice& dev = mock_dev;
+
+    slw::rhi::FrameContext frame{};
+    auto acq = dev.begin_frame(frame);
+    REQUIRE(acq.has_value());
+    CHECK(*acq);
+    REQUIRE(frame.cmd != nullptr);
+    CHECK(frame.swapchain_texture.is_valid());
+
+    frame.cmd->transition_image(frame.swapchain_texture, slw::rhi::k_image_aspect_color,
+                                slw::rhi::ImageLayout::Undefined, slw::rhi::ImageLayout::PresentSrc,
+                                slw::rhi::k_stage_none, slw::rhi::k_access_none, slw::rhi::k_stage_bottom_of_pipe,
+                                slw::rhi::k_access_none);
+    CHECK(mock_dev.cmd_list.barrier_calls == 1u);
+    CHECK(mock_dev.cmd_list.last_image_barriers == 1u);
+    CHECK(mock_dev.cmd_list.last_old_layout == slw::rhi::ImageLayout::Undefined);
+    CHECK(mock_dev.cmd_list.last_new_layout == slw::rhi::ImageLayout::PresentSrc);
+
+    slw::renderer::RtPipeline rt_pipe;
+    CHECK(rt_pipe.initialize(dev, ".").has_value());
+    CHECK(!rt_pipe.is_initialized());
+
+    slw::renderer::DdgiVolume ddgi;
+    CHECK(ddgi.initialize(dev, ".").has_value());
+    CHECK(!ddgi.is_ready());
+
+    slw::renderer::RtScene rt_scene;
+    CHECK(rt_scene.initialize(dev, ".").has_value());
+    CHECK(!rt_scene.has_valid_tlas());
+}
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -49,7 +254,7 @@ TEST_CASE("RHI RT handles, buffer usage flags, and Vulkan acceleration structure
         REQUIRE(buf_res.has_value());
         CHECK(rhi.get_buffer_device_address(*buf_res) != 0u);
 
-        auto as_res = rhi.create_acceleration_structure(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, 4096,
+        auto as_res = rhi.create_acceleration_structure(slw::rhi::AccelerationStructureType::BottomLevel, 4096,
                                                         "test_blas");
         REQUIRE(as_res.has_value());
         CHECK(as_res->is_valid());

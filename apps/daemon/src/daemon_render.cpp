@@ -772,7 +772,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             }
         }
 
-        slw::rhi::vk::FrameContext frame{};
+        slw::rhi::FrameContext frame{};
         const auto acq_start = std::chrono::steady_clock::now();
         auto acq = rt.rhi.begin_frame(frame);
         const double acq_ms =
@@ -794,12 +794,11 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         slw::renderer::RenderTargetView rtv{};
-        rtv.image = frame.swapchain_image;
-        rtv.view = frame.swapchain_view;
+        rtv.texture = frame.swapchain_texture;
         rtv.width = frame.width;
         rtv.height = frame.height;
-        rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        rtv.final_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        rtv.initial_layout = slw::rhi::ImageLayout::Undefined;
+        rtv.final_layout = slw::rhi::ImageLayout::PresentSrc;
 
         // Acquire latest 20 Hz simulation snapshot from lock-free TripleBuffer.
         // Anchor interpolation to fixed tick boundaries, independent of snapshot delivery time.
@@ -965,7 +964,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             rt.audio_engine->sync_snapshot(snap, listener);
         }
 
-        if (auto rec = rt.renderer.record_frame(frame.cmd, rtv, frame_cam, cfg_copy.exposure, rt.dynamic_transforms,
+        if (auto rec = rt.renderer.record_frame(*frame.cmd, rtv, frame_cam, cfg_copy.exposure, rt.dynamic_transforms,
                                                 nullptr, &atmo);
             !rec) {
             // Recreate GPU state so the unsignaled fence / acquired imageAvailable semaphore is cleaned safely.
@@ -1056,7 +1055,7 @@ int run_reinit_verification_test(slw::host::IDesktopHost& desktop_host, const st
             slw::log::error("Re-init test cycle {} failed: {}", cycle, r.error().message);
             return 1;
         }
-        slw::rhi::vk::FrameContext frame{};
+        slw::rhi::FrameContext frame{};
         auto acq = rt.rhi.begin_frame(frame);
         if (!acq || !*acq) {
             slw::log::error("Re-init test cycle {} BeginFrame failed", cycle);
@@ -1064,10 +1063,13 @@ int run_reinit_verification_test(slw::host::IDesktopHost& desktop_host, const st
             return 1;
         }
         slw::renderer::RenderTargetView rtv{
-            frame.swapchain_image, frame.swapchain_view,      frame.width,
-            frame.height,          VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            frame.swapchain_texture,
+            frame.width,
+            frame.height,
+            slw::rhi::ImageLayout::Undefined,
+            slw::rhi::ImageLayout::PresentSrc,
         };
-        if (auto rec = rt.renderer.record_frame(frame.cmd, rtv, rt.camera, cfg.exposure); !rec) {
+        if (auto rec = rt.renderer.record_frame(*frame.cmd, rtv, rt.camera, cfg.exposure); !rec) {
             slw::log::error("Re-init test cycle {} RecordFrame failed: {}", cycle, rec.error().message);
             rt.release_gpu();
             return 1;

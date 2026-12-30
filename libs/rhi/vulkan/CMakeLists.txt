@@ -1,5 +1,6 @@
 add_library(slw_rhi_vulkan STATIC
     src/vma_impl.cpp
+    src/vk_command_list.cpp
     src/vk_device.cpp
     src/vk_pipelines.cpp
     src/vk_resources.cpp

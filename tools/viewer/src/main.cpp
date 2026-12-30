@@ -577,7 +577,6 @@ int main(int argc, char** argv) {
             slw::log::error("Failed to create switch-test target: {}", cap_tex.error().message);
             return 1;
         }
-        const auto cap_info = rhi.get_vk_texture(*cap_tex);
 
         slw::GraphicsConfig c_1x_refl_low = slw::graphics_preset_config(slw::QualityPreset::Low);
         c_1x_refl_low.water_detail = slw::WaterDetail::ReflectAll;
@@ -627,14 +626,13 @@ int main(int argc, char** argv) {
             }
             slw::renderer::AtmosphereParams atmo{};
             slw::VoidResult rec_res{};
-            auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
+            auto draw_res = rhi.submit_one_shot([&](slw::rhi::ICommandList& cmd) {
                 slw::renderer::RenderTargetView rtv{};
-                rtv.image = cap_info.image;
-                rtv.view = cap_info.view;
+                rtv.texture = *cap_tex;
                 rtv.width = opt.width;
                 rtv.height = opt.height;
-                rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-                rtv.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                rtv.initial_layout = slw::rhi::ImageLayout::Undefined;
+                rtv.final_layout = slw::rhi::ImageLayout::ColorAttachment;
                 rec_res = renderer.record_frame(cmd, rtv, camera, exposure, {}, nullptr, &atmo);
             });
             if (!draw_res || !rec_res) {
@@ -697,7 +695,6 @@ int main(int argc, char** argv) {
             slw::log::error("Failed to create offscreen screenshot texture: {}", cap_tex.error().message);
             return 1;
         }
-        const auto cap_info = rhi.get_vk_texture(*cap_tex);
 
         const uint32_t ddgi_warmup_frames =
             (opt.graphics.ddgi_quality != slw::DdgiQuality::Off && rhi.supports_ray_tracing()) ? 12u : 0u;
@@ -729,14 +726,13 @@ int main(int argc, char** argv) {
                 return 1;
             }
             slw::VoidResult record_status{};
-            auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
+            auto draw_res = rhi.submit_one_shot([&](slw::rhi::ICommandList& cmd) {
                 slw::renderer::RenderTargetView rtv{};
-                rtv.image = cap_info.image;
-                rtv.view = cap_info.view;
+                rtv.texture = *cap_tex;
                 rtv.width = opt.width;
                 rtv.height = opt.height;
-                rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-                rtv.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                rtv.initial_layout = slw::rhi::ImageLayout::Undefined;
+                rtv.final_layout = slw::rhi::ImageLayout::ColorAttachment;
                 record_status = renderer.record_frame(
                     cmd, rtv, camera, exposure,
                     use_local_sim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamic_transforms)
@@ -753,7 +749,7 @@ int main(int argc, char** argv) {
 
         std::vector<uint8_t> pixels;
         uint32_t w = 0, h = 0;
-        if (auto rb = rhi.readback_texture_bgra8(*cap_tex, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, pixels, w, h);
+        if (auto rb = rhi.readback_texture_bgra8(*cap_tex, slw::rhi::ImageLayout::ColorAttachment, pixels, w, h);
             !rb) {
             slw::log::error("Readback failed: {}", rb.error().message);
             rhi.destroy_texture(*cap_tex);
@@ -798,23 +794,21 @@ int main(int argc, char** argv) {
             slw::log::error("Failed to create bench target texture: {}", cap_tex.error().message);
             return 1;
         }
-        const auto cap_info = rhi.get_vk_texture(*cap_tex);
 
-        VkDevice dev = rhi.raw_device();
         const float period_ns = rhi.timestamp_period_ns();
         const uint32_t valid_bits = rhi.timestamp_valid_bits();
         const uint64_t ts_mask =
             (valid_bits >= 64u) ? ~0ull : ((valid_bits > 0u) ? ((1ull << valid_bits) - 1ull) : 0ull);
-        VkQueryPool qp = VK_NULL_HANDLE;
+        slw::rhi::QueryPoolHandle qp{};
         if (period_ns > 0.0f && valid_bits > 0u) {
-            VkQueryPoolCreateInfo qp_info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-            qp_info.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qp_info.queryCount = slw::renderer::FrameGpuQuery::k_query_count;
-            const VkResult qp_res = vkCreateQueryPool(dev, &qp_info, nullptr, &qp);
-            if (qp_res != VK_SUCCESS) {
-                slw::log::warn("vkCreateQueryPool failed (VkResult {}); GPU timing unavailable",
-                               static_cast<int>(qp_res));
-                qp = VK_NULL_HANDLE;
+            slw::rhi::QueryPoolDesc qp_desc{};
+            qp_desc.type = slw::rhi::QueryType::Timestamp;
+            qp_desc.count = slw::renderer::FrameGpuQuery::k_query_count;
+            auto qp_res = rhi.create_query_pool(qp_desc);
+            if (!qp_res) {
+                slw::log::warn("create_query_pool failed ({}); GPU timing unavailable", qp_res.error().message);
+            } else {
+                qp = *qp_res;
             }
         }
 
@@ -831,15 +825,15 @@ int main(int argc, char** argv) {
         bool bench_failed = false;
         slw::renderer::FrameGpuQuery fq{ qp, 0 };
         if (opt.gpu_counters) {
-            VkQueryPoolCreateInfo info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-            info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
-            info.queryCount = fq.k_statistics_count;
-            info.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
-                                      VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
-                                      VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
-            if (vkCreateQueryPool(dev, &info, nullptr, &fq.statistics) != VK_SUCCESS) {
-                slw::log::error("Failed to create pipeline statistics pool");
+            slw::rhi::QueryPoolDesc stat_desc{};
+            stat_desc.type = slw::rhi::QueryType::PipelineStatistics;
+            stat_desc.count = fq.k_statistics_count;
+            auto stat_res = rhi.create_query_pool(stat_desc);
+            if (!stat_res) {
+                slw::log::error("Failed to create pipeline statistics pool: {}", stat_res.error().message);
                 bench_failed = true;
+            } else {
+                fq.statistics = *stat_res;
             }
         }
 
@@ -865,19 +859,18 @@ int main(int argc, char** argv) {
             }
             slw::VoidResult record_status{};
             const auto t0 = std::chrono::steady_clock::now();
-            auto draw_res = rhi.submit_one_shot([&](VkCommandBuffer cmd) {
+            auto draw_res = rhi.submit_one_shot([&](slw::rhi::ICommandList& cmd) {
                 slw::renderer::RenderTargetView rtv{};
-                rtv.image = cap_info.image;
-                rtv.view = cap_info.view;
+                rtv.texture = *cap_tex;
                 rtv.width = opt.width;
                 rtv.height = opt.height;
-                rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-                rtv.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                rtv.initial_layout = slw::rhi::ImageLayout::Undefined;
+                rtv.final_layout = slw::rhi::ImageLayout::ColorAttachment;
                 record_status = renderer.record_frame(
                     cmd, rtv, camera, exposure,
                     use_local_sim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamic_transforms)
                                   : std::span<const slw::renderer::DynamicDrawTransform>{},
-                    (qp || fq.statistics) ? &fq : nullptr, &atmo);
+                    (qp.is_valid() || fq.statistics.is_valid()) ? &fq : nullptr, &atmo);
             });
             const auto t1 = std::chrono::steady_clock::now();
             if (!draw_res || !record_status) {
@@ -899,11 +892,9 @@ int main(int argc, char** argv) {
             wall_ms_sum += std::chrono::duration<double, std::milli>(t1 - t0).count();
             completed_frames += 1u;
 
-            if (qp != VK_NULL_HANDLE) {
+            if (qp.is_valid()) {
                 uint64_t ts[slw::renderer::FrameGpuQuery::k_query_count]{};
-                if (vkGetQueryPoolResults(dev, qp, 0, slw::renderer::FrameGpuQuery::k_query_count, sizeof(ts), ts,
-                                          sizeof(uint64_t),
-                                          VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
+                if (rhi.get_query_pool_results(qp, 0u, slw::renderer::FrameGpuQuery::k_query_count, ts)) {
                     const double to_ms = static_cast<double>(period_ns) * 1e-6;
                     const double cull_l = static_cast<double>((ts[1] - ts[0]) & ts_mask) * to_ms;
                     const double shadow = static_cast<double>((ts[2] - ts[1]) & ts_mask) * to_ms;
@@ -976,23 +967,22 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (fq.statistics) {
-            uint64_t counters[fq.k_statistics_count][3]{};
+        if (fq.statistics.is_valid()) {
+            uint64_t counters[fq.k_statistics_count * 3]{};
             constexpr const char* names[] = { "reflection", "props_opaque", "world", "props_alpha" };
             if (!bench_failed && completed_frames &&
-                vkGetQueryPoolResults(dev, fq.statistics, 0, fq.k_statistics_count, sizeof(counters), counters,
-                                      sizeof(counters[0]), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                rhi.get_query_pool_results(fq.statistics, 0u, fq.k_statistics_count, counters)) {
                 for (uint32_t i = 0; i < fq.k_statistics_count; ++i) {
-                    slw::log::info("COUNTERS {} primitives={} vs={} fs={}", names[i], counters[i][0], counters[i][1],
-                                   counters[i][2]);
+                    slw::log::info("COUNTERS {} primitives={} vs={} fs={}", names[i], counters[i * 3 + 0],
+                                   counters[i * 3 + 1], counters[i * 3 + 2]);
                 }
             } else {
                 slw::log::error("Pipeline statistics unavailable");
                 bench_failed = true;
             }
-            vkDestroyQueryPool(dev, fq.statistics, nullptr);
+            rhi.destroy_query_pool(fq.statistics);
         }
-        if (qp != VK_NULL_HANDLE) vkDestroyQueryPool(dev, qp, nullptr);
+        if (qp.is_valid()) rhi.destroy_query_pool(qp);
         rhi.destroy_texture(*cap_tex);
         renderer.shutdown();
         rhi.shutdown();
@@ -1061,7 +1051,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        slw::rhi::vk::FrameContext frame{};
+        slw::rhi::FrameContext frame{};
         auto acq = rhi.begin_frame(frame);
         if (!acq) {
             slw::log::error("BeginFrame failed: {}", acq.error().message);
@@ -1073,12 +1063,11 @@ int main(int argc, char** argv) {
         }
 
         slw::renderer::RenderTargetView rtv{};
-        rtv.image = frame.swapchain_image;
-        rtv.view = frame.swapchain_view;
+        rtv.texture = frame.swapchain_texture;
         rtv.width = frame.width;
         rtv.height = frame.height;
-        rtv.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-        rtv.final_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        rtv.initial_layout = slw::rhi::ImageLayout::Undefined;
+        rtv.final_layout = slw::rhi::ImageLayout::PresentSrc;
 
         slw::renderer::AtmosphereParams atmo{};
         atmo.time_seconds = std::chrono::duration<float>(now - anim_start).count();
@@ -1101,7 +1090,7 @@ int main(int argc, char** argv) {
             apply_sim_atmosphere(atmo, sim_snap, false);
         }
         if (auto rec = renderer.record_frame(
-                frame.cmd, rtv, camera, exposure,
+                *frame.cmd, rtv, camera, exposure,
                 use_local_sim ? std::span<const slw::renderer::DynamicDrawTransform>(dynamic_transforms)
                               : std::span<const slw::renderer::DynamicDrawTransform>{},
                 nullptr, &atmo);

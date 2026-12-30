@@ -9,20 +9,18 @@ namespace slw::renderer {
 
 namespace {
 
-VkImageMemoryBarrier2 make_ddgi_image_barrier(VkImage image, VkImageLayout old_layout, VkImageLayout new_layout,
-                                              VkPipelineStageFlags2 src_stage, VkAccessFlags2 src_access,
-                                              VkPipelineStageFlags2 dst_stage, VkAccessFlags2 dst_access) noexcept {
-    VkImageMemoryBarrier2 b{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-    b.srcStageMask = src_stage;
-    b.srcAccessMask = src_access;
-    b.dstStageMask = dst_stage;
-    b.dstAccessMask = dst_access;
-    b.oldLayout = old_layout;
-    b.newLayout = new_layout;
-    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    b.image = image;
-    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+rhi::ImageBarrier make_ddgi_image_barrier(rhi::TextureHandle texture, rhi::ImageLayout old_layout,
+                                          rhi::ImageLayout new_layout, uint64_t src_stage, uint64_t src_access,
+                                          uint64_t dst_stage, uint64_t dst_access) noexcept {
+    rhi::ImageBarrier b{};
+    b.texture = texture;
+    b.aspect = rhi::k_image_aspect_color;
+    b.old_layout = old_layout;
+    b.new_layout = new_layout;
+    b.src_stage = src_stage;
+    b.src_access = src_access;
+    b.dst_stage = dst_stage;
+    b.dst_access = dst_access;
     return b;
 }
 
@@ -32,7 +30,7 @@ DdgiVolume::~DdgiVolume() {
     shutdown();
 }
 
-VoidResult DdgiVolume::initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir) {
+VoidResult DdgiVolume::initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir) {
     shutdown();
     m_rhi = &rhi;
     m_shader_dir = shader_dir;
@@ -41,9 +39,9 @@ VoidResult DdgiVolume::initialize(rhi::vk::VkDeviceContext& rhi, const std::file
         return {};
     }
 
-    auto load_cs = [&](std::string_view filename, std::string_view debug_name, rhi::PipelineHandle& out_handle,
-                       VkPipeline& out_vk) -> VoidResult {
-        auto spv = rhi::vk::load_spirv_file(shader_dir / filename);
+    auto load_cs = [&](std::string_view filename, std::string_view debug_name,
+                       rhi::PipelineHandle& out_handle) -> VoidResult {
+        auto spv = rhi::load_spirv_file(shader_dir / filename);
         if (!spv) {
             return std::unexpected(spv.error());
         }
@@ -55,20 +53,18 @@ VoidResult DdgiVolume::initialize(rhi::vk::VkDeviceContext& rhi, const std::file
             return std::unexpected(pipe.error());
         }
         out_handle = *pipe;
-        out_vk = rhi.get_vk_pipeline(out_handle);
         return {};
     };
 
-    if (auto r = load_cs("ddgi_update_irradiance_cs.spv", "ddgi_update_irradiance_cs", m_irr_pipe, m_vk_irr_pipe); !r) {
+    if (auto r = load_cs("ddgi_update_irradiance_cs.spv", "ddgi_update_irradiance_cs", m_irr_pipe); !r) {
         shutdown();
         return r;
     }
-    if (auto r = load_cs("ddgi_update_visibility_cs.spv", "ddgi_update_visibility_cs", m_vis_pipe, m_vk_vis_pipe); !r) {
+    if (auto r = load_cs("ddgi_update_visibility_cs.spv", "ddgi_update_visibility_cs", m_vis_pipe); !r) {
         shutdown();
         return r;
     }
-    if (auto r = load_cs("ddgi_relocate_classify_cs.spv", "ddgi_relocate_classify_cs", m_reloc_pipe, m_vk_reloc_pipe);
-        !r) {
+    if (auto r = load_cs("ddgi_relocate_classify_cs.spv", "ddgi_relocate_classify_cs", m_reloc_pipe); !r) {
         shutdown();
         return r;
     }
@@ -208,16 +204,15 @@ void DdgiVolume::release_resources() {
 void DdgiVolume::shutdown() {
     release_resources();
     if (m_rhi) {
-        auto destroy_pipe = [&](rhi::PipelineHandle& handle, VkPipeline& vk_pipe) {
+        auto destroy_pipe = [&](rhi::PipelineHandle& handle) {
             if (handle.is_valid()) {
                 m_rhi->destroy_pipeline(handle);
                 handle = {};
             }
-            vk_pipe = VK_NULL_HANDLE;
         };
-        destroy_pipe(m_irr_pipe, m_vk_irr_pipe);
-        destroy_pipe(m_vis_pipe, m_vk_vis_pipe);
-        destroy_pipe(m_reloc_pipe, m_vk_reloc_pipe);
+        destroy_pipe(m_irr_pipe);
+        destroy_pipe(m_vis_pipe);
+        destroy_pipe(m_reloc_pipe);
     }
     m_rhi = nullptr;
     m_shader_dir.clear();
@@ -272,19 +267,12 @@ void DdgiVolume::begin_frame(const glm::vec3& cam_pos, const glm::vec3& cam_forw
     ++m_frame_index;
 }
 
-void DdgiVolume::record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipeline, uint32_t tlas_slot, bool has_sky3d,
-                               uint32_t warmup_iterations) {
-    if (!is_ready() || !m_rhi || cmd == VK_NULL_HANDLE || !rt_pipeline.is_initialized() ||
-        m_vk_irr_pipe == VK_NULL_HANDLE || m_vk_vis_pipe == VK_NULL_HANDLE || m_vk_reloc_pipe == VK_NULL_HANDLE) {
+void DdgiVolume::record_update(rhi::ICommandList& cmd, const RtPipeline& rt_pipeline, uint32_t tlas_slot,
+                               bool has_sky3d, uint32_t warmup_iterations) {
+    if (!is_ready() || !m_rhi || !rt_pipeline.is_initialized() || !m_irr_pipe.is_valid() || !m_vis_pipe.is_valid() ||
+        !m_reloc_pipe.is_valid()) {
         return;
     }
-
-    const VkImage ray_hit_a_img = m_rhi->get_vk_texture(m_ray_hit_a_tex).image;
-    const VkImage ray_hit_b_img = m_rhi->get_vk_texture(m_ray_hit_b_tex).image;
-    const VkImage full_irr_img = m_rhi->get_vk_texture(m_full_irr_tex).image;
-    const VkImage dyn_irr_img = m_rhi->get_vk_texture(m_dyn_irr_tex).image;
-    const VkImage vis_img = m_rhi->get_vk_texture(m_vis_tex).image;
-    const VkImage probe_data_img = m_rhi->get_vk_texture(m_probe_data_tex).image;
 
     const uint32_t dim_x = static_cast<uint32_t>(m_spec.dims.x);
     const uint32_t dim_y = static_cast<uint32_t>(m_spec.dims.y);
@@ -294,37 +282,24 @@ void DdgiVolume::record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipelin
     const uint32_t iterations = std::max(1u, warmup_iterations);
     const float max_ray_dist = std::max(m_spec.spacing * 16.0f, 1024.0f);
 
-    const VkDescriptorSet set0 = m_rhi->bindless_descriptor_set();
-    const VkPipelineLayout compute_layout = m_rhi->shared_pipeline_layout();
-    constexpr VkShaderStageFlags k_shared_pc_stages =
-        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+    constexpr uint32_t k_shared_pc_stages =
+        rhi::k_shader_stage_vertex | rhi::k_shader_stage_fragment | rhi::k_shader_stage_compute;
 
     for (uint32_t iter = 0u; iter < iterations; ++iter) {
-        // 1. Prepare Ray-Hit A & B for RT storage writes (UNDEFINED -> GENERAL on first use,
-        //    or WAR barrier from previous compute reads on subsequent uses).
-        //    The 4 sampled atlases remain in SHADER_READ_ONLY_OPTIMAL during RT trace so
-        //    RayGenDdgi (probe_data) and ClosestHitDdgi* (prev dyn_irr/vis/probe_data) can sample them safely.
-        const VkImageLayout ray_old_layout =
-            m_textures_initialized_layout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
-        const VkPipelineStageFlags2 ray_src_stage =
-            m_textures_initialized_layout ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
-        const VkAccessFlags2 ray_src_access =
-            m_textures_initialized_layout ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT : VK_ACCESS_2_NONE;
+        const rhi::ImageLayout ray_old_layout =
+            m_textures_initialized_layout ? rhi::ImageLayout::General : rhi::ImageLayout::Undefined;
+        const uint64_t ray_src_stage = m_textures_initialized_layout ? rhi::k_stage_compute_shader : rhi::k_stage_none;
+        const uint64_t ray_src_access =
+            m_textures_initialized_layout ? rhi::k_access_shader_storage_read : rhi::k_access_none;
 
-        const std::array<VkImageMemoryBarrier2, 2> pre_trace_barriers = {
-            make_ddgi_image_barrier(ray_hit_a_img, ray_old_layout, VK_IMAGE_LAYOUT_GENERAL, ray_src_stage,
-                                    ray_src_access, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
-                                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT),
-            make_ddgi_image_barrier(ray_hit_b_img, ray_old_layout, VK_IMAGE_LAYOUT_GENERAL, ray_src_stage,
-                                    ray_src_access, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
-                                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT),
+        const std::array<rhi::ImageBarrier, 2> pre_trace_barriers = {
+            make_ddgi_image_barrier(m_ray_hit_a_tex, ray_old_layout, rhi::ImageLayout::General, ray_src_stage,
+                                    ray_src_access, rhi::k_stage_ray_tracing_shader, rhi::k_access_shader_storage_write),
+            make_ddgi_image_barrier(m_ray_hit_b_tex, ray_old_layout, rhi::ImageLayout::General, ray_src_stage,
+                                    ray_src_access, rhi::k_stage_ray_tracing_shader, rhi::k_access_shader_storage_write),
         };
-        VkDependencyInfo pre_trace_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        pre_trace_dep.imageMemoryBarrierCount = static_cast<uint32_t>(pre_trace_barriers.size());
-        pre_trace_dep.pImageMemoryBarriers = pre_trace_barriers.data();
-        vkCmdPipelineBarrier2(cmd, &pre_trace_dep);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, pre_trace_barriers });
 
-        // Build shared random rotation rows so RT trace and compute updates generate identical ray directions.
         const glm::mat3 rot = ddgi_detail::build_probe_random_rotation(m_frame_index);
         const glm::vec3 rot_row0(rot[0][0], rot[1][0], rot[2][0]);
         const glm::vec3 rot_row1(rot[0][1], rot[1][1], rot[2][1]);
@@ -343,7 +318,6 @@ void DdgiVolume::record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipelin
             trace_flags |= k_ddgi_trace_flag_full_reset;
         }
 
-        // 2. Trace DDGI probe rays via VK_KHR_ray_tracing_pipeline.
         DdgiTracePushConstantsGpu trace_pc{};
         trace_pc.rot_row0 = glm::vec4(rot_row0, max_ray_dist);
         trace_pc.rot_row1 = glm::vec4(rot_row1, 0.0f);
@@ -356,45 +330,33 @@ void DdgiVolume::record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipelin
 
         rt_pipeline.cmd_trace_ddgi(cmd, m_spec.rays_per_probe, total_probes, trace_pc);
 
-        // 3. Sync2 barrier:
-        //    - Ray-Hit A & B: RT_SHADER (STORAGE_WRITE) -> COMPUTE (STORAGE_READ)
-        //    - 4 sampled atlases: UNDEFINED or SHADER_READ_ONLY_OPTIMAL -> GENERAL for compute read/write
-        const VkImageLayout atlas_old_layout =
-            m_textures_initialized_layout ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-        const VkPipelineStageFlags2 atlas_src_stage =
-            m_textures_initialized_layout
-                ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR)
-                : VK_PIPELINE_STAGE_2_NONE;
-        const VkAccessFlags2 atlas_src_access =
-            m_textures_initialized_layout ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : VK_ACCESS_2_NONE;
-        constexpr VkAccessFlags2 k_cs_rw_access =
-            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        const rhi::ImageLayout atlas_old_layout =
+            m_textures_initialized_layout ? rhi::ImageLayout::ShaderReadOnly : rhi::ImageLayout::Undefined;
+        const uint64_t atlas_src_stage =
+            m_textures_initialized_layout ? (rhi::k_stage_fragment_shader | rhi::k_stage_ray_tracing_shader)
+                                          : rhi::k_stage_none;
+        const uint64_t atlas_src_access =
+            m_textures_initialized_layout ? rhi::k_access_shader_sampled_read : rhi::k_access_none;
+        constexpr uint64_t k_cs_rw_access = rhi::k_access_shader_storage_read | rhi::k_access_shader_storage_write;
 
-        const std::array<VkImageMemoryBarrier2, 6> trace_to_cs_barriers = {
-            make_ddgi_image_barrier(ray_hit_a_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                                    VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
-                                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT),
-            make_ddgi_image_barrier(ray_hit_b_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                                    VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR,
-                                    VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT),
-            make_ddgi_image_barrier(full_irr_img, atlas_old_layout, VK_IMAGE_LAYOUT_GENERAL, atlas_src_stage,
-                                    atlas_src_access, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, k_cs_rw_access),
-            make_ddgi_image_barrier(dyn_irr_img, atlas_old_layout, VK_IMAGE_LAYOUT_GENERAL, atlas_src_stage,
-                                    atlas_src_access, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, k_cs_rw_access),
-            make_ddgi_image_barrier(vis_img, atlas_old_layout, VK_IMAGE_LAYOUT_GENERAL, atlas_src_stage,
-                                    atlas_src_access, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, k_cs_rw_access),
-            make_ddgi_image_barrier(probe_data_img, atlas_old_layout, VK_IMAGE_LAYOUT_GENERAL, atlas_src_stage,
-                                    atlas_src_access, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, k_cs_rw_access),
+        const std::array<rhi::ImageBarrier, 6> trace_to_cs_barriers = {
+            make_ddgi_image_barrier(m_ray_hit_a_tex, rhi::ImageLayout::General, rhi::ImageLayout::General,
+                                    rhi::k_stage_ray_tracing_shader, rhi::k_access_shader_storage_write,
+                                    rhi::k_stage_compute_shader, rhi::k_access_shader_storage_read),
+            make_ddgi_image_barrier(m_ray_hit_b_tex, rhi::ImageLayout::General, rhi::ImageLayout::General,
+                                    rhi::k_stage_ray_tracing_shader, rhi::k_access_shader_storage_write,
+                                    rhi::k_stage_compute_shader, rhi::k_access_shader_storage_read),
+            make_ddgi_image_barrier(m_full_irr_tex, atlas_old_layout, rhi::ImageLayout::General, atlas_src_stage,
+                                    atlas_src_access, rhi::k_stage_compute_shader, k_cs_rw_access),
+            make_ddgi_image_barrier(m_dyn_irr_tex, atlas_old_layout, rhi::ImageLayout::General, atlas_src_stage,
+                                    atlas_src_access, rhi::k_stage_compute_shader, k_cs_rw_access),
+            make_ddgi_image_barrier(m_vis_tex, atlas_old_layout, rhi::ImageLayout::General, atlas_src_stage,
+                                    atlas_src_access, rhi::k_stage_compute_shader, k_cs_rw_access),
+            make_ddgi_image_barrier(m_probe_data_tex, atlas_old_layout, rhi::ImageLayout::General, atlas_src_stage,
+                                    atlas_src_access, rhi::k_stage_compute_shader, k_cs_rw_access),
         };
-        VkDependencyInfo trace_to_cs_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        trace_to_cs_dep.imageMemoryBarrierCount = static_cast<uint32_t>(trace_to_cs_barriers.size());
-        trace_to_cs_dep.pImageMemoryBarriers = trace_to_cs_barriers.data();
-        vkCmdPipelineBarrier2(cmd, &trace_to_cs_dep);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, trace_to_cs_barriers });
 
-        // 4. Dispatch irradiance, visibility, and relocation/classification compute passes.
-        //    All three read Ray-Hit A/B and write disjoint atlases (slots 10..13), so no inter-dispatch barrier is needed.
         DdgiUpdatePushConstantsGpu update_pc{};
         update_pc.reset_delta_and_full = glm::ivec4(m_last_reset_delta, effective_full_reset ? 1 : 0);
         update_pc.rw_slots_a = glm::uvec4(ddgi_detail::k_ddgi_rw_slot_ray_hit_a, ddgi_detail::k_ddgi_rw_slot_ray_hit_b,
@@ -405,40 +367,34 @@ void DdgiVolume::record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipelin
         update_pc.rot_row1 = glm::vec4(rot_row1, max_ray_dist);
         update_pc.rot_row2 = glm::vec4(rot_row2, m_spec.spacing);
 
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, compute_layout, 0u, 1u, &set0, 0u, nullptr);
-        vkCmdPushConstants(cmd, compute_layout, k_shared_pc_stages, 0u, sizeof(update_pc), &update_pc);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Compute);
+        cmd.push_constants(rhi::PipelineBindPoint::Compute, k_shared_pc_stages, 0u, sizeof(update_pc), &update_pc);
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vk_irr_pipe);
-        vkCmdDispatch(cmd, atlas_cols, dim_y, 1u);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, m_irr_pipe);
+        cmd.dispatch(atlas_cols, dim_y, 1u);
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vk_vis_pipe);
-        vkCmdDispatch(cmd, atlas_cols, dim_y, 1u);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, m_vis_pipe);
+        cmd.dispatch(atlas_cols, dim_y, 1u);
 
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_vk_reloc_pipe);
-        vkCmdDispatch(cmd, (total_probes + 63u) / 64u, 1u, 1u);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, m_reloc_pipe);
+        cmd.dispatch((total_probes + 63u) / 64u, 1u, 1u);
 
-        // 5. Sync2 barrier: transition the 4 sampled atlases GENERAL -> SHADER_READ_ONLY_OPTIMAL
-        //    for fragment shading and next-frame/next-iteration RT multi-bounce sampling.
-        constexpr VkPipelineStageFlags2 k_read_dst_stage =
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
-        const std::array<VkImageMemoryBarrier2, 4> cs_to_read_barriers = {
-            make_ddgi_image_barrier(full_irr_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                    k_read_dst_stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
-            make_ddgi_image_barrier(dyn_irr_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                    k_read_dst_stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
-            make_ddgi_image_barrier(vis_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                    k_read_dst_stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
-            make_ddgi_image_barrier(probe_data_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                    k_read_dst_stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT),
+        constexpr uint64_t k_read_dst_stage = rhi::k_stage_fragment_shader | rhi::k_stage_ray_tracing_shader;
+        const std::array<rhi::ImageBarrier, 4> cs_to_read_barriers = {
+            make_ddgi_image_barrier(m_full_irr_tex, rhi::ImageLayout::General, rhi::ImageLayout::ShaderReadOnly,
+                                    rhi::k_stage_compute_shader, rhi::k_access_shader_storage_write, k_read_dst_stage,
+                                    rhi::k_access_shader_sampled_read),
+            make_ddgi_image_barrier(m_dyn_irr_tex, rhi::ImageLayout::General, rhi::ImageLayout::ShaderReadOnly,
+                                    rhi::k_stage_compute_shader, rhi::k_access_shader_storage_write, k_read_dst_stage,
+                                    rhi::k_access_shader_sampled_read),
+            make_ddgi_image_barrier(m_vis_tex, rhi::ImageLayout::General, rhi::ImageLayout::ShaderReadOnly,
+                                    rhi::k_stage_compute_shader, rhi::k_access_shader_storage_write, k_read_dst_stage,
+                                    rhi::k_access_shader_sampled_read),
+            make_ddgi_image_barrier(m_probe_data_tex, rhi::ImageLayout::General, rhi::ImageLayout::ShaderReadOnly,
+                                    rhi::k_stage_compute_shader, rhi::k_access_shader_storage_write, k_read_dst_stage,
+                                    rhi::k_access_shader_sampled_read),
         };
-        VkDependencyInfo cs_to_read_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        cs_to_read_dep.imageMemoryBarrierCount = static_cast<uint32_t>(cs_to_read_barriers.size());
-        cs_to_read_dep.pImageMemoryBarriers = cs_to_read_barriers.data();
-        vkCmdPipelineBarrier2(cmd, &cs_to_read_dep);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, cs_to_read_barriers });
 
         // 6. Mark layout initialized and clear one-shot reset state; advance frame/warmup state for extra iterations.
         m_textures_initialized_layout = true;

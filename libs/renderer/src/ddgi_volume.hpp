@@ -2,7 +2,7 @@
 
 #include "slw/core/config.hpp"
 #include "slw/core/error.hpp"
-#include "slw/rhi/vulkan/vk_device.hpp"
+#include "slw/rhi/device.hpp"
 
 #include <glm/geometric.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -10,7 +10,6 @@
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
-#include <volk.h>
 
 #include <algorithm>
 #include <cmath>
@@ -30,7 +29,7 @@ inline constexpr uint32_t k_ddgi_rw_slot_dyn_irr = 11u;
 inline constexpr uint32_t k_ddgi_rw_slot_visibility = 12u;
 inline constexpr uint32_t k_ddgi_rw_slot_probe_data = 13u;
 
-static_assert(k_ddgi_rw_slot_probe_data < rhi::vk::k_rw_tex2d_slots);
+static_assert(k_ddgi_rw_slot_probe_data < rhi::k_rw_tex2d_slots);
 
 inline constexpr uint32_t k_ddgi_irr_tile_size = 10u; // 8x8 interior + 1px octahedral border
 inline constexpr uint32_t k_ddgi_vis_tile_size = 18u; // 16x16 interior + 1px octahedral border
@@ -183,7 +182,7 @@ struct DdgiUpdatePushConstantsGpu {
     glm::vec4 rot_row2{ 0.0f, 0.0f, 1.0f, 144.0f }; // xyz = row 2, w = probe_spacing
 };
 static_assert(sizeof(DdgiUpdatePushConstantsGpu) == 96);
-static_assert(sizeof(DdgiUpdatePushConstantsGpu) <= rhi::vk::k_max_push_constant_bytes);
+static_assert(sizeof(DdgiUpdatePushConstantsGpu) <= rhi::k_max_push_constant_bytes);
 
 struct DdgiGpuParams {
     glm::vec3 world_origin{ 0.0f };
@@ -209,14 +208,14 @@ public:
     DdgiVolume(const DdgiVolume&) = delete;
     DdgiVolume& operator=(const DdgiVolume&) = delete;
 
-    [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir);
+    [[nodiscard]] VoidResult initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir);
     [[nodiscard]] VoidResult ensure_resources(DdgiQuality quality);
     void release_resources();
     void shutdown();
 
     void reset_volume() noexcept;
     void begin_frame(const glm::vec3& cam_pos, const glm::vec3& cam_forward) noexcept;
-    void record_update(VkCommandBuffer cmd, const RtPipeline& rt_pipeline, uint32_t tlas_slot, bool has_sky3d,
+    void record_update(rhi::ICommandList& cmd, const RtPipeline& rt_pipeline, uint32_t tlas_slot, bool has_sky3d,
                        uint32_t warmup_iterations = 1u);
 
     [[nodiscard]] bool is_ready() const noexcept { return m_resources_allocated && m_quality != DdgiQuality::Off; }
@@ -224,7 +223,7 @@ public:
     [[nodiscard]] DdgiGpuParams gpu_params() const noexcept;
 
 private:
-    rhi::vk::VkDeviceContext* m_rhi = nullptr;
+    rhi::IDevice* m_rhi = nullptr;
     std::filesystem::path m_shader_dir;
 
     DdgiQuality m_quality = DdgiQuality::Off;
@@ -260,9 +259,6 @@ private:
     rhi::PipelineHandle m_irr_pipe{};
     rhi::PipelineHandle m_vis_pipe{};
     rhi::PipelineHandle m_reloc_pipe{};
-    VkPipeline m_vk_irr_pipe = VK_NULL_HANDLE;
-    VkPipeline m_vk_vis_pipe = VK_NULL_HANDLE;
-    VkPipeline m_vk_reloc_pipe = VK_NULL_HANDLE;
 };
 
 } // namespace slw::renderer

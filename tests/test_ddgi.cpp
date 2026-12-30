@@ -158,5 +158,5 @@ TEST_CASE("DDGI push constant struct size and RW slot constants match contract")
     CHECK(ddgi_detail::k_ddgi_rw_slot_dyn_irr == 11u);
     CHECK(ddgi_detail::k_ddgi_rw_slot_visibility == 12u);
     CHECK(ddgi_detail::k_ddgi_rw_slot_probe_data == 13u);
-    CHECK(ddgi_detail::k_ddgi_rw_slot_probe_data < slw::rhi::vk::k_rw_tex2d_slots);
+    CHECK(ddgi_detail::k_ddgi_rw_slot_probe_data < slw::rhi::k_rw_tex2d_slots);
 }

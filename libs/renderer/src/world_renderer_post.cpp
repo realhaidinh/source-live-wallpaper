@@ -3,7 +3,7 @@
 namespace slw::renderer {
 
 void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
-    VkCommandBuffer cmd = ctx.cmd;
+    rhi::ICommandList& cmd = *ctx.cmd;
     const RenderTargetView& target = *ctx.target;
     const float exposure = ctx.exposure;
     const FrameGpuQuery* gpu_query = ctx.gpu_query;
@@ -12,101 +12,80 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
     const uint32_t rh = ctx.rh;
     const bool use_msaa = ctx.use_msaa;
     const GraphicsConfig& gfx = graphics;
-    const auto& hdr_resolve = ctx.hdr_resolve;
-    const auto& depth_msaa = ctx.depth_msaa;
     const bool use_auto_exposure = ctx.use_auto_exposure;
     const bool exposure_reset_now = ctx.exposure_reset_now;
     const bool run_exposure_now = ctx.run_exposure_now;
     const uint32_t cur_froxel_parity = ctx.cur_froxel_parity;
-    const VkDescriptorSet bindless_set = ctx.bindless_set;
-    const VkPipelineLayout layout = ctx.layout;
-    const VkPipeline godray_pipe = ctx.godray_pipe;
+    const rhi::PipelineHandle godray_pipe = ctx.godray_pipe;
     const bool run_screen_godrays = ctx.run_screen_godrays;
     uint32_t& draw_calls = ctx.draw_calls;
     uint32_t& pipe_binds = ctx.pipe_binds;
     uint32_t& push_bytes = ctx.push_bytes;
 
+    constexpr uint32_t k_push_stages =
+        rhi::k_shader_stage_vertex | rhi::k_shader_stage_fragment | rhi::k_shader_stage_compute;
+
     // Transition resolved HDR texture for sampling in exposure compute / tonemap passes
-    rhi::vk::VkDeviceContext::cmd_transition_image(
-        cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-        VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+    cmd.transition_image(hdr_resolve_tex, rhi::k_image_aspect_color, rhi::ImageLayout::ColorAttachment,
+                         rhi::ImageLayout::ShaderReadOnly, rhi::k_stage_color_attachment_output,
+                         rhi::k_access_color_attachment_write,
+                         rhi::k_stage_fragment_shader | rhi::k_stage_compute_shader,
+                         rhi::k_access_shader_sampled_read);
 
     // Optional Pass 2b: Auto-exposure compute pass (env_tonemap_controller, cadenced every 3rd frame)
     if (run_exposure_now) {
-        const VkBuffer exp_buf = rhi->get_vk_buffer(exposure_buffer);
-        if (exp_buf != VK_NULL_HANDLE) {
-            // Cross-frame WAR/WAW guard: previous in-flight frame's compute write and tonemap read must finish.
-            VkBufferMemoryBarrier2 pre_eb{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            pre_eb.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            pre_eb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            pre_eb.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            pre_eb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            pre_eb.buffer = exp_buf;
-            pre_eb.offset = 0;
-            pre_eb.size = VK_WHOLE_SIZE;
-            VkDependencyInfo pre_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            pre_dep.bufferMemoryBarrierCount = 1;
-            pre_dep.pBufferMemoryBarriers = &pre_eb;
-            vkCmdPipelineBarrier2(cmd, &pre_dep);
+        if (exposure_buffer.is_valid()) {
+            rhi::BufferBarrier pre_eb{};
+            pre_eb.buffer = exposure_buffer;
+            pre_eb.src_stage = rhi::k_stage_fragment_shader | rhi::k_stage_compute_shader;
+            pre_eb.src_access = rhi::k_access_shader_storage_read | rhi::k_access_shader_storage_write;
+            pre_eb.dst_stage = rhi::k_stage_compute_shader;
+            pre_eb.dst_access = rhi::k_access_shader_storage_read | rhi::k_access_shader_storage_write;
+            cmd.pipeline_barrier(rhi::BarrierBatch{ {}, std::span(&pre_eb, 1u), {} });
         }
 
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_exposure_pipe);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Compute);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, exposure_pipe);
         pipe_binds += 1u;
         ExposurePushConstants epc{};
         epc.hdr_texture_index = hdr_resolve_bindless;
         epc.reset = exposure_reset_now ? 1u : 0u;
         epc.key_value = atmosphere->tonemap.key_value;
         exposure_needs_reset = false;
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(epc), &epc);
+        cmd.push_constants(rhi::PipelineBindPoint::Compute, k_push_stages, 0u, sizeof(epc), &epc);
         push_bytes += static_cast<uint32_t>(sizeof(epc));
-        vkCmdDispatch(cmd, 1, 1, 1);
+        cmd.dispatch(1u, 1u, 1u);
 
-        if (exp_buf != VK_NULL_HANDLE) {
-            VkBufferMemoryBarrier2 eb{ VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 };
-            eb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            eb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            eb.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            eb.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
-            eb.buffer = exp_buf;
-            eb.offset = 0;
-            eb.size = VK_WHOLE_SIZE;
-            VkDependencyInfo dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            dep.bufferMemoryBarrierCount = 1;
-            dep.pBufferMemoryBarriers = &eb;
-            vkCmdPipelineBarrier2(cmd, &dep);
+        if (exposure_buffer.is_valid()) {
+            rhi::BufferBarrier eb{};
+            eb.buffer = exposure_buffer;
+            eb.src_stage = rhi::k_stage_compute_shader;
+            eb.src_access = rhi::k_access_shader_storage_write;
+            eb.dst_stage = rhi::k_stage_fragment_shader;
+            eb.dst_access = rhi::k_access_shader_storage_read;
+            cmd.pipeline_barrier(rhi::BarrierBatch{ {}, std::span(&eb, 1u), {} });
         }
     }
 
-    // -----------------------------------------------------------------------
-    // -----------------------------------------------------------------------
     // Pass 2b.1: Transition depth for froxel volumetrics and screen-space godrays
     //            + Single-Pass Exact Conservative 160x90 Froxel Max-Depth Tile Reduction
-    // -----------------------------------------------------------------------
     const bool run_froxel_vol = has_scene && gfx.volumetric_quality == VolumetricQuality::Froxel &&
                                 froxel_scatter_a.is_valid() && froxel_scatter_b.is_valid() &&
-                                froxel_integrated_tex.is_valid() && vk_froxel_inject_pipe != VK_NULL_HANDLE &&
-                                vk_froxel_integrate_pipe != VK_NULL_HANDLE;
+                                froxel_integrated_tex.is_valid() && froxel_inject_pipe.is_valid() &&
+                                froxel_integrate_pipe.is_valid();
 
-    if ((run_froxel_vol || run_screen_godrays) && depth_msaa_layout != VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL) {
-        const VkPipelineStageFlags2 src_st =
-            (depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
-                ? (VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT)
-                : VK_PIPELINE_STAGE_2_NONE;
-        const VkAccessFlags2 src_ac = (depth_msaa_layout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL)
-                                          ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                                          : 0;
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, depth_msaa.image, VK_IMAGE_ASPECT_DEPTH_BIT, depth_msaa_layout,
-            VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL, src_st, src_ac,
-            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-        depth_msaa_layout = VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
+    if ((run_froxel_vol || run_screen_godrays) && depth_msaa_layout != rhi::ImageLayout::DepthReadOnly) {
+        const uint64_t src_st = (depth_msaa_layout == rhi::ImageLayout::DepthAttachment)
+                                    ? (rhi::k_stage_early_fragment_tests | rhi::k_stage_late_fragment_tests)
+                                    : rhi::k_stage_none;
+        const uint64_t src_ac = (depth_msaa_layout == rhi::ImageLayout::DepthAttachment)
+                                    ? rhi::k_access_depth_stencil_attachment_write
+                                    : rhi::k_access_none;
+        cmd.transition_image(depth_msaa_tex, rhi::k_image_aspect_depth, depth_msaa_layout,
+                             rhi::ImageLayout::DepthReadOnly, src_st, src_ac,
+                             rhi::k_stage_compute_shader | rhi::k_stage_fragment_shader,
+                             rhi::k_access_shader_sampled_read);
+        depth_msaa_layout = rhi::ImageLayout::DepthReadOnly;
     }
 
     const bool write_froxel_max = run_froxel_vol && froxel_max_depth_tex.is_valid();
@@ -114,53 +93,41 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
     bool has_linear_depth_1x_this_frame = false;
 
     if ((write_froxel_max || write_linear_1x) &&
-        (use_msaa ? (vk_depth_froxel_max_pipe != VK_NULL_HANDLE)
-                  : (vk_depth_froxel_max_1x_pipe != VK_NULL_HANDLE && depth_1x_bindless != 0u))) {
-        VkImageMemoryBarrier2 pre_d[2]{};
+        (use_msaa ? depth_froxel_max_pipe.is_valid()
+                  : (depth_froxel_max_1x_pipe.is_valid() && depth_1x_bindless != 0u))) {
+        std::array<rhi::ImageBarrier, 2> pre_d{};
         uint32_t pre_cnt = 0u;
         if (write_froxel_max) {
-            const auto fmd = rhi->get_vk_texture(froxel_max_depth_tex);
-            pre_d[pre_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            pre_d[pre_cnt].srcStageMask =
-                froxel_max_depth_initialized ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
-            pre_d[pre_cnt].srcAccessMask = froxel_max_depth_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
-            pre_d[pre_cnt].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            pre_d[pre_cnt].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            pre_d[pre_cnt].oldLayout =
-                froxel_max_depth_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-            pre_d[pre_cnt].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            pre_d[pre_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            pre_d[pre_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            pre_d[pre_cnt].image = fmd.image;
-            pre_d[pre_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            pre_d[pre_cnt].texture = froxel_max_depth_tex;
+            pre_d[pre_cnt].src_stage =
+                froxel_max_depth_initialized ? rhi::k_stage_compute_shader : rhi::k_stage_none;
+            pre_d[pre_cnt].src_access =
+                froxel_max_depth_initialized ? rhi::k_access_shader_sampled_read : rhi::k_access_none;
+            pre_d[pre_cnt].dst_stage = rhi::k_stage_compute_shader;
+            pre_d[pre_cnt].dst_access = rhi::k_access_shader_storage_write;
+            pre_d[pre_cnt].old_layout =
+                froxel_max_depth_initialized ? rhi::ImageLayout::ShaderReadOnly : rhi::ImageLayout::Undefined;
+            pre_d[pre_cnt].new_layout = rhi::ImageLayout::General;
             ++pre_cnt;
         }
         if (write_linear_1x) {
-            // Only fragment shaders (tonemap.hlsl) sample linear_depth_1x_tex today; add COMPUTE_SHADER_BIT if reused in compute.
-            const auto ld = rhi->get_vk_texture(linear_depth_1x_tex);
-            pre_d[pre_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            pre_d[pre_cnt].srcStageMask =
-                linear_depth_1x_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
-            pre_d[pre_cnt].srcAccessMask = linear_depth_1x_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
-            pre_d[pre_cnt].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            pre_d[pre_cnt].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            pre_d[pre_cnt].oldLayout =
-                linear_depth_1x_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-            pre_d[pre_cnt].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            pre_d[pre_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            pre_d[pre_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            pre_d[pre_cnt].image = ld.image;
-            pre_d[pre_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            pre_d[pre_cnt].texture = linear_depth_1x_tex;
+            pre_d[pre_cnt].src_stage =
+                linear_depth_1x_initialized ? rhi::k_stage_fragment_shader : rhi::k_stage_none;
+            pre_d[pre_cnt].src_access =
+                linear_depth_1x_initialized ? rhi::k_access_shader_sampled_read : rhi::k_access_none;
+            pre_d[pre_cnt].dst_stage = rhi::k_stage_compute_shader;
+            pre_d[pre_cnt].dst_access = rhi::k_access_shader_storage_write;
+            pre_d[pre_cnt].old_layout =
+                linear_depth_1x_initialized ? rhi::ImageLayout::ShaderReadOnly : rhi::ImageLayout::Undefined;
+            pre_d[pre_cnt].new_layout = rhi::ImageLayout::General;
             ++pre_cnt;
         }
-        VkDependencyInfo pre_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        pre_dep.imageMemoryBarrierCount = pre_cnt;
-        pre_dep.pImageMemoryBarriers = pre_d;
-        vkCmdPipelineBarrier2(cmd, &pre_dep);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, std::span(pre_d.data(), pre_cnt) });
 
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                          use_msaa ? vk_depth_froxel_max_pipe : vk_depth_froxel_max_1x_pipe);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Compute);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Compute,
+                          use_msaa ? depth_froxel_max_pipe : depth_froxel_max_1x_pipe);
         pipe_binds += 1u;
         DepthPyramidPushConstants dpc{};
         dpc.src_depth_tex_index = use_msaa ? 0u : depth_1x_bindless;
@@ -170,287 +137,209 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
         dpc.out_linear_depth_slot = 1u;
         dpc.flags =
             (write_froxel_max ? k_depth_pyr_write_froxel : 0u) | (write_linear_1x ? k_depth_pyr_write_linear : 0u);
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(dpc), &dpc);
+        cmd.push_constants(rhi::PipelineBindPoint::Compute, k_push_stages, 0u, sizeof(dpc), &dpc);
         push_bytes += static_cast<uint32_t>(sizeof(dpc));
-        vkCmdDispatch(cmd, k_froxel_x, k_froxel_y, 1u);
+        cmd.dispatch(k_froxel_x, k_froxel_y, 1u);
 
-        VkImageMemoryBarrier2 post_d[2]{};
+        std::array<rhi::ImageBarrier, 2> post_d{};
         uint32_t post_cnt = 0u;
         if (write_froxel_max) {
-            const auto fmd = rhi->get_vk_texture(froxel_max_depth_tex);
-            post_d[post_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            post_d[post_cnt].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            post_d[post_cnt].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            post_d[post_cnt].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            post_d[post_cnt].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            post_d[post_cnt].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-            post_d[post_cnt].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            post_d[post_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            post_d[post_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            post_d[post_cnt].image = fmd.image;
-            post_d[post_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            post_d[post_cnt].texture = froxel_max_depth_tex;
+            post_d[post_cnt].src_stage = rhi::k_stage_compute_shader;
+            post_d[post_cnt].src_access = rhi::k_access_shader_storage_write;
+            post_d[post_cnt].dst_stage = rhi::k_stage_compute_shader;
+            post_d[post_cnt].dst_access = rhi::k_access_shader_sampled_read;
+            post_d[post_cnt].old_layout = rhi::ImageLayout::General;
+            post_d[post_cnt].new_layout = rhi::ImageLayout::ShaderReadOnly;
             ++post_cnt;
             froxel_max_depth_initialized = true;
         }
         if (write_linear_1x) {
-            // Only fragment shaders (tonemap.hlsl) sample linear_depth_1x_tex today; add COMPUTE_SHADER_BIT if reused in compute.
-            const auto ld = rhi->get_vk_texture(linear_depth_1x_tex);
-            post_d[post_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            post_d[post_cnt].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            post_d[post_cnt].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            post_d[post_cnt].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-            post_d[post_cnt].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            post_d[post_cnt].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-            post_d[post_cnt].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            post_d[post_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            post_d[post_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            post_d[post_cnt].image = ld.image;
-            post_d[post_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            post_d[post_cnt].texture = linear_depth_1x_tex;
+            post_d[post_cnt].src_stage = rhi::k_stage_compute_shader;
+            post_d[post_cnt].src_access = rhi::k_access_shader_storage_write;
+            post_d[post_cnt].dst_stage = rhi::k_stage_fragment_shader;
+            post_d[post_cnt].dst_access = rhi::k_access_shader_sampled_read;
+            post_d[post_cnt].old_layout = rhi::ImageLayout::General;
+            post_d[post_cnt].new_layout = rhi::ImageLayout::ShaderReadOnly;
             ++post_cnt;
             linear_depth_1x_initialized = true;
             has_linear_depth_1x_this_frame = true;
         }
-        VkDependencyInfo post_dep{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        post_dep.imageMemoryBarrierCount = post_cnt;
-        post_dep.pImageMemoryBarriers = post_d;
-        vkCmdPipelineBarrier2(cmd, &post_dep);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, std::span(post_d.data(), post_cnt) });
     }
 
-    // -----------------------------------------------------------------------
     // Pass 2b.5: Volumetric Lighting (Froxel 3D Scattering OR Screen-Space Godrays)
-    // -----------------------------------------------------------------------
     const bool active_froxel_fused = run_froxel_vol && (use_msaa || depth_1x_bindless != 0u);
     if (run_froxel_vol) {
-        const auto f_scat_a = rhi->get_vk_texture(froxel_scatter_a);
-        const auto f_scat_b = rhi->get_vk_texture(froxel_scatter_b);
-        const auto f_int = rhi->get_vk_texture(froxel_integrated_tex);
-        const auto& f_cur = (cur_froxel_parity == 0u) ? f_scat_a : f_scat_b;
-        const auto& f_hist = (cur_froxel_parity == 0u) ? f_scat_b : f_scat_a;
+        const rhi::TextureHandle f_cur = (cur_froxel_parity == 0u) ? froxel_scatter_a : froxel_scatter_b;
+        const rhi::TextureHandle f_hist = (cur_froxel_parity == 0u) ? froxel_scatter_b : froxel_scatter_a;
 
-        // 1. Fused single-pass froxel injection + temporal reprojection + exact Beer-Lambert integration.
-        //    Transition active scatter + integrated -> GENERAL in one batched barrier.
-        VkImageMemoryBarrier2 pre_f[3]{};
+        std::array<rhi::ImageBarrier, 3> pre_f{};
         uint32_t pre_f_cnt = 0u;
-        pre_f[pre_f_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-        pre_f[pre_f_cnt].srcStageMask =
-            froxel_textures_initialized ? VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
-        pre_f[pre_f_cnt].srcAccessMask = froxel_textures_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
-        pre_f[pre_f_cnt].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        pre_f[pre_f_cnt].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        pre_f[pre_f_cnt].oldLayout =
-            froxel_textures_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED;
-        pre_f[pre_f_cnt].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        pre_f[pre_f_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        pre_f[pre_f_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        pre_f[pre_f_cnt].image = f_cur.image;
-        pre_f[pre_f_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+        pre_f[pre_f_cnt].texture = f_cur;
+        pre_f[pre_f_cnt].src_stage = froxel_textures_initialized ? rhi::k_stage_compute_shader : rhi::k_stage_none;
+        pre_f[pre_f_cnt].src_access =
+            froxel_textures_initialized ? rhi::k_access_shader_sampled_read : rhi::k_access_none;
+        pre_f[pre_f_cnt].dst_stage = rhi::k_stage_compute_shader;
+        pre_f[pre_f_cnt].dst_access = rhi::k_access_shader_storage_write;
+        pre_f[pre_f_cnt].old_layout =
+            froxel_textures_initialized ? rhi::ImageLayout::ShaderReadOnly : rhi::ImageLayout::Undefined;
+        pre_f[pre_f_cnt].new_layout = rhi::ImageLayout::General;
         ++pre_f_cnt;
 
         pre_f[pre_f_cnt] = pre_f[0];
-        pre_f[pre_f_cnt].srcStageMask =
-            froxel_textures_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE;
-        pre_f[pre_f_cnt].image = f_int.image;
+        pre_f[pre_f_cnt].src_stage = froxel_textures_initialized ? rhi::k_stage_fragment_shader : rhi::k_stage_none;
+        pre_f[pre_f_cnt].texture = froxel_integrated_tex;
         ++pre_f_cnt;
 
         if (!froxel_textures_initialized) {
-            pre_f[pre_f_cnt].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            pre_f[pre_f_cnt].srcStageMask = VK_PIPELINE_STAGE_2_NONE;
-            pre_f[pre_f_cnt].srcAccessMask = 0;
-            pre_f[pre_f_cnt].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            pre_f[pre_f_cnt].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-            pre_f[pre_f_cnt].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            pre_f[pre_f_cnt].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            pre_f[pre_f_cnt].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            pre_f[pre_f_cnt].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            pre_f[pre_f_cnt].image = f_hist.image;
-            pre_f[pre_f_cnt].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            pre_f[pre_f_cnt].texture = f_hist;
+            pre_f[pre_f_cnt].src_stage = rhi::k_stage_none;
+            pre_f[pre_f_cnt].src_access = rhi::k_access_none;
+            pre_f[pre_f_cnt].dst_stage = rhi::k_stage_compute_shader;
+            pre_f[pre_f_cnt].dst_access = rhi::k_access_shader_sampled_read;
+            pre_f[pre_f_cnt].old_layout = rhi::ImageLayout::Undefined;
+            pre_f[pre_f_cnt].new_layout = rhi::ImageLayout::ShaderReadOnly;
             ++pre_f_cnt;
         }
-        VkDependencyInfo dep_pre_f{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        dep_pre_f.imageMemoryBarrierCount = pre_f_cnt;
-        dep_pre_f.pImageMemoryBarriers = pre_f;
-        vkCmdPipelineBarrier2(cmd, &dep_pre_f);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, std::span(pre_f.data(), pre_f_cnt) });
 
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_froxel_inject_pipe);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Compute);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, froxel_inject_pipe);
         pipe_binds += 1u;
-        vkCmdDispatch(cmd, (k_froxel_x + 7u) / 8u, (k_froxel_y + 3u) / 4u, 1u);
+        cmd.dispatch((k_froxel_x + 7u) / 8u, (k_froxel_y + 3u) / 4u, 1u);
 
-        // 2. Transition active scatter (next frame's history) & integrated volume -> SHADER_READ_ONLY_OPTIMAL in one barrier.
-        VkImageMemoryBarrier2 post_f[2]{};
-        post_f[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-        post_f[0].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        post_f[0].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-        post_f[0].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        post_f[0].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-        post_f[0].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-        post_f[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        post_f[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        post_f[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        post_f[0].image = f_cur.image;
-        post_f[0].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+        std::array<rhi::ImageBarrier, 2> post_f{};
+        post_f[0].texture = f_cur;
+        post_f[0].src_stage = rhi::k_stage_compute_shader;
+        post_f[0].src_access = rhi::k_access_shader_storage_write;
+        post_f[0].dst_stage = rhi::k_stage_compute_shader;
+        post_f[0].dst_access = rhi::k_access_shader_sampled_read;
+        post_f[0].old_layout = rhi::ImageLayout::General;
+        post_f[0].new_layout = rhi::ImageLayout::ShaderReadOnly;
 
         post_f[1] = post_f[0];
-        post_f[1].dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
-        post_f[1].image = f_int.image;
+        post_f[1].dst_stage = rhi::k_stage_fragment_shader;
+        post_f[1].texture = froxel_integrated_tex;
 
-        VkDependencyInfo dep_post_f{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        dep_post_f.imageMemoryBarrierCount = 2u;
-        dep_post_f.pImageMemoryBarriers = post_f;
-        vkCmdPipelineBarrier2(cmd, &dep_post_f);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, post_f });
         froxel_textures_initialized = true;
         froxel_parity ^= 1u;
-
-        // 4. Composite is fused directly into Pass 3 Tonemap reading scene depth at full native resolution.
     } else if (run_screen_godrays) {
-        const auto gt = rhi->get_vk_texture(godray_tex);
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, gt.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            godray_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            godray_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
-            godray_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        cmd.transition_image(godray_tex, rhi::k_image_aspect_color,
+                             godray_initialized ? rhi::ImageLayout::ShaderReadOnly : rhi::ImageLayout::Undefined,
+                             rhi::ImageLayout::ColorAttachment,
+                             godray_initialized ? rhi::k_stage_fragment_shader : rhi::k_stage_none,
+                             godray_initialized ? rhi::k_access_shader_sampled_read : rhi::k_access_none,
+                             rhi::k_stage_color_attachment_output, rhi::k_access_color_attachment_write);
 
-        VkRenderingAttachmentInfo gatt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        gatt.imageView = gt.view;
-        gatt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        gatt.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        gatt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        rhi::RenderingAttachment gatt{};
+        gatt.texture = godray_tex;
+        gatt.layout = rhi::ImageLayout::ColorAttachment;
+        gatt.load_op = rhi::LoadOp::DontCare;
+        gatt.store_op = rhi::StoreOp::Store;
 
-        VkRenderingInfo gri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        gri.renderArea = { { 0, 0 }, { godray_width, godray_height } };
-        gri.layerCount = 1u;
-        gri.colorAttachmentCount = 1u;
-        gri.pColorAttachments = &gatt;
+        rhi::RenderingInfo gri{};
+        gri.render_area = { 0, 0, godray_width, godray_height };
+        gri.color_attachments = std::span(&gatt, 1u);
 
-        vkCmdBeginRendering(cmd, &gri);
-        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, godray_width, godray_height);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, godray_pipe);
+        cmd.begin_rendering(gri);
+        cmd.set_negative_y_viewport_and_scissor(godray_width, godray_height);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Graphics);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Graphics, godray_pipe);
         pipe_binds += 1u;
         TonemapPushConstants gpc{};
         gpc.hdr_texture_index = hdr_resolve_bindless;
         gpc.depth_tex_index = use_msaa ? 0u : depth_1x_bindless;
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(gpc), &gpc);
+        cmd.push_constants(rhi::PipelineBindPoint::Graphics, k_push_stages, 0u, sizeof(gpc), &gpc);
         push_bytes += static_cast<uint32_t>(sizeof(gpc));
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        cmd.draw(3u, 1u, 0u, 0u);
         draw_calls += 1u;
-        vkCmdEndRendering(cmd);
+        cmd.end_rendering();
 
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, gt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        cmd.transition_image(godray_tex, rhi::k_image_aspect_color, rhi::ImageLayout::ColorAttachment,
+                             rhi::ImageLayout::ShaderReadOnly, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_color_attachment_write, rhi::k_stage_fragment_shader,
+                             rhi::k_access_shader_sampled_read);
         godray_initialized = true;
 
-        // Additive composite half-res godray_tex -> hdr_resolve_tex via tent upsample
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        cmd.transition_image(hdr_resolve_tex, rhi::k_image_aspect_color, rhi::ImageLayout::ShaderReadOnly,
+                             rhi::ImageLayout::ColorAttachment,
+                             rhi::k_stage_fragment_shader | rhi::k_stage_compute_shader,
+                             rhi::k_access_shader_sampled_read, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_color_attachment_read | rhi::k_access_color_attachment_write);
 
-        VkRenderingAttachmentInfo catt{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        catt.imageView = hdr_resolve.view;
-        catt.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        catt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        catt.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        rhi::RenderingAttachment catt{};
+        catt.texture = hdr_resolve_tex;
+        catt.layout = rhi::ImageLayout::ColorAttachment;
+        catt.load_op = rhi::LoadOp::Load;
+        catt.store_op = rhi::StoreOp::Store;
 
-        VkRenderingInfo cri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        cri.renderArea = { { 0, 0 }, { rw, rh } };
-        cri.layerCount = 1u;
-        cri.colorAttachmentCount = 1u;
-        cri.pColorAttachments = &catt;
+        rhi::RenderingInfo cri{};
+        cri.render_area = { 0, 0, rw, rh };
+        cri.color_attachments = std::span(&catt, 1u);
 
-        vkCmdBeginRendering(cmd, &cri);
-        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, rw, rh);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_godray_composite_pipe);
+        cmd.begin_rendering(cri);
+        cmd.set_negative_y_viewport_and_scissor(rw, rh);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Graphics);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Graphics, godray_composite_pipe);
         pipe_binds += 1u;
         BloomPushConstants bpc{};
         bpc.src_texture_index = godray_bindless;
         bpc.inv_src_size = { 1.0f / static_cast<float>(godray_width), 1.0f / static_cast<float>(godray_height) };
         bpc.knee = 1.0f;
         bpc.filter_radius = 1.0f;
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(bpc), &bpc);
+        cmd.push_constants(rhi::PipelineBindPoint::Graphics, k_push_stages, 0u, sizeof(bpc), &bpc);
         push_bytes += static_cast<uint32_t>(sizeof(bpc));
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        cmd.draw(3u, 1u, 0u, 0u);
         draw_calls += 1u;
-        vkCmdEndRendering(cmd);
+        cmd.end_rendering();
 
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, hdr_resolve.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        cmd.transition_image(hdr_resolve_tex, rhi::k_image_aspect_color, rhi::ImageLayout::ColorAttachment,
+                             rhi::ImageLayout::ShaderReadOnly, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_color_attachment_write,
+                             rhi::k_stage_fragment_shader | rhi::k_stage_compute_shader,
+                             rhi::k_access_shader_sampled_read);
     }
 
-    // -----------------------------------------------------------------------
     // Pass 2c: 5-Level Compute HDR Bloom Pyramid (zero graphics render passes)
-    // -----------------------------------------------------------------------
     const float raw_bloom_scale = (map_override && map_override->bloom_scale.has_value())
                                       ? *map_override->bloom_scale
                                       : (atmosphere ? std::max(0.0f, atmosphere->tonemap.bloom_scale) : 1.0f);
-    const bool bloom_has_spd = (vk_bloom_spd_cs_pipe != VK_NULL_HANDLE);
-    const bool bloom_has_legacy =
-        (vk_bloom_prefilter_cs_pipe != VK_NULL_HANDLE && vk_bloom_downsample_cs_pipe != VK_NULL_HANDLE);
+    const bool bloom_has_spd = bloom_spd_cs_pipe.is_valid();
+    const bool bloom_has_legacy = (bloom_prefilter_cs_pipe.is_valid() && bloom_downsample_cs_pipe.is_valid());
     const bool use_bloom = has_scene && gfx.enable_bloom && raw_bloom_scale > 1e-3f &&
-                           (bloom_has_spd || bloom_has_legacy) && vk_bloom_upsample_cs_pipe != VK_NULL_HANDLE &&
+                           (bloom_has_spd || bloom_has_legacy) && bloom_upsample_cs_pipe.is_valid() &&
                            bloom_tex[0].is_valid();
-    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool, gpu_query->first_query + 9u);
+    if (gpu_query && gpu_query->pool.is_valid()) {
+        cmd.write_timestamp(rhi::k_stage_bottom_of_pipe, gpu_query->pool, gpu_query->first_query + 9u);
     }
     if (use_bloom) {
-        const VkShaderStageFlags k_push_stages =
-            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Compute);
 
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &bindless_set, 0, nullptr);
-
-        // Transition all 5 bloom mips -> GENERAL in a single batched barrier
-        std::array<VkImageMemoryBarrier2, k_bloom_mip_count> init_bars{};
+        std::array<rhi::ImageBarrier, k_bloom_mip_count> init_bars{};
         for (uint32_t i = 0u; i < k_bloom_mip_count; ++i) {
-            const auto bt = rhi->get_vk_texture(bloom_tex[i]);
-            init_bars[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            init_bars[i].srcStageMask =
-                bloom_initialized ? (VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
-                                  : VK_PIPELINE_STAGE_2_NONE;
-            init_bars[i].srcAccessMask = bloom_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0;
-            init_bars[i].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            init_bars[i].dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            init_bars[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            init_bars[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-            init_bars[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            init_bars[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            init_bars[i].image = bt.image;
-            init_bars[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
+            init_bars[i].texture = bloom_tex[i];
+            init_bars[i].src_stage =
+                bloom_initialized ? (rhi::k_stage_fragment_shader | rhi::k_stage_compute_shader) : rhi::k_stage_none;
+            init_bars[i].src_access = bloom_initialized ? rhi::k_access_shader_sampled_read : rhi::k_access_none;
+            init_bars[i].dst_stage = rhi::k_stage_compute_shader;
+            init_bars[i].dst_access = rhi::k_access_shader_storage_write;
+            init_bars[i].old_layout = rhi::ImageLayout::Undefined;
+            init_bars[i].new_layout = rhi::ImageLayout::General;
         }
-        VkDependencyInfo dep_init{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-        dep_init.imageMemoryBarrierCount = k_bloom_mip_count;
-        dep_init.pImageMemoryBarriers = init_bars.data();
-        vkCmdPipelineBarrier2(cmd, &dep_init);
+        cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, init_bars });
 
-        auto to_sampled = [&](uint32_t mip, VkPipelineStageFlags2 dst_stage) {
-            const auto bt = rhi->get_vk_texture(bloom_tex[mip]);
-            rhi::vk::VkDeviceContext::cmd_transition_image(
-                cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, dst_stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        auto to_sampled = [&](uint32_t mip, uint64_t dst_stage) {
+            cmd.transition_image(bloom_tex[mip], rhi::k_image_aspect_color, rhi::ImageLayout::General,
+                                 rhi::ImageLayout::ShaderReadOnly, rhi::k_stage_compute_shader,
+                                 rhi::k_access_shader_storage_write, dst_stage, rhi::k_access_shader_sampled_read);
         };
 
-        const bool used_spd = (vk_bloom_spd_cs_pipe != VK_NULL_HANDLE);
+        const bool used_spd = bloom_spd_cs_pipe.is_valid();
         if (used_spd) {
-            // 1+2. Fused single-pass 16x16 LDS prefilter + downsample producing mips 0..4 in 1 dispatch
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_bloom_spd_cs_pipe);
+            cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, bloom_spd_cs_pipe);
             pipe_binds += 1u;
             BloomPushConstants bpc{};
             bpc.src_texture_index = hdr_resolve_bindless;
@@ -462,40 +351,29 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
             bpc.filter_radius = 1.0f;
             bpc.dst_width = bloom_width[0];
             bpc.dst_height = bloom_height[0];
-            vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
+            cmd.push_constants(rhi::PipelineBindPoint::Compute, k_push_stages, 0u, sizeof(bpc), &bpc);
             push_bytes += static_cast<uint32_t>(sizeof(bpc));
-            vkCmdDispatch(cmd, (bpc.dst_width + 15u) / 16u, (bpc.dst_height + 15u) / 16u, 1u);
+            cmd.dispatch((bpc.dst_width + 15u) / 16u, (bpc.dst_height + 15u) / 16u, 1u);
 
-            // Batch transition: mips 0..3 stay GENERAL for in-place upsample RMW; mip 4 transitions to SAMPLED.
-            std::array<VkImageMemoryBarrier2, k_bloom_mip_count> post_spd{};
+            std::array<rhi::ImageBarrier, k_bloom_mip_count> post_spd{};
             for (uint32_t i = 0u; i < k_bloom_mip_count; ++i) {
-                const auto bt = rhi->get_vk_texture(bloom_tex[i]);
-                post_spd[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-                post_spd[i].srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-                post_spd[i].srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-                post_spd[i].dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                post_spd[i].texture = bloom_tex[i];
+                post_spd[i].src_stage = rhi::k_stage_compute_shader;
+                post_spd[i].src_access = rhi::k_access_shader_storage_write;
+                post_spd[i].dst_stage = rhi::k_stage_compute_shader;
                 if (i == k_bloom_mip_count - 1u) {
-                    post_spd[i].dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-                    post_spd[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-                    post_spd[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    post_spd[i].dst_access = rhi::k_access_shader_sampled_read;
+                    post_spd[i].old_layout = rhi::ImageLayout::General;
+                    post_spd[i].new_layout = rhi::ImageLayout::ShaderReadOnly;
                 } else {
-                    post_spd[i].dstAccessMask =
-                        VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-                    post_spd[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-                    post_spd[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                    post_spd[i].dst_access = rhi::k_access_shader_storage_read | rhi::k_access_shader_storage_write;
+                    post_spd[i].old_layout = rhi::ImageLayout::General;
+                    post_spd[i].new_layout = rhi::ImageLayout::General;
                 }
-                post_spd[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                post_spd[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                post_spd[i].image = bt.image;
-                post_spd[i].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u };
             }
-            VkDependencyInfo dep_spd{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-            dep_spd.imageMemoryBarrierCount = k_bloom_mip_count;
-            dep_spd.pImageMemoryBarriers = post_spd.data();
-            vkCmdPipelineBarrier2(cmd, &dep_spd);
+            cmd.pipeline_barrier(rhi::BarrierBatch{ {}, {}, post_spd });
         } else {
-            // 1. Prefilter: hdrResolveTex -> bloom[0]
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_bloom_prefilter_cs_pipe);
+            cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, bloom_prefilter_cs_pipe);
             pipe_binds += 1u;
             {
                 BloomPushConstants bpc{};
@@ -509,14 +387,13 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
                 bpc.dst_rw_slot = 0u;
                 bpc.dst_width = bloom_width[0];
                 bpc.dst_height = bloom_height[0];
-                vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
+                cmd.push_constants(rhi::PipelineBindPoint::Compute, k_push_stages, 0u, sizeof(bpc), &bpc);
                 push_bytes += static_cast<uint32_t>(sizeof(bpc));
-                vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
+                cmd.dispatch((bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
             }
-            to_sampled(0u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+            to_sampled(0u, rhi::k_stage_compute_shader);
 
-            // 2. Downsample chain: bloom[i-1] -> bloom[i]
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_bloom_downsample_cs_pipe);
+            cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, bloom_downsample_cs_pipe);
             pipe_binds += 1u;
             for (uint32_t i = 1u; i < k_bloom_mip_count; ++i) {
                 BloomPushConstants bpc{};
@@ -526,26 +403,23 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
                 bpc.dst_rw_slot = i;
                 bpc.dst_width = bloom_width[i];
                 bpc.dst_height = bloom_height[i];
-                vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
+                cmd.push_constants(rhi::PipelineBindPoint::Compute, k_push_stages, 0u, sizeof(bpc), &bpc);
                 push_bytes += static_cast<uint32_t>(sizeof(bpc));
-                vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
-                to_sampled(i, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+                cmd.dispatch((bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
+                to_sampled(i, rhi::k_stage_compute_shader);
             }
         }
 
-        // 3. In-place additive tent upsample chain: bloom[i+1] -> bloom[i]
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_bloom_upsample_cs_pipe);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, bloom_upsample_cs_pipe);
         pipe_binds += 1u;
         for (int i = static_cast<int>(k_bloom_mip_count) - 2; i >= 0; --i) {
             const uint32_t dst_mip = static_cast<uint32_t>(i);
             const uint32_t src_mip = dst_mip + 1u;
             if (!used_spd) {
-                const auto bt = rhi->get_vk_texture(bloom_tex[dst_mip]);
-                rhi::vk::VkDeviceContext::cmd_transition_image(
-                    cmd, bt.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT);
+                cmd.transition_image(bloom_tex[dst_mip], rhi::k_image_aspect_color, rhi::ImageLayout::ShaderReadOnly,
+                                     rhi::ImageLayout::General, rhi::k_stage_compute_shader,
+                                     rhi::k_access_shader_sampled_read, rhi::k_stage_compute_shader,
+                                     rhi::k_access_shader_storage_read | rhi::k_access_shader_storage_write);
             }
 
             BloomPushConstants bpc{};
@@ -557,52 +431,44 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
             bpc.dst_rw_slot = dst_mip;
             bpc.dst_width = bloom_width[dst_mip];
             bpc.dst_height = bloom_height[dst_mip];
-            vkCmdPushConstants(cmd, layout, k_push_stages, 0, sizeof(bpc), &bpc);
+            cmd.push_constants(rhi::PipelineBindPoint::Compute, k_push_stages, 0u, sizeof(bpc), &bpc);
             push_bytes += static_cast<uint32_t>(sizeof(bpc));
-            vkCmdDispatch(cmd, (bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
-            to_sampled(dst_mip, (dst_mip == 0u) ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-                                                : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+            cmd.dispatch((bpc.dst_width + 7u) / 8u, (bpc.dst_height + 7u) / 8u, 1u);
+            to_sampled(dst_mip, (dst_mip == 0u) ? rhi::k_stage_fragment_shader : rhi::k_stage_compute_shader);
         }
         bloom_initialized = true;
     }
-    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool,
-                             gpu_query->first_query + 10u);
+    if (gpu_query && gpu_query->pool.is_valid()) {
+        cmd.write_timestamp(rhi::k_stage_bottom_of_pipe, gpu_query->pool, gpu_query->first_query + 10u);
     }
 
-    // -----------------------------------------------------------------------
     // Pass 3: Source Neutral-Toe Tonemap + Bloom -> Swapchain (or Post-AA target)
-    // -----------------------------------------------------------------------
     const float bloom_strength = use_bloom ? (0.30f * std::min(raw_bloom_scale, 3.0f)) : 0.0f;
-    const bool use_post_aa = (gfx.anti_aliasing == AntiAliasingMode::EdgeAa) && (vk_post_aa_pipe != VK_NULL_HANDLE) &&
+    const bool use_post_aa = (gfx.anti_aliasing == AntiAliasingMode::EdgeAa) && post_aa_pipe.is_valid() &&
                              post_aa_tex.is_valid() && post_aa_width == target.width && post_aa_height == target.height;
     if (use_post_aa) {
-        const auto paa = rhi->get_vk_texture(post_aa_tex);
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, paa.image, VK_IMAGE_ASPECT_COLOR_BIT,
-            post_aa_initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            post_aa_initialized ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_2_NONE,
-            post_aa_initialized ? VK_ACCESS_2_SHADER_SAMPLED_READ_BIT : 0,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        cmd.transition_image(post_aa_tex, rhi::k_image_aspect_color,
+                             post_aa_initialized ? rhi::ImageLayout::ShaderReadOnly : rhi::ImageLayout::Undefined,
+                             rhi::ImageLayout::ColorAttachment,
+                             post_aa_initialized ? rhi::k_stage_fragment_shader : rhi::k_stage_none,
+                             post_aa_initialized ? rhi::k_access_shader_sampled_read : rhi::k_access_none,
+                             rhi::k_stage_color_attachment_output, rhi::k_access_color_attachment_write);
         post_aa_initialized = true;
 
-        VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        color_att.imageView = paa.view;
-        color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        rhi::RenderingAttachment color_att{};
+        color_att.texture = post_aa_tex;
+        color_att.layout = rhi::ImageLayout::ColorAttachment;
+        color_att.load_op = rhi::LoadOp::DontCare;
+        color_att.store_op = rhi::StoreOp::Store;
 
-        VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        ri.renderArea = { { 0, 0 }, { target.width, target.height } };
-        ri.layerCount = 1;
-        ri.colorAttachmentCount = 1;
-        ri.pColorAttachments = &color_att;
+        rhi::RenderingInfo ri{};
+        ri.render_area = { 0, 0, target.width, target.height };
+        ri.color_attachments = std::span(&color_att, 1u);
 
-        vkCmdBeginRendering(cmd, &ri);
-        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, use_msaa ? vk_tonemap_pipe : vk_tonemap_1x_pipe);
+        cmd.begin_rendering(ri);
+        cmd.set_negative_y_viewport_and_scissor(target.width, target.height);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Graphics);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Graphics, use_msaa ? tonemap_pipe : tonemap_1x_pipe);
         pipe_binds += 1u;
 
         const bool ss_x = (rw > target.width);
@@ -624,64 +490,57 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
         tpc.vignette_strength = gfx.vignette_strength;
         tpc.depth_tex_index =
             has_linear_depth_1x_this_frame ? linear_depth_1x_bindless : (use_msaa ? 0u : depth_1x_bindless);
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(tpc), &tpc);
+        cmd.push_constants(rhi::PipelineBindPoint::Graphics, k_push_stages, 0u, sizeof(tpc), &tpc);
         push_bytes += static_cast<uint32_t>(sizeof(tpc));
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        cmd.draw(3u, 1u, 0u, 0u);
         draw_calls += 1u;
-        vkCmdEndRendering(cmd);
+        cmd.end_rendering();
 
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, paa.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        cmd.transition_image(post_aa_tex, rhi::k_image_aspect_color, rhi::ImageLayout::ColorAttachment,
+                             rhi::ImageLayout::ShaderReadOnly, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_color_attachment_write, rhi::k_stage_fragment_shader,
+                             rhi::k_access_shader_sampled_read);
 
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, target.initial_layout,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        cmd.transition_image(target.texture, rhi::k_image_aspect_color, target.initial_layout,
+                             rhi::ImageLayout::ColorAttachment, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_none, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_color_attachment_write);
 
-        color_att.imageView = target.view;
-        vkCmdBeginRendering(cmd, &ri);
-        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_post_aa_pipe);
+        color_att.texture = target.texture;
+        cmd.begin_rendering(ri);
+        cmd.set_negative_y_viewport_and_scissor(target.width, target.height);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Graphics);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Graphics, post_aa_pipe);
         pipe_binds += 1u;
 
         TonemapPushConstants apc{};
         apc.hdr_texture_index = post_aa_bindless;
         apc.inv_src_size = { 1.0f / static_cast<float>(target.width), 1.0f / static_cast<float>(target.height) };
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(apc), &apc);
+        cmd.push_constants(rhi::PipelineBindPoint::Graphics, k_push_stages, 0u, sizeof(apc), &apc);
         push_bytes += static_cast<uint32_t>(sizeof(apc));
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        cmd.draw(3u, 1u, 0u, 0u);
         draw_calls += 1u;
-        vkCmdEndRendering(cmd);
+        cmd.end_rendering();
     } else {
-        rhi::vk::VkDeviceContext::cmd_transition_image(
-            cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT, target.initial_layout,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        cmd.transition_image(target.texture, rhi::k_image_aspect_color, target.initial_layout,
+                             rhi::ImageLayout::ColorAttachment, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_none, rhi::k_stage_color_attachment_output,
+                             rhi::k_access_color_attachment_write);
 
-        VkRenderingAttachmentInfo color_att{ VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-        color_att.imageView = target.view;
-        color_att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        color_att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        color_att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        rhi::RenderingAttachment color_att{};
+        color_att.texture = target.texture;
+        color_att.layout = rhi::ImageLayout::ColorAttachment;
+        color_att.load_op = rhi::LoadOp::DontCare;
+        color_att.store_op = rhi::StoreOp::Store;
 
-        VkRenderingInfo ri{ VK_STRUCTURE_TYPE_RENDERING_INFO };
-        ri.renderArea = { { 0, 0 }, { target.width, target.height } };
-        ri.layerCount = 1;
-        ri.colorAttachmentCount = 1;
-        ri.pColorAttachments = &color_att;
+        rhi::RenderingInfo ri{};
+        ri.render_area = { 0, 0, target.width, target.height };
+        ri.color_attachments = std::span(&color_att, 1u);
 
-        vkCmdBeginRendering(cmd, &ri);
-        rhi::vk::VkDeviceContext::cmd_set_negative_y_viewport_and_scissor(cmd, target.width, target.height);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &bindless_set, 0, nullptr);
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, use_msaa ? vk_tonemap_pipe : vk_tonemap_1x_pipe);
+        cmd.begin_rendering(ri);
+        cmd.set_negative_y_viewport_and_scissor(target.width, target.height);
+        cmd.bind_global_descriptors(rhi::PipelineBindPoint::Graphics);
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Graphics, use_msaa ? tonemap_pipe : tonemap_1x_pipe);
         pipe_binds += 1u;
 
         const bool ss_x = (rw > target.width);
@@ -703,25 +562,21 @@ void WorldRenderer::Impl::record_post_passes(FrameRecordContext& ctx) {
         tpc.vignette_strength = gfx.vignette_strength;
         tpc.depth_tex_index =
             has_linear_depth_1x_this_frame ? linear_depth_1x_bindless : (use_msaa ? 0u : depth_1x_bindless);
-        vkCmdPushConstants(cmd, layout,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                           sizeof(tpc), &tpc);
+        cmd.push_constants(rhi::PipelineBindPoint::Graphics, k_push_stages, 0u, sizeof(tpc), &tpc);
         push_bytes += static_cast<uint32_t>(sizeof(tpc));
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        cmd.draw(3u, 1u, 0u, 0u);
         draw_calls += 1u;
 
-        vkCmdEndRendering(cmd);
+        cmd.end_rendering();
     }
-    if (gpu_query && gpu_query->pool != VK_NULL_HANDLE) {
-        vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, gpu_query->pool,
-                             gpu_query->first_query + 11u);
+    if (gpu_query && gpu_query->pool.is_valid()) {
+        cmd.write_timestamp(rhi::k_stage_bottom_of_pipe, gpu_query->pool, gpu_query->first_query + 11u);
     }
     const auto t_after_pass3 = std::chrono::steady_clock::now();
 
-    rhi::vk::VkDeviceContext::cmd_transition_image(cmd, target.image, VK_IMAGE_ASPECT_COLOR_BIT,
-                                                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, target.final_layout,
-                                                   VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                                                   VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_NONE, 0);
+    cmd.transition_image(target.texture, rhi::k_image_aspect_color, rhi::ImageLayout::ColorAttachment,
+                         target.final_layout, rhi::k_stage_color_attachment_output,
+                         rhi::k_access_color_attachment_write, rhi::k_stage_none, rhi::k_access_none);
 
     ctx.t_after_pass3 = t_after_pass3;
 }

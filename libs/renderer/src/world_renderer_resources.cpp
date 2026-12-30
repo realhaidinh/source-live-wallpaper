@@ -565,7 +565,7 @@ void WorldRenderer::Impl::destroy_targets() {
     depth_1x_bindless = 0;
     hdr_resolve_initialized = false;
     hdr_msaa_initialized = false;
-    depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depth_msaa_layout = rhi::ImageLayout::Undefined;
 }
 
 void WorldRenderer::Impl::destroy_scene_resources() {
@@ -793,7 +793,7 @@ VoidResult WorldRenderer::Impl::recreate_targets_locked(uint32_t width, uint32_t
     hdr_resolve_initialized = false;
     hdr_refract_initialized = false;
     hdr_msaa_initialized = false;
-    depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depth_msaa_layout = rhi::ImageLayout::Undefined;
     exposure_needs_reset = true;
 
     // Allocate 5-level half-resolution HDR bloom pyramid (B10G11R11Float when supported as storage image = 2x less bandwidth).
@@ -892,7 +892,7 @@ VoidResult WorldRenderer::Impl::recreate_targets_locked(uint32_t width, uint32_t
 }
 
 namespace {
-VoidResult make_rt_texture(rhi::vk::VkDeviceContext& rhi, uint32_t width, uint32_t height, rhi::TextureFormat format,
+VoidResult make_rt_texture(rhi::IDevice& rhi, uint32_t width, uint32_t height, rhi::TextureFormat format,
                            uint32_t usage, rhi::TextureHandle& target) {
     rhi::TextureDesc desc{};
     desc.width = width;
@@ -927,9 +927,6 @@ void WorldRenderer::Impl::destroy_rt_denoiser() {
     rt_denoise_temporal_pipe = {};
     rt_denoise_atrous_pipe = {};
     rt_reflect_opaque_cs_pipe = {};
-    vk_rt_denoise_temporal_pipe = VK_NULL_HANDLE;
-    vk_rt_denoise_atrous_pipe = VK_NULL_HANDLE;
-    vk_rt_reflect_opaque_cs_pipe = VK_NULL_HANDLE;
     rt_history_ping = 0u;
     rt_history_reset_pending = true;
     rt_history_initialized = {};
@@ -939,7 +936,7 @@ void WorldRenderer::Impl::destroy_rt_denoiser() {
 
 VoidResult WorldRenderer::Impl::create_rt_denoiser() {
     const auto make_pipeline = [&](std::string_view filename, rhi::PipelineHandle& target) -> VoidResult {
-        auto spv = rhi::vk::load_spirv_file(rt_shader_dir / filename);
+        auto spv = rhi::load_spirv_file(rt_shader_dir / filename);
         if (!spv) return std::unexpected(spv.error());
         rhi::ComputePipelineDesc desc{};
         desc.compute_spirv = *spv;
@@ -952,9 +949,7 @@ VoidResult WorldRenderer::Impl::create_rt_denoiser() {
     if (auto result = make_pipeline("rt_denoise_temporal_cs.spv", rt_denoise_temporal_pipe); !result) return result;
     if (auto result = make_pipeline("rt_denoise_atrous_cs.spv", rt_denoise_atrous_pipe); !result) return result;
     if (rhi->supports_ray_query()) {
-        if (auto result = make_pipeline("rt_reflect_opaque_cs.spv", rt_reflect_opaque_cs_pipe); result) {
-            vk_rt_reflect_opaque_cs_pipe = rhi->get_vk_pipeline(rt_reflect_opaque_cs_pipe);
-        } else {
+        if (auto result = make_pipeline("rt_reflect_opaque_cs.spv", rt_reflect_opaque_cs_pipe); !result) {
             log::warn("Inline RayQuery opaque reflection pipeline unavailable ({}); using RT pipeline fallback",
                       result.error().message);
         }
@@ -988,8 +983,6 @@ VoidResult WorldRenderer::Impl::create_rt_denoiser() {
         rhi->bind_global_rw_texture_2d_float(k_rt_rw_float_slot_prev_depth_0 + i, rt_prev_depth_tex[i]);
     }
     rhi->bind_global_rw_texture_2d(k_rt_rw_slot_refl_atrous_ping, rt_refl_atrous_ping_tex);
-    vk_rt_denoise_temporal_pipe = rhi->get_vk_pipeline(rt_denoise_temporal_pipe);
-    vk_rt_denoise_atrous_pipe = rhi->get_vk_pipeline(rt_denoise_atrous_pipe);
     return {};
 }
 
@@ -1019,12 +1012,11 @@ void WorldRenderer::Impl::destroy_rt_resources(bool keep_pipeline) {
             t = {};
         }
     };
-    auto kill_pipe = [&](rhi::PipelineHandle& p, VkPipeline& raw) {
+    auto kill_pipe = [&](rhi::PipelineHandle& p) {
         if (p.is_valid()) {
             rhi->destroy_pipeline(p);
             p = {};
         }
-        raw = VK_NULL_HANDLE;
     };
     kill_tex(rt_opaque_depth_tex);
     kill_tex(rt_normal_mask_tex);
@@ -1034,13 +1026,13 @@ void WorldRenderer::Impl::destroy_rt_resources(bool keep_pipeline) {
     kill_tex(rt_water_depth_tex);
     kill_tex(rt_water_normal_tex);
     kill_tex(rt_water_reflect_tex);
-    kill_pipe(rt_prepass_world_cull_pipe, vk_rt_prepass_world_cull_pipe);
-    kill_pipe(rt_prepass_world_nocull_pipe, vk_rt_prepass_world_nocull_pipe);
-    kill_pipe(rt_prepass_prop_cull_pipe, vk_rt_prepass_prop_cull_pipe);
-    kill_pipe(rt_prepass_prop_nocull_pipe, vk_rt_prepass_prop_nocull_pipe);
-    kill_pipe(rt_prepass_skinned_cull_pipe, vk_rt_prepass_skinned_cull_pipe);
-    kill_pipe(rt_prepass_skinned_nocull_pipe, vk_rt_prepass_skinned_nocull_pipe);
-    kill_pipe(rt_water_prepass_pipe, vk_rt_water_prepass_pipe);
+    kill_pipe(rt_prepass_world_cull_pipe);
+    kill_pipe(rt_prepass_world_nocull_pipe);
+    kill_pipe(rt_prepass_prop_cull_pipe);
+    kill_pipe(rt_prepass_prop_nocull_pipe);
+    kill_pipe(rt_prepass_skinned_cull_pipe);
+    kill_pipe(rt_prepass_skinned_nocull_pipe);
+    kill_pipe(rt_water_prepass_pipe);
     destroy_rt_denoiser();
     if (!keep_pipeline && !ddgi_volume.is_ready()) {
         rt_pipeline.shutdown();
@@ -1117,7 +1109,7 @@ VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t fu
     auto make_prepass = [&](std::span<const std::byte> vs, std::span<const std::byte> ps,
                             const std::vector<rhi::VertexBindingDesc>& vb,
                             const std::vector<rhi::VertexAttributeDesc>& va, rhi::CullMode cull,
-                            rhi::PipelineHandle& dst_h, VkPipeline& dst_vk) -> VoidResult {
+                            rhi::PipelineHandle& dst_h) -> VoidResult {
         rhi::GraphicsPipelineDesc d{};
         d.vertex_spirv = vs;
         d.fragment_spirv = ps;
@@ -1135,42 +1127,41 @@ VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t fu
         auto res = rhi->create_graphics_pipeline(d);
         if (!res) return std::unexpected(res.error());
         dst_h = *res;
-        dst_vk = rhi->get_vk_pipeline(*res);
         return {};
     };
 
     if (auto r = make_prepass(rt_prepass_world_vs_spv, rt_prepass_world_ps_spv, world_bindings, world_attrs,
-                              rhi::CullMode::Back, rt_prepass_world_cull_pipe, vk_rt_prepass_world_cull_pipe);
+                              rhi::CullMode::Back, rt_prepass_world_cull_pipe);
         !r) {
         destroy_rt_resources();
         return r;
     }
     if (auto r = make_prepass(rt_prepass_world_vs_spv, rt_prepass_world_ps_spv, world_bindings, world_attrs,
-                              rhi::CullMode::None, rt_prepass_world_nocull_pipe, vk_rt_prepass_world_nocull_pipe);
+                              rhi::CullMode::None, rt_prepass_world_nocull_pipe);
         !r) {
         destroy_rt_resources();
         return r;
     }
     if (auto r = make_prepass(rt_prepass_prop_vs_spv, rt_prepass_prop_ps_spv, prop_bindings, prop_attrs,
-                              rhi::CullMode::Back, rt_prepass_prop_cull_pipe, vk_rt_prepass_prop_cull_pipe);
+                              rhi::CullMode::Back, rt_prepass_prop_cull_pipe);
         !r) {
         destroy_rt_resources();
         return r;
     }
     if (auto r = make_prepass(rt_prepass_prop_vs_spv, rt_prepass_prop_ps_spv, prop_bindings, prop_attrs,
-                              rhi::CullMode::None, rt_prepass_prop_nocull_pipe, vk_rt_prepass_prop_nocull_pipe);
+                              rhi::CullMode::None, rt_prepass_prop_nocull_pipe);
         !r) {
         destroy_rt_resources();
         return r;
     }
     if (auto r = make_prepass(rt_prepass_prop_skinned_vs_spv, rt_prepass_prop_ps_spv, skinned_bindings, skinned_attrs,
-                              rhi::CullMode::Back, rt_prepass_skinned_cull_pipe, vk_rt_prepass_skinned_cull_pipe);
+                              rhi::CullMode::Back, rt_prepass_skinned_cull_pipe);
         !r) {
         destroy_rt_resources();
         return r;
     }
     if (auto r = make_prepass(rt_prepass_prop_skinned_vs_spv, rt_prepass_prop_ps_spv, skinned_bindings, skinned_attrs,
-                              rhi::CullMode::None, rt_prepass_skinned_nocull_pipe, vk_rt_prepass_skinned_nocull_pipe);
+                              rhi::CullMode::None, rt_prepass_skinned_nocull_pipe);
         !r) {
         destroy_rt_resources();
         return r;
@@ -1184,7 +1175,7 @@ VoidResult WorldRenderer::Impl::ensure_rt_resources(uint32_t full_w, uint32_t fu
         { 4, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, tangent_sign)), rhi::VertexFormat::Float1 },
     };
     if (auto r = make_prepass(water_vs_spv, rt_water_prepass_ps_spv, water_bindings, water_attrs, rhi::CullMode::None,
-                              rt_water_prepass_pipe, vk_rt_water_prepass_pipe);
+                              rt_water_prepass_pipe);
         !r) {
         destroy_rt_resources();
         return r;

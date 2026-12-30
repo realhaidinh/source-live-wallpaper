@@ -887,8 +887,8 @@ inline constexpr uint32_t k_rt_rw_slot_prev_normal_rough_0 = 19u;
 inline constexpr uint32_t k_rt_rw_slot_prev_normal_rough_1 = 20u;
 inline constexpr uint32_t k_rt_rw_float_slot_prev_depth_0 = 5u;
 inline constexpr uint32_t k_rt_rw_float_slot_prev_depth_1 = 6u;
-static_assert(k_rt_rw_slot_prev_normal_rough_1 < rhi::vk::k_rw_tex2d_slots);
-static_assert(k_rt_rw_float_slot_prev_depth_1 < rhi::vk::k_rw_tex2d_float_slots);
+static_assert(k_rt_rw_slot_prev_normal_rough_1 < rhi::k_rw_tex2d_slots);
+static_assert(k_rt_rw_float_slot_prev_depth_1 < rhi::k_rw_tex2d_float_slots);
 
 inline constexpr uint32_t k_rt_denoise_flag_reset_history = 1u << 0u;
 inline constexpr uint32_t k_rt_denoise_flag_half_res = 1u << 1u;
@@ -917,7 +917,7 @@ struct RtDenoisePushConstantsGpu {
     float z_far = 32768.0f;
 };
 static_assert(sizeof(RtDenoisePushConstantsGpu) == 80);
-static_assert(sizeof(RtDenoisePushConstantsGpu) <= rhi::vk::k_max_push_constant_bytes);
+static_assert(sizeof(RtDenoisePushConstantsGpu) <= rhi::k_max_push_constant_bytes);
 
 struct BloomPushConstants {
     uint32_t src_texture_index = 0;
@@ -1068,7 +1068,7 @@ bool build_lut_strip_rgba8(ColorGradePreset preset, const std::string& external_
                            const std::vector<uint8_t>& vfs_cc_raw, std::vector<uint8_t>& out_rgba8, uint32_t& out_size);
 
 struct FrameRecordContext {
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    rhi::ICommandList* cmd = nullptr;
     const RenderTargetView* target = nullptr;
     const CameraParams* camera = nullptr;
     const FrameGpuQuery* gpu_query = nullptr;
@@ -1081,12 +1081,12 @@ struct FrameRecordContext {
     bool use_msaa = false;
     bool simple_water = false;
 
-    rhi::vk::VkTextureInfo hdr_msaa{};
-    rhi::vk::VkTextureInfo hdr_resolve{};
-    rhi::vk::VkTextureInfo depth_msaa{};
-    rhi::vk::VkTextureInfo hdr_refract{};
-    rhi::vk::VkTextureInfo refl_color{};
-    rhi::vk::VkTextureInfo refl_depth{};
+    rhi::TextureInfo hdr_msaa{};
+    rhi::TextureInfo hdr_resolve{};
+    rhi::TextureInfo depth_msaa{};
+    rhi::TextureInfo hdr_refract{};
+    rhi::TextureInfo refl_color{};
+    rhi::TextureInfo refl_depth{};
 
     math::BasisVectors basis{};
     glm::mat4 world_view{ 1.0f };
@@ -1136,12 +1136,8 @@ struct FrameRecordContext {
     bool has_non_baked_dir = false;
     uint32_t cur_froxel_parity = 0u;
 
-    VkPipelineStageFlags2 rt_stage_bit = VK_PIPELINE_STAGE_2_NONE;
-    VkBuffer fg_buf = VK_NULL_HANDLE;
-    VkDescriptorSet bindless_set = VK_NULL_HANDLE;
-    VkPipelineLayout layout = VK_NULL_HANDLE;
-
-    VkPipeline godray_pipe = VK_NULL_HANDLE;
+    uint64_t rt_stage_bit = rhi::k_stage_none;
+    rhi::PipelineHandle godray_pipe{};
     bool run_screen_godrays = false;
     uint32_t draw_calls = 0u;
     uint32_t pipe_binds = 0u;
@@ -1153,7 +1149,7 @@ struct FrameRecordContext {
 };
 
 struct WorldRenderer::Impl {
-    rhi::vk::VkDeviceContext* rhi = nullptr;
+    rhi::IDevice* rhi = nullptr;
     GraphicsConfig graphics{};
     rhi::SampleCount active_samples = rhi::SampleCount::Count4;
 
@@ -1306,45 +1302,9 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle vol_composite_1x_pipe{};
     rhi::PipelineHandle depth_froxel_max_pipe{};
     rhi::PipelineHandle depth_froxel_max_1x_pipe{};
-    VkPipeline vk_skybox_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_baked_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_local_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_terrain_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_local_terrain_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_simple_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_simple_baked_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_simple_local_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_translucent_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_translucent_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_additive_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_additive_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_world_decal_modulate_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_simple_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_simple_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_simple_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_simple_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
     std::array<rhi::PipelineHandle, 2> prop_baked_coverage_pipes{};
-    std::array<VkPipeline, 2> vk_prop_baked_coverage_pipes{};
-    VkPipeline vk_prop_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_translucent_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_additive_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_prop_decal_modulate_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_skinned_prop_opaque_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_skinned_prop_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_skinned_prop_alpha_test_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_skinned_prop_alpha_test_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_skinned_prop_translucent_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_skinned_prop_additive_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_skinned_prop_decal_modulate_pipe = VK_NULL_HANDLE;
 
-    // Unified VK_KHR_ray_tracing_pipeline & lazy RT prepass / reflection / contact-shadow targets
+    // Unified ray-tracing pipeline & lazy RT prepass / reflection / contact-shadow targets
     std::filesystem::path rt_shader_dir;
     RtScene rt_scene{};
     RtPipeline rt_pipeline{};
@@ -1360,16 +1320,6 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle rt_denoise_temporal_pipe{};
     rhi::PipelineHandle rt_denoise_atrous_pipe{};
     rhi::PipelineHandle rt_reflect_opaque_cs_pipe{};
-    VkPipeline vk_rt_prepass_world_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_prepass_world_nocull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_prepass_prop_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_prepass_prop_nocull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_prepass_skinned_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_prepass_skinned_nocull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_water_prepass_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_denoise_temporal_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_denoise_atrous_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_rt_reflect_opaque_cs_pipe = VK_NULL_HANDLE;
 
     rhi::TextureHandle rt_opaque_depth_tex{};
     rhi::TextureHandle rt_normal_mask_tex{};
@@ -1401,79 +1351,6 @@ struct WorldRenderer::Impl {
     std::vector<RtDynamicBrushFrameState> scratch_rt_brushes;
     std::vector<RtDynamicPropFrameState> scratch_rt_props;
     std::vector<RtSkinnedFrameState> scratch_rt_skinned;
-    VkPipeline vk_teeth_opaque_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_teeth_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_teeth_skinned_opaque_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_teeth_skinned_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eyes_opaque_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eyes_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eyes_skinned_opaque_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eyes_skinned_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eye_refract_opaque_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eye_refract_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eye_refract_skinned_opaque_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_eye_refract_skinned_opaque_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_water_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_water_depth_only_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_sprite_alpha_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_sprite_additive_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_particle_alpha_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_particle_additive_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_exposure_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_cluster_build_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_cluster_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_tonemap_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_tonemap_1x_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_post_aa_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_bloom_prefilter_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_bloom_downsample_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_bloom_upsample_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_bloom_spd_cs_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_bloom_prefilter_cs_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_bloom_downsample_cs_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_bloom_upsample_cs_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_world_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_monitor_world_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_monitor_prop_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_monitor_skinned_prop_pipe = VK_NULL_HANDLE;
-    std::array<std::array<VkPipeline, 2>, 3> vk_monitor_special_prop_pipe{};
-    std::array<VkPipeline, 3> vk_monitor_world_translucent_pipe{};
-    std::array<VkPipeline, 2> vk_monitor_world_translucent_cull_back_pipe{};
-    std::array<VkPipeline, 3> vk_monitor_prop_translucent_pipe{};
-    std::array<VkPipeline, 3> vk_monitor_skinned_translucent_pipe{};
-    VkPipeline vk_refl_world_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_prop_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_prop_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_skinned_prop_cull_back_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_skinned_prop_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_teeth_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_teeth_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_teeth_skinned_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_teeth_skinned_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eyes_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eyes_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eyes_skinned_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eyes_skinned_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eye_refract_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eye_refract_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eye_refract_skinned_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_eye_refract_skinned_no_cull_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_refl_skybox_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_shadow_world_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_shadow_world_at_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_shadow_prop_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_shadow_prop_at_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_shadow_prop_skinned_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_shadow_prop_skinned_at_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_froxel_inject_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_froxel_integrate_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_godray_screen_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_godray_screen_1x_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_godray_composite_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_vol_composite_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_vol_composite_1x_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_depth_froxel_max_pipe = VK_NULL_HANDLE;
-    VkPipeline vk_depth_froxel_max_1x_pipe = VK_NULL_HANDLE;
 
     // Fallback 1x1 white linear texture + persistent global buffers (prop lights, frame globals, exposure, water mats)
     rhi::TextureHandle white_fallback_tex{};
@@ -1495,10 +1372,8 @@ struct WorldRenderer::Impl {
     rhi::BufferHandle particle_instances_buffer{};
     WorldDrawDataGpu* world_draws_mapped = nullptr;
     PropDrawDataGpu* prop_draws_mapped = nullptr;
-    VkDrawIndexedIndirectCommand* indirect_cmds_mapped = nullptr;
-    VkBuffer vk_indirect_cmds_buf = VK_NULL_HANDLE;
+    rhi::DrawIndexedIndirectCommand* indirect_cmds_mapped = nullptr;
     GpuParticleInstance* particle_instances_mapped = nullptr;
-    VkBuffer vk_particle_instances_buf = VK_NULL_HANDLE;
     uint32_t draw_ring_slot = 0u;
     uint32_t world_draw_cursor = 0u;
     uint32_t prop_draw_cursor = 0u;
@@ -1544,7 +1419,7 @@ struct WorldRenderer::Impl {
     };
     struct StaticShadowTile {
         glm::mat4 view_proj{};
-        std::vector<VkDrawIndexedIndirectCommand> draws;
+        std::vector<rhi::DrawIndexedIndirectCommand> draws;
         bool valid = false;
     };
     std::array<StaticShadowTile, k_shadow_atlas_capacity> static_shadow_tiles;
@@ -1629,7 +1504,7 @@ struct WorldRenderer::Impl {
     bool hdr_resolve_initialized = false;
     bool hdr_refract_initialized = false;
     bool hdr_msaa_initialized = false;
-    VkImageLayout depth_msaa_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    rhi::ImageLayout depth_msaa_layout = rhi::ImageLayout::Undefined;
     bool refl_color_initialized = false;
     bool refl_depth_initialized = false;
     bool scene_has_water = false;
@@ -1649,10 +1524,10 @@ struct WorldRenderer::Impl {
     // Active scene GPU resources
     bool has_scene = false;
     rhi::BufferHandle vertex_buffer{};
-    VkIndexType world_index_type = VK_INDEX_TYPE_UINT32;
-    VkIndexType water_index_type = VK_INDEX_TYPE_UINT32;
-    VkIndexType prop_index_type = VK_INDEX_TYPE_UINT32;
-    VkIndexType skinned_index_type = VK_INDEX_TYPE_UINT32;
+    rhi::IndexType world_index_type = rhi::IndexType::Uint32;
+    rhi::IndexType water_index_type = rhi::IndexType::Uint32;
+    rhi::IndexType prop_index_type = rhi::IndexType::Uint32;
+    rhi::IndexType skinned_index_type = rhi::IndexType::Uint32;
     rhi::BufferHandle index_buffer{};
     uint32_t index_count = 0;
     rhi::BufferHandle water_vertex_buffer{};
@@ -1751,7 +1626,7 @@ struct WorldRenderer::Impl {
     VoidResult create_rt_denoiser();
     void update_rt_denoiser(bool wanted);
     [[nodiscard]] bool rt_denoiser_ready() const noexcept {
-        return vk_rt_denoise_temporal_pipe != VK_NULL_HANDLE && vk_rt_denoise_atrous_pipe != VK_NULL_HANDLE;
+        return rt_denoise_temporal_pipe.is_valid() && rt_denoise_atrous_pipe.is_valid();
     }
     VoidResult ensure_ddgi_resources();
     void ensure_lut_texture();
@@ -1766,7 +1641,7 @@ struct WorldRenderer::Impl {
     uint32_t alloc_prop_draw(const PropDrawDataGpu& pd) noexcept;
     bool push_indirect_cmd(uint32_t cmd_index_count, uint32_t first_index, uint32_t first_instance,
                            uint32_t& io_cmd_idx, int32_t vertex_offset = 0) noexcept;
-    void flush_indirect_run(VkCommandBuffer cmd, uint32_t run_start, uint32_t run_count,
+    void flush_indirect_run(rhi::ICommandList& cmd, uint32_t run_start, uint32_t run_count,
                             uint32_t& io_draw_calls) const noexcept;
     [[nodiscard]] uint32_t resolve_animated_base_tex(const GpuMaterial& mat) const noexcept;
     WorldDrawDataGpu build_world_draw_data(const RenderWorldBatchComponent& batch, const CullBoundsComponent& cb,
@@ -1776,35 +1651,37 @@ struct WorldRenderer::Impl {
                               PropDrawDataGpu& out_pd) const noexcept;
     [[nodiscard]] bool batch_intersects_non_baked_local_lights(const glm::vec3& bmin,
                                                                const glm::vec3& bmax) const noexcept;
-    void draw_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, const glm::mat4& view_proj,
+    void draw_batch_list(rhi::ICommandList& cmd, std::vector<entt::entity>& batch_entities, const glm::mat4& view_proj,
                          const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind, const CameraParams& camera,
                          uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes,
                          WorldPass pass = WorldPass::Full, bool use_rt_pipes = false);
-    void draw_prop_batch_list(VkCommandBuffer cmd, std::vector<entt::entity>& batch_entities, VkBuffer prop_vb,
-                              VkBuffer prop_ib, VkBuffer skinned_vb, VkBuffer skinned_ib, const glm::mat4& view_proj,
-                              const glm::vec3& sort_ref_pos, scene::RenderPassKind pass_kind,
-                              const CameraParams& camera, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
-                              uint32_t& io_push_bytes, bool use_refl_pipes = false,
+    void draw_prop_batch_list(rhi::ICommandList& cmd, std::vector<entt::entity>& batch_entities,
+                              rhi::BufferHandle prop_vb, rhi::BufferHandle prop_ib, rhi::BufferHandle skinned_vb,
+                              rhi::BufferHandle skinned_ib, const glm::mat4& view_proj, const glm::vec3& sort_ref_pos,
+                              scene::RenderPassKind pass_kind, const CameraParams& camera, uint32_t& io_draw_calls,
+                              uint32_t& io_pipe_binds, uint32_t& io_push_bytes, bool use_refl_pipes = false,
                               PropLighting lighting = PropLighting::Full, bool monitor_pass = false,
                               bool use_rt_pipes = false);
-    void draw_translucent_interleaved(VkCommandBuffer cmd, const std::vector<entt::entity>& world_list,
-                                      const std::vector<entt::entity>& prop_list, VkBuffer world_vb, VkBuffer world_ib,
-                                      VkBuffer prop_vb, VkBuffer prop_ib, VkBuffer skinned_vb, VkBuffer skinned_ib,
+    void draw_translucent_interleaved(rhi::ICommandList& cmd, const std::vector<entt::entity>& world_list,
+                                      const std::vector<entt::entity>& prop_list, rhi::BufferHandle world_vb,
+                                      rhi::BufferHandle world_ib, rhi::BufferHandle prop_vb, rhi::BufferHandle prop_ib,
+                                      rhi::BufferHandle skinned_vb, rhi::BufferHandle skinned_ib,
                                       const glm::vec3& ref_pos, const glm::mat4& view_proj, const CameraParams& camera,
                                       uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes,
                                       bool monitor_pass = false);
-    void draw_water_list(VkCommandBuffer cmd, std::vector<entt::entity>& water_list, VkBuffer world_vb,
-                         VkBuffer world_ib, const glm::mat4& view_proj, const glm::vec3& sort_ref_pos,
+    void draw_water_list(rhi::ICommandList& cmd, std::vector<entt::entity>& water_list, rhi::BufferHandle world_vb,
+                         rhi::BufferHandle world_ib, const glm::mat4& view_proj, const glm::vec3& sort_ref_pos,
                          uint32_t refract_tex_bindless, uint32_t depth_1x_tex_bindless, bool has_depth_tex,
                          bool simple_water, bool no_sun_glint, bool depth_only, uint32_t& io_draw_calls,
-                         uint32_t& io_pipe_binds, uint32_t& io_push_bytes, VkPipeline pipe_override = VK_NULL_HANDLE);
-    void draw_sprite_list(VkCommandBuffer cmd, std::vector<entt::entity>& sprite_entities, const glm::mat4& view_proj,
-                          const glm::vec3& cam_pos, const glm::vec3& cam_right, const glm::vec3& cam_up, float sim_time,
-                          uint32_t& io_draw_calls, uint32_t& io_pipe_binds, uint32_t& io_push_bytes);
-    void upload_and_draw_particles(VkCommandBuffer cmd, std::span<const DynamicParticleState> particles, bool is_sky3d,
-                                   const glm::mat4& view_proj, const glm::vec3& cam_pos, const glm::vec3& cam_right,
-                                   const glm::vec3& cam_up, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
-                                   uint32_t& io_push_bytes);
+                         uint32_t& io_pipe_binds, uint32_t& io_push_bytes, rhi::PipelineHandle pipe_override = {});
+    void draw_sprite_list(rhi::ICommandList& cmd, std::vector<entt::entity>& sprite_entities,
+                          const glm::mat4& view_proj, const glm::vec3& cam_pos, const glm::vec3& cam_right,
+                          const glm::vec3& cam_up, float sim_time, uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
+                          uint32_t& io_push_bytes);
+    void upload_and_draw_particles(rhi::ICommandList& cmd, std::span<const DynamicParticleState> particles,
+                                   bool is_sky3d, const glm::mat4& view_proj, const glm::vec3& cam_pos,
+                                   const glm::vec3& cam_right, const glm::vec3& cam_up, uint32_t& io_draw_calls,
+                                   uint32_t& io_pipe_binds, uint32_t& io_push_bytes);
 
     // Frame pass execution (world_renderer_passes.cpp & world_renderer_post.cpp)
     void record_scene_passes(FrameRecordContext& ctx);

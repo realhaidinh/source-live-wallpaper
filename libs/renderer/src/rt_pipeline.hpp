@@ -1,10 +1,9 @@
 #pragma once
 
 #include "slw/core/error.hpp"
-#include "slw/rhi/vulkan/vk_device.hpp"
+#include "slw/rhi/device.hpp"
 
 #include <glm/vec4.hpp>
-#include <volk.h>
 
 #include <cstdint>
 #include <filesystem>
@@ -53,7 +52,7 @@ inline constexpr uint32_t k_ddgi_trace_flag_has_sky3d = 1u << 0u;
 inline constexpr uint32_t k_ddgi_trace_flag_has_prev_dyn_atlas = 1u << 1u;
 inline constexpr uint32_t k_ddgi_trace_flag_full_reset = 1u << 2u;
 
-// Lazily manages the unified VK_KHR_ray_tracing_pipeline and its aligned Shader Binding Table (SBT)
+// Lazily manages the unified ray-tracing pipeline and its aligned Shader Binding Table (SBT)
 // for contact shadows, opaque material reflections, water reflections, and DDGI probe tracing.
 class RtPipeline {
 public:
@@ -63,33 +62,32 @@ public:
     RtPipeline(const RtPipeline&) = delete;
     RtPipeline& operator=(const RtPipeline&) = delete;
 
-    [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir);
+    [[nodiscard]] VoidResult initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir);
     void shutdown();
 
-    [[nodiscard]] bool is_initialized() const noexcept { return m_vk_pipeline != VK_NULL_HANDLE; }
+    [[nodiscard]] bool is_initialized() const noexcept { return m_pipeline.is_valid(); }
 
-    void cmd_trace_contact_shadow(VkCommandBuffer cmd, uint32_t width, uint32_t height,
+    void cmd_trace_contact_shadow(rhi::ICommandList& cmd, uint32_t width, uint32_t height,
                                   const RtTracePushConstantsGpu& pc) const;
-    void cmd_trace_opaque_reflect(VkCommandBuffer cmd, uint32_t width, uint32_t height,
+    void cmd_trace_opaque_reflect(rhi::ICommandList& cmd, uint32_t width, uint32_t height,
                                   const RtTracePushConstantsGpu& pc) const;
-    void cmd_trace_water_reflect(VkCommandBuffer cmd, uint32_t width, uint32_t height,
+    void cmd_trace_water_reflect(rhi::ICommandList& cmd, uint32_t width, uint32_t height,
                                  const RtTracePushConstantsGpu& pc) const;
-    void cmd_trace_ddgi(VkCommandBuffer cmd, uint32_t rays_per_probe, uint32_t total_probes,
+    void cmd_trace_ddgi(rhi::ICommandList& cmd, uint32_t rays_per_probe, uint32_t total_probes,
                         const DdgiTracePushConstantsGpu& pc) const;
 
 private:
-    void cmd_trace_with_raygen(VkCommandBuffer cmd, uint32_t raygen_index, uint32_t width, uint32_t height,
+    void cmd_trace_with_raygen(rhi::ICommandList& cmd, uint32_t raygen_index, uint32_t width, uint32_t height,
                                const RtTracePushConstantsGpu& pc) const;
 
-    rhi::vk::VkDeviceContext* m_rhi = nullptr;
+    rhi::IDevice* m_rhi = nullptr;
     rhi::PipelineHandle m_pipeline{};
-    VkPipeline m_vk_pipeline = VK_NULL_HANDLE;
     rhi::BufferHandle m_sbt_buffer{};
 
-    VkStridedDeviceAddressRegionKHR m_raygen_regions[4]{};
-    VkStridedDeviceAddressRegionKHR m_miss_region{};
-    VkStridedDeviceAddressRegionKHR m_hit_region{};
-    VkStridedDeviceAddressRegionKHR m_callable_region{};
+    rhi::StridedDeviceAddressRegion m_raygen_regions[4]{};
+    rhi::StridedDeviceAddressRegion m_miss_region{};
+    rhi::StridedDeviceAddressRegion m_hit_region{};
+    rhi::StridedDeviceAddressRegion m_callable_region{};
 };
 
 } // namespace slw::renderer

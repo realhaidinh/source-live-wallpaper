@@ -31,8 +31,8 @@ source-live-wallpaper/
 │   ├── audio/               miniaudio mixer and dynamic Steam Audio integration
 │   ├── ipc/                 Framed protocol and Windows named-pipe transport
 │   ├── rhi/
-│   │   ├── interface/       Shared graphics types and generational handles
-│   │   └── vulkan/          Vulkan device, resources, pipelines, acceleration structures
+│   │   ├── interface/       Abstract RHI interfaces (IDevice, ICommandList), types, and handles
+│   │   └── vulkan/          Vulkan 1.3 backend (VkDeviceContext, VkCommandList, resources, pipelines, AS)
 │   ├── renderer/            WorldRenderer, render ECS, RT scene and shader binding table
 │   └── host/win32/          Desktop attachment, tray, pause, and audio mute watchers
 ├── shaders/                 HLSL entry points and common includes, compiled with DXC
@@ -97,22 +97,28 @@ in `world_renderer_internal.hpp`, descriptor layouts in `vk_device.cpp`, and
 descriptor updates in `vk_resources.cpp`. Shader permutations and entry points
 are listed in [shaders/CMakeLists.txt](../shaders/CMakeLists.txt).
 
-### Vulkan RHI
+### RHI (Abstract Interface & Vulkan Backend)
 
-The public device API is
-[vk_device.hpp](../libs/rhi/vulkan/include/slw/rhi/vulkan/vk_device.hpp).
-Implementation files live in `libs/rhi/vulkan/src/`:
+The backend-agnostic RHI contract lives in `libs/rhi/interface/include/slw/rhi/`
+([device.hpp](../libs/rhi/interface/include/slw/rhi/device.hpp),
+[command_list.hpp](../libs/rhi/interface/include/slw/rhi/command_list.hpp),
+[types.hpp](../libs/rhi/interface/include/slw/rhi/types.hpp),
+[handles.hpp](../libs/rhi/interface/include/slw/rhi/handles.hpp)). `slw_renderer`
+links only `slw_rhi_interface` and has zero Vulkan or Win32 dependencies.
+
+The concrete Vulkan 1.3 backend is exposed via
+[vk_device.hpp](../libs/rhi/vulkan/include/slw/rhi/vulkan/vk_device.hpp)
+(`VkDeviceContext final : public IDevice`). Implementation files live in
+`libs/rhi/vulkan/src/`:
 
 | File | Responsibility |
 | --- | --- |
-| `vk_device.cpp` | Device/swapchain lifecycle, capabilities, descriptor layouts, frame submission, pipeline cache |
-| `vk_device_internal.hpp` | Shared private device state, resource slots, synchronization data |
+| `vk_device.cpp` | Device/swapchain lifecycle, capabilities, descriptor layouts, query pools, frame submission, pipeline cache |
+| `vk_command_list.cpp` | `VkCommandList` implementation of `ICommandList` (barriers, rendering, draws, compute, queries, RT) |
+| `vk_device_internal.hpp` | Shared private device state, resource slots, enum/struct converters, synchronization data |
 | `vk_resources.cpp` | Buffers/textures, staging/readback, descriptor updates, acceleration structures |
 | `vk_pipelines.cpp` | Graphics/compute/RT pipeline creation, shader-group handles, destruction |
 | `vma_impl.cpp` | VulkanMemoryAllocator implementation |
-
-`libs/rhi/interface` supplies types and handles; the renderer currently uses the
-concrete Vulkan backend directly.
 
 ### Simulation and physics
 

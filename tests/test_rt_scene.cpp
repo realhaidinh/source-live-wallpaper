@@ -31,7 +31,7 @@ TEST_CASE("RtScene pure math and AS range helpers") {
     // 1. Row-major 3x4 TLAS transform from pos + quat
     const glm::vec3 pos(10.0f, -20.0f, 30.0f);
     const glm::quat rot = glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 0.0f, 1.0f));
-    const VkTransformMatrixKHR tm = slw::renderer::rt_detail::build_tlas_transform(pos, rot);
+    const slw::rhi::TransformMatrix3x4 tm = slw::renderer::rt_detail::build_tlas_transform(pos, rot);
     // Rotating (1, 0, 0) by +90 deg around Z gives (0, 1, 0), plus pos -> (10, -19, 30)
     const glm::vec3 p(1.0f, 0.0f, 0.0f);
     const glm::vec3 transformed(tm.matrix[0][0] * p.x + tm.matrix[0][1] * p.y + tm.matrix[0][2] * p.z + tm.matrix[0][3],
@@ -43,7 +43,7 @@ TEST_CASE("RtScene pure math and AS range helpers") {
 
     // 2. Row-major 3x4 TLAS transform from glm::mat4
     const glm::mat4 m = glm::translate(glm::mat4(1.0f), glm::vec3(3.0f, 4.0f, 5.0f));
-    const VkTransformMatrixKHR tm2 = slw::renderer::rt_detail::build_tlas_transform(m);
+    const slw::rhi::TransformMatrix3x4 tm2 = slw::renderer::rt_detail::build_tlas_transform(m);
     CHECK(tm2.matrix[0][3] == doctest::Approx(3.0f));
     CHECK(tm2.matrix[1][3] == doctest::Approx(4.0f));
     CHECK(tm2.matrix[2][3] == doctest::Approx(5.0f));
@@ -52,28 +52,28 @@ TEST_CASE("RtScene pure math and AS range helpers") {
     CHECK(tm2.matrix[2][2] == doctest::Approx(1.0f));
 
     // 3. AS range info for 16-bit vs 32-bit packed indices (Review Focus #5)
-    const auto r16 = slw::renderer::rt_detail::compute_as_range_info(12u, 36u, 500u, VK_INDEX_TYPE_UINT16);
-    CHECK(r16.primitiveCount == 12u);
-    CHECK(r16.primitiveOffset == 24u);
-    CHECK(r16.firstVertex == 500u);
-    CHECK(r16.transformOffset == 0u);
+    const auto r16 = slw::renderer::rt_detail::compute_as_range_info(12u, 36u, 500u, slw::rhi::IndexType::Uint16);
+    CHECK(r16.primitive_count == 12u);
+    CHECK(r16.primitive_offset == 24u);
+    CHECK(r16.first_vertex == 500u);
+    CHECK(r16.transform_offset == 0u);
 
-    const auto r32 = slw::renderer::rt_detail::compute_as_range_info(12u, 36u, 500u, VK_INDEX_TYPE_UINT32);
-    CHECK(r32.primitiveCount == 12u);
-    CHECK(r32.primitiveOffset == 48u);
-    CHECK(r32.firstVertex == 500u);
+    const auto r32 = slw::renderer::rt_detail::compute_as_range_info(12u, 36u, 500u, slw::rhi::IndexType::Uint32);
+    CHECK(r32.primitive_count == 12u);
+    CHECK(r32.primitive_offset == 48u);
+    CHECK(r32.first_vertex == 500u);
 
     // 4. Skinned BLAS topology change forces BUILD (Review Focus #2)
     CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(0u, 12345u) == true);
     CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(12345u, 12345u) == false);
     CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(12345u, 67890u) == true);
 
-    // 5. Sync2 skin-to-BLAS barrier includes VK_ACCESS_2_SHADER_READ_BIT for vertexData input (Review Important #1)
-    const VkMemoryBarrier2 skin_barrier = slw::renderer::rt_detail::make_skin_to_blas_barrier();
-    CHECK((skin_barrier.srcStageMask & VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT) != 0u);
-    CHECK((skin_barrier.srcAccessMask & VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT) != 0u);
-    CHECK((skin_barrier.dstStageMask & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR) != 0u);
-    CHECK((skin_barrier.dstAccessMask & VK_ACCESS_2_SHADER_READ_BIT) != 0u);
+    // 5. Sync2 skin-to-BLAS barrier includes shader read for vertexData input (Review Important #1)
+    const slw::rhi::GlobalMemoryBarrier skin_barrier = slw::renderer::rt_detail::make_skin_to_blas_barrier();
+    CHECK((skin_barrier.src_stage & slw::rhi::k_stage_compute_shader) != 0u);
+    CHECK((skin_barrier.src_access & slw::rhi::k_access_shader_storage_write) != 0u);
+    CHECK((skin_barrier.dst_stage & slw::rhi::k_stage_accel_struct_build) != 0u);
+    CHECK((skin_barrier.dst_access & slw::rhi::k_access_shader_read) != 0u);
 
     // 6. Body-group filtering helper for rigid & skinned sub-batches (Review Important #3)
     CHECK(slw::renderer::rt_detail::is_body_group_batch_active(UINT32_MAX, 0u, 1u, 1u, 5u) == true);
@@ -106,25 +106,55 @@ TEST_CASE("RtScene empty scene handling (Review Focus #1)") {
     CHECK(build_res.has_value());
     CHECK(!rt_scene.has_valid_tlas());
 
+    struct DummyCmdList final : slw::rhi::ICommandList {
+        void pipeline_barrier(const slw::rhi::BarrierBatch&) noexcept override {}
+        void begin_rendering(const slw::rhi::RenderingInfo&) noexcept override {}
+        void end_rendering() noexcept override {}
+        void set_viewport(const slw::rhi::Viewport&) noexcept override {}
+        void set_scissor(const slw::rhi::Rect2D&) noexcept override {}
+        void set_negative_y_viewport_and_scissor(uint32_t, uint32_t) noexcept override {}
+        void bind_pipeline(slw::rhi::PipelineBindPoint, slw::rhi::PipelineHandle) noexcept override {}
+        void bind_global_descriptors(slw::rhi::PipelineBindPoint) noexcept override {}
+        void push_constants(slw::rhi::PipelineBindPoint, uint32_t, uint32_t, uint32_t, const void*) noexcept override {}
+        void bind_vertex_buffer(uint32_t, slw::rhi::BufferHandle, uint64_t) noexcept override {}
+        void bind_index_buffer(slw::rhi::BufferHandle, uint64_t, slw::rhi::IndexType) noexcept override {}
+        void draw(uint32_t, uint32_t, uint32_t, uint32_t) noexcept override {}
+        void draw_indexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) noexcept override {}
+        void draw_indexed_indirect(slw::rhi::BufferHandle, uint64_t, uint32_t, uint32_t) noexcept override {}
+        void dispatch(uint32_t, uint32_t, uint32_t) noexcept override {}
+        void update_buffer(slw::rhi::BufferHandle, uint64_t, uint64_t, const void*) noexcept override {}
+        void fill_buffer(slw::rhi::BufferHandle, uint64_t, uint64_t, uint32_t) noexcept override {}
+        void copy_image(slw::rhi::TextureHandle, slw::rhi::ImageLayout, slw::rhi::TextureHandle, slw::rhi::ImageLayout,
+                        const slw::rhi::ImageCopyRegion&) noexcept override {}
+        void reset_query_pool(slw::rhi::QueryPoolHandle, uint32_t, uint32_t) noexcept override {}
+        void write_timestamp(uint64_t, slw::rhi::QueryPoolHandle, uint32_t) noexcept override {}
+        void begin_query(slw::rhi::QueryPoolHandle, uint32_t) noexcept override {}
+        void end_query(slw::rhi::QueryPoolHandle, uint32_t) noexcept override {}
+        void build_acceleration_structure(const slw::rhi::AccelerationStructureBuildDesc&,
+                                          std::span<const slw::rhi::AccelerationStructureBuildRange>) noexcept override {}
+        void trace_rays(const slw::rhi::StridedDeviceAddressRegion&, const slw::rhi::StridedDeviceAddressRegion&,
+                        const slw::rhi::StridedDeviceAddressRegion&, const slw::rhi::StridedDeviceAddressRegion&,
+                        uint32_t, uint32_t, uint32_t) noexcept override {}
+    } dummy_cmd;
     slw::renderer::RtFrameUpdateInput frame_input{};
-    CHECK(rt_scene.record_frame_update(VK_NULL_HANDLE, 0u, frame_input) == false);
+    CHECK(rt_scene.record_frame_update(dummy_cmd, 0u, frame_input) == false);
     CHECK(!rt_scene.has_sky3d_tlas());
 }
 
 TEST_CASE("RtScene alpha-test flags, geometry metadata packing, and Sync2 RT barrier (Review Focus #3)") {
-    CHECK((slw::renderer::rt_detail::make_rt_geometry_flags(false) & VK_GEOMETRY_OPAQUE_BIT_KHR) != 0u);
-    CHECK((slw::renderer::rt_detail::make_rt_geometry_flags(true) & VK_GEOMETRY_OPAQUE_BIT_KHR) == 0u);
+    CHECK((slw::renderer::rt_detail::make_rt_geometry_flags(false) & slw::rhi::k_as_geom_opaque) != 0u);
+    CHECK((slw::renderer::rt_detail::make_rt_geometry_flags(true) & slw::rhi::k_as_geom_opaque) == 0u);
 
-    const auto meta = slw::renderer::rt_detail::pack_rt_geometry_meta(120u, 40u, 7u, VK_INDEX_TYPE_UINT16, true);
+    const auto meta = slw::renderer::rt_detail::pack_rt_geometry_meta(120u, 40u, 7u, slw::rhi::IndexType::Uint16, true);
     CHECK(meta.first_index == 120u);
     CHECK(meta.vertex_offset == 40u);
     CHECK(meta.base_tex_index == 7u);
     CHECK((meta.flags & slw::renderer::rt_detail::k_rt_geom_flag_index_u16) != 0u);
     CHECK((meta.flags & slw::renderer::rt_detail::k_rt_geom_flag_alpha_test) != 0u);
 
-    const VkMemoryBarrier2 b = slw::renderer::rt_detail::make_tlas_to_rt_shader_barrier();
-    CHECK((b.srcStageMask & VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR) != 0u);
-    CHECK((b.dstStageMask & VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR) != 0u);
+    const slw::rhi::GlobalMemoryBarrier b = slw::renderer::rt_detail::make_tlas_to_rt_shader_barrier();
+    CHECK((b.src_stage & slw::rhi::k_stage_accel_struct_build) != 0u);
+    CHECK((b.dst_stage & slw::rhi::k_stage_ray_tracing_shader) != 0u);
 
     CHECK((slw::renderer::rt_detail::k_rt_mask_static & slw::renderer::rt_detail::k_rt_mask_dynamic) == 0u);
     CHECK((slw::renderer::rt_detail::k_rt_mask_static & slw::renderer::rt_detail::k_rt_mask_all) ==
@@ -229,7 +259,7 @@ TEST_CASE("GpuWorldVertex unorm8x4 blend weight packing and GPU struct sizes") {
 TEST_CASE("RHI storage image slot count and RT dynamic instance metadata flag") {
     using namespace slw::renderer::rt_detail;
 
-    CHECK(slw::rhi::vk::k_rw_tex2d_slots == 24u);
+    CHECK(slw::rhi::k_rw_tex2d_slots == 24u);
     CHECK(k_rt_inst_flag_dynamic == (1u << 0u));
 
     const auto static_world = make_rt_instance_meta(10u, k_rt_class_world, 0u, false);

@@ -10,13 +10,13 @@ inline uint32_t pack_unorm16x2(float u, float v) noexcept {
 
 } // namespace
 
-void WorldRenderer::Impl::upload_and_draw_particles(VkCommandBuffer cmd,
+void WorldRenderer::Impl::upload_and_draw_particles(rhi::ICommandList& cmd,
                                                     std::span<const DynamicParticleState> particles, bool is_sky3d,
                                                     const glm::mat4& view_proj, const glm::vec3& cam_pos,
                                                     const glm::vec3& cam_right, const glm::vec3& cam_up,
                                                     uint32_t& io_draw_calls, uint32_t& io_pipe_binds,
                                                     uint32_t& io_push_bytes) {
-    if (particles.empty() || !particle_instances_mapped || vk_particle_instances_buf == VK_NULL_HANDLE) {
+    if (particles.empty() || !particle_instances_mapped || !particle_instances_buffer.is_valid()) {
         return;
     }
     if (particle_instance_cursor >= k_max_gpu_particles_per_frame) {
@@ -120,32 +120,30 @@ void WorldRenderer::Impl::upload_and_draw_particles(VkCommandBuffer cmd,
         return;
     }
 
-    const VkPipelineLayout layout = rhi->shared_pipeline_layout();
     ParticlePushConstants pc{};
     pc.view_proj = view_proj;
     pc.cam_right_and_pad = glm::vec4(cam_right, 0.0f);
     pc.cam_up_and_pad = glm::vec4(cam_up, 0.0f);
     pc.cam_pos_and_flags = glm::vec4(cam_pos, is_sky3d ? 1.0f : 0.0f);
 
-    vkCmdPushConstants(cmd, layout,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT, 0,
+    cmd.push_constants(rhi::PipelineBindPoint::Graphics,
+                       rhi::k_shader_stage_vertex | rhi::k_shader_stage_fragment | rhi::k_shader_stage_compute, 0u,
                        sizeof(pc), &pc);
     io_push_bytes += static_cast<uint32_t>(sizeof(pc));
 
-    const VkDeviceSize vb_offset = 0;
-    vkCmdBindVertexBuffers(cmd, 0u, 1u, &vk_particle_instances_buf, &vb_offset);
+    cmd.bind_vertex_buffer(0u, particle_instances_buffer, 0u);
 
-    if (alpha_count > 0u && vk_particle_alpha_pipe != VK_NULL_HANDLE) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_particle_alpha_pipe);
+    if (alpha_count > 0u && particle_alpha_pipe.is_valid()) {
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Graphics, particle_alpha_pipe);
         io_pipe_binds += 1u;
-        vkCmdDraw(cmd, 6u, alpha_count, 0u, alpha_first);
+        cmd.draw(6u, alpha_count, 0u, alpha_first);
         io_draw_calls += 1u;
     }
 
-    if (additive_count > 0u && vk_particle_additive_pipe != VK_NULL_HANDLE) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_particle_additive_pipe);
+    if (additive_count > 0u && particle_additive_pipe.is_valid()) {
+        cmd.bind_pipeline(rhi::PipelineBindPoint::Graphics, particle_additive_pipe);
         io_pipe_binds += 1u;
-        vkCmdDraw(cmd, 6u, additive_count, 0u, additive_first);
+        cmd.draw(6u, additive_count, 0u, additive_first);
         io_draw_calls += 1u;
     }
 }

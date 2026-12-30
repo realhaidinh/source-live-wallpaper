@@ -5,7 +5,7 @@
 #include "slw/core/error.hpp"
 #include "slw/core/map_override.hpp"
 #include "slw/formats/entity.hpp"
-#include "slw/rhi/vulkan/vk_device.hpp"
+#include "slw/rhi/device.hpp"
 #include "slw/scene/scene_ir.hpp"
 #include "slw/scene/skeleton_pose.hpp"
 
@@ -39,15 +39,14 @@ struct CameraParams {
 
 // Target surface passed to record_frame().
 // Stage/access contract: initial_layout is transitioned from COLOR_ATTACHMENT_OUTPUT (access 0)
-// and final_layout is transitioned to NONE (access 0), matching UNDEFINED -> PRESENT_SRC_KHR or
+// and final_layout is transitioned to NONE (access 0), matching Undefined -> PresentSrc or
 // fence-synchronized offscreen capture targets.
 struct RenderTargetView {
-    VkImage image = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
+    rhi::TextureHandle texture{};
     uint32_t width = 0;
     uint32_t height = 0;
-    VkImageLayout initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
-    VkImageLayout final_layout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    rhi::ImageLayout initial_layout = rhi::ImageLayout::Undefined;
+    rhi::ImageLayout final_layout = rhi::ImageLayout::PresentSrc;
 };
 
 struct DynamicDrawTransform {
@@ -177,8 +176,8 @@ struct RendererStats {
 };
 
 struct FrameGpuQuery {
-    VkQueryPool pool = VK_NULL_HANDLE;
-    // Needs 12 consecutive timestamp slots:
+    rhi::QueryPoolHandle pool{};
+    // Needs 17 consecutive timestamp slots:
     //   [0]  start (before light upload + cluster build/cull)
     //   [1]  after_cluster_cull
     //   [2]  after_shadow_depth (including slot upload)
@@ -186,7 +185,7 @@ struct FrameGpuQuery {
     //   [4]  after_pass_a_world_opq (intra-pass split)
     //   [5]  after_pass_a_sky (3D + 2D skybox, intra-pass split)
     //   [6]  after_pass_a_trans (Pass A translucent + sprites when no water, before resolve)
-    //   [7]  after_pass_a_resolve (after vkCmdEndRendering MSAA resolve)
+    //   [7]  after_pass_a_resolve (after MSAA resolve)
     //   [8]  after_pass_b_water_trans_resolve
     //   [9]  before_bloom (after exposure + depth/volumetrics + godray composite)
     //   [10] after_bloom (Pass 2c compute bloom)
@@ -200,7 +199,7 @@ struct FrameGpuQuery {
     uint32_t first_query = 0;
     // Optional pipeline statistics for reflection, opaque props, world (opaque + alpha-test), and alpha-tested props.
     static constexpr uint32_t k_statistics_count = 4;
-    VkQueryPool statistics = VK_NULL_HANDLE;
+    rhi::QueryPoolHandle statistics{};
 };
 
 // M3 static world renderer (Spec v3.1 Section 7.3):
@@ -221,7 +220,7 @@ public:
     WorldRenderer(const WorldRenderer&) = delete;
     WorldRenderer& operator=(const WorldRenderer&) = delete;
 
-    [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir,
+    [[nodiscard]] VoidResult initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir,
                                         const GraphicsConfig* initial_graphics = nullptr);
     void shutdown();
 
@@ -243,7 +242,7 @@ public:
     [[nodiscard]] VoidResult upload_scene(const scene::WorldScene& scene);
     void unload_scene();
 
-    [[nodiscard]] VoidResult record_frame(VkCommandBuffer cmd, const RenderTargetView& target,
+    [[nodiscard]] VoidResult record_frame(rhi::ICommandList& cmd, const RenderTargetView& target,
                                           const CameraParams& camera, float exposure,
                                           std::span<const DynamicDrawTransform> dynamic_transforms = {},
                                           const FrameGpuQuery* gpu_query = nullptr,

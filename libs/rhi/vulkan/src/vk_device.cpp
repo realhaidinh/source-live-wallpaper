@@ -98,24 +98,6 @@ VoidResult probe_vulkan_loader() {
     return {};
 }
 
-Result<std::vector<std::byte>> load_spirv_file(const std::filesystem::path& path) {
-    std::ifstream ifs(path, std::ios::in | std::ios::binary | std::ios::ate);
-    if (!ifs.is_open()) {
-        return make_error(ErrorCode::IoError, "Unable to open SPIR-V file: {}", path.string());
-    }
-    const std::streamoff size_off = ifs.tellg();
-    if (size_off <= 0 || (size_off % 4) != 0) {
-        return make_error(ErrorCode::InvalidFormat, "Invalid SPIR-V file size ({}) for {}", size_off, path.string());
-    }
-    std::vector<std::byte> bytes(static_cast<size_t>(size_off));
-    ifs.seekg(0, std::ios::beg);
-    ifs.read(reinterpret_cast<char*>(bytes.data()), size_off);
-    if (!ifs) {
-        return make_error(ErrorCode::IoError, "Failed to read SPIR-V file: {}", path.string());
-    }
-    return bytes;
-}
-
 VoidResult VkDeviceContext::Impl::create_swapchain(uint32_t req_w, uint32_t req_h) {
     VkSurfaceCapabilitiesKHR caps{};
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface, &caps) != VK_SUCCESS) {
@@ -279,6 +261,7 @@ VoidResult VkDeviceContext::Impl::create_swapchain(uint32_t req_w, uint32_t req_
     vkGetSwapchainImagesKHR(device, swapchain, &actual_count, swapchain_images.data());
 
     swapchain_views.resize(actual_count, VK_NULL_HANDLE);
+    swapchain_textures.resize(actual_count, TextureHandle{});
     render_finished_semaphores.resize(actual_count, VK_NULL_HANDLE);
 
     VkSemaphoreCreateInfo sem_info{ VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
@@ -305,12 +288,49 @@ VoidResult VkDeviceContext::Impl::create_swapchain(uint32_t req_w, uint32_t req_
             rollback_swapchain();
             return make_error(ErrorCode::RhiError, "Failed to create renderFinished semaphore {}", i);
         }
+
+        uint32_t slot_idx = 0u;
+        for (; slot_idx < textures.size(); ++slot_idx) {
+            if (!textures[slot_idx].alive) break;
+        }
+        if (slot_idx == textures.size()) {
+            textures.push_back(TextureSlot{});
+        }
+        TextureSlot& slot = textures[slot_idx];
+        slot.generation += 1u;
+        slot.alive = true;
+        slot.is_cubemap = false;
+        slot.is_swapchain = true;
+        slot.image = swapchain_images[i];
+        slot.view = swapchain_views[i];
+        slot.allocation = VK_NULL_HANDLE;
+        slot.format = swapchain_vk_format;
+        slot.rhi_format = swapchain_format;
+        slot.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        slot.samples = VK_SAMPLE_COUNT_1_BIT;
+        slot.width = swapchain_extent.width;
+        slot.height = swapchain_extent.height;
+        slot.mip_levels = 1u;
+        slot.bindless_index = k_invalid_bindless_index;
+        swapchain_textures[i] = TextureHandle{ slot_idx, slot.generation };
     }
 
     return {};
 }
 
 void VkDeviceContext::Impl::destroy_swapchain_views_and_semaphores() {
+    for (TextureHandle h : swapchain_textures) {
+        if (h.is_valid() && h.index < textures.size()) {
+            TextureSlot& s = textures[h.index];
+            if (s.alive && s.generation == h.generation && s.is_swapchain) {
+                s.alive = false;
+                s.is_swapchain = false;
+                s.image = VK_NULL_HANDLE;
+                s.view = VK_NULL_HANDLE;
+            }
+        }
+    }
+    swapchain_textures.clear();
     for (VkImageView v : swapchain_views) {
         if (v != VK_NULL_HANDLE) vkDestroyImageView(device, v, nullptr);
     }
@@ -325,6 +345,19 @@ void VkDeviceContext::Impl::destroy_swapchain_views_and_semaphores() {
 VkDeviceContext::VkDeviceContext() : m_impl(std::make_unique<Impl>()) {}
 VkDeviceContext::~VkDeviceContext() {
     shutdown();
+}
+
+VoidResult VkDeviceContext::initialize(const rhi::DeviceCreateInfo& info) {
+    DeviceCreateInfo vk_info{};
+    vk_info.hwnd = static_cast<HWND>(info.native_window_handle);
+    vk_info.width = info.width;
+    vk_info.height = info.height;
+    vk_info.enable_validation = info.enable_validation;
+    vk_info.low_priority_queue = info.low_priority_queue;
+    vk_info.prefer_mailbox_present = info.prefer_mailbox_present;
+    vk_info.pipeline_statistics = info.pipeline_statistics;
+    vk_info.pipeline_cache_path = info.pipeline_cache_path;
+    return initialize(vk_info);
 }
 
 VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
@@ -1252,8 +1285,15 @@ void VkDeviceContext::shutdown() {
     }
     m_impl->pipelines.clear();
 
+    for (auto& q : m_impl->query_pools) {
+        if (q.alive && q.pool != VK_NULL_HANDLE) {
+            vkDestroyQueryPool(m_impl->device, q.pool, nullptr);
+        }
+    }
+    m_impl->query_pools.clear();
+
     for (auto& t : m_impl->textures) {
-        if (t.alive) {
+        if (t.alive && !t.is_swapchain) {
             if (t.view != VK_NULL_HANDLE) vkDestroyImageView(m_impl->device, t.view, nullptr);
             if (t.image != VK_NULL_HANDLE) vmaDestroyImage(m_impl->allocator, t.image, t.allocation);
         }
@@ -1415,9 +1455,9 @@ Result<bool> VkDeviceContext::begin_frame(FrameContext& out_frame) {
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(sync.cmd, &begin_info);
 
-    out_frame.cmd = sync.cmd;
-    out_frame.swapchain_image = m_impl->swapchain_images[image_index];
-    out_frame.swapchain_view = m_impl->swapchain_views[image_index];
+    m_impl->frame_cmd_list.reset(m_impl.get(), sync.cmd);
+    out_frame.cmd = &m_impl->frame_cmd_list;
+    out_frame.swapchain_texture = m_impl->swapchain_textures[image_index];
     out_frame.swapchain_image_index = image_index;
     out_frame.frame_slot = slot;
     out_frame.width = m_impl->swapchain_extent.width;
@@ -1429,14 +1469,14 @@ VoidResult VkDeviceContext::end_frame_and_present(const FrameContext& frame) {
     FrameSync& sync = m_impl->frames[frame.frame_slot];
     VkSemaphore render_finished = m_impl->render_finished_semaphores[frame.swapchain_image_index];
 
-    vkEndCommandBuffer(frame.cmd);
+    vkEndCommandBuffer(sync.cmd);
 
     VkSemaphoreSubmitInfo wait_sem{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
     wait_sem.semaphore = sync.image_available;
     wait_sem.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
 
     VkCommandBufferSubmitInfo cmd_submit{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-    cmd_submit.commandBuffer = frame.cmd;
+    cmd_submit.commandBuffer = sync.cmd;
 
     VkSemaphoreSubmitInfo sig_sem{ VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
     sig_sem.semaphore = render_finished;
@@ -1489,11 +1529,87 @@ VoidResult VkDeviceContext::end_frame_and_present(const FrameContext& frame) {
     return {};
 }
 
-VoidResult VkDeviceContext::submit_one_shot(const std::function<void(VkCommandBuffer)>& record_fn) {
+VoidResult VkDeviceContext::submit_one_shot(const std::function<void(ICommandList&)>& record_fn) {
     if (!record_fn) {
         return make_error(ErrorCode::InvalidFormat, "submit_one_shot received an empty callback");
     }
-    return m_impl->submit_immediate([&](VkCommandBuffer cmd) { record_fn(cmd); });
+    return m_impl->submit_immediate([&](VkCommandBuffer cmd) {
+        VkCommandList cmd_list(m_impl.get(), cmd);
+        record_fn(cmd_list);
+    });
+}
+
+Result<QueryPoolHandle> VkDeviceContext::create_query_pool(const QueryPoolDesc& desc) {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE) {
+        return make_error(ErrorCode::RhiError, "create_query_pool called on uninitialized device");
+    }
+    if (desc.count == 0u) {
+        return make_error(ErrorCode::InvalidFormat, "QueryPoolDesc::count must be > 0");
+    }
+    VkQueryPoolCreateInfo info{ VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
+    info.queryCount = desc.count;
+    if (desc.type == QueryType::PipelineStatistics) {
+        info.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+        info.pipelineStatistics =
+            VK_QUERY_PIPELINE_STATISTIC_INPUT_ASSEMBLY_PRIMITIVES_BIT |
+            VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+            VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+    } else {
+        info.queryType = VK_QUERY_TYPE_TIMESTAMP;
+    }
+
+    VkQueryPool vk_pool = VK_NULL_HANDLE;
+    const VkResult res = vkCreateQueryPool(m_impl->device, &info, nullptr, &vk_pool);
+    if (res != VK_SUCCESS) {
+        return make_error(ErrorCode::RhiError, "vkCreateQueryPool failed (VkResult {})", static_cast<int>(res));
+    }
+
+    uint32_t idx = 0u;
+    for (; idx < m_impl->query_pools.size(); ++idx) {
+        if (!m_impl->query_pools[idx].alive) break;
+    }
+    if (idx == m_impl->query_pools.size()) {
+        m_impl->query_pools.push_back(QueryPoolSlot{});
+    }
+    QueryPoolSlot& slot = m_impl->query_pools[idx];
+    slot.generation += 1u;
+    slot.alive = true;
+    slot.pool = vk_pool;
+    slot.type = desc.type;
+    slot.count = desc.count;
+    return QueryPoolHandle{ idx, slot.generation };
+}
+
+void VkDeviceContext::destroy_query_pool(QueryPoolHandle handle) {
+    if (!m_impl || !handle.is_valid() || handle.index >= m_impl->query_pools.size()) return;
+    QueryPoolSlot& slot = m_impl->query_pools[handle.index];
+    if (!slot.alive || slot.generation != handle.generation) return;
+    if (slot.pool != VK_NULL_HANDLE) {
+        vkDestroyQueryPool(m_impl->device, slot.pool, nullptr);
+    }
+    slot.pool = VK_NULL_HANDLE;
+    slot.alive = false;
+}
+
+bool VkDeviceContext::get_query_pool_results(QueryPoolHandle handle, uint32_t first_query, uint32_t query_count,
+                                             std::span<uint64_t> out_values) const {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || !handle.is_valid() ||
+        handle.index >= m_impl->query_pools.size() || query_count == 0u) {
+        return false;
+    }
+    const QueryPoolSlot& slot = m_impl->query_pools[handle.index];
+    if (!slot.alive || slot.generation != handle.generation || slot.pool == VK_NULL_HANDLE) {
+        return false;
+    }
+    const uint32_t values_per_query = (slot.type == QueryType::PipelineStatistics) ? 3u : 1u;
+    if (out_values.size() < static_cast<size_t>(query_count) * values_per_query) {
+        return false;
+    }
+    const VkDeviceSize stride = static_cast<VkDeviceSize>(values_per_query) * sizeof(uint64_t);
+    const VkResult res =
+        vkGetQueryPoolResults(m_impl->device, slot.pool, first_query, query_count, out_values.size_bytes(),
+                              out_values.data(), stride, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+    return res == VK_SUCCESS;
 }
 
 bool VkDeviceContext::supports_sampled_depth(SampleCount samples) const noexcept {

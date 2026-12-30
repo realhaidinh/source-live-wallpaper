@@ -4,69 +4,68 @@ namespace slw::renderer {
 
 void WorldRenderer::Impl::destroy_msaa_pipelines() {
     if (!rhi) return;
-    auto kill = [&](rhi::PipelineHandle& p, VkPipeline& raw) {
+    auto kill = [&](rhi::PipelineHandle& p) {
         if (p.is_valid()) {
             rhi->destroy_pipeline(p);
             p = {};
         }
-        raw = VK_NULL_HANDLE;
     };
-    kill(skybox_pipe, vk_skybox_pipe);
-    kill(world_opaque_cull_back_pipe, vk_world_opaque_cull_back_pipe);
-    kill(world_baked_opaque_cull_back_pipe, vk_world_baked_opaque_cull_back_pipe);
-    kill(world_local_opaque_cull_back_pipe, vk_world_local_opaque_cull_back_pipe);
-    kill(world_terrain_opaque_cull_back_pipe, vk_world_terrain_opaque_cull_back_pipe);
-    kill(world_local_terrain_opaque_cull_back_pipe, vk_world_local_terrain_opaque_cull_back_pipe);
-    kill(world_simple_opaque_cull_back_pipe, vk_world_simple_opaque_cull_back_pipe);
-    kill(world_simple_baked_opaque_cull_back_pipe, vk_world_simple_baked_opaque_cull_back_pipe);
-    kill(world_simple_local_opaque_cull_back_pipe, vk_world_simple_local_opaque_cull_back_pipe);
-    kill(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe);
-    kill(world_alpha_test_cull_back_pipe, vk_world_alpha_test_cull_back_pipe);
-    kill(world_alpha_test_no_cull_pipe, vk_world_alpha_test_no_cull_pipe);
-    kill(world_translucent_cull_back_pipe, vk_world_translucent_cull_back_pipe);
-    kill(world_translucent_no_cull_pipe, vk_world_translucent_no_cull_pipe);
-    kill(world_additive_cull_back_pipe, vk_world_additive_cull_back_pipe);
-    kill(world_additive_no_cull_pipe, vk_world_additive_no_cull_pipe);
-    kill(world_decal_modulate_pipe, vk_world_decal_modulate_pipe);
-    kill(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe);
-    kill(prop_simple_cull_back_pipe, vk_prop_simple_cull_back_pipe);
-    kill(prop_simple_no_cull_pipe, vk_prop_simple_no_cull_pipe);
-    kill(prop_simple_alpha_test_cull_back_pipe, vk_prop_simple_alpha_test_cull_back_pipe);
-    kill(prop_simple_alpha_test_no_cull_pipe, vk_prop_simple_alpha_test_no_cull_pipe);
+    kill(skybox_pipe);
+    kill(world_opaque_cull_back_pipe);
+    kill(world_baked_opaque_cull_back_pipe);
+    kill(world_local_opaque_cull_back_pipe);
+    kill(world_terrain_opaque_cull_back_pipe);
+    kill(world_local_terrain_opaque_cull_back_pipe);
+    kill(world_simple_opaque_cull_back_pipe);
+    kill(world_simple_baked_opaque_cull_back_pipe);
+    kill(world_simple_local_opaque_cull_back_pipe);
+    kill(world_opaque_no_cull_pipe);
+    kill(world_alpha_test_cull_back_pipe);
+    kill(world_alpha_test_no_cull_pipe);
+    kill(world_translucent_cull_back_pipe);
+    kill(world_translucent_no_cull_pipe);
+    kill(world_additive_cull_back_pipe);
+    kill(world_additive_no_cull_pipe);
+    kill(world_decal_modulate_pipe);
+    kill(prop_opaque_cull_back_pipe);
+    kill(prop_simple_cull_back_pipe);
+    kill(prop_simple_no_cull_pipe);
+    kill(prop_simple_alpha_test_cull_back_pipe);
+    kill(prop_simple_alpha_test_no_cull_pipe);
     for (size_t i = 0; i < prop_baked_coverage_pipes.size(); ++i) {
-        kill(prop_baked_coverage_pipes[i], vk_prop_baked_coverage_pipes[i]);
+        kill(prop_baked_coverage_pipes[i]);
     }
-    kill(prop_opaque_no_cull_pipe, vk_prop_opaque_no_cull_pipe);
-    kill(prop_alpha_test_cull_back_pipe, vk_prop_alpha_test_cull_back_pipe);
-    kill(prop_alpha_test_no_cull_pipe, vk_prop_alpha_test_no_cull_pipe);
-    kill(prop_translucent_pipe, vk_prop_translucent_pipe);
-    kill(prop_additive_pipe, vk_prop_additive_pipe);
-    kill(prop_decal_modulate_pipe, vk_prop_decal_modulate_pipe);
-    kill(skinned_prop_opaque_cull_back_pipe, vk_skinned_prop_opaque_cull_back_pipe);
-    kill(skinned_prop_opaque_no_cull_pipe, vk_skinned_prop_opaque_no_cull_pipe);
-    kill(skinned_prop_alpha_test_cull_back_pipe, vk_skinned_prop_alpha_test_cull_back_pipe);
-    kill(skinned_prop_alpha_test_no_cull_pipe, vk_skinned_prop_alpha_test_no_cull_pipe);
-    kill(skinned_prop_translucent_pipe, vk_skinned_prop_translucent_pipe);
-    kill(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe);
-    kill(skinned_prop_decal_modulate_pipe, vk_skinned_prop_decal_modulate_pipe);
-    kill(teeth_opaque_pipe, vk_teeth_opaque_pipe);
-    kill(teeth_opaque_no_cull_pipe, vk_teeth_opaque_no_cull_pipe);
-    kill(teeth_skinned_opaque_pipe, vk_teeth_skinned_opaque_pipe);
-    kill(teeth_skinned_opaque_no_cull_pipe, vk_teeth_skinned_opaque_no_cull_pipe);
-    kill(eyes_opaque_pipe, vk_eyes_opaque_pipe);
-    kill(eyes_opaque_no_cull_pipe, vk_eyes_opaque_no_cull_pipe);
-    kill(eyes_skinned_opaque_pipe, vk_eyes_skinned_opaque_pipe);
-    kill(eyes_skinned_opaque_no_cull_pipe, vk_eyes_skinned_opaque_no_cull_pipe);
-    kill(eye_refract_opaque_pipe, vk_eye_refract_opaque_pipe);
-    kill(eye_refract_opaque_no_cull_pipe, vk_eye_refract_opaque_no_cull_pipe);
-    kill(eye_refract_skinned_opaque_pipe, vk_eye_refract_skinned_opaque_pipe);
-    kill(eye_refract_skinned_opaque_no_cull_pipe, vk_eye_refract_skinned_opaque_no_cull_pipe);
-    kill(water_pipe, vk_water_pipe);
-    kill(water_depth_only_pipe, vk_water_depth_only_pipe);
-    kill(sprite_alpha_pipe, vk_sprite_alpha_pipe);
-    kill(sprite_additive_pipe, vk_sprite_additive_pipe);
-    kill(particle_alpha_pipe, vk_particle_alpha_pipe);
-    kill(particle_additive_pipe, vk_particle_additive_pipe);
+    kill(prop_opaque_no_cull_pipe);
+    kill(prop_alpha_test_cull_back_pipe);
+    kill(prop_alpha_test_no_cull_pipe);
+    kill(prop_translucent_pipe);
+    kill(prop_additive_pipe);
+    kill(prop_decal_modulate_pipe);
+    kill(skinned_prop_opaque_cull_back_pipe);
+    kill(skinned_prop_opaque_no_cull_pipe);
+    kill(skinned_prop_alpha_test_cull_back_pipe);
+    kill(skinned_prop_alpha_test_no_cull_pipe);
+    kill(skinned_prop_translucent_pipe);
+    kill(skinned_prop_additive_pipe);
+    kill(skinned_prop_decal_modulate_pipe);
+    kill(teeth_opaque_pipe);
+    kill(teeth_opaque_no_cull_pipe);
+    kill(teeth_skinned_opaque_pipe);
+    kill(teeth_skinned_opaque_no_cull_pipe);
+    kill(eyes_opaque_pipe);
+    kill(eyes_opaque_no_cull_pipe);
+    kill(eyes_skinned_opaque_pipe);
+    kill(eyes_skinned_opaque_no_cull_pipe);
+    kill(eye_refract_opaque_pipe);
+    kill(eye_refract_opaque_no_cull_pipe);
+    kill(eye_refract_skinned_opaque_pipe);
+    kill(eye_refract_skinned_opaque_no_cull_pipe);
+    kill(water_pipe);
+    kill(water_depth_only_pipe);
+    kill(sprite_alpha_pipe);
+    kill(sprite_additive_pipe);
+    kill(particle_alpha_pipe);
+    kill(particle_additive_pipe);
 }
 
 VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples) {
@@ -107,11 +106,9 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
     };
 
-    auto assign_pipe = [&](rhi::PipelineHandle& dst, VkPipeline& raw_dst,
-                           Result<rhi::PipelineHandle> res) -> VoidResult {
+    auto assign_pipe = [&](rhi::PipelineHandle& dst, Result<rhi::PipelineHandle> res) -> VoidResult {
         if (!res) return std::unexpected(res.error());
         dst = *res;
-        raw_dst = rhi->get_vk_pipeline(*res);
         return {};
     };
 
@@ -181,8 +178,7 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         return rhi->create_graphics_pipeline(d);
     };
 
-    if (auto r = assign_pipe(world_opaque_cull_back_pipe, vk_world_opaque_cull_back_pipe,
-                             make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+    if (auto r = assign_pipe(world_opaque_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
         !r)
         return r;
     {
@@ -200,155 +196,121 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         sd.depth_compare = rhi::DepthCompare::LessEqual;
         sd.blend_mode = rhi::BlendMode::Opaque;
         sd.fragment_spirv = world_baked_ps_spv;
-        if (auto r = assign_pipe(world_baked_opaque_cull_back_pipe, vk_world_baked_opaque_cull_back_pipe,
-                                 rhi->create_graphics_pipeline(sd));
+        if (auto r = assign_pipe(world_baked_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
             !r)
             return r;
         sd.fragment_spirv = world_local_ps_spv;
-        if (auto r = assign_pipe(world_local_opaque_cull_back_pipe, vk_world_local_opaque_cull_back_pipe,
-                                 rhi->create_graphics_pipeline(sd));
+        if (auto r = assign_pipe(world_local_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
             !r)
             return r;
         sd.fragment_spirv = world_terrain_ps_spv;
-        if (auto r = assign_pipe(world_terrain_opaque_cull_back_pipe, vk_world_terrain_opaque_cull_back_pipe,
-                                 rhi->create_graphics_pipeline(sd));
+        if (auto r = assign_pipe(world_terrain_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
             !r)
             return r;
         sd.fragment_spirv = world_local_terrain_ps_spv;
-        if (auto r = assign_pipe(world_local_terrain_opaque_cull_back_pipe,
-                                 vk_world_local_terrain_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
+        if (auto r = assign_pipe(world_local_terrain_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
             !r)
             return r;
         sd.fragment_spirv = world_simple_ps_spv;
-        if (auto r = assign_pipe(world_simple_opaque_cull_back_pipe, vk_world_simple_opaque_cull_back_pipe,
-                                 rhi->create_graphics_pipeline(sd));
+        if (auto r = assign_pipe(world_simple_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
             !r)
             return r;
         sd.fragment_spirv = world_simple_baked_ps_spv;
-        if (auto r = assign_pipe(world_simple_baked_opaque_cull_back_pipe, vk_world_simple_baked_opaque_cull_back_pipe,
-                                 rhi->create_graphics_pipeline(sd));
+        if (auto r = assign_pipe(world_simple_baked_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
             !r)
             return r;
         sd.fragment_spirv = world_simple_local_ps_spv;
-        if (auto r = assign_pipe(world_simple_local_opaque_cull_back_pipe, vk_world_simple_local_opaque_cull_back_pipe,
-                                 rhi->create_graphics_pipeline(sd));
+        if (auto r = assign_pipe(world_simple_local_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
             !r)
             return r;
     }
-    if (auto r = assign_pipe(world_opaque_no_cull_pipe, vk_world_opaque_no_cull_pipe,
-                             make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+    if (auto r = assign_pipe(world_opaque_no_cull_pipe, make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
         !r)
         return r;
-    if (auto r = assign_pipe(world_alpha_test_cull_back_pipe, vk_world_alpha_test_cull_back_pipe,
-                             make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+    if (auto r = assign_pipe(world_alpha_test_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
         !r)
         return r;
-    if (auto r = assign_pipe(world_alpha_test_no_cull_pipe, vk_world_alpha_test_no_cull_pipe,
-                             make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+    if (auto r = assign_pipe(world_alpha_test_no_cull_pipe, make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
         !r)
         return r;
-    if (auto r = assign_pipe(world_translucent_cull_back_pipe, vk_world_translucent_cull_back_pipe,
-                             make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::AlphaBlend, false));
+    if (auto r = assign_pipe(world_translucent_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::AlphaBlend, false));
         !r)
         return r;
-    if (auto r = assign_pipe(world_translucent_no_cull_pipe, vk_world_translucent_no_cull_pipe,
-                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+    if (auto r = assign_pipe(world_translucent_no_cull_pipe, make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
         !r)
         return r;
-    if (auto r = assign_pipe(world_additive_cull_back_pipe, vk_world_additive_cull_back_pipe,
-                             make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::Additive, false));
+    if (auto r = assign_pipe(world_additive_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::Additive, false));
         !r)
         return r;
-    if (auto r = assign_pipe(world_additive_no_cull_pipe, vk_world_additive_no_cull_pipe,
-                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+    if (auto r = assign_pipe(world_additive_no_cull_pipe, make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
         !r)
         return r;
-    if (auto r = assign_pipe(world_decal_modulate_pipe, vk_world_decal_modulate_pipe,
-                             make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
+    if (auto r = assign_pipe(world_decal_modulate_pipe, make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
         !r)
         return r;
 
-    if (auto r = assign_pipe(prop_opaque_cull_back_pipe, vk_prop_opaque_cull_back_pipe,
-                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+    if (auto r = assign_pipe(prop_opaque_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_simple_cull_back_pipe, vk_prop_simple_cull_back_pipe,
-                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false, true));
+    if (auto r = assign_pipe(prop_simple_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false, true));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_simple_no_cull_pipe, vk_prop_simple_no_cull_pipe,
-                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false, true));
+    if (auto r = assign_pipe(prop_simple_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false, true));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_simple_alpha_test_cull_back_pipe, vk_prop_simple_alpha_test_cull_back_pipe,
-                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true, true));
+    if (auto r = assign_pipe(prop_simple_alpha_test_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true, true));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_simple_alpha_test_no_cull_pipe, vk_prop_simple_alpha_test_no_cull_pipe,
-                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true, true));
+    if (auto r = assign_pipe(prop_simple_alpha_test_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true, true));
         !r)
         return r;
     if (use_msaa) {
         for (size_t i = 0; i < prop_baked_coverage_pipes.size(); ++i) {
             const auto cull = i == 0u ? rhi::CullMode::Back : rhi::CullMode::None;
             if (auto r = assign_pipe(
-                    prop_baked_coverage_pipes[i], vk_prop_baked_coverage_pipes[i],
-                    make_prop_pipe(cull, true, rhi::BlendMode::Opaque, true, false, prop_baked_coverage_ps_spv));
+                    prop_baked_coverage_pipes[i], make_prop_pipe(cull, true, rhi::BlendMode::Opaque, true, false, prop_baked_coverage_ps_spv));
                 !r)
                 return r;
         }
     }
-    if (auto r = assign_pipe(prop_opaque_no_cull_pipe, vk_prop_opaque_no_cull_pipe,
-                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+    if (auto r = assign_pipe(prop_opaque_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_alpha_test_cull_back_pipe, vk_prop_alpha_test_cull_back_pipe,
-                             make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+    if (auto r = assign_pipe(prop_alpha_test_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_alpha_test_no_cull_pipe, vk_prop_alpha_test_no_cull_pipe,
-                             make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+    if (auto r = assign_pipe(prop_alpha_test_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_translucent_pipe, vk_prop_translucent_pipe,
-                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+    if (auto r = assign_pipe(prop_translucent_pipe, make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_additive_pipe, vk_prop_additive_pipe,
-                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+    if (auto r = assign_pipe(prop_additive_pipe, make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
         !r)
         return r;
-    if (auto r = assign_pipe(prop_decal_modulate_pipe, vk_prop_decal_modulate_pipe,
-                             make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
+    if (auto r = assign_pipe(prop_decal_modulate_pipe, make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
         !r)
         return r;
 
-    if (auto r = assign_pipe(skinned_prop_opaque_cull_back_pipe, vk_skinned_prop_opaque_cull_back_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+    if (auto r = assign_pipe(skinned_prop_opaque_cull_back_pipe, make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
         !r)
         return r;
-    if (auto r = assign_pipe(skinned_prop_opaque_no_cull_pipe, vk_skinned_prop_opaque_no_cull_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+    if (auto r = assign_pipe(skinned_prop_opaque_no_cull_pipe, make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
         !r)
         return r;
-    if (auto r = assign_pipe(skinned_prop_alpha_test_cull_back_pipe, vk_skinned_prop_alpha_test_cull_back_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+    if (auto r = assign_pipe(skinned_prop_alpha_test_cull_back_pipe, make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
         !r)
         return r;
-    if (auto r = assign_pipe(skinned_prop_alpha_test_no_cull_pipe, vk_skinned_prop_alpha_test_no_cull_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+    if (auto r = assign_pipe(skinned_prop_alpha_test_no_cull_pipe, make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
         !r)
         return r;
-    if (auto r = assign_pipe(skinned_prop_translucent_pipe, vk_skinned_prop_translucent_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+    if (auto r = assign_pipe(skinned_prop_translucent_pipe, make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
         !r)
         return r;
-    if (auto r = assign_pipe(skinned_prop_additive_pipe, vk_skinned_prop_additive_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+    if (auto r = assign_pipe(skinned_prop_additive_pipe, make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
         !r)
         return r;
-    if (auto r = assign_pipe(skinned_prop_decal_modulate_pipe, vk_skinned_prop_decal_modulate_pipe,
-                             make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
+    if (auto r = assign_pipe(skinned_prop_decal_modulate_pipe, make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
         !r)
         return r;
 
@@ -370,52 +332,40 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.blend_mode = rhi::BlendMode::Opaque;
         return rhi->create_graphics_pipeline(d);
     };
-    if (auto r = assign_pipe(teeth_opaque_pipe, vk_teeth_opaque_pipe,
-                             make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::Back));
+    if (auto r = assign_pipe(teeth_opaque_pipe, make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::Back));
         !r)
         return r;
-    if (auto r = assign_pipe(teeth_opaque_no_cull_pipe, vk_teeth_opaque_no_cull_pipe,
-                             make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::None));
+    if (auto r = assign_pipe(teeth_opaque_no_cull_pipe, make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::None));
         !r)
         return r;
-    if (auto r = assign_pipe(teeth_skinned_opaque_pipe, vk_teeth_skinned_opaque_pipe,
-                             make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::Back));
+    if (auto r = assign_pipe(teeth_skinned_opaque_pipe, make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::Back));
         !r)
         return r;
-    if (auto r = assign_pipe(teeth_skinned_opaque_no_cull_pipe, vk_teeth_skinned_opaque_no_cull_pipe,
-                             make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::None));
+    if (auto r = assign_pipe(teeth_skinned_opaque_no_cull_pipe, make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::None));
         !r)
         return r;
-    if (auto r = assign_pipe(eyes_opaque_pipe, vk_eyes_opaque_pipe,
-                             make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::Back));
+    if (auto r = assign_pipe(eyes_opaque_pipe, make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::Back));
         !r)
         return r;
-    if (auto r = assign_pipe(eyes_opaque_no_cull_pipe, vk_eyes_opaque_no_cull_pipe,
-                             make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::None));
+    if (auto r = assign_pipe(eyes_opaque_no_cull_pipe, make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::None));
         !r)
         return r;
-    if (auto r = assign_pipe(eyes_skinned_opaque_pipe, vk_eyes_skinned_opaque_pipe,
-                             make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::Back));
+    if (auto r = assign_pipe(eyes_skinned_opaque_pipe, make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::Back));
         !r)
         return r;
-    if (auto r = assign_pipe(eyes_skinned_opaque_no_cull_pipe, vk_eyes_skinned_opaque_no_cull_pipe,
-                             make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::None));
+    if (auto r = assign_pipe(eyes_skinned_opaque_no_cull_pipe, make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::None));
         !r)
         return r;
-    if (auto r = assign_pipe(eye_refract_opaque_pipe, vk_eye_refract_opaque_pipe,
-                             make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::Back));
+    if (auto r = assign_pipe(eye_refract_opaque_pipe, make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::Back));
         !r)
         return r;
-    if (auto r = assign_pipe(eye_refract_opaque_no_cull_pipe, vk_eye_refract_opaque_no_cull_pipe,
-                             make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::None));
+    if (auto r = assign_pipe(eye_refract_opaque_no_cull_pipe, make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::None));
         !r)
         return r;
-    if (auto r = assign_pipe(eye_refract_skinned_opaque_pipe, vk_eye_refract_skinned_opaque_pipe,
-                             make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::Back));
+    if (auto r = assign_pipe(eye_refract_skinned_opaque_pipe, make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::Back));
         !r)
         return r;
-    if (auto r = assign_pipe(eye_refract_skinned_opaque_no_cull_pipe, vk_eye_refract_skinned_opaque_no_cull_pipe,
-                             make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::None));
+    if (auto r = assign_pipe(eye_refract_skinned_opaque_no_cull_pipe, make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::None));
         !r)
         return r;
 
@@ -430,7 +380,7 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_test_enable = true;
         d.depth_write_enable = false;
         d.depth_compare = rhi::DepthCompare::LessEqual;
-        if (auto r = assign_pipe(skybox_pipe, vk_skybox_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
+        if (auto r = assign_pipe(skybox_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
     }
 
     {
@@ -448,7 +398,7 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_write_enable = false;
         d.depth_compare = rhi::DepthCompare::LessEqual;
         d.blend_mode = rhi::BlendMode::Opaque;
-        if (auto r = assign_pipe(water_pipe, vk_water_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
+        if (auto r = assign_pipe(water_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
 
         rhi::GraphicsPipelineDesc dd{};
         dd.vertex_spirv = water_vs_spv;
@@ -462,7 +412,7 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         dd.depth_test_enable = true;
         dd.depth_write_enable = true;
         dd.depth_compare = rhi::DepthCompare::LessEqual;
-        if (auto r = assign_pipe(water_depth_only_pipe, vk_water_depth_only_pipe, rhi->create_graphics_pipeline(dd));
+        if (auto r = assign_pipe(water_depth_only_pipe, rhi->create_graphics_pipeline(dd));
             !r)
             return r;
     }
@@ -482,11 +432,11 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
             d.blend_mode = blend;
             return rhi->create_graphics_pipeline(d);
         };
-        if (auto r = assign_pipe(sprite_alpha_pipe, vk_sprite_alpha_pipe, make_sprite_pipe(rhi::BlendMode::AlphaBlend));
+        if (auto r = assign_pipe(sprite_alpha_pipe, make_sprite_pipe(rhi::BlendMode::AlphaBlend));
             !r)
             return r;
         if (auto r =
-                assign_pipe(sprite_additive_pipe, vk_sprite_additive_pipe, make_sprite_pipe(rhi::BlendMode::Additive));
+                assign_pipe(sprite_additive_pipe, make_sprite_pipe(rhi::BlendMode::Additive));
             !r)
             return r;
     }
@@ -520,12 +470,10 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
             d.blend_mode = blend;
             return rhi->create_graphics_pipeline(d);
         };
-        if (auto r = assign_pipe(particle_alpha_pipe, vk_particle_alpha_pipe,
-                                 make_particle_pipe(particle_alpha_ps_spv, rhi::BlendMode::PremultAlpha));
+        if (auto r = assign_pipe(particle_alpha_pipe, make_particle_pipe(particle_alpha_ps_spv, rhi::BlendMode::PremultAlpha));
             !r)
             return r;
-        if (auto r = assign_pipe(particle_additive_pipe, vk_particle_additive_pipe,
-                                 make_particle_pipe(particle_additive_ps_spv, rhi::BlendMode::Additive));
+        if (auto r = assign_pipe(particle_additive_pipe, make_particle_pipe(particle_additive_ps_spv, rhi::BlendMode::Additive));
             !r)
             return r;
     }
@@ -541,77 +489,76 @@ void WorldRenderer::Impl::destroy_pipelines() {
     rt_pipeline.shutdown();
     rt_scene.shutdown();
     destroy_msaa_pipelines();
-    auto kill = [&](rhi::PipelineHandle& p, VkPipeline& raw) {
+    auto kill = [&](rhi::PipelineHandle& p) {
         if (p.is_valid()) {
             rhi->destroy_pipeline(p);
             p = {};
         }
-        raw = VK_NULL_HANDLE;
     };
-    kill(exposure_pipe, vk_exposure_pipe);
-    kill(cluster_build_pipe, vk_cluster_build_pipe);
-    kill(cluster_cull_pipe, vk_cluster_cull_pipe);
-    kill(tonemap_pipe, vk_tonemap_pipe);
-    kill(tonemap_1x_pipe, vk_tonemap_1x_pipe);
-    kill(post_aa_pipe, vk_post_aa_pipe);
-    kill(bloom_prefilter_pipe, vk_bloom_prefilter_pipe);
-    kill(bloom_downsample_pipe, vk_bloom_downsample_pipe);
-    kill(bloom_upsample_pipe, vk_bloom_upsample_pipe);
-    kill(bloom_spd_cs_pipe, vk_bloom_spd_cs_pipe);
-    kill(bloom_prefilter_cs_pipe, vk_bloom_prefilter_cs_pipe);
-    kill(bloom_downsample_cs_pipe, vk_bloom_downsample_cs_pipe);
-    kill(bloom_upsample_cs_pipe, vk_bloom_upsample_cs_pipe);
-    kill(refl_world_cull_back_pipe, vk_refl_world_cull_back_pipe);
-    kill(monitor_world_pipe, vk_monitor_world_pipe);
-    kill(monitor_prop_pipe, vk_monitor_prop_pipe);
-    kill(monitor_skinned_prop_pipe, vk_monitor_skinned_prop_pipe);
+    kill(exposure_pipe);
+    kill(cluster_build_pipe);
+    kill(cluster_cull_pipe);
+    kill(tonemap_pipe);
+    kill(tonemap_1x_pipe);
+    kill(post_aa_pipe);
+    kill(bloom_prefilter_pipe);
+    kill(bloom_downsample_pipe);
+    kill(bloom_upsample_pipe);
+    kill(bloom_spd_cs_pipe);
+    kill(bloom_prefilter_cs_pipe);
+    kill(bloom_downsample_cs_pipe);
+    kill(bloom_upsample_cs_pipe);
+    kill(refl_world_cull_back_pipe);
+    kill(monitor_world_pipe);
+    kill(monitor_prop_pipe);
+    kill(monitor_skinned_prop_pipe);
     for (size_t i = 0; i < monitor_special_prop_pipe.size(); ++i) {
         for (size_t j = 0; j < monitor_special_prop_pipe[i].size(); ++j)
-            kill(monitor_special_prop_pipe[i][j], vk_monitor_special_prop_pipe[i][j]);
+            kill(monitor_special_prop_pipe[i][j]);
     }
     for (size_t i = 0; i < monitor_world_translucent_pipe.size(); ++i) {
-        kill(monitor_world_translucent_pipe[i], vk_monitor_world_translucent_pipe[i]);
+        kill(monitor_world_translucent_pipe[i]);
     }
     for (size_t i = 0; i < monitor_world_translucent_cull_back_pipe.size(); ++i) {
-        kill(monitor_world_translucent_cull_back_pipe[i], vk_monitor_world_translucent_cull_back_pipe[i]);
+        kill(monitor_world_translucent_cull_back_pipe[i]);
     }
     for (size_t i = 0; i < monitor_prop_translucent_pipe.size(); ++i) {
-        kill(monitor_prop_translucent_pipe[i], vk_monitor_prop_translucent_pipe[i]);
-        kill(monitor_skinned_translucent_pipe[i], vk_monitor_skinned_translucent_pipe[i]);
+        kill(monitor_prop_translucent_pipe[i]);
+        kill(monitor_skinned_translucent_pipe[i]);
     }
-    kill(refl_world_no_cull_pipe, vk_refl_world_no_cull_pipe);
-    kill(refl_prop_cull_back_pipe, vk_refl_prop_cull_back_pipe);
-    kill(refl_prop_no_cull_pipe, vk_refl_prop_no_cull_pipe);
-    kill(refl_skinned_prop_cull_back_pipe, vk_refl_skinned_prop_cull_back_pipe);
-    kill(refl_skinned_prop_no_cull_pipe, vk_refl_skinned_prop_no_cull_pipe);
-    kill(refl_teeth_pipe, vk_refl_teeth_pipe);
-    kill(refl_teeth_no_cull_pipe, vk_refl_teeth_no_cull_pipe);
-    kill(refl_teeth_skinned_pipe, vk_refl_teeth_skinned_pipe);
-    kill(refl_teeth_skinned_no_cull_pipe, vk_refl_teeth_skinned_no_cull_pipe);
-    kill(refl_eyes_pipe, vk_refl_eyes_pipe);
-    kill(refl_eyes_no_cull_pipe, vk_refl_eyes_no_cull_pipe);
-    kill(refl_eyes_skinned_pipe, vk_refl_eyes_skinned_pipe);
-    kill(refl_eyes_skinned_no_cull_pipe, vk_refl_eyes_skinned_no_cull_pipe);
-    kill(refl_eye_refract_pipe, vk_refl_eye_refract_pipe);
-    kill(refl_eye_refract_no_cull_pipe, vk_refl_eye_refract_no_cull_pipe);
-    kill(refl_eye_refract_skinned_pipe, vk_refl_eye_refract_skinned_pipe);
-    kill(refl_eye_refract_skinned_no_cull_pipe, vk_refl_eye_refract_skinned_no_cull_pipe);
-    kill(refl_skybox_pipe, vk_refl_skybox_pipe);
-    kill(shadow_world_pipe, vk_shadow_world_pipe);
-    kill(shadow_world_at_pipe, vk_shadow_world_at_pipe);
-    kill(shadow_prop_pipe, vk_shadow_prop_pipe);
-    kill(shadow_prop_at_pipe, vk_shadow_prop_at_pipe);
-    kill(shadow_prop_skinned_pipe, vk_shadow_prop_skinned_pipe);
-    kill(shadow_prop_skinned_at_pipe, vk_shadow_prop_skinned_at_pipe);
-    kill(froxel_inject_pipe, vk_froxel_inject_pipe);
-    kill(froxel_integrate_pipe, vk_froxel_integrate_pipe);
-    kill(godray_screen_pipe, vk_godray_screen_pipe);
-    kill(godray_screen_1x_pipe, vk_godray_screen_1x_pipe);
-    kill(godray_composite_pipe, vk_godray_composite_pipe);
-    kill(vol_composite_pipe, vk_vol_composite_pipe);
-    kill(vol_composite_1x_pipe, vk_vol_composite_1x_pipe);
-    kill(depth_froxel_max_pipe, vk_depth_froxel_max_pipe);
-    kill(depth_froxel_max_1x_pipe, vk_depth_froxel_max_1x_pipe);
+    kill(refl_world_no_cull_pipe);
+    kill(refl_prop_cull_back_pipe);
+    kill(refl_prop_no_cull_pipe);
+    kill(refl_skinned_prop_cull_back_pipe);
+    kill(refl_skinned_prop_no_cull_pipe);
+    kill(refl_teeth_pipe);
+    kill(refl_teeth_no_cull_pipe);
+    kill(refl_teeth_skinned_pipe);
+    kill(refl_teeth_skinned_no_cull_pipe);
+    kill(refl_eyes_pipe);
+    kill(refl_eyes_no_cull_pipe);
+    kill(refl_eyes_skinned_pipe);
+    kill(refl_eyes_skinned_no_cull_pipe);
+    kill(refl_eye_refract_pipe);
+    kill(refl_eye_refract_no_cull_pipe);
+    kill(refl_eye_refract_skinned_pipe);
+    kill(refl_eye_refract_skinned_no_cull_pipe);
+    kill(refl_skybox_pipe);
+    kill(shadow_world_pipe);
+    kill(shadow_world_at_pipe);
+    kill(shadow_prop_pipe);
+    kill(shadow_prop_at_pipe);
+    kill(shadow_prop_skinned_pipe);
+    kill(shadow_prop_skinned_at_pipe);
+    kill(froxel_inject_pipe);
+    kill(froxel_integrate_pipe);
+    kill(godray_screen_pipe);
+    kill(godray_screen_1x_pipe);
+    kill(godray_composite_pipe);
+    kill(vol_composite_pipe);
+    kill(vol_composite_1x_pipe);
+    kill(depth_froxel_max_pipe);
+    kill(depth_froxel_max_1x_pipe);
 }
 
 WorldRenderer::WorldRenderer() : m_impl(std::make_unique<Impl>()) {}
@@ -619,7 +566,7 @@ WorldRenderer::~WorldRenderer() {
     shutdown();
 }
 
-VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir,
+VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir,
                                      const GraphicsConfig* initial_graphics) {
 
     shutdown();
@@ -863,7 +810,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
 
         rhi::BufferDesc ic_desc{};
         ic_desc.size_bytes = static_cast<uint64_t>(k_max_indirect_cmds_per_frame) * k_draw_ring_slots *
-                             sizeof(VkDrawIndexedIndirectCommand);
+                             sizeof(rhi::DrawIndexedIndirectCommand);
         ic_desc.usage = rhi::k_buffer_usage_indirect;
         ic_desc.host_visible = true;
         auto ic_res = rhi.create_buffer(ic_desc);
@@ -873,8 +820,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         }
         m_impl->indirect_cmds_buffer = *ic_res;
         m_impl->indirect_cmds_mapped =
-            static_cast<VkDrawIndexedIndirectCommand*>(rhi.get_buffer_mapped_ptr(m_impl->indirect_cmds_buffer));
-        m_impl->vk_indirect_cmds_buf = rhi.get_vk_buffer(m_impl->indirect_cmds_buffer);
+            static_cast<rhi::DrawIndexedIndirectCommand*>(rhi.get_buffer_mapped_ptr(m_impl->indirect_cmds_buffer));
 
         rhi::BufferDesc pi_desc{};
         pi_desc.size_bytes =
@@ -889,7 +835,6 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         m_impl->particle_instances_buffer = *pi_res;
         m_impl->particle_instances_mapped =
             static_cast<GpuParticleInstance*>(rhi.get_buffer_mapped_ptr(m_impl->particle_instances_buffer));
-        m_impl->vk_particle_instances_buf = rhi.get_vk_buffer(m_impl->particle_instances_buffer);
 
         m_impl->use_mdi = rhi.supports_multi_draw_indirect();
         rhi.bind_global_draw_data_buffers(m_impl->world_draws_buffer, m_impl->prop_draws_buffer);
@@ -897,69 +842,69 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     }
 
     // 2. Load compiled SPIR-V shaders
-    auto world_vs = rhi::vk::load_spirv_file(shader_dir / "world_vs.spv");
-    auto world_ps = rhi::vk::load_spirv_file(shader_dir / "world_ps.spv");
-    auto world_baked_ps = rhi::vk::load_spirv_file(shader_dir / "world_baked_ps.spv");
-    auto world_local_ps = rhi::vk::load_spirv_file(shader_dir / "world_local_ps.spv");
-    auto world_terrain_ps = rhi::vk::load_spirv_file(shader_dir / "world_terrain_ps.spv");
-    auto world_local_terrain_ps = rhi::vk::load_spirv_file(shader_dir / "world_local_terrain_ps.spv");
-    auto world_simple_ps = rhi::vk::load_spirv_file(shader_dir / "world_simple_ps.spv");
-    auto world_simple_baked_ps = rhi::vk::load_spirv_file(shader_dir / "world_simple_baked_ps.spv");
-    auto world_simple_local_ps = rhi::vk::load_spirv_file(shader_dir / "world_simple_local_ps.spv");
-    auto world_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "world_alphatest_ps.spv");
-    auto prop_vs = rhi::vk::load_spirv_file(shader_dir / "prop_vs.spv");
-    auto prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
-    auto prop_ps = rhi::vk::load_spirv_file(shader_dir / "prop_ps.spv");
-    auto prop_simple_ps = rhi::vk::load_spirv_file(shader_dir / "prop_simple_ps.spv");
-    auto prop_simple_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "prop_simple_alphatest_ps.spv");
-    auto prop_coverage_ps = rhi::vk::load_spirv_file(shader_dir / "prop_coverage_ps.spv");
-    auto prop_simple_coverage_ps = rhi::vk::load_spirv_file(shader_dir / "prop_simple_coverage_ps.spv");
-    auto prop_baked_coverage_ps = rhi::vk::load_spirv_file(shader_dir / "prop_baked_coverage_ps.spv");
-    auto prop_alphatest_ps = rhi::vk::load_spirv_file(shader_dir / "prop_alphatest_ps.spv");
-    auto teeth_ps = rhi::vk::load_spirv_file(shader_dir / "teeth_ps.spv");
-    auto eyes_ps = rhi::vk::load_spirv_file(shader_dir / "eyes_ps.spv");
-    auto eye_refract_ps = rhi::vk::load_spirv_file(shader_dir / "eyerefract_ps.spv");
-    auto sky_vs = rhi::vk::load_spirv_file(shader_dir / "skybox_vs.spv");
-    auto sky_ps = rhi::vk::load_spirv_file(shader_dir / "skybox_ps.spv");
-    auto water_vs = rhi::vk::load_spirv_file(shader_dir / "water_vs.spv");
-    auto water_ps = rhi::vk::load_spirv_file(shader_dir / "water_ps.spv");
-    auto water_1x_ps = rhi::vk::load_spirv_file(shader_dir / "water_1x_ps.spv");
-    auto sprite_vs = rhi::vk::load_spirv_file(shader_dir / "sprite_vs.spv");
-    auto sprite_ps = rhi::vk::load_spirv_file(shader_dir / "sprite_ps.spv");
-    auto particle_vs = rhi::vk::load_spirv_file(shader_dir / "particle_vs.spv");
-    auto particle_alpha_ps = rhi::vk::load_spirv_file(shader_dir / "particle_alpha_ps.spv");
-    auto particle_additive_ps = rhi::vk::load_spirv_file(shader_dir / "particle_additive_ps.spv");
-    auto exp_cs = rhi::vk::load_spirv_file(shader_dir / "exposure_cs.spv");
-    auto cluster_build_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_build_cs.spv");
-    auto cluster_cull_cs = rhi::vk::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
-    auto tone_vs = rhi::vk::load_spirv_file(shader_dir / "tonemap_vs.spv");
-    auto tone_ps = rhi::vk::load_spirv_file(shader_dir / "tonemap_ps.spv");
-    auto tone_1x_ps = rhi::vk::load_spirv_file(shader_dir / "tonemap_1x_ps.spv");
-    auto post_aa_ps = rhi::vk::load_spirv_file(shader_dir / "post_aa_ps.spv");
-    auto bloom_prefilter_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_prefilter_ps.spv");
-    auto bloom_downsample_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_downsample_ps.spv");
-    auto bloom_upsample_ps = rhi::vk::load_spirv_file(shader_dir / "bloom_upsample_ps.spv");
-    auto bloom_spd_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_spd_cs.spv");
+    auto world_vs = rhi::load_spirv_file(shader_dir / "world_vs.spv");
+    auto world_ps = rhi::load_spirv_file(shader_dir / "world_ps.spv");
+    auto world_baked_ps = rhi::load_spirv_file(shader_dir / "world_baked_ps.spv");
+    auto world_local_ps = rhi::load_spirv_file(shader_dir / "world_local_ps.spv");
+    auto world_terrain_ps = rhi::load_spirv_file(shader_dir / "world_terrain_ps.spv");
+    auto world_local_terrain_ps = rhi::load_spirv_file(shader_dir / "world_local_terrain_ps.spv");
+    auto world_simple_ps = rhi::load_spirv_file(shader_dir / "world_simple_ps.spv");
+    auto world_simple_baked_ps = rhi::load_spirv_file(shader_dir / "world_simple_baked_ps.spv");
+    auto world_simple_local_ps = rhi::load_spirv_file(shader_dir / "world_simple_local_ps.spv");
+    auto world_alphatest_ps = rhi::load_spirv_file(shader_dir / "world_alphatest_ps.spv");
+    auto prop_vs = rhi::load_spirv_file(shader_dir / "prop_vs.spv");
+    auto prop_skinned_vs = rhi::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
+    auto prop_ps = rhi::load_spirv_file(shader_dir / "prop_ps.spv");
+    auto prop_simple_ps = rhi::load_spirv_file(shader_dir / "prop_simple_ps.spv");
+    auto prop_simple_alphatest_ps = rhi::load_spirv_file(shader_dir / "prop_simple_alphatest_ps.spv");
+    auto prop_coverage_ps = rhi::load_spirv_file(shader_dir / "prop_coverage_ps.spv");
+    auto prop_simple_coverage_ps = rhi::load_spirv_file(shader_dir / "prop_simple_coverage_ps.spv");
+    auto prop_baked_coverage_ps = rhi::load_spirv_file(shader_dir / "prop_baked_coverage_ps.spv");
+    auto prop_alphatest_ps = rhi::load_spirv_file(shader_dir / "prop_alphatest_ps.spv");
+    auto teeth_ps = rhi::load_spirv_file(shader_dir / "teeth_ps.spv");
+    auto eyes_ps = rhi::load_spirv_file(shader_dir / "eyes_ps.spv");
+    auto eye_refract_ps = rhi::load_spirv_file(shader_dir / "eyerefract_ps.spv");
+    auto sky_vs = rhi::load_spirv_file(shader_dir / "skybox_vs.spv");
+    auto sky_ps = rhi::load_spirv_file(shader_dir / "skybox_ps.spv");
+    auto water_vs = rhi::load_spirv_file(shader_dir / "water_vs.spv");
+    auto water_ps = rhi::load_spirv_file(shader_dir / "water_ps.spv");
+    auto water_1x_ps = rhi::load_spirv_file(shader_dir / "water_1x_ps.spv");
+    auto sprite_vs = rhi::load_spirv_file(shader_dir / "sprite_vs.spv");
+    auto sprite_ps = rhi::load_spirv_file(shader_dir / "sprite_ps.spv");
+    auto particle_vs = rhi::load_spirv_file(shader_dir / "particle_vs.spv");
+    auto particle_alpha_ps = rhi::load_spirv_file(shader_dir / "particle_alpha_ps.spv");
+    auto particle_additive_ps = rhi::load_spirv_file(shader_dir / "particle_additive_ps.spv");
+    auto exp_cs = rhi::load_spirv_file(shader_dir / "exposure_cs.spv");
+    auto cluster_build_cs = rhi::load_spirv_file(shader_dir / "cluster_build_cs.spv");
+    auto cluster_cull_cs = rhi::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
+    auto tone_vs = rhi::load_spirv_file(shader_dir / "tonemap_vs.spv");
+    auto tone_ps = rhi::load_spirv_file(shader_dir / "tonemap_ps.spv");
+    auto tone_1x_ps = rhi::load_spirv_file(shader_dir / "tonemap_1x_ps.spv");
+    auto post_aa_ps = rhi::load_spirv_file(shader_dir / "post_aa_ps.spv");
+    auto bloom_prefilter_ps = rhi::load_spirv_file(shader_dir / "bloom_prefilter_ps.spv");
+    auto bloom_downsample_ps = rhi::load_spirv_file(shader_dir / "bloom_downsample_ps.spv");
+    auto bloom_upsample_ps = rhi::load_spirv_file(shader_dir / "bloom_upsample_ps.spv");
+    auto bloom_spd_cs = rhi::load_spirv_file(shader_dir / "bloom_spd_cs.spv");
     if (!bloom_spd_cs) {
         log::warn("Optional bloom_spd_cs.spv unavailable ({}); falling back to multi-pass compute bloom",
                   bloom_spd_cs.error().message);
     }
-    auto bloom_prefilter_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_prefilter_cs.spv");
-    auto bloom_downsample_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_downsample_cs.spv");
-    auto bloom_upsample_cs = rhi::vk::load_spirv_file(shader_dir / "bloom_upsample_cs.spv");
-    auto shadow_world_vs = rhi::vk::load_spirv_file(shader_dir / "shadow_world_vs.spv");
-    auto shadow_prop_vs = rhi::vk::load_spirv_file(shader_dir / "shadow_prop_vs.spv");
-    auto shadow_prop_skinned_vs = rhi::vk::load_spirv_file(shader_dir / "shadow_prop_skinned_vs.spv");
-    auto shadow_at_world_ps = rhi::vk::load_spirv_file(shader_dir / "shadow_alphatest_world_ps.spv");
-    auto shadow_at_prop_ps = rhi::vk::load_spirv_file(shader_dir / "shadow_alphatest_prop_ps.spv");
-    auto froxel_inject_cs = rhi::vk::load_spirv_file(shader_dir / "froxel_inject_cs.spv");
-    auto froxel_integrate_cs = rhi::vk::load_spirv_file(shader_dir / "froxel_integrate_cs.spv");
-    auto godray_screen_ps = rhi::vk::load_spirv_file(shader_dir / "godray_screen_ps.spv");
-    auto godray_screen_1x_ps = rhi::vk::load_spirv_file(shader_dir / "godray_screen_1x_ps.spv");
-    auto vol_composite_ps = rhi::vk::load_spirv_file(shader_dir / "volumetric_composite_ps.spv");
-    auto vol_composite_1x_ps = rhi::vk::load_spirv_file(shader_dir / "volumetric_composite_1x_ps.spv");
-    auto depth_froxel_max_cs = rhi::vk::load_spirv_file(shader_dir / "depth_froxel_max_cs.spv");
-    auto depth_froxel_max_1x_cs = rhi::vk::load_spirv_file(shader_dir / "depth_froxel_max_1x_cs.spv");
+    auto bloom_prefilter_cs = rhi::load_spirv_file(shader_dir / "bloom_prefilter_cs.spv");
+    auto bloom_downsample_cs = rhi::load_spirv_file(shader_dir / "bloom_downsample_cs.spv");
+    auto bloom_upsample_cs = rhi::load_spirv_file(shader_dir / "bloom_upsample_cs.spv");
+    auto shadow_world_vs = rhi::load_spirv_file(shader_dir / "shadow_world_vs.spv");
+    auto shadow_prop_vs = rhi::load_spirv_file(shader_dir / "shadow_prop_vs.spv");
+    auto shadow_prop_skinned_vs = rhi::load_spirv_file(shader_dir / "shadow_prop_skinned_vs.spv");
+    auto shadow_at_world_ps = rhi::load_spirv_file(shader_dir / "shadow_alphatest_world_ps.spv");
+    auto shadow_at_prop_ps = rhi::load_spirv_file(shader_dir / "shadow_alphatest_prop_ps.spv");
+    auto froxel_inject_cs = rhi::load_spirv_file(shader_dir / "froxel_inject_cs.spv");
+    auto froxel_integrate_cs = rhi::load_spirv_file(shader_dir / "froxel_integrate_cs.spv");
+    auto godray_screen_ps = rhi::load_spirv_file(shader_dir / "godray_screen_ps.spv");
+    auto godray_screen_1x_ps = rhi::load_spirv_file(shader_dir / "godray_screen_1x_ps.spv");
+    auto vol_composite_ps = rhi::load_spirv_file(shader_dir / "volumetric_composite_ps.spv");
+    auto vol_composite_1x_ps = rhi::load_spirv_file(shader_dir / "volumetric_composite_1x_ps.spv");
+    auto depth_froxel_max_cs = rhi::load_spirv_file(shader_dir / "depth_froxel_max_cs.spv");
+    auto depth_froxel_max_1x_cs = rhi::load_spirv_file(shader_dir / "depth_froxel_max_1x_cs.spv");
 
     if (!world_vs || !world_ps || !world_baked_ps || !world_local_ps || !world_terrain_ps || !world_local_terrain_ps ||
         !world_simple_ps || !world_simple_baked_ps || !world_simple_local_ps || !world_alphatest_ps || !prop_vs ||
@@ -1026,7 +971,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             return ddgi_init;
         }
         auto load_rt_spv = [&](const char* name, std::vector<std::byte>& dst) -> VoidResult {
-            auto r = rhi::vk::load_spirv_file(shader_dir / name);
+            auto r = rhi::load_spirv_file(shader_dir / name);
             if (!r) return std::unexpected(r.error());
             dst = std::move(*r);
             return {};
@@ -1090,11 +1035,9 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
     };
 
-    auto assign_pipe = [&](rhi::PipelineHandle& dst, VkPipeline& raw_dst,
-                           Result<rhi::PipelineHandle> res) -> VoidResult {
+    auto assign_pipe = [&](rhi::PipelineHandle& dst, Result<rhi::PipelineHandle> res) -> VoidResult {
         if (!res) return std::unexpected(res.error());
         dst = *res;
-        raw_dst = rhi.get_vk_pipeline(*res);
         return {};
     };
 
@@ -1102,7 +1045,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     {
         rhi::ComputePipelineDesc cd{};
         cd.compute_spirv = *exp_cs;
-        if (auto r = assign_pipe(m_impl->exposure_pipe, m_impl->vk_exposure_pipe, rhi.create_compute_pipeline(cd));
+        if (auto r = assign_pipe(m_impl->exposure_pipe, rhi.create_compute_pipeline(cd));
             !r) {
             shutdown();
             return r;
@@ -1110,8 +1053,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
 
         rhi::ComputePipelineDesc cb_desc{};
         cb_desc.compute_spirv = *cluster_build_cs;
-        if (auto r = assign_pipe(m_impl->cluster_build_pipe, m_impl->vk_cluster_build_pipe,
-                                 rhi.create_compute_pipeline(cb_desc));
+        if (auto r = assign_pipe(m_impl->cluster_build_pipe, rhi.create_compute_pipeline(cb_desc));
             !r) {
             shutdown();
             return r;
@@ -1119,8 +1061,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
 
         rhi::ComputePipelineDesc cc_desc{};
         cc_desc.compute_spirv = *cluster_cull_cs;
-        if (auto r = assign_pipe(m_impl->cluster_cull_pipe, m_impl->vk_cluster_cull_pipe,
-                                 rhi.create_compute_pipeline(cc_desc));
+        if (auto r = assign_pipe(m_impl->cluster_cull_pipe, rhi.create_compute_pipeline(cc_desc));
             !r) {
             shutdown();
             return r;
@@ -1129,11 +1070,11 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
 
     // Camera feeds use their own single-sample pipelines and do not share the mirrored winding of water reflections.
     {
-        auto world_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "world_monitor_ps.spv");
-        auto prop_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "prop_monitor_ps.spv");
-        auto teeth_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "teeth_monitor_ps.spv");
-        auto eyes_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "eyes_monitor_ps.spv");
-        auto eyerefract_monitor_ps = rhi::vk::load_spirv_file(shader_dir / "eyerefract_monitor_ps.spv");
+        auto world_monitor_ps = rhi::load_spirv_file(shader_dir / "world_monitor_ps.spv");
+        auto prop_monitor_ps = rhi::load_spirv_file(shader_dir / "prop_monitor_ps.spv");
+        auto teeth_monitor_ps = rhi::load_spirv_file(shader_dir / "teeth_monitor_ps.spv");
+        auto eyes_monitor_ps = rhi::load_spirv_file(shader_dir / "eyes_monitor_ps.spv");
+        auto eyerefract_monitor_ps = rhi::load_spirv_file(shader_dir / "eyerefract_monitor_ps.spv");
         if (!world_monitor_ps || !prop_monitor_ps || !teeth_monitor_ps || !eyes_monitor_ps || !eyerefract_monitor_ps) {
             shutdown();
             return make_error(ErrorCode::IoError, "Missing compiled monitor SPIR-V shaders in '{}'",
@@ -1152,7 +1093,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         d.depth_write_enable = true;
         d.depth_compare = rhi::DepthCompare::LessEqual;
         if (auto r =
-                assign_pipe(m_impl->monitor_world_pipe, m_impl->vk_monitor_world_pipe, rhi.create_graphics_pipeline(d));
+                assign_pipe(m_impl->monitor_world_pipe, rhi.create_graphics_pipeline(d));
             !r) {
             shutdown();
             return r;
@@ -1162,7 +1103,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         d.vertex_bindings = prop_bindings;
         d.vertex_attributes = prop_attrs;
         if (auto r =
-                assign_pipe(m_impl->monitor_prop_pipe, m_impl->vk_monitor_prop_pipe, rhi.create_graphics_pipeline(d));
+                assign_pipe(m_impl->monitor_prop_pipe, rhi.create_graphics_pipeline(d));
             !r) {
             shutdown();
             return r;
@@ -1170,8 +1111,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         d.vertex_spirv = m_impl->prop_skinned_vs_spv;
         d.vertex_bindings = skinned_prop_bindings;
         d.vertex_attributes = skinned_prop_attrs;
-        if (auto r = assign_pipe(m_impl->monitor_skinned_prop_pipe, m_impl->vk_monitor_skinned_prop_pipe,
-                                 rhi.create_graphics_pipeline(d));
+        if (auto r = assign_pipe(m_impl->monitor_skinned_prop_pipe, rhi.create_graphics_pipeline(d));
             !r) {
             shutdown();
             return r;
@@ -1184,8 +1124,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
                 d.vertex_bindings = skinned ? skinned_prop_bindings : prop_bindings;
                 d.vertex_attributes = skinned ? skinned_prop_attrs : prop_attrs;
                 if (auto r =
-                        assign_pipe(m_impl->monitor_special_prop_pipe[i][skinned],
-                                    m_impl->vk_monitor_special_prop_pipe[i][skinned], rhi.create_graphics_pipeline(d));
+                        assign_pipe(m_impl->monitor_special_prop_pipe[i][skinned], rhi.create_graphics_pipeline(d));
                     !r) {
                     shutdown();
                     return r;
@@ -1201,8 +1140,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             d.fragment_spirv = *world_monitor_ps;
             d.vertex_bindings = world_bindings;
             d.vertex_attributes = world_attrs;
-            if (auto r = assign_pipe(m_impl->monitor_world_translucent_pipe[i],
-                                     m_impl->vk_monitor_world_translucent_pipe[i], rhi.create_graphics_pipeline(d));
+            if (auto r = assign_pipe(m_impl->monitor_world_translucent_pipe[i], rhi.create_graphics_pipeline(d));
                 !r) {
                 shutdown();
                 return r;
@@ -1210,9 +1148,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             // As in the main pass, decals stay two-sided. Alpha and additive brushes honor $nocull.
             if (i < m_impl->monitor_world_translucent_cull_back_pipe.size()) {
                 d.cull_mode = rhi::CullMode::Back;
-                if (auto r = assign_pipe(m_impl->monitor_world_translucent_cull_back_pipe[i],
-                                         m_impl->vk_monitor_world_translucent_cull_back_pipe[i],
-                                         rhi.create_graphics_pipeline(d));
+                if (auto r = assign_pipe(m_impl->monitor_world_translucent_cull_back_pipe[i], rhi.create_graphics_pipeline(d));
                     !r) {
                     shutdown();
                     return r;
@@ -1226,8 +1162,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             d.fragment_spirv = *prop_monitor_ps;
             d.vertex_bindings = prop_bindings;
             d.vertex_attributes = prop_attrs;
-            if (auto r = assign_pipe(m_impl->monitor_prop_translucent_pipe[i],
-                                     m_impl->vk_monitor_prop_translucent_pipe[i], rhi.create_graphics_pipeline(d));
+            if (auto r = assign_pipe(m_impl->monitor_prop_translucent_pipe[i], rhi.create_graphics_pipeline(d));
                 !r) {
                 shutdown();
                 return r;
@@ -1235,8 +1170,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             d.vertex_spirv = m_impl->prop_skinned_vs_spv;
             d.vertex_bindings = skinned_prop_bindings;
             d.vertex_attributes = skinned_prop_attrs;
-            if (auto r = assign_pipe(m_impl->monitor_skinned_translucent_pipe[i],
-                                     m_impl->vk_monitor_skinned_translucent_pipe[i], rhi.create_graphics_pipeline(d));
+            if (auto r = assign_pipe(m_impl->monitor_skinned_translucent_pipe[i], rhi.create_graphics_pipeline(d));
                 !r) {
                 shutdown();
                 return r;
@@ -1248,11 +1182,11 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
     // main world_ps/prop_ps stay discard-free to preserve hardware Early-Z/HiZ on 4x MSAA passes).
     // CullMode::Back + frontFaceCCW = false matches handedness flip from make_reflect_z_matrix.
     if (rhi.supports_demote_to_helper_invocation()) {
-        auto world_refl_ps = rhi::vk::load_spirv_file(shader_dir / "world_refl_ps.spv");
-        auto prop_refl_ps = rhi::vk::load_spirv_file(shader_dir / "prop_refl_ps.spv");
-        auto teeth_refl_ps = rhi::vk::load_spirv_file(shader_dir / "teeth_refl_ps.spv");
-        auto eyes_refl_ps = rhi::vk::load_spirv_file(shader_dir / "eyes_refl_ps.spv");
-        auto eye_refract_refl_ps = rhi::vk::load_spirv_file(shader_dir / "eyerefract_refl_ps.spv");
+        auto world_refl_ps = rhi::load_spirv_file(shader_dir / "world_refl_ps.spv");
+        auto prop_refl_ps = rhi::load_spirv_file(shader_dir / "prop_refl_ps.spv");
+        auto teeth_refl_ps = rhi::load_spirv_file(shader_dir / "teeth_refl_ps.spv");
+        auto eyes_refl_ps = rhi::load_spirv_file(shader_dir / "eyes_refl_ps.spv");
+        auto eye_refract_refl_ps = rhi::load_spirv_file(shader_dir / "eyerefract_refl_ps.spv");
         if (!world_refl_ps || !prop_refl_ps || !teeth_refl_ps || !eyes_refl_ps || !eye_refract_refl_ps) {
             shutdown();
             return make_error(ErrorCode::IoError, "Missing compiled reflection SPIR-V shaders in '{}'",
@@ -1312,38 +1246,32 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             d.alpha_to_coverage = false;
             return rhi.create_graphics_pipeline(d);
         };
-        if (auto r = assign_pipe(m_impl->refl_world_cull_back_pipe, m_impl->vk_refl_world_cull_back_pipe,
-                                 make_refl_world_pipe(rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_world_cull_back_pipe, make_refl_world_pipe(rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_world_no_cull_pipe, m_impl->vk_refl_world_no_cull_pipe,
-                                 make_refl_world_pipe(rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_world_no_cull_pipe, make_refl_world_pipe(rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_prop_cull_back_pipe, m_impl->vk_refl_prop_cull_back_pipe,
-                                 make_refl_prop_pipe(rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_prop_cull_back_pipe, make_refl_prop_pipe(rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_prop_no_cull_pipe, m_impl->vk_refl_prop_no_cull_pipe,
-                                 make_refl_prop_pipe(rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_prop_no_cull_pipe, make_refl_prop_pipe(rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_skinned_prop_cull_back_pipe, m_impl->vk_refl_skinned_prop_cull_back_pipe,
-                                 make_refl_skinned_prop_pipe(rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_skinned_prop_cull_back_pipe, make_refl_skinned_prop_pipe(rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_skinned_prop_no_cull_pipe, m_impl->vk_refl_skinned_prop_no_cull_pipe,
-                                 make_refl_skinned_prop_pipe(rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_skinned_prop_no_cull_pipe, make_refl_skinned_prop_pipe(rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
@@ -1368,75 +1296,62 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             d.alpha_to_coverage = false;
             return rhi.create_graphics_pipeline(d);
         };
-        if (auto r = assign_pipe(m_impl->refl_teeth_pipe, m_impl->vk_refl_teeth_pipe,
-                                 make_refl_special_prop_pipe(*teeth_refl_ps, false, rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_teeth_pipe, make_refl_special_prop_pipe(*teeth_refl_ps, false, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_teeth_no_cull_pipe, m_impl->vk_refl_teeth_no_cull_pipe,
-                                 make_refl_special_prop_pipe(*teeth_refl_ps, false, rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_teeth_no_cull_pipe, make_refl_special_prop_pipe(*teeth_refl_ps, false, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_teeth_skinned_pipe, m_impl->vk_refl_teeth_skinned_pipe,
-                                 make_refl_special_prop_pipe(*teeth_refl_ps, true, rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_teeth_skinned_pipe, make_refl_special_prop_pipe(*teeth_refl_ps, true, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_teeth_skinned_no_cull_pipe, m_impl->vk_refl_teeth_skinned_no_cull_pipe,
-                                 make_refl_special_prop_pipe(*teeth_refl_ps, true, rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_teeth_skinned_no_cull_pipe, make_refl_special_prop_pipe(*teeth_refl_ps, true, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eyes_pipe, m_impl->vk_refl_eyes_pipe,
-                                 make_refl_special_prop_pipe(*eyes_refl_ps, false, rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_eyes_pipe, make_refl_special_prop_pipe(*eyes_refl_ps, false, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eyes_no_cull_pipe, m_impl->vk_refl_eyes_no_cull_pipe,
-                                 make_refl_special_prop_pipe(*eyes_refl_ps, false, rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_eyes_no_cull_pipe, make_refl_special_prop_pipe(*eyes_refl_ps, false, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eyes_skinned_pipe, m_impl->vk_refl_eyes_skinned_pipe,
-                                 make_refl_special_prop_pipe(*eyes_refl_ps, true, rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_eyes_skinned_pipe, make_refl_special_prop_pipe(*eyes_refl_ps, true, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eyes_skinned_no_cull_pipe, m_impl->vk_refl_eyes_skinned_no_cull_pipe,
-                                 make_refl_special_prop_pipe(*eyes_refl_ps, true, rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_eyes_skinned_no_cull_pipe, make_refl_special_prop_pipe(*eyes_refl_ps, true, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eye_refract_pipe, m_impl->vk_refl_eye_refract_pipe,
-                                 make_refl_special_prop_pipe(*eye_refract_refl_ps, false, rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_eye_refract_pipe, make_refl_special_prop_pipe(*eye_refract_refl_ps, false, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eye_refract_no_cull_pipe, m_impl->vk_refl_eye_refract_no_cull_pipe,
-                                 make_refl_special_prop_pipe(*eye_refract_refl_ps, false, rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_eye_refract_no_cull_pipe, make_refl_special_prop_pipe(*eye_refract_refl_ps, false, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eye_refract_skinned_pipe, m_impl->vk_refl_eye_refract_skinned_pipe,
-                                 make_refl_special_prop_pipe(*eye_refract_refl_ps, true, rhi::CullMode::Back));
+        if (auto r = assign_pipe(m_impl->refl_eye_refract_skinned_pipe, make_refl_special_prop_pipe(*eye_refract_refl_ps, true, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->refl_eye_refract_skinned_no_cull_pipe,
-                                 m_impl->vk_refl_eye_refract_skinned_no_cull_pipe,
-                                 make_refl_special_prop_pipe(*eye_refract_refl_ps, true, rhi::CullMode::None));
+        if (auto r = assign_pipe(m_impl->refl_eye_refract_skinned_no_cull_pipe, make_refl_special_prop_pipe(*eye_refract_refl_ps, true, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
@@ -1453,7 +1368,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         sd.depth_write_enable = false;
         sd.depth_compare = rhi::DepthCompare::LessEqual;
         if (auto r =
-                assign_pipe(m_impl->refl_skybox_pipe, m_impl->vk_refl_skybox_pipe, rhi.create_graphics_pipeline(sd));
+                assign_pipe(m_impl->refl_skybox_pipe, rhi.create_graphics_pipeline(sd));
             !r) {
             shutdown();
             return r;
@@ -1472,18 +1387,18 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         d.depth_format = rhi::TextureFormat::Unknown;
         d.samples = rhi::SampleCount::Count1;
         d.cull_mode = rhi::CullMode::None;
-        if (auto r = assign_pipe(m_impl->tonemap_pipe, m_impl->vk_tonemap_pipe, rhi.create_graphics_pipeline(d)); !r) {
+        if (auto r = assign_pipe(m_impl->tonemap_pipe, rhi.create_graphics_pipeline(d)); !r) {
             shutdown();
             return r;
         }
         d.fragment_spirv = *tone_1x_ps;
-        if (auto r = assign_pipe(m_impl->tonemap_1x_pipe, m_impl->vk_tonemap_1x_pipe, rhi.create_graphics_pipeline(d));
+        if (auto r = assign_pipe(m_impl->tonemap_1x_pipe, rhi.create_graphics_pipeline(d));
             !r) {
             shutdown();
             return r;
         }
         d.fragment_spirv = *post_aa_ps;
-        if (auto r = assign_pipe(m_impl->post_aa_pipe, m_impl->vk_post_aa_pipe, rhi.create_graphics_pipeline(d)); !r) {
+        if (auto r = assign_pipe(m_impl->post_aa_pipe, rhi.create_graphics_pipeline(d)); !r) {
             shutdown();
             return r;
         }
@@ -1497,23 +1412,20 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         bd.cull_mode = rhi::CullMode::None;
         bd.blend_mode = rhi::BlendMode::Opaque;
         bd.fragment_spirv = *bloom_prefilter_ps;
-        if (auto r = assign_pipe(m_impl->bloom_prefilter_pipe, m_impl->vk_bloom_prefilter_pipe,
-                                 rhi.create_graphics_pipeline(bd));
+        if (auto r = assign_pipe(m_impl->bloom_prefilter_pipe, rhi.create_graphics_pipeline(bd));
             !r) {
             shutdown();
             return r;
         }
         bd.fragment_spirv = *bloom_downsample_ps;
-        if (auto r = assign_pipe(m_impl->bloom_downsample_pipe, m_impl->vk_bloom_downsample_pipe,
-                                 rhi.create_graphics_pipeline(bd));
+        if (auto r = assign_pipe(m_impl->bloom_downsample_pipe, rhi.create_graphics_pipeline(bd));
             !r) {
             shutdown();
             return r;
         }
         bd.blend_mode = rhi::BlendMode::Additive;
         bd.fragment_spirv = *bloom_upsample_ps;
-        if (auto r = assign_pipe(m_impl->bloom_upsample_pipe, m_impl->vk_bloom_upsample_pipe,
-                                 rhi.create_graphics_pipeline(bd));
+        if (auto r = assign_pipe(m_impl->bloom_upsample_pipe, rhi.create_graphics_pipeline(bd));
             !r) {
             shutdown();
             return r;
@@ -1543,42 +1455,36 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
             return rhi.create_graphics_pipeline(sd);
         };
         if (auto r = assign_pipe(
-                m_impl->shadow_world_pipe, m_impl->vk_shadow_world_pipe,
-                make_shadow_pipe(m_impl->shadow_world_vs_spv, {}, world_bindings, world_attrs, rhi::CullMode::Back));
+                m_impl->shadow_world_pipe, make_shadow_pipe(m_impl->shadow_world_vs_spv, {}, world_bindings, world_attrs, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->shadow_world_at_pipe, m_impl->vk_shadow_world_at_pipe,
-                                 make_shadow_pipe(m_impl->shadow_world_vs_spv, m_impl->shadow_at_world_ps_spv,
+        if (auto r = assign_pipe(m_impl->shadow_world_at_pipe, make_shadow_pipe(m_impl->shadow_world_vs_spv, m_impl->shadow_at_world_ps_spv,
                                                   world_bindings, world_attrs, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
         if (auto r = assign_pipe(
-                m_impl->shadow_prop_pipe, m_impl->vk_shadow_prop_pipe,
-                make_shadow_pipe(m_impl->shadow_prop_vs_spv, {}, prop_bindings, prop_attrs, rhi::CullMode::Back));
+                m_impl->shadow_prop_pipe, make_shadow_pipe(m_impl->shadow_prop_vs_spv, {}, prop_bindings, prop_attrs, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->shadow_prop_at_pipe, m_impl->vk_shadow_prop_at_pipe,
-                                 make_shadow_pipe(m_impl->shadow_prop_vs_spv, m_impl->shadow_at_prop_ps_spv,
+        if (auto r = assign_pipe(m_impl->shadow_prop_at_pipe, make_shadow_pipe(m_impl->shadow_prop_vs_spv, m_impl->shadow_at_prop_ps_spv,
                                                   prop_bindings, prop_attrs, rhi::CullMode::None));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->shadow_prop_skinned_pipe, m_impl->vk_shadow_prop_skinned_pipe,
-                                 make_shadow_pipe(m_impl->shadow_prop_skinned_vs_spv, {}, skinned_prop_bindings,
+        if (auto r = assign_pipe(m_impl->shadow_prop_skinned_pipe, make_shadow_pipe(m_impl->shadow_prop_skinned_vs_spv, {}, skinned_prop_bindings,
                                                   skinned_prop_attrs, rhi::CullMode::Back));
             !r) {
             shutdown();
             return r;
         }
-        if (auto r = assign_pipe(m_impl->shadow_prop_skinned_at_pipe, m_impl->vk_shadow_prop_skinned_at_pipe,
-                                 make_shadow_pipe(m_impl->shadow_prop_skinned_vs_spv, m_impl->shadow_at_prop_ps_spv,
+        if (auto r = assign_pipe(m_impl->shadow_prop_skinned_at_pipe, make_shadow_pipe(m_impl->shadow_prop_skinned_vs_spv, m_impl->shadow_at_prop_ps_spv,
                                                   skinned_prop_bindings, skinned_prop_attrs, rhi::CullMode::None));
             !r) {
             shutdown();
@@ -1588,32 +1494,28 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         // Froxel volumetric compute pipelines
         rhi::ComputePipelineDesc fi_desc{};
         fi_desc.compute_spirv = *froxel_inject_cs;
-        if (auto r = assign_pipe(m_impl->froxel_inject_pipe, m_impl->vk_froxel_inject_pipe,
-                                 rhi.create_compute_pipeline(fi_desc));
+        if (auto r = assign_pipe(m_impl->froxel_inject_pipe, rhi.create_compute_pipeline(fi_desc));
             !r) {
             shutdown();
             return r;
         }
         rhi::ComputePipelineDesc fn_desc{};
         fn_desc.compute_spirv = *froxel_integrate_cs;
-        if (auto r = assign_pipe(m_impl->froxel_integrate_pipe, m_impl->vk_froxel_integrate_pipe,
-                                 rhi.create_compute_pipeline(fn_desc));
+        if (auto r = assign_pipe(m_impl->froxel_integrate_pipe, rhi.create_compute_pipeline(fn_desc));
             !r) {
             shutdown();
             return r;
         }
         rhi::ComputePipelineDesc dfm_desc{};
         dfm_desc.compute_spirv = *depth_froxel_max_cs;
-        if (auto r = assign_pipe(m_impl->depth_froxel_max_pipe, m_impl->vk_depth_froxel_max_pipe,
-                                 rhi.create_compute_pipeline(dfm_desc));
+        if (auto r = assign_pipe(m_impl->depth_froxel_max_pipe, rhi.create_compute_pipeline(dfm_desc));
             !r) {
             shutdown();
             return r;
         }
         rhi::ComputePipelineDesc dfm1x_desc{};
         dfm1x_desc.compute_spirv = *depth_froxel_max_1x_cs;
-        if (auto r = assign_pipe(m_impl->depth_froxel_max_1x_pipe, m_impl->vk_depth_froxel_max_1x_pipe,
-                                 rhi.create_compute_pipeline(dfm1x_desc));
+        if (auto r = assign_pipe(m_impl->depth_froxel_max_1x_pipe, rhi.create_compute_pipeline(dfm1x_desc));
             !r) {
             shutdown();
             return r;
@@ -1621,35 +1523,30 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         if (bloom_spd_cs) {
             rhi::ComputePipelineDesc bspd_cs{};
             bspd_cs.compute_spirv = *bloom_spd_cs;
-            if (auto r = assign_pipe(m_impl->bloom_spd_cs_pipe, m_impl->vk_bloom_spd_cs_pipe,
-                                     rhi.create_compute_pipeline(bspd_cs));
+            if (auto r = assign_pipe(m_impl->bloom_spd_cs_pipe, rhi.create_compute_pipeline(bspd_cs));
                 !r) {
                 log::warn("Failed to create bloom_spd_cs pipeline ({}); falling back to multi-pass compute bloom",
                           r.error().message);
                 m_impl->bloom_spd_cs_pipe = {};
-                m_impl->vk_bloom_spd_cs_pipe = VK_NULL_HANDLE;
             }
         }
         rhi::ComputePipelineDesc bp_cs{};
         bp_cs.compute_spirv = *bloom_prefilter_cs;
-        if (auto r = assign_pipe(m_impl->bloom_prefilter_cs_pipe, m_impl->vk_bloom_prefilter_cs_pipe,
-                                 rhi.create_compute_pipeline(bp_cs));
+        if (auto r = assign_pipe(m_impl->bloom_prefilter_cs_pipe, rhi.create_compute_pipeline(bp_cs));
             !r) {
             shutdown();
             return r;
         }
         rhi::ComputePipelineDesc bd_cs{};
         bd_cs.compute_spirv = *bloom_downsample_cs;
-        if (auto r = assign_pipe(m_impl->bloom_downsample_cs_pipe, m_impl->vk_bloom_downsample_cs_pipe,
-                                 rhi.create_compute_pipeline(bd_cs));
+        if (auto r = assign_pipe(m_impl->bloom_downsample_cs_pipe, rhi.create_compute_pipeline(bd_cs));
             !r) {
             shutdown();
             return r;
         }
         rhi::ComputePipelineDesc bu_cs{};
         bu_cs.compute_spirv = *bloom_upsample_cs;
-        if (auto r = assign_pipe(m_impl->bloom_upsample_cs_pipe, m_impl->vk_bloom_upsample_cs_pipe,
-                                 rhi.create_compute_pipeline(bu_cs));
+        if (auto r = assign_pipe(m_impl->bloom_upsample_cs_pipe, rhi.create_compute_pipeline(bu_cs));
             !r) {
             shutdown();
             return r;
@@ -1664,15 +1561,13 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         gd.samples = rhi::SampleCount::Count1;
         gd.cull_mode = rhi::CullMode::None;
         gd.blend_mode = rhi::BlendMode::Opaque;
-        if (auto r = assign_pipe(m_impl->godray_screen_pipe, m_impl->vk_godray_screen_pipe,
-                                 rhi.create_graphics_pipeline(gd));
+        if (auto r = assign_pipe(m_impl->godray_screen_pipe, rhi.create_graphics_pipeline(gd));
             !r) {
             shutdown();
             return r;
         }
         gd.fragment_spirv = *godray_screen_1x_ps;
-        if (auto r = assign_pipe(m_impl->godray_screen_1x_pipe, m_impl->vk_godray_screen_1x_pipe,
-                                 rhi.create_graphics_pipeline(gd));
+        if (auto r = assign_pipe(m_impl->godray_screen_1x_pipe, rhi.create_graphics_pipeline(gd));
             !r) {
             shutdown();
             return r;
@@ -1685,8 +1580,7 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         gc.samples = rhi::SampleCount::Count1;
         gc.cull_mode = rhi::CullMode::None;
         gc.blend_mode = rhi::BlendMode::Additive;
-        if (auto r = assign_pipe(m_impl->godray_composite_pipe, m_impl->vk_godray_composite_pipe,
-                                 rhi.create_graphics_pipeline(gc));
+        if (auto r = assign_pipe(m_impl->godray_composite_pipe, rhi.create_graphics_pipeline(gc));
             !r) {
             shutdown();
             return r;
@@ -1699,15 +1593,13 @@ VoidResult WorldRenderer::initialize(rhi::vk::VkDeviceContext& rhi, const std::f
         vc.samples = rhi::SampleCount::Count1;
         vc.cull_mode = rhi::CullMode::None;
         vc.blend_mode = rhi::BlendMode::PremultVolumetric;
-        if (auto r = assign_pipe(m_impl->vol_composite_pipe, m_impl->vk_vol_composite_pipe,
-                                 rhi.create_graphics_pipeline(vc));
+        if (auto r = assign_pipe(m_impl->vol_composite_pipe, rhi.create_graphics_pipeline(vc));
             !r) {
             shutdown();
             return r;
         }
         vc.fragment_spirv = *vol_composite_1x_ps;
-        if (auto r = assign_pipe(m_impl->vol_composite_1x_pipe, m_impl->vk_vol_composite_1x_pipe,
-                                 rhi.create_graphics_pipeline(vc));
+        if (auto r = assign_pipe(m_impl->vol_composite_1x_pipe, rhi.create_graphics_pipeline(vc));
             !r) {
             shutdown();
             return r;
@@ -1903,13 +1795,11 @@ void WorldRenderer::shutdown() {
         m_impl->particle_instances_buffer = {};
     }
     m_impl->particle_instances_mapped = nullptr;
-    m_impl->vk_particle_instances_buf = VK_NULL_HANDLE;
     if (m_impl->indirect_cmds_buffer.is_valid()) {
         m_impl->rhi->destroy_buffer(m_impl->indirect_cmds_buffer);
         m_impl->indirect_cmds_buffer = {};
     }
     m_impl->indirect_cmds_mapped = nullptr;
-    m_impl->vk_indirect_cmds_buf = VK_NULL_HANDLE;
     if (m_impl->prop_draws_buffer.is_valid()) {
         m_impl->rhi->destroy_buffer(m_impl->prop_draws_buffer);
         m_impl->prop_draws_buffer = {};

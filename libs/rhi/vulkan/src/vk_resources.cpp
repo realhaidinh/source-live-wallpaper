@@ -152,9 +152,10 @@ uint32_t VkDeviceContext::Impl::allocate_cubemap_index() {
     return next_cubemap_index++;
 }
 
-VoidResult VkDeviceContext::readback_texture_bgra8(TextureHandle handle, VkImageLayout current_layout,
+VoidResult VkDeviceContext::readback_texture_bgra8(TextureHandle handle, ImageLayout current_layout_rhi,
                                                    std::vector<uint8_t>& out_bgra8, uint32_t& out_width,
                                                    uint32_t& out_height) {
+    const VkImageLayout current_layout = to_vk_image_layout(current_layout_rhi);
 
     if (!handle.is_valid() || handle.index >= m_impl->textures.size()) {
         return make_error(ErrorCode::InvalidFormat, "readback_texture_bgra8 received invalid texture handle");
@@ -626,10 +627,12 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
     slot.generation += 1u;
     slot.alive = true;
     slot.is_cubemap = desc.is_cubemap;
+    slot.is_swapchain = false;
     slot.image = vk_img;
     slot.view = vk_view;
     slot.allocation = vma_alloc;
     slot.format = vk_fmt;
+    slot.rhi_format = desc.format;
     slot.usage = img_info.usage;
     slot.samples = img_info.samples;
     slot.width = img_info.extent.width;
@@ -642,7 +645,7 @@ Result<TextureHandle> VkDeviceContext::create_texture(const TextureDesc& desc,
 void VkDeviceContext::destroy_texture(TextureHandle handle) {
     if (!handle.is_valid() || handle.index >= m_impl->textures.size()) return;
     TextureSlot& slot = m_impl->textures[handle.index];
-    if (!slot.alive || slot.generation != handle.generation) return;
+    if (!slot.alive || slot.generation != handle.generation || slot.is_swapchain) return;
     if (slot.bindless_index != k_invalid_bindless_index) {
         if (slot.is_cubemap) {
             m_impl->free_cubemap_indices.push_back(slot.bindless_index);
@@ -670,6 +673,13 @@ void* VkDeviceContext::get_buffer_mapped_ptr(BufferHandle handle) const noexcept
     if (!handle.is_valid() || handle.index >= m_impl->buffers.size()) return nullptr;
     const auto& s = m_impl->buffers[handle.index];
     return (s.alive && s.generation == handle.generation) ? s.mapped_ptr : nullptr;
+}
+
+TextureInfo VkDeviceContext::get_texture_info(TextureHandle handle) const noexcept {
+    if (!handle.is_valid() || handle.index >= m_impl->textures.size()) return {};
+    const auto& s = m_impl->textures[handle.index];
+    if (!s.alive || s.generation != handle.generation) return {};
+    return TextureInfo{ s.width, s.height, s.mip_levels, s.rhi_format, s.bindless_index };
 }
 
 VkTextureInfo VkDeviceContext::get_vk_texture(TextureHandle handle) const noexcept {
@@ -988,7 +998,7 @@ void VkDeviceContext::bind_global_rw_texture_2d_float(uint32_t slot, TextureHand
     vkUpdateDescriptorSets(m_impl->device, 1u, &write, 0, nullptr);
 }
 
-Result<AccelerationStructureHandle> VkDeviceContext::create_acceleration_structure(VkAccelerationStructureTypeKHR type,
+Result<AccelerationStructureHandle> VkDeviceContext::create_acceleration_structure(AccelerationStructureType type,
                                                                                    uint64_t size_bytes,
                                                                                    std::string_view /*debug_name*/) {
     if (!m_impl || (!m_impl->supports_ray_query && !m_impl->supports_ray_tracing) ||
@@ -1017,7 +1027,7 @@ Result<AccelerationStructureHandle> VkDeviceContext::create_acceleration_structu
     as_info.buffer = vk_buf;
     as_info.offset = 0;
     as_info.size = size_bytes;
-    as_info.type = type;
+    as_info.type = to_vk_as_type(type);
 
     VkAccelerationStructureKHR vk_as = VK_NULL_HANDLE;
     res = vkCreateAccelerationStructureKHR(m_impl->device, &as_info, nullptr, &vk_as);
@@ -1067,6 +1077,46 @@ void VkDeviceContext::destroy_acceleration_structure(AccelerationStructureHandle
     slot.device_address = 0;
     slot.size_bytes = 0;
     slot.alive = false;
+}
+
+AccelerationStructureBuildSizes
+VkDeviceContext::get_acceleration_structure_build_sizes(const AccelerationStructureBuildDesc& desc,
+                                                        std::span<const uint32_t> max_primitive_counts) const noexcept {
+    if (!m_impl || m_impl->device == VK_NULL_HANDLE || !vkGetAccelerationStructureBuildSizesKHR ||
+        desc.geometries.empty() || desc.geometries.size() != max_primitive_counts.size()) {
+        return {};
+    }
+
+    constexpr size_t k_stack_cap = 32u;
+    std::array<VkAccelerationStructureGeometryKHR, k_stack_cap> geom_stack{};
+    std::vector<VkAccelerationStructureGeometryKHR> geom_heap;
+    VkAccelerationStructureGeometryKHR* geom_ptr = geom_stack.data();
+    if (desc.geometries.size() > k_stack_cap) {
+        geom_heap.resize(desc.geometries.size());
+        geom_ptr = geom_heap.data();
+    }
+    for (size_t i = 0; i < desc.geometries.size(); ++i) {
+        geom_ptr[i] = to_vk_as_geometry(desc.geometries[i]);
+    }
+
+    VkAccelerationStructureBuildGeometryInfoKHR binfo{
+        VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR
+    };
+    binfo.type = to_vk_as_type(desc.type);
+    binfo.flags = to_vk_as_build_flags(desc.flags);
+    binfo.mode = to_vk_as_build_mode(desc.mode);
+    binfo.geometryCount = static_cast<uint32_t>(desc.geometries.size());
+    binfo.pGeometries = geom_ptr;
+
+    VkAccelerationStructureBuildSizesInfoKHR sizes{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
+    vkGetAccelerationStructureBuildSizesKHR(m_impl->device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &binfo,
+                                            max_primitive_counts.data(), &sizes);
+
+    return AccelerationStructureBuildSizes{
+        sizes.accelerationStructureSize,
+        sizes.updateScratchSize,
+        sizes.buildScratchSize,
+    };
 }
 
 VkDeviceAddress VkDeviceContext::get_buffer_device_address(BufferHandle handle) const noexcept {

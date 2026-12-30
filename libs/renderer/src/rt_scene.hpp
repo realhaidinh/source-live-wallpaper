@@ -1,12 +1,11 @@
 #pragma once
 
 #include "slw/core/error.hpp"
-#include "slw/rhi/vulkan/vk_device.hpp"
+#include "slw/rhi/device.hpp"
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/mat4x4.hpp>
 #include <glm/vec3.hpp>
-#include <volk.h>
 
 #include <array>
 #include <cstdint>
@@ -68,12 +67,12 @@ struct RtGeometryMetaGpu {
 };
 static_assert(sizeof(RtGeometryMetaGpu) == 64);
 
-[[nodiscard]] inline VkGeometryFlagsKHR make_rt_geometry_flags(bool alpha_test) noexcept {
-    return alpha_test ? VkGeometryFlagsKHR{ 0u } : VK_GEOMETRY_OPAQUE_BIT_KHR;
+[[nodiscard]] inline uint32_t make_rt_geometry_flags(bool alpha_test) noexcept {
+    return alpha_test ? rhi::k_as_geom_none : rhi::k_as_geom_opaque;
 }
 
 [[nodiscard]] inline RtGeometryMetaGpu pack_rt_geometry_meta(uint32_t first_index, uint32_t vertex_offset,
-                                                             uint32_t base_tex_index, VkIndexType index_type,
+                                                             uint32_t base_tex_index, rhi::IndexType index_type,
                                                              bool alpha_test, uint32_t base_tex2_index = 0u,
                                                              uint32_t lightmap_or_light_entry = 0u,
                                                              uint32_t mat_flags = 0u, float alpha_test_ref = 0.5f,
@@ -81,7 +80,7 @@ static_assert(sizeof(RtGeometryMetaGpu) == 64);
                                                              glm::vec4 self_illum_tint = glm::vec4(1.0f, 1.0f, 1.0f,
                                                                                                    0.0f)) noexcept {
     uint32_t flags = 0u;
-    if (index_type == VK_INDEX_TYPE_UINT16) flags |= k_rt_geom_flag_index_u16;
+    if (index_type == rhi::IndexType::Uint16) flags |= k_rt_geom_flag_index_u16;
     if (alpha_test) flags |= k_rt_geom_flag_alpha_test;
     return RtGeometryMetaGpu{
         first_index, vertex_offset, base_tex_index, base_tex2_index, lightmap_or_light_entry,
@@ -89,19 +88,19 @@ static_assert(sizeof(RtGeometryMetaGpu) == 64);
     };
 }
 
-[[nodiscard]] inline VkMemoryBarrier2 make_tlas_to_rt_shader_barrier() noexcept {
-    VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-    barrier.srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-    barrier.srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
-    barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+[[nodiscard]] inline rhi::GlobalMemoryBarrier make_tlas_to_rt_shader_barrier() noexcept {
+    rhi::GlobalMemoryBarrier barrier{};
+    barrier.src_stage = rhi::k_stage_accel_struct_build;
+    barrier.src_access = rhi::k_access_accel_struct_write;
+    barrier.dst_stage = rhi::k_stage_ray_tracing_shader;
+    barrier.dst_access = rhi::k_access_accel_struct_read;
     return barrier;
 }
 
-[[nodiscard]] inline VkTransformMatrixKHR build_tlas_transform(const glm::vec3& pos, const glm::quat& rot) noexcept {
+[[nodiscard]] inline rhi::TransformMatrix3x4 build_tlas_transform(const glm::vec3& pos, const glm::quat& rot) noexcept {
     const glm::mat3 r = glm::mat3_cast(rot);
-    VkTransformMatrixKHR out{};
-    // glm::mat3 is column-major (r[col][row]); VkTransformMatrixKHR is row-major 3x4.
+    rhi::TransformMatrix3x4 out{};
+    // glm::mat3 is column-major (r[col][row]); TransformMatrix3x4 is row-major 3x4.
     out.matrix[0][0] = r[0][0];
     out.matrix[0][1] = r[1][0];
     out.matrix[0][2] = r[2][0];
@@ -119,9 +118,9 @@ static_assert(sizeof(RtGeometryMetaGpu) == 64);
     return out;
 }
 
-[[nodiscard]] inline VkTransformMatrixKHR build_tlas_transform(const glm::mat4& m) noexcept {
-    VkTransformMatrixKHR out{};
-    // glm::mat4 is column-major (m[col][row]); VkTransformMatrixKHR is row-major 3x4.
+[[nodiscard]] inline rhi::TransformMatrix3x4 build_tlas_transform(const glm::mat4& m) noexcept {
+    rhi::TransformMatrix3x4 out{};
+    // glm::mat4 is column-major (m[col][row]); TransformMatrix3x4 is row-major 3x4.
     for (int row = 0; row < 3; ++row) {
         for (int col = 0; col < 4; ++col) {
             out.matrix[row][col] = m[col][row];
@@ -130,15 +129,15 @@ static_assert(sizeof(RtGeometryMetaGpu) == 64);
     return out;
 }
 
-[[nodiscard]] inline VkAccelerationStructureBuildRangeInfoKHR
+[[nodiscard]] inline rhi::AccelerationStructureBuildRange
 compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t vertex_offset,
-                      VkIndexType index_type) noexcept {
-    const uint32_t index_stride = (index_type == VK_INDEX_TYPE_UINT16) ? 2u : 4u;
-    VkAccelerationStructureBuildRangeInfoKHR range{};
-    range.primitiveCount = index_count / 3u;
-    range.primitiveOffset = first_index * index_stride;
-    range.firstVertex = vertex_offset;
-    range.transformOffset = 0u;
+                      rhi::IndexType index_type) noexcept {
+    const uint32_t index_stride = (index_type == rhi::IndexType::Uint16) ? 2u : 4u;
+    rhi::AccelerationStructureBuildRange range{};
+    range.primitive_count = index_count / 3u;
+    range.primitive_offset = first_index * index_stride;
+    range.first_vertex = vertex_offset;
+    range.transform_offset = 0u;
     return range;
 }
 
@@ -156,13 +155,12 @@ compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t verte
     return { width > 1u ? ((width + 1u) / 2u) : 1u, height > 1u ? ((height + 1u) / 2u) : 1u };
 }
 
-[[nodiscard]] inline VkMemoryBarrier2 make_skin_to_blas_barrier() noexcept {
-    VkMemoryBarrier2 barrier{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-    barrier.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
-    // vertexData build input reads require SHADER_READ_BIT; AS update reads require ACCELERATION_STRUCTURE_READ_BIT_KHR.
-    barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+[[nodiscard]] inline rhi::GlobalMemoryBarrier make_skin_to_blas_barrier() noexcept {
+    rhi::GlobalMemoryBarrier barrier{};
+    barrier.src_stage = rhi::k_stage_compute_shader;
+    barrier.src_access = rhi::k_access_shader_storage_write;
+    barrier.dst_stage = rhi::k_stage_accel_struct_build;
+    barrier.dst_access = rhi::k_access_shader_read | rhi::k_access_accel_struct_read;
     return barrier;
 }
 
@@ -284,14 +282,14 @@ struct RtStaticSceneInput {
     rhi::BufferHandle world_vb{};
     rhi::BufferHandle world_ib{};
     uint32_t world_vertex_count = 0u;
-    VkIndexType world_index_type = VK_INDEX_TYPE_UINT32;
+    rhi::IndexType world_index_type = rhi::IndexType::Uint32;
     std::vector<RtBatchRange> static_world_batches;
     std::vector<RtDynamicBrushInput> dynamic_brushes;
 
     rhi::BufferHandle prop_vb{};
     rhi::BufferHandle prop_ib{};
     uint32_t prop_vertex_count = 0u;
-    VkIndexType prop_index_type = VK_INDEX_TYPE_UINT32;
+    rhi::IndexType prop_index_type = rhi::IndexType::Uint32;
     std::vector<RtRigidPropInstanceInput> rigid_props;
 
     rhi::BufferHandle skinned_vb{};
@@ -342,7 +340,7 @@ public:
     RtScene(const RtScene&) = delete;
     RtScene& operator=(const RtScene&) = delete;
 
-    [[nodiscard]] VoidResult initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir);
+    [[nodiscard]] VoidResult initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir);
     void shutdown();
 
     [[nodiscard]] VoidResult build_static(const RtStaticSceneInput& input);
@@ -353,21 +351,21 @@ public:
 
     // Records rt_skin_cs, dynamic skinned BLAS builds/refits, TLAS build, and Sync2 barriers.
     // Returns false if no valid TLAS instances were built for this frame.
-    [[nodiscard]] bool record_frame_update(VkCommandBuffer cmd, uint32_t ring_slot, const RtFrameUpdateInput& input);
+    [[nodiscard]] bool record_frame_update(rhi::ICommandList& cmd, uint32_t ring_slot, const RtFrameUpdateInput& input);
 
 private:
-    static constexpr uint32_t k_ring_slots = rhi::vk::k_rt_ring_slots;
+    static constexpr uint32_t k_ring_slots = rhi::k_rt_ring_slots;
 
     struct DynamicBrushBlas {
         uint32_t entity_id = 0u;
         rhi::AccelerationStructureHandle blas{};
-        VkDeviceAddress address = 0;
+        rhi::DeviceAddress address = 0;
         uint32_t instance_meta_index = 0u;
     };
 
     struct DynamicRigidPropRef {
         uint32_t entity_id = 0u;
-        VkDeviceAddress blas_address = 0;
+        rhi::DeviceAddress blas_address = 0;
         uint32_t instance_meta_index = 0u;
         uint32_t body_part_index = UINT32_MAX;
         uint32_t sub_model_index = 0u;
@@ -383,15 +381,14 @@ private:
         uint32_t instance_meta_index = 0u;
         std::vector<RtSkinnedSubBatch> batches;
         std::array<rhi::AccelerationStructureHandle, k_ring_slots> blas{};
-        std::array<VkDeviceAddress, k_ring_slots> blas_address{};
+        std::array<rhi::DeviceAddress, k_ring_slots> blas_address{};
         std::array<uint64_t, k_ring_slots> built_topo_hash{};
         uint64_t build_scratch_size = 0u;
         uint64_t update_scratch_size = 0u;
     };
 
-    rhi::vk::VkDeviceContext* m_rhi = nullptr;
+    rhi::IDevice* m_rhi = nullptr;
     rhi::PipelineHandle m_rt_skin_pipe{};
-    VkPipeline m_vk_rt_skin_pipe = VK_NULL_HANDLE;
 
     // Static BLASes (built once per scene)
     rhi::AccelerationStructureHandle m_static_world_blas{};
@@ -402,14 +399,14 @@ private:
     std::unordered_map<uint32_t, std::vector<DynamicRigidPropRef>> m_dynamic_prop_lookup;
 
     // Precomputed static TLAS instances (world + static rigid props)
-    std::vector<VkAccelerationStructureInstanceKHR> m_static_instances;
+    std::vector<rhi::AccelerationStructureInstance> m_static_instances;
 
     // Skinned character RT state (3-slot ring buffered)
     rhi::BufferHandle m_skinned_rt_ib{};
-    VkDeviceAddress m_skinned_ib_addr = 0;
+    rhi::DeviceAddress m_skinned_ib_addr = 0;
     uint32_t m_total_rt_skinned_vertices = 0u;
     std::array<rhi::BufferHandle, k_ring_slots> m_skinned_rt_pos_buffers{};
-    std::array<VkDeviceAddress, k_ring_slots> m_skinned_rt_pos_addrs{};
+    std::array<rhi::DeviceAddress, k_ring_slots> m_skinned_rt_pos_addrs{};
     std::vector<SkinnedEntityRt> m_skinned_entities;
     std::unordered_map<uint32_t, size_t> m_skinned_lookup;
 
@@ -417,16 +414,16 @@ private:
     uint32_t m_max_tlas_instances = 0u;
     std::array<rhi::AccelerationStructureHandle, k_ring_slots> m_tlas{};
     std::array<rhi::BufferHandle, k_ring_slots> m_tlas_instance_buffers{};
-    std::array<VkAccelerationStructureInstanceKHR*, k_ring_slots> m_tlas_instance_mapped{};
-    std::array<VkDeviceAddress, k_ring_slots> m_tlas_instance_addrs{};
+    std::array<rhi::AccelerationStructureInstance*, k_ring_slots> m_tlas_instance_mapped{};
+    std::array<rhi::DeviceAddress, k_ring_slots> m_tlas_instance_addrs{};
     std::array<rhi::BufferHandle, k_ring_slots> m_scratch_buffers{};
-    std::array<VkDeviceAddress, k_ring_slots> m_scratch_addrs{};
+    std::array<rhi::DeviceAddress, k_ring_slots> m_scratch_addrs{};
     uint64_t m_scratch_buffer_size = 0u;
 
     // Reusable per-frame scratch vectors (zero per-frame heap allocations)
-    std::vector<VkAccelerationStructureGeometryKHR> m_scratch_geoms;
-    std::vector<VkAccelerationStructureBuildRangeInfoKHR> m_scratch_ranges;
-    std::vector<VkAccelerationStructureInstanceKHR> m_scratch_instances;
+    std::vector<rhi::AccelerationStructureGeometryDesc> m_scratch_geoms;
+    std::vector<rhi::AccelerationStructureBuildRange> m_scratch_ranges;
+    std::vector<rhi::AccelerationStructureInstance> m_scratch_instances;
 
     // Static 3D skybox BLAS/TLAS (bound at g_tlas[3])
     rhi::AccelerationStructureHandle m_sky3d_world_blas{};

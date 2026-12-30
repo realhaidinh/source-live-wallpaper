@@ -19,10 +19,12 @@ struct BufferTag {};
 struct TextureTag {};
 struct PipelineTag {};
 struct AccelerationStructureTag {};
+struct QueryPoolTag {};
 
 using BufferHandle = Handle<BufferTag>;
 using TextureHandle = Handle<TextureTag>;
 using PipelineHandle = Handle<PipelineTag>;
 using AccelerationStructureHandle = Handle<AccelerationStructureTag>;
+using QueryPoolHandle = Handle<QueryPoolTag>;
 
 } // namespace slw::rhi

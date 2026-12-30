@@ -20,14 +20,14 @@ RtPipeline::~RtPipeline() {
     shutdown();
 }
 
-VoidResult RtPipeline::initialize(rhi::vk::VkDeviceContext& rhi, const std::filesystem::path& shader_dir) {
+VoidResult RtPipeline::initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir) {
     shutdown();
     m_rhi = &rhi;
     if (!rhi.supports_ray_tracing()) {
         return {};
     }
 
-    auto spv = rhi::vk::load_spirv_file(shader_dir / "rt_pipeline_lib.spv");
+    auto spv = rhi::load_spirv_file(shader_dir / "rt_pipeline_lib.spv");
     if (!spv) {
         return std::unexpected(spv.error());
     }
@@ -117,7 +117,6 @@ VoidResult RtPipeline::initialize(rhi::vk::VkDeviceContext& rhi, const std::file
         return std::unexpected(pipe_res.error());
     }
     m_pipeline = *pipe_res;
-    m_vk_pipeline = rhi.get_vk_pipeline(m_pipeline);
 
     const rhi::RtPipelineProperties props = rhi.rt_pipeline_properties();
     const rhi::SbtLayout layout = rhi::compute_sbt_layout(props, k_raygen_count, k_miss_count, k_hit_count);
@@ -157,7 +156,7 @@ VoidResult RtPipeline::initialize(rhi::vk::VkDeviceContext& rhi, const std::file
     }
     m_sbt_buffer = *sbt_res;
 
-    const VkDeviceAddress raw_sbt_base = rhi.get_buffer_device_address(m_sbt_buffer);
+    const rhi::DeviceAddress raw_sbt_base = rhi.get_buffer_device_address(m_sbt_buffer);
     const uint32_t base_pad = rhi::compute_sbt_base_padding(raw_sbt_base, base_align);
     void* mapped = rhi.get_buffer_mapped_ptr(m_sbt_buffer);
     if (!mapped) {
@@ -167,17 +166,17 @@ VoidResult RtPipeline::initialize(rhi::vk::VkDeviceContext& rhi, const std::file
     std::memset(mapped, 0, sbt_desc.size_bytes);
     std::memcpy(static_cast<std::byte*>(mapped) + base_pad, sbt_bytes.data(), sbt_bytes.size());
 
-    const VkDeviceAddress sbt_base = raw_sbt_base + base_pad;
+    const rhi::DeviceAddress sbt_base = raw_sbt_base + base_pad;
     for (uint32_t i = 0; i < k_raygen_count; ++i) {
-        m_raygen_regions[i].deviceAddress = sbt_base + layout.raygen_region_offset + i * layout.raygen_entry_stride;
+        m_raygen_regions[i].device_address = sbt_base + layout.raygen_region_offset + i * layout.raygen_entry_stride;
         m_raygen_regions[i].stride = layout.raygen_entry_stride;
         m_raygen_regions[i].size = layout.raygen_entry_stride;
     }
-    m_miss_region.deviceAddress = sbt_base + layout.miss_region_offset;
+    m_miss_region.device_address = sbt_base + layout.miss_region_offset;
     m_miss_region.stride = layout.handle_stride;
     m_miss_region.size = layout.miss_region_size;
 
-    m_hit_region.deviceAddress = sbt_base + layout.hit_region_offset;
+    m_hit_region.device_address = sbt_base + layout.hit_region_offset;
     m_hit_region.stride = layout.handle_stride;
     m_hit_region.size = layout.hit_region_size;
 
@@ -198,63 +197,48 @@ void RtPipeline::shutdown() {
             m_pipeline = {};
         }
     }
-    m_vk_pipeline = VK_NULL_HANDLE;
     m_rhi = nullptr;
 }
 
-void RtPipeline::cmd_trace_with_raygen(VkCommandBuffer cmd, uint32_t raygen_index, uint32_t width, uint32_t height,
+void RtPipeline::cmd_trace_with_raygen(rhi::ICommandList& cmd, uint32_t raygen_index, uint32_t width, uint32_t height,
                                        const RtTracePushConstantsGpu& pc) const {
-    if (!m_rhi || m_vk_pipeline == VK_NULL_HANDLE || cmd == VK_NULL_HANDLE || width == 0u || height == 0u ||
-        raygen_index >= k_raygen_count) {
+    if (!m_rhi || !m_pipeline.is_valid() || width == 0u || height == 0u || raygen_index >= k_raygen_count) {
         return;
     }
-    const VkPipelineLayout layout = m_rhi->rt_pipeline_layout();
-    const VkDescriptorSet set0 = m_rhi->bindless_descriptor_set();
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, m_vk_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout, 0u, 1u, &set0, 0u, nullptr);
+    cmd.bind_pipeline(rhi::PipelineBindPoint::RayTracing, m_pipeline);
+    cmd.bind_global_descriptors(rhi::PipelineBindPoint::RayTracing);
     alignas(16) std::byte pc_bytes[sizeof(DdgiTracePushConstantsGpu)]{};
     std::memcpy(pc_bytes, &pc, sizeof(pc));
-    vkCmdPushConstants(cmd, layout,
-                       VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
-                           VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR,
-                       0u, sizeof(pc_bytes), pc_bytes);
-    vkCmdTraceRaysKHR(cmd, &m_raygen_regions[raygen_index], &m_miss_region, &m_hit_region, &m_callable_region, width,
-                      height, 1u);
+    cmd.push_constants(rhi::PipelineBindPoint::RayTracing, rhi::k_shader_stage_all_ray_tracing, 0u, sizeof(pc_bytes),
+                       pc_bytes);
+    cmd.trace_rays(m_raygen_regions[raygen_index], m_miss_region, m_hit_region, m_callable_region, width, height, 1u);
 }
 
-void RtPipeline::cmd_trace_contact_shadow(VkCommandBuffer cmd, uint32_t width, uint32_t height,
+void RtPipeline::cmd_trace_contact_shadow(rhi::ICommandList& cmd, uint32_t width, uint32_t height,
                                           const RtTracePushConstantsGpu& pc) const {
     cmd_trace_with_raygen(cmd, 0u, width, height, pc);
 }
 
-void RtPipeline::cmd_trace_opaque_reflect(VkCommandBuffer cmd, uint32_t width, uint32_t height,
+void RtPipeline::cmd_trace_opaque_reflect(rhi::ICommandList& cmd, uint32_t width, uint32_t height,
                                           const RtTracePushConstantsGpu& pc) const {
     cmd_trace_with_raygen(cmd, 1u, width, height, pc);
 }
 
-void RtPipeline::cmd_trace_water_reflect(VkCommandBuffer cmd, uint32_t width, uint32_t height,
+void RtPipeline::cmd_trace_water_reflect(rhi::ICommandList& cmd, uint32_t width, uint32_t height,
                                          const RtTracePushConstantsGpu& pc) const {
     cmd_trace_with_raygen(cmd, 2u, width, height, pc);
 }
 
-void RtPipeline::cmd_trace_ddgi(VkCommandBuffer cmd, uint32_t rays_per_probe, uint32_t total_probes,
+void RtPipeline::cmd_trace_ddgi(rhi::ICommandList& cmd, uint32_t rays_per_probe, uint32_t total_probes,
                                 const DdgiTracePushConstantsGpu& pc) const {
-    if (!m_rhi || m_vk_pipeline == VK_NULL_HANDLE || cmd == VK_NULL_HANDLE || rays_per_probe == 0u ||
-        total_probes == 0u) {
+    if (!m_rhi || !m_pipeline.is_valid() || rays_per_probe == 0u || total_probes == 0u) {
         return;
     }
-    const VkPipelineLayout layout = m_rhi->rt_pipeline_layout();
-    const VkDescriptorSet set0 = m_rhi->bindless_descriptor_set();
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, m_vk_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, layout, 0u, 1u, &set0, 0u, nullptr);
-    vkCmdPushConstants(cmd, layout,
-                       VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
-                           VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR,
-                       0u, sizeof(pc), &pc);
-    vkCmdTraceRaysKHR(cmd, &m_raygen_regions[3], &m_miss_region, &m_hit_region, &m_callable_region, rays_per_probe,
-                      total_probes, 1u);
+    cmd.bind_pipeline(rhi::PipelineBindPoint::RayTracing, m_pipeline);
+    cmd.bind_global_descriptors(rhi::PipelineBindPoint::RayTracing);
+    cmd.push_constants(rhi::PipelineBindPoint::RayTracing, rhi::k_shader_stage_all_ray_tracing, 0u, sizeof(pc), &pc);
+    cmd.trace_rays(m_raygen_regions[3], m_miss_region, m_hit_region, m_callable_region, rays_per_probe, total_probes,
+                   1u);
 }
 
 } // namespace slw::renderer

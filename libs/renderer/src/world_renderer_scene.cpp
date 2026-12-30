@@ -42,13 +42,13 @@ VoidResult WorldRenderer::upload_scene(const scene::WorldScene& scene) {
     std::vector<int32_t> prop_offsets(scene.prop_batches.size());
     size_t original_bytes = 0;
     size_t uploaded_bytes = 0;
-    auto upload_index_buffer = [&](std::span<const uint32_t> src, VkIndexType& type, bool props = false,
+    auto upload_index_buffer = [&](std::span<const uint32_t> src, rhi::IndexType& type, bool props = false,
                                    bool skinned = false) {
         auto packed = props ? detail::compact_indices(src, scene.prop_batches, skinned) : detail::compact_indices(src);
         auto data = std::as_bytes(src);
-        type = VK_INDEX_TYPE_UINT32;
+        type = rhi::IndexType::Uint32;
         if (!packed.indices.empty()) {
-            type = VK_INDEX_TYPE_UINT16;
+            type = rhi::IndexType::Uint16;
             data = std::as_bytes(std::span<const uint16_t>(packed.indices));
             for (size_t i = 0; i < packed.vertex_offsets.size(); ++i) {
                 if (scene.prop_batches[i].is_skinned == skinned) prop_offsets[i] = packed.vertex_offsets[i];

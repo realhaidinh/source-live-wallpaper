@@ -16,9 +16,9 @@ target_link_libraries(slw_renderer
     PUBLIC
         slw_core
         slw_ecs
-        slw_rhi_vulkan
+        slw_rhi_interface
         slw_scene
     PRIVATE
         slw_no_exceptions
 )
-slw_reuse_pch(slw_renderer slw_rhi_vulkan)
+slw_reuse_pch(slw_renderer slw_core)
