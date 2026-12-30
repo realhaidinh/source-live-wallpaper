@@ -392,4 +392,42 @@ TEST_CASE("R8Unorm texture upload and expanded RW storage slots") {
     rhi.shutdown();
     DestroyWindow(hwnd);
 }
+
+TEST_CASE("IDevice batched & async graphics pipeline creation defaults and uninitialized Vulkan guard") {
+    MockDevice mock;
+    slw::rhi::IDevice& dev = mock;
+
+    std::array<slw::rhi::GraphicsPipelineDesc, 3> descs{};
+    auto sync_res = dev.create_graphics_pipelines(descs, nullptr);
+    REQUIRE(sync_res.has_value());
+    CHECK(sync_res->size() == 3u);
+    for (auto h : *sync_res) {
+        CHECK(h.is_valid());
+        dev.destroy_pipeline(h);
+    }
+
+    auto batch_res = dev.begin_graphics_pipeline_batch(descs, nullptr, slw::JobPriority::Background);
+    REQUIRE(batch_res.has_value());
+    CHECK((*batch_res)->is_ready());
+    auto fin_res = (*batch_res)->finalize();
+    REQUIRE(fin_res.has_value());
+    CHECK(fin_res->size() == 3u);
+    for (auto h : *fin_res) {
+        CHECK(h.is_valid());
+        dev.destroy_pipeline(h);
+    }
+
+    // Uncommitted batch destructor must release pipelines cleanly without leaking.
+    {
+        auto uncommitted = dev.begin_graphics_pipeline_batch(descs, nullptr);
+        REQUIRE(uncommitted.has_value());
+        CHECK((*uncommitted)->is_ready());
+    }
+
+    // Uninitialized VkDeviceContext must reject batch compilation cleanly with RhiError.
+    slw::rhi::vk::VkDeviceContext uninit_vk;
+    auto uninit_res = uninit_vk.begin_graphics_pipeline_batch(descs, nullptr);
+    CHECK(!uninit_res.has_value());
+    CHECK(uninit_res.error().code == slw::ErrorCode::RhiError);
+}
 #endif

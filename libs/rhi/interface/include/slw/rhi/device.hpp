@@ -1,6 +1,7 @@
 #pragma once
 
 #include "slw/core/error.hpp"
+#include "slw/core/thread_pool.hpp"
 #include "slw/rhi/command_list.hpp"
 #include "slw/rhi/handles.hpp"
 #include "slw/rhi/types.hpp"
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -54,6 +56,16 @@ struct FrameContext {
     uint32_t height = 0u;
 };
 
+// Handle to an in-flight graphics pipeline batch compilation.
+// Destruction cleanly cancels/waits for any background worker jobs and releases uncommitted resources.
+class IPipelineBatch {
+public:
+    virtual ~IPipelineBatch() = default;
+    [[nodiscard]] virtual bool is_ready() const noexcept = 0;
+    // Must be called on the render thread; waits if not yet ready and registers handles on the device.
+    [[nodiscard]] virtual Result<std::vector<PipelineHandle>> finalize() = 0;
+};
+
 // Abstract render backend interface implemented by concrete GPU backends (e.g. Vulkan 1.3).
 class IDevice {
 public:
@@ -82,6 +94,54 @@ public:
     virtual void destroy_texture(TextureHandle handle) = 0;
 
     [[nodiscard]] virtual Result<PipelineHandle> create_graphics_pipeline(const GraphicsPipelineDesc& desc) = 0;
+    // Batched graphics pipeline creation (deduplicates shader modules and compiles in parallel when pool != nullptr).
+    [[nodiscard]] virtual Result<std::vector<PipelineHandle>>
+    create_graphics_pipelines(std::span<const GraphicsPipelineDesc> descs, ThreadPool* pool = nullptr) {
+        (void)pool;
+        std::vector<PipelineHandle> out;
+        out.reserve(descs.size());
+        for (const auto& d : descs) {
+            auto r = create_graphics_pipeline(d);
+            if (!r) {
+                for (PipelineHandle h : out) {
+                    destroy_pipeline(h);
+                }
+                return std::unexpected(r.error());
+            }
+            out.push_back(*r);
+        }
+        return out;
+    }
+    // Non-blocking background graphics pipeline batch compilation.
+    // Must be called (and finalized/destroyed) on the render thread; worker jobs never touch device handle tables.
+    [[nodiscard]] virtual Result<std::unique_ptr<IPipelineBatch>>
+    begin_graphics_pipeline_batch(std::span<const GraphicsPipelineDesc> descs, ThreadPool* pool,
+                                  JobPriority priority = JobPriority::Background) {
+        (void)priority;
+        auto built = create_graphics_pipelines(descs, pool);
+        if (!built) return std::unexpected(built.error());
+        struct ImmediateBatch final : IPipelineBatch {
+            IDevice* dev = nullptr;
+            std::vector<PipelineHandle> handles;
+            bool finalized = false;
+            ~ImmediateBatch() override {
+                if (!finalized && dev) {
+                    for (PipelineHandle h : handles) {
+                        if (h.is_valid()) dev->destroy_pipeline(h);
+                    }
+                }
+            }
+            [[nodiscard]] bool is_ready() const noexcept override { return true; }
+            [[nodiscard]] Result<std::vector<PipelineHandle>> finalize() override {
+                finalized = true;
+                return std::move(handles);
+            }
+        };
+        auto batch = std::make_unique<ImmediateBatch>();
+        batch->dev = this;
+        batch->handles = std::move(*built);
+        return std::unique_ptr<IPipelineBatch>(std::move(batch));
+    }
     [[nodiscard]] virtual Result<PipelineHandle> create_compute_pipeline(const ComputePipelineDesc& desc) = 0;
     [[nodiscard]] virtual Result<PipelineHandle> create_ray_tracing_pipeline(const RayTracingPipelineDesc& desc) = 0;
     [[nodiscard]] virtual VoidResult get_ray_tracing_shader_group_handles(PipelineHandle pipeline,

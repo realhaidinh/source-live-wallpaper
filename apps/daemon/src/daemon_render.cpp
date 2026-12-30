@@ -407,8 +407,8 @@ struct RenderRuntime {
         return commit_loaded_scene(map_loader->load_sync(cfg), cfg);
     }
 
-    slw::VoidResult apply_graphics_and_targets(const slw::Config& cfg) {
-        if (auto r = renderer.apply_graphics_config(cfg.graphics); !r) {
+    slw::VoidResult apply_graphics_and_targets(const slw::Config& cfg, bool allow_async_aa = false) {
+        if (auto r = renderer.apply_graphics_config(cfg.graphics, allow_async_aa); !r) {
             return r;
         }
         if (rhi.swapchain_width() > 0 && rhi.swapchain_height() > 0) {
@@ -454,11 +454,10 @@ struct RenderRuntime {
             release_gpu();
             return r;
         }
-        if (auto r = renderer.initialize(rhi, shader_dir, &cfg.graphics); !r) {
+        if (auto r = renderer.initialize(rhi, shader_dir, &cfg.graphics, &thread_pool); !r) {
             release_gpu();
             return r;
         }
-        renderer.set_thread_pool(&thread_pool);
         rhi.save_pipeline_cache();
         if (auto r = apply_graphics_and_targets(cfg); !r) {
             release_gpu();
@@ -695,7 +694,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 }
                 slw::log::error("ResizeSwapchain failed: {}", r.error().message);
             } else if (rt.rhi.swapchain_width() > 0 && rt.rhi.swapchain_height() > 0) {
-                if (auto tr = rt.apply_graphics_and_targets(cfg_copy); !tr) {
+                if (auto tr = rt.apply_graphics_and_targets(cfg_copy, /*allow_async_aa=*/true); !tr) {
                     slw::log::error("ResizeTargets failed: {}", tr.error().message);
                     Sleep(100);
                     continue;
@@ -704,7 +703,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         if (do_reload) {
-            if (auto gr = rt.apply_graphics_and_targets(cfg_copy); !gr) {
+            if (auto gr = rt.apply_graphics_and_targets(cfg_copy, /*allow_async_aa=*/true); !gr) {
                 if (is_recoverable_gpu_error(gr.error().code)) {
                     schedule_recovery(gr.error());
                     continue;
@@ -757,6 +756,13 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         if (rt.rhi.swapchain_width() == 0 || rt.rhi.swapchain_height() == 0) {
             Sleep(50);
             continue;
+        }
+        if (auto ar = rt.renderer.poll_async_aa_switch(); !ar) {
+            if (is_recoverable_gpu_error(ar.error().code)) {
+                schedule_recovery(ar.error());
+                continue;
+            }
+            slw::log::error("Async AA switch failed: {}", ar.error().message);
         }
         {
             const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi.swapchain_width(), rt.rhi.swapchain_height(),

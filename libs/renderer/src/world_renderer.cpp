@@ -2,75 +2,106 @@
 
 namespace slw::renderer {
 
-void WorldRenderer::Impl::destroy_msaa_pipelines() {
-    if (!rhi) return;
-    auto kill = [&](rhi::PipelineHandle& p) {
-        if (p.is_valid()) {
-            rhi->destroy_pipeline(p);
-            p = {};
-        }
-    };
-    kill(skybox_pipe);
-    kill(world_opaque_cull_back_pipe);
-    kill(world_baked_opaque_cull_back_pipe);
-    kill(world_local_opaque_cull_back_pipe);
-    kill(world_terrain_opaque_cull_back_pipe);
-    kill(world_local_terrain_opaque_cull_back_pipe);
-    kill(world_simple_opaque_cull_back_pipe);
-    kill(world_simple_baked_opaque_cull_back_pipe);
-    kill(world_simple_local_opaque_cull_back_pipe);
-    kill(world_opaque_no_cull_pipe);
-    kill(world_alpha_test_cull_back_pipe);
-    kill(world_alpha_test_no_cull_pipe);
-    kill(world_translucent_cull_back_pipe);
-    kill(world_translucent_no_cull_pipe);
-    kill(world_additive_cull_back_pipe);
-    kill(world_additive_no_cull_pipe);
-    kill(world_decal_modulate_pipe);
-    kill(prop_opaque_cull_back_pipe);
-    kill(prop_simple_cull_back_pipe);
-    kill(prop_simple_no_cull_pipe);
-    kill(prop_simple_alpha_test_cull_back_pipe);
-    kill(prop_simple_alpha_test_no_cull_pipe);
-    for (size_t i = 0; i < prop_baked_coverage_pipes.size(); ++i) {
-        kill(prop_baked_coverage_pipes[i]);
+namespace {
+
+[[nodiscard]] constexpr size_t msaa_cache_slot(rhi::SampleCount samples) noexcept {
+    switch (samples) {
+    case rhi::SampleCount::Count1:
+        return 0u;
+    case rhi::SampleCount::Count2:
+        return 1u;
+    case rhi::SampleCount::Count4:
+    default:
+        return 2u;
     }
-    kill(prop_opaque_no_cull_pipe);
-    kill(prop_alpha_test_cull_back_pipe);
-    kill(prop_alpha_test_no_cull_pipe);
-    kill(prop_translucent_pipe);
-    kill(prop_additive_pipe);
-    kill(prop_decal_modulate_pipe);
-    kill(skinned_prop_opaque_cull_back_pipe);
-    kill(skinned_prop_opaque_no_cull_pipe);
-    kill(skinned_prop_alpha_test_cull_back_pipe);
-    kill(skinned_prop_alpha_test_no_cull_pipe);
-    kill(skinned_prop_translucent_pipe);
-    kill(skinned_prop_additive_pipe);
-    kill(skinned_prop_decal_modulate_pipe);
-    kill(teeth_opaque_pipe);
-    kill(teeth_opaque_no_cull_pipe);
-    kill(teeth_skinned_opaque_pipe);
-    kill(teeth_skinned_opaque_no_cull_pipe);
-    kill(eyes_opaque_pipe);
-    kill(eyes_opaque_no_cull_pipe);
-    kill(eyes_skinned_opaque_pipe);
-    kill(eyes_skinned_opaque_no_cull_pipe);
-    kill(eye_refract_opaque_pipe);
-    kill(eye_refract_opaque_no_cull_pipe);
-    kill(eye_refract_skinned_opaque_pipe);
-    kill(eye_refract_skinned_opaque_no_cull_pipe);
-    kill(water_pipe);
-    kill(water_depth_only_pipe);
-    kill(sprite_alpha_pipe);
-    kill(sprite_additive_pipe);
-    kill(particle_alpha_pipe);
-    kill(particle_additive_pipe);
 }
 
-VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples) {
-    if (!rhi) return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
-    destroy_msaa_pipelines();
+} // namespace
+
+void WorldRenderer::Impl::clear_active_msaa_pipeline_handles() noexcept {
+    skybox_pipe = {};
+    world_opaque_cull_back_pipe = {};
+    world_baked_opaque_cull_back_pipe = {};
+    world_local_opaque_cull_back_pipe = {};
+    world_terrain_opaque_cull_back_pipe = {};
+    world_local_terrain_opaque_cull_back_pipe = {};
+    world_simple_opaque_cull_back_pipe = {};
+    world_simple_baked_opaque_cull_back_pipe = {};
+    world_simple_local_opaque_cull_back_pipe = {};
+    world_opaque_no_cull_pipe = {};
+    world_alpha_test_cull_back_pipe = {};
+    world_alpha_test_no_cull_pipe = {};
+    world_translucent_cull_back_pipe = {};
+    world_translucent_no_cull_pipe = {};
+    world_additive_cull_back_pipe = {};
+    world_additive_no_cull_pipe = {};
+    world_decal_modulate_pipe = {};
+    prop_opaque_cull_back_pipe = {};
+    prop_simple_cull_back_pipe = {};
+    prop_simple_no_cull_pipe = {};
+    prop_simple_alpha_test_cull_back_pipe = {};
+    prop_simple_alpha_test_no_cull_pipe = {};
+    prop_baked_coverage_pipes = {};
+    prop_opaque_no_cull_pipe = {};
+    prop_alpha_test_cull_back_pipe = {};
+    prop_alpha_test_no_cull_pipe = {};
+    prop_translucent_pipe = {};
+    prop_additive_pipe = {};
+    prop_decal_modulate_pipe = {};
+    skinned_prop_opaque_cull_back_pipe = {};
+    skinned_prop_opaque_no_cull_pipe = {};
+    skinned_prop_alpha_test_cull_back_pipe = {};
+    skinned_prop_alpha_test_no_cull_pipe = {};
+    skinned_prop_translucent_pipe = {};
+    skinned_prop_additive_pipe = {};
+    skinned_prop_decal_modulate_pipe = {};
+    teeth_opaque_pipe = {};
+    teeth_opaque_no_cull_pipe = {};
+    teeth_skinned_opaque_pipe = {};
+    teeth_skinned_opaque_no_cull_pipe = {};
+    eyes_opaque_pipe = {};
+    eyes_opaque_no_cull_pipe = {};
+    eyes_skinned_opaque_pipe = {};
+    eyes_skinned_opaque_no_cull_pipe = {};
+    eye_refract_opaque_pipe = {};
+    eye_refract_opaque_no_cull_pipe = {};
+    eye_refract_skinned_opaque_pipe = {};
+    eye_refract_skinned_opaque_no_cull_pipe = {};
+    water_pipe = {};
+    water_depth_only_pipe = {};
+    sprite_alpha_pipe = {};
+    sprite_additive_pipe = {};
+    particle_alpha_pipe = {};
+    particle_additive_pipe = {};
+}
+
+void WorldRenderer::Impl::destroy_msaa_pipelines() {
+    pending_msaa_batch.reset();
+    pending_aa_switch = false;
+    if (rhi) {
+        for (auto& cached : msaa_pipeline_cache) {
+            for (rhi::PipelineHandle p : cached) {
+                if (p.is_valid()) {
+                    rhi->destroy_pipeline(p);
+                }
+            }
+            cached.clear();
+        }
+    } else {
+        for (auto& cached : msaa_pipeline_cache) {
+            cached.clear();
+        }
+    }
+    clear_active_msaa_pipeline_handles();
+}
+
+void WorldRenderer::Impl::collect_msaa_pipeline_specs(rhi::SampleCount samples,
+                                                      std::vector<rhi::GraphicsPipelineDesc>& out_descs,
+                                                      std::vector<rhi::PipelineHandle*>& out_slots) {
+    out_descs.clear();
+    out_slots.clear();
+    out_descs.reserve(56u);
+    out_slots.reserve(56u);
 
     const bool use_msaa = (samples != rhi::SampleCount::Count1);
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWorldVertex)) } };
@@ -96,8 +127,9 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float2 },
         { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1 },
     };
-    const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = { { 0, static_cast<uint32_t>(
-                                                                                 sizeof(GpuSkinnedVertex)) } };
+    const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = {
+        { 0, static_cast<uint32_t>(sizeof(GpuSkinnedVertex)) }
+    };
     const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
         { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3 },
         { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
@@ -105,15 +137,25 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4 },
         { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
     };
-
-    auto assign_pipe = [&](rhi::PipelineHandle& dst, Result<rhi::PipelineHandle> res) -> VoidResult {
-        if (!res) return std::unexpected(res.error());
-        dst = *res;
-        return {};
+    const std::vector<rhi::VertexBindingDesc> particle_bindings = {
+        { 0, static_cast<uint32_t>(sizeof(GpuParticleInstance)), true }
+    };
+    const std::vector<rhi::VertexAttributeDesc> particle_attrs = {
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, pos)), rhi::VertexFormat::Float4 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, axis)), rhi::VertexFormat::Float4 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, packed_color_rg)), rhi::VertexFormat::Uint4 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, tex_index)), rhi::VertexFormat::Uint1 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, flags)), rhi::VertexFormat::Uint1 },
+        { 5, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, overbright)), rhi::VertexFormat::Float2 },
     };
 
-    auto make_world_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
-                               bool alpha_test) -> Result<rhi::PipelineHandle> {
+    auto enqueue = [&](rhi::PipelineHandle& dst, const rhi::GraphicsPipelineDesc& desc) {
+        out_descs.push_back(desc);
+        out_slots.push_back(&dst);
+    };
+
+    auto make_world_desc = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                               bool alpha_test) -> rhi::GraphicsPipelineDesc {
         rhi::GraphicsPipelineDesc d{};
         d.vertex_spirv = world_vs_spv;
         d.fragment_spirv = (alpha_test && !use_msaa) ? world_alphatest_ps_spv : world_ps_spv;
@@ -129,12 +171,12 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_compare = rhi::DepthCompare::LessEqual;
         d.blend_mode = blend;
         d.alpha_to_coverage = alpha_test && use_msaa;
-        return rhi->create_graphics_pipeline(d);
+        return d;
     };
 
-    auto make_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend, bool alpha_test,
+    auto make_prop_desc = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend, bool alpha_test,
                               bool simple = false,
-                              std::span<const std::byte> fragment_override = {}) -> Result<rhi::PipelineHandle> {
+                              std::span<const std::byte> fragment_override = {}) -> rhi::GraphicsPipelineDesc {
         rhi::GraphicsPipelineDesc d{};
         d.vertex_spirv = prop_vs_spv;
         d.fragment_spirv = alpha_test ? (use_msaa ? prop_coverage_ps_spv : prop_alphatest_ps_spv) : prop_ps_spv;
@@ -155,11 +197,11 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_compare = rhi::DepthCompare::LessEqual;
         d.blend_mode = blend;
         d.alpha_to_coverage = alpha_test && use_msaa;
-        return rhi->create_graphics_pipeline(d);
+        return d;
     };
 
-    auto make_skinned_prop_pipe = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
-                                      bool alpha_test) -> Result<rhi::PipelineHandle> {
+    auto make_skinned_prop_desc = [&](rhi::CullMode cull, bool depth_write, rhi::BlendMode blend,
+                                      bool alpha_test) -> rhi::GraphicsPipelineDesc {
         rhi::GraphicsPipelineDesc d{};
         d.vertex_spirv = prop_skinned_vs_spv;
         d.fragment_spirv = alpha_test ? (use_msaa ? prop_coverage_ps_spv : prop_alphatest_ps_spv) : prop_ps_spv;
@@ -175,147 +217,65 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_compare = rhi::DepthCompare::LessEqual;
         d.blend_mode = blend;
         d.alpha_to_coverage = alpha_test && use_msaa;
-        return rhi->create_graphics_pipeline(d);
+        return d;
     };
 
-    if (auto r = assign_pipe(world_opaque_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
-        !r)
-        return r;
+    enqueue(world_opaque_cull_back_pipe, make_world_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
     {
-        rhi::GraphicsPipelineDesc sd{};
-        sd.vertex_spirv = world_vs_spv;
-        sd.vertex_bindings = world_bindings;
-        sd.vertex_attributes = world_attrs;
-        sd.color_format = hdr_format;
-        sd.depth_format = rhi::TextureFormat::D32Float;
-        sd.samples = samples;
-        sd.cull_mode = rhi::CullMode::Back;
-        sd.front_face_ccw = true;
-        sd.depth_test_enable = true;
-        sd.depth_write_enable = true;
-        sd.depth_compare = rhi::DepthCompare::LessEqual;
-        sd.blend_mode = rhi::BlendMode::Opaque;
+        rhi::GraphicsPipelineDesc sd = make_world_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false);
         sd.fragment_spirv = world_baked_ps_spv;
-        if (auto r = assign_pipe(world_baked_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
-            !r)
-            return r;
+        enqueue(world_baked_opaque_cull_back_pipe, sd);
         sd.fragment_spirv = world_local_ps_spv;
-        if (auto r = assign_pipe(world_local_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
-            !r)
-            return r;
+        enqueue(world_local_opaque_cull_back_pipe, sd);
         sd.fragment_spirv = world_terrain_ps_spv;
-        if (auto r = assign_pipe(world_terrain_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
-            !r)
-            return r;
+        enqueue(world_terrain_opaque_cull_back_pipe, sd);
         sd.fragment_spirv = world_local_terrain_ps_spv;
-        if (auto r = assign_pipe(world_local_terrain_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
-            !r)
-            return r;
+        enqueue(world_local_terrain_opaque_cull_back_pipe, sd);
         sd.fragment_spirv = world_simple_ps_spv;
-        if (auto r = assign_pipe(world_simple_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
-            !r)
-            return r;
+        enqueue(world_simple_opaque_cull_back_pipe, sd);
         sd.fragment_spirv = world_simple_baked_ps_spv;
-        if (auto r = assign_pipe(world_simple_baked_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
-            !r)
-            return r;
+        enqueue(world_simple_baked_opaque_cull_back_pipe, sd);
         sd.fragment_spirv = world_simple_local_ps_spv;
-        if (auto r = assign_pipe(world_simple_local_opaque_cull_back_pipe, rhi->create_graphics_pipeline(sd));
-            !r)
-            return r;
+        enqueue(world_simple_local_opaque_cull_back_pipe, sd);
     }
-    if (auto r = assign_pipe(world_opaque_no_cull_pipe, make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(world_alpha_test_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(world_alpha_test_no_cull_pipe, make_world_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(world_translucent_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::AlphaBlend, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(world_translucent_no_cull_pipe, make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(world_additive_cull_back_pipe, make_world_pipe(rhi::CullMode::Back, false, rhi::BlendMode::Additive, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(world_additive_no_cull_pipe, make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(world_decal_modulate_pipe, make_world_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
-        !r)
-        return r;
+    enqueue(world_opaque_no_cull_pipe, make_world_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+    enqueue(world_alpha_test_cull_back_pipe, make_world_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+    enqueue(world_alpha_test_no_cull_pipe, make_world_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+    enqueue(world_translucent_cull_back_pipe, make_world_desc(rhi::CullMode::Back, false, rhi::BlendMode::AlphaBlend, false));
+    enqueue(world_translucent_no_cull_pipe, make_world_desc(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+    enqueue(world_additive_cull_back_pipe, make_world_desc(rhi::CullMode::Back, false, rhi::BlendMode::Additive, false));
+    enqueue(world_additive_no_cull_pipe, make_world_desc(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+    enqueue(world_decal_modulate_pipe, make_world_desc(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
 
-    if (auto r = assign_pipe(prop_opaque_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_simple_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_simple_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_simple_alpha_test_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_simple_alpha_test_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true, true));
-        !r)
-        return r;
+    enqueue(prop_opaque_cull_back_pipe, make_prop_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+    enqueue(prop_simple_cull_back_pipe, make_prop_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false, true));
+    enqueue(prop_simple_no_cull_pipe, make_prop_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false, true));
+    enqueue(prop_simple_alpha_test_cull_back_pipe, make_prop_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true, true));
+    enqueue(prop_simple_alpha_test_no_cull_pipe, make_prop_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true, true));
     if (use_msaa) {
         for (size_t i = 0; i < prop_baked_coverage_pipes.size(); ++i) {
-            const auto cull = i == 0u ? rhi::CullMode::Back : rhi::CullMode::None;
-            if (auto r = assign_pipe(
-                    prop_baked_coverage_pipes[i], make_prop_pipe(cull, true, rhi::BlendMode::Opaque, true, false, prop_baked_coverage_ps_spv));
-                !r)
-                return r;
+            const auto cull = (i == 0u) ? rhi::CullMode::Back : rhi::CullMode::None;
+            enqueue(prop_baked_coverage_pipes[i],
+                    make_prop_desc(cull, true, rhi::BlendMode::Opaque, true, false, prop_baked_coverage_ps_spv));
         }
     }
-    if (auto r = assign_pipe(prop_opaque_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_alpha_test_cull_back_pipe, make_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_alpha_test_no_cull_pipe, make_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_translucent_pipe, make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_additive_pipe, make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(prop_decal_modulate_pipe, make_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
-        !r)
-        return r;
+    enqueue(prop_opaque_no_cull_pipe, make_prop_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+    enqueue(prop_alpha_test_cull_back_pipe, make_prop_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+    enqueue(prop_alpha_test_no_cull_pipe, make_prop_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+    enqueue(prop_translucent_pipe, make_prop_desc(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+    enqueue(prop_additive_pipe, make_prop_desc(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+    enqueue(prop_decal_modulate_pipe, make_prop_desc(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
 
-    if (auto r = assign_pipe(skinned_prop_opaque_cull_back_pipe, make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(skinned_prop_opaque_no_cull_pipe, make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(skinned_prop_alpha_test_cull_back_pipe, make_skinned_prop_pipe(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(skinned_prop_alpha_test_no_cull_pipe, make_skinned_prop_pipe(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
-        !r)
-        return r;
-    if (auto r = assign_pipe(skinned_prop_translucent_pipe, make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(skinned_prop_additive_pipe, make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
-        !r)
-        return r;
-    if (auto r = assign_pipe(skinned_prop_decal_modulate_pipe, make_skinned_prop_pipe(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
-        !r)
-        return r;
+    enqueue(skinned_prop_opaque_cull_back_pipe, make_skinned_prop_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, false));
+    enqueue(skinned_prop_opaque_no_cull_pipe, make_skinned_prop_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, false));
+    enqueue(skinned_prop_alpha_test_cull_back_pipe, make_skinned_prop_desc(rhi::CullMode::Back, true, rhi::BlendMode::Opaque, true));
+    enqueue(skinned_prop_alpha_test_no_cull_pipe, make_skinned_prop_desc(rhi::CullMode::None, true, rhi::BlendMode::Opaque, true));
+    enqueue(skinned_prop_translucent_pipe, make_skinned_prop_desc(rhi::CullMode::None, false, rhi::BlendMode::AlphaBlend, false));
+    enqueue(skinned_prop_additive_pipe, make_skinned_prop_desc(rhi::CullMode::None, false, rhi::BlendMode::Additive, false));
+    enqueue(skinned_prop_decal_modulate_pipe, make_skinned_prop_desc(rhi::CullMode::None, false, rhi::BlendMode::Modulate2x, false));
 
-    auto make_special_prop_pipe = [&](const std::vector<std::byte>& frag_spv, bool skinned,
-                                      rhi::CullMode cull) -> Result<rhi::PipelineHandle> {
+    auto make_special_prop_desc = [&](const std::vector<std::byte>& frag_spv, bool skinned,
+                                      rhi::CullMode cull) -> rhi::GraphicsPipelineDesc {
         rhi::GraphicsPipelineDesc d{};
         d.vertex_spirv = skinned ? prop_skinned_vs_spv : prop_vs_spv;
         d.fragment_spirv = frag_spv;
@@ -330,44 +290,20 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_write_enable = true;
         d.depth_compare = rhi::DepthCompare::LessEqual;
         d.blend_mode = rhi::BlendMode::Opaque;
-        return rhi->create_graphics_pipeline(d);
+        return d;
     };
-    if (auto r = assign_pipe(teeth_opaque_pipe, make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::Back));
-        !r)
-        return r;
-    if (auto r = assign_pipe(teeth_opaque_no_cull_pipe, make_special_prop_pipe(teeth_ps_spv, false, rhi::CullMode::None));
-        !r)
-        return r;
-    if (auto r = assign_pipe(teeth_skinned_opaque_pipe, make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::Back));
-        !r)
-        return r;
-    if (auto r = assign_pipe(teeth_skinned_opaque_no_cull_pipe, make_special_prop_pipe(teeth_ps_spv, true, rhi::CullMode::None));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eyes_opaque_pipe, make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::Back));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eyes_opaque_no_cull_pipe, make_special_prop_pipe(eyes_ps_spv, false, rhi::CullMode::None));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eyes_skinned_opaque_pipe, make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::Back));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eyes_skinned_opaque_no_cull_pipe, make_special_prop_pipe(eyes_ps_spv, true, rhi::CullMode::None));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eye_refract_opaque_pipe, make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::Back));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eye_refract_opaque_no_cull_pipe, make_special_prop_pipe(eye_refract_ps_spv, false, rhi::CullMode::None));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eye_refract_skinned_opaque_pipe, make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::Back));
-        !r)
-        return r;
-    if (auto r = assign_pipe(eye_refract_skinned_opaque_no_cull_pipe, make_special_prop_pipe(eye_refract_ps_spv, true, rhi::CullMode::None));
-        !r)
-        return r;
+    enqueue(teeth_opaque_pipe, make_special_prop_desc(teeth_ps_spv, false, rhi::CullMode::Back));
+    enqueue(teeth_opaque_no_cull_pipe, make_special_prop_desc(teeth_ps_spv, false, rhi::CullMode::None));
+    enqueue(teeth_skinned_opaque_pipe, make_special_prop_desc(teeth_ps_spv, true, rhi::CullMode::Back));
+    enqueue(teeth_skinned_opaque_no_cull_pipe, make_special_prop_desc(teeth_ps_spv, true, rhi::CullMode::None));
+    enqueue(eyes_opaque_pipe, make_special_prop_desc(eyes_ps_spv, false, rhi::CullMode::Back));
+    enqueue(eyes_opaque_no_cull_pipe, make_special_prop_desc(eyes_ps_spv, false, rhi::CullMode::None));
+    enqueue(eyes_skinned_opaque_pipe, make_special_prop_desc(eyes_ps_spv, true, rhi::CullMode::Back));
+    enqueue(eyes_skinned_opaque_no_cull_pipe, make_special_prop_desc(eyes_ps_spv, true, rhi::CullMode::None));
+    enqueue(eye_refract_opaque_pipe, make_special_prop_desc(eye_refract_ps_spv, false, rhi::CullMode::Back));
+    enqueue(eye_refract_opaque_no_cull_pipe, make_special_prop_desc(eye_refract_ps_spv, false, rhi::CullMode::None));
+    enqueue(eye_refract_skinned_opaque_pipe, make_special_prop_desc(eye_refract_ps_spv, true, rhi::CullMode::Back));
+    enqueue(eye_refract_skinned_opaque_no_cull_pipe, make_special_prop_desc(eye_refract_ps_spv, true, rhi::CullMode::None));
 
     {
         rhi::GraphicsPipelineDesc d{};
@@ -380,7 +316,7 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_test_enable = true;
         d.depth_write_enable = false;
         d.depth_compare = rhi::DepthCompare::LessEqual;
-        if (auto r = assign_pipe(skybox_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
+        enqueue(skybox_pipe, d);
     }
 
     {
@@ -398,7 +334,7 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         d.depth_write_enable = false;
         d.depth_compare = rhi::DepthCompare::LessEqual;
         d.blend_mode = rhi::BlendMode::Opaque;
-        if (auto r = assign_pipe(water_pipe, rhi->create_graphics_pipeline(d)); !r) return r;
+        enqueue(water_pipe, d);
 
         rhi::GraphicsPipelineDesc dd{};
         dd.vertex_spirv = water_vs_spv;
@@ -412,13 +348,11 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
         dd.depth_test_enable = true;
         dd.depth_write_enable = true;
         dd.depth_compare = rhi::DepthCompare::LessEqual;
-        if (auto r = assign_pipe(water_depth_only_pipe, rhi->create_graphics_pipeline(dd));
-            !r)
-            return r;
+        enqueue(water_depth_only_pipe, dd);
     }
 
     {
-        auto make_sprite_pipe = [&](rhi::BlendMode blend) -> Result<rhi::PipelineHandle> {
+        auto make_sprite_desc = [&](rhi::BlendMode blend) -> rhi::GraphicsPipelineDesc {
             rhi::GraphicsPipelineDesc d{};
             d.vertex_spirv = sprite_vs_spv;
             d.fragment_spirv = sprite_ps_spv;
@@ -430,31 +364,15 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
             d.depth_write_enable = false;
             d.depth_compare = rhi::DepthCompare::LessEqual;
             d.blend_mode = blend;
-            return rhi->create_graphics_pipeline(d);
+            return d;
         };
-        if (auto r = assign_pipe(sprite_alpha_pipe, make_sprite_pipe(rhi::BlendMode::AlphaBlend));
-            !r)
-            return r;
-        if (auto r =
-                assign_pipe(sprite_additive_pipe, make_sprite_pipe(rhi::BlendMode::Additive));
-            !r)
-            return r;
+        enqueue(sprite_alpha_pipe, make_sprite_desc(rhi::BlendMode::AlphaBlend));
+        enqueue(sprite_additive_pipe, make_sprite_desc(rhi::BlendMode::Additive));
     }
 
     {
-        const std::vector<rhi::VertexBindingDesc> particle_bindings = {
-            { 0, static_cast<uint32_t>(sizeof(GpuParticleInstance)), true }
-        };
-        const std::vector<rhi::VertexAttributeDesc> particle_attrs = {
-            { 0, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, pos)), rhi::VertexFormat::Float4 },
-            { 1, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, axis)), rhi::VertexFormat::Float4 },
-            { 2, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, packed_color_rg)), rhi::VertexFormat::Uint4 },
-            { 3, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, tex_index)), rhi::VertexFormat::Uint1 },
-            { 4, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, flags)), rhi::VertexFormat::Uint1 },
-            { 5, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, overbright)), rhi::VertexFormat::Float2 },
-        };
-        auto make_particle_pipe = [&](std::span<const std::byte> frag_spv,
-                                      rhi::BlendMode blend) -> Result<rhi::PipelineHandle> {
+        auto make_particle_desc = [&](std::span<const std::byte> frag_spv,
+                                      rhi::BlendMode blend) -> rhi::GraphicsPipelineDesc {
             rhi::GraphicsPipelineDesc d{};
             d.vertex_spirv = particle_vs_spv;
             d.fragment_spirv = frag_spv;
@@ -468,17 +386,46 @@ VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples)
             d.depth_write_enable = false;
             d.depth_compare = rhi::DepthCompare::LessEqual;
             d.blend_mode = blend;
-            return rhi->create_graphics_pipeline(d);
+            return d;
         };
-        if (auto r = assign_pipe(particle_alpha_pipe, make_particle_pipe(particle_alpha_ps_spv, rhi::BlendMode::PremultAlpha));
-            !r)
-            return r;
-        if (auto r = assign_pipe(particle_additive_pipe, make_particle_pipe(particle_additive_ps_spv, rhi::BlendMode::Additive));
-            !r)
-            return r;
+        enqueue(particle_alpha_pipe, make_particle_desc(particle_alpha_ps_spv, rhi::BlendMode::PremultAlpha));
+        enqueue(particle_additive_pipe, make_particle_desc(particle_additive_ps_spv, rhi::BlendMode::Additive));
+    }
+}
+
+void WorldRenderer::Impl::apply_msaa_pipeline_handles(rhi::SampleCount samples,
+                                                      std::span<const rhi::PipelineHandle> handles) {
+    std::vector<rhi::GraphicsPipelineDesc> descs;
+    std::vector<rhi::PipelineHandle*> slots;
+    collect_msaa_pipeline_specs(samples, descs, slots);
+    clear_active_msaa_pipeline_handles();
+    const size_t n = std::min(slots.size(), handles.size());
+    for (size_t i = 0; i < n; ++i) {
+        *slots[i] = handles[i];
+    }
+    active_samples = samples;
+}
+
+VoidResult WorldRenderer::Impl::rebuild_msaa_pipelines(rhi::SampleCount samples) {
+    if (!rhi) return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
+
+    const size_t cache_idx = msaa_cache_slot(samples);
+    if (!msaa_pipeline_cache[cache_idx].empty()) {
+        apply_msaa_pipeline_handles(samples, msaa_pipeline_cache[cache_idx]);
+        return {};
     }
 
-    active_samples = samples;
+    std::vector<rhi::GraphicsPipelineDesc> descs;
+    std::vector<rhi::PipelineHandle*> slots;
+    collect_msaa_pipeline_specs(samples, descs, slots);
+
+    auto built = rhi->create_graphics_pipelines(descs, thread_pool);
+    if (!built) {
+        return std::unexpected(built.error());
+    }
+
+    msaa_pipeline_cache[cache_idx] = std::move(*built);
+    apply_msaa_pipeline_handles(samples, msaa_pipeline_cache[cache_idx]);
     return {};
 }
 
@@ -567,10 +514,11 @@ WorldRenderer::~WorldRenderer() {
 }
 
 VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir,
-                                     const GraphicsConfig* initial_graphics) {
+                                     const GraphicsConfig* initial_graphics, ThreadPool* thread_pool) {
 
     shutdown();
     m_impl->rhi = &rhi;
+    m_impl->thread_pool = thread_pool;
     if (initial_graphics != nullptr) {
         m_impl->graphics = *initial_graphics;
         if (auto r = rhi.set_texture_filter(to_rhi_texture_filter(m_impl->graphics.texture_filtering)); !r) {
@@ -1624,7 +1572,7 @@ VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::p
     return {};
 }
 
-VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
+VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg, bool allow_async_aa) {
     if (!m_impl || !m_impl->rhi) {
         return make_error(ErrorCode::Internal, "WorldRenderer not initialized");
     }
@@ -1651,40 +1599,96 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
                   static_cast<uint32_t>(effective));
     }
 
+    bool aa_deferred_async = false;
     if (effective != m_impl->active_samples) {
-        ensure_idle();
-        const uint32_t cur_w = m_impl->target_width;
-        const uint32_t cur_h = m_impl->target_height;
-        if (auto r = m_impl->rebuild_msaa_pipelines(effective); !r) {
-            return r;
-        }
-        m_impl->rhi->save_pipeline_cache();
-        if (cur_w > 0 && cur_h > 0) {
-            if (auto r = m_impl->recreate_targets_locked(cur_w, cur_h); !r) {
-                return r;
+        const size_t cache_idx = msaa_cache_slot(effective);
+        const bool already_cached = !m_impl->msaa_pipeline_cache[cache_idx].empty();
+        if (allow_async_aa && !already_cached && m_impl->thread_pool != nullptr) {
+            // Compile the new MSAA pipeline set on background worker threads without freezing the render loop.
+            if (!m_impl->pending_aa_switch || m_impl->pending_msaa_samples != effective) {
+                m_impl->pending_msaa_batch.reset();
+                std::vector<rhi::GraphicsPipelineDesc> descs;
+                std::vector<rhi::PipelineHandle*> slots;
+                m_impl->collect_msaa_pipeline_specs(effective, descs, slots);
+                auto batch_res = m_impl->rhi->begin_graphics_pipeline_batch(descs, m_impl->thread_pool,
+                                                                            JobPriority::Background);
+                if (!batch_res) {
+                    return std::unexpected(batch_res.error());
+                }
+                m_impl->pending_msaa_batch = std::move(*batch_res);
+                m_impl->pending_msaa_samples = effective;
+                log::info("WorldRenderer compiling {}x MSAA pipelines asynchronously ({} pipelines)...",
+                          static_cast<uint32_t>(effective), descs.size());
             }
+            m_impl->pending_aa_mode = cfg.anti_aliasing;
+            m_impl->pending_aa_switch = true;
+            aa_deferred_async = true;
+        } else {
+            ensure_idle();
+            const uint32_t cur_w = m_impl->target_width;
+            const uint32_t cur_h = m_impl->target_height;
+            if (m_impl->pending_aa_switch && m_impl->pending_msaa_samples == effective && m_impl->pending_msaa_batch) {
+                auto batch = std::move(m_impl->pending_msaa_batch);
+                m_impl->pending_aa_switch = false;
+                auto built = batch->finalize();
+                if (!built) {
+                    return std::unexpected(built.error());
+                }
+                for (rhi::PipelineHandle p : m_impl->msaa_pipeline_cache[cache_idx]) {
+                    if (p.is_valid()) m_impl->rhi->destroy_pipeline(p);
+                }
+                m_impl->msaa_pipeline_cache[cache_idx] = std::move(*built);
+                m_impl->apply_msaa_pipeline_handles(effective, m_impl->msaa_pipeline_cache[cache_idx]);
+                m_impl->rhi->save_pipeline_cache();
+            } else {
+                m_impl->pending_msaa_batch.reset();
+                m_impl->pending_aa_switch = false;
+                if (auto r = m_impl->rebuild_msaa_pipelines(effective); !r) {
+                    return r;
+                }
+                if (!already_cached) {
+                    m_impl->rhi->save_pipeline_cache();
+                }
+            }
+            if (cur_w > 0 && cur_h > 0) {
+                if (auto r = m_impl->recreate_targets_locked(cur_w, cur_h); !r) {
+                    return r;
+                }
+            }
+            log::info("WorldRenderer switched AA in-place to {}x MSAA{}", static_cast<uint32_t>(effective),
+                      already_cached ? " (cached)" : "");
         }
-        log::info("WorldRenderer switched AA in-place to {}x MSAA", static_cast<uint32_t>(effective));
+    } else if (m_impl->pending_aa_switch) {
+        // User switched back to the currently active sample count while an async compile was in flight.
+        m_impl->pending_msaa_batch.reset();
+        m_impl->pending_aa_switch = false;
     }
 
-    if (cfg.anti_aliasing == AntiAliasingMode::EdgeAa) {
-        const uint32_t out_w = m_impl->rhi->swapchain_width();
-        const uint32_t out_h = m_impl->rhi->swapchain_height();
-        if (out_w > 0 && out_h > 0) {
-            ensure_idle();
-            if (auto r = m_impl->ensure_post_aa_target(out_w, out_h); !r) {
-                log::warn("Failed to allocate Edge AA target ({}x{}): {}", out_w, out_h, r.error().message);
-                return r;
+    if (!aa_deferred_async) {
+        if (cfg.anti_aliasing == AntiAliasingMode::EdgeAa) {
+            const uint32_t out_w = m_impl->rhi->swapchain_width();
+            const uint32_t out_h = m_impl->rhi->swapchain_height();
+            if (out_w > 0 && out_h > 0) {
+                ensure_idle();
+                if (auto r = m_impl->ensure_post_aa_target(out_w, out_h); !r) {
+                    log::warn("Failed to allocate Edge AA target ({}x{}): {}", out_w, out_h, r.error().message);
+                    return r;
+                }
             }
+        } else if (m_impl->post_aa_tex.is_valid()) {
+            ensure_idle();
+            m_impl->destroy_post_aa_target();
         }
-    } else if (m_impl->post_aa_tex.is_valid()) {
-        ensure_idle();
-        m_impl->destroy_post_aa_target();
     }
 
     const bool shadows_changed = cfg.shadow_quality != m_impl->graphics.shadow_quality;
     const bool ddgi_changed = cfg.ddgi_quality != m_impl->graphics.ddgi_quality;
+    const AntiAliasingMode prev_aa = m_impl->graphics.anti_aliasing;
     m_impl->graphics = cfg;
+    if (aa_deferred_async) {
+        // Keep the active AA mode until the background MSAA pipeline set finishes compiling.
+        m_impl->graphics.anti_aliasing = prev_aa;
+    }
     m_impl->froxel_history_reset_pending = true;
     m_impl->rt_history_reset_pending = true;
     if (ddgi_changed) {
@@ -1742,6 +1746,57 @@ VoidResult WorldRenderer::apply_graphics_config(const GraphicsConfig& cfg) {
     return {};
 }
 
+VoidResult WorldRenderer::poll_async_aa_switch() {
+    if (!m_impl || !m_impl->rhi || !m_impl->pending_aa_switch || !m_impl->pending_msaa_batch) {
+        return {};
+    }
+    if (!m_impl->pending_msaa_batch->is_ready()) {
+        return {};
+    }
+
+    auto batch = std::move(m_impl->pending_msaa_batch);
+    const rhi::SampleCount target_samples = m_impl->pending_msaa_samples;
+    const AntiAliasingMode target_aa_mode = m_impl->pending_aa_mode;
+    m_impl->pending_aa_switch = false;
+
+    auto built = batch->finalize();
+    if (!built) {
+        return std::unexpected(built.error());
+    }
+
+    m_impl->rhi->wait_idle();
+
+    const size_t cache_idx = msaa_cache_slot(target_samples);
+    for (rhi::PipelineHandle p : m_impl->msaa_pipeline_cache[cache_idx]) {
+        if (p.is_valid()) m_impl->rhi->destroy_pipeline(p);
+    }
+    m_impl->msaa_pipeline_cache[cache_idx] = std::move(*built);
+    m_impl->apply_msaa_pipeline_handles(target_samples, m_impl->msaa_pipeline_cache[cache_idx]);
+    m_impl->graphics.anti_aliasing = target_aa_mode;
+
+    if (target_aa_mode == AntiAliasingMode::EdgeAa) {
+        const uint32_t out_w = m_impl->rhi->swapchain_width();
+        const uint32_t out_h = m_impl->rhi->swapchain_height();
+        if (out_w > 0 && out_h > 0) {
+            if (auto r = m_impl->ensure_post_aa_target(out_w, out_h); !r) {
+                log::warn("Failed to allocate Edge AA target ({}x{}): {}", out_w, out_h, r.error().message);
+                return r;
+            }
+        }
+    } else if (m_impl->post_aa_tex.is_valid()) {
+        m_impl->destroy_post_aa_target();
+    }
+
+    if (m_impl->target_width > 0 && m_impl->target_height > 0) {
+        if (auto r = m_impl->recreate_targets_locked(m_impl->target_width, m_impl->target_height); !r) {
+            return r;
+        }
+    }
+    m_impl->rhi->save_pipeline_cache();
+    log::info("WorldRenderer switched AA in-place to {}x MSAA (async)", static_cast<uint32_t>(target_samples));
+    return {};
+}
+
 const GraphicsConfig& WorldRenderer::graphics_config() const noexcept {
     static const GraphicsConfig k_default{};
     return m_impl ? m_impl->graphics : k_default;
@@ -1753,6 +1808,11 @@ rhi::SampleCount WorldRenderer::effective_sample_count() const noexcept {
 
 void WorldRenderer::set_thread_pool(ThreadPool* pool) noexcept {
     if (m_impl) {
+        if (pool != m_impl->thread_pool && m_impl->pending_msaa_batch) {
+            // Drain any in-flight batch before detaching/swapping the ThreadPool it references.
+            m_impl->pending_msaa_batch.reset();
+            m_impl->pending_aa_switch = false;
+        }
         m_impl->thread_pool = pool;
     }
 }

@@ -320,11 +320,11 @@ int main(int argc, char** argv) {
     }
 
     slw::renderer::WorldRenderer renderer;
-    if (auto res = renderer.initialize(rhi, std::filesystem::path(k_slw_shader_dir)); !res) {
+    if (auto res = renderer.initialize(rhi, std::filesystem::path(k_slw_shader_dir), nullptr, thread_pool.get());
+        !res) {
         slw::log::error("WorldRenderer init failed: {}", res.error().message);
         return 1;
     }
-    renderer.set_thread_pool(thread_pool.get());
 
     if (auto res = renderer.upload_scene(*scene_res); !res) {
         slw::log::error("WorldRenderer UploadScene failed: {}", res.error().message);

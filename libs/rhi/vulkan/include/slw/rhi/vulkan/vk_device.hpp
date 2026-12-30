@@ -91,6 +91,11 @@ public:
     void destroy_texture(TextureHandle handle) override;
 
     [[nodiscard]] Result<PipelineHandle> create_graphics_pipeline(const GraphicsPipelineDesc& desc) override;
+    [[nodiscard]] Result<std::vector<PipelineHandle>>
+    create_graphics_pipelines(std::span<const GraphicsPipelineDesc> descs, ThreadPool* pool = nullptr) override;
+    [[nodiscard]] Result<std::unique_ptr<IPipelineBatch>>
+    begin_graphics_pipeline_batch(std::span<const GraphicsPipelineDesc> descs, ThreadPool* pool,
+                                  JobPriority priority = JobPriority::Background) override;
     [[nodiscard]] Result<PipelineHandle> create_compute_pipeline(const ComputePipelineDesc& desc) override;
     [[nodiscard]] Result<PipelineHandle> create_ray_tracing_pipeline(const RayTracingPipelineDesc& desc) override;
     [[nodiscard]] VoidResult get_ray_tracing_shader_group_handles(PipelineHandle pipeline, uint32_t first_group,

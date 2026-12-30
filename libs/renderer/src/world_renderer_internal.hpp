@@ -1153,6 +1153,13 @@ struct WorldRenderer::Impl {
     GraphicsConfig graphics{};
     rhi::SampleCount active_samples = rhi::SampleCount::Count4;
 
+    // Cached MSAA pipeline handle sets indexed by sample count slot (0=1x, 1=2x, 2=4x) so toggling AA is instant.
+    std::array<std::vector<rhi::PipelineHandle>, 3> msaa_pipeline_cache{};
+    std::unique_ptr<rhi::IPipelineBatch> pending_msaa_batch;
+    rhi::SampleCount pending_msaa_samples = rhi::SampleCount::Count4;
+    AntiAliasingMode pending_aa_mode = AntiAliasingMode::Msaa4x;
+    bool pending_aa_switch = false;
+
     // Retained SPIR-V bytecode for fast in-place MSAA pipeline recreation (via VkPipelineCache)
     std::vector<std::byte> world_vs_spv;
     std::vector<std::byte> world_ps_spv;
@@ -1632,6 +1639,10 @@ struct WorldRenderer::Impl {
     void ensure_lut_texture();
 
     // Pipeline lifecycle (world_renderer.cpp)
+    void collect_msaa_pipeline_specs(rhi::SampleCount samples, std::vector<rhi::GraphicsPipelineDesc>& out_descs,
+                                     std::vector<rhi::PipelineHandle*>& out_slots);
+    void clear_active_msaa_pipeline_handles() noexcept;
+    void apply_msaa_pipeline_handles(rhi::SampleCount samples, std::span<const rhi::PipelineHandle> handles);
     void destroy_msaa_pipelines();
     VoidResult rebuild_msaa_pipelines(rhi::SampleCount samples);
     void destroy_pipelines();

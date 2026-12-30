@@ -221,7 +221,8 @@ public:
     WorldRenderer& operator=(const WorldRenderer&) = delete;
 
     [[nodiscard]] VoidResult initialize(rhi::IDevice& rhi, const std::filesystem::path& shader_dir,
-                                        const GraphicsConfig* initial_graphics = nullptr);
+                                        const GraphicsConfig* initial_graphics = nullptr,
+                                        ThreadPool* thread_pool = nullptr);
     void shutdown();
 
     // Optional non-owning thread pool used to parallelize High-priority NPC skeletal pose evaluation.
@@ -230,7 +231,10 @@ public:
     // Optional per-map visual override profile (sun, volumetrics, shadows, bloom, extra lights).
     void set_map_override(std::optional<MapVisualOverride> ov);
 
-    [[nodiscard]] VoidResult apply_graphics_config(const GraphicsConfig& cfg);
+    [[nodiscard]] VoidResult apply_graphics_config(const GraphicsConfig& cfg, bool allow_async_aa = false);
+    // Polls any in-flight background MSAA pipeline compilation started by apply_graphics_config(..., true).
+    // Call once per frame on the render thread before begin_frame(); O(1) no-op when idle.
+    [[nodiscard]] VoidResult poll_async_aa_switch();
     [[nodiscard]] const GraphicsConfig& graphics_config() const noexcept;
     [[nodiscard]] rhi::SampleCount effective_sample_count() const noexcept;
 
