@@ -3,6 +3,7 @@
 #include "slw/core/math.hpp"
 #include "slw/core/string_util.hpp"
 #include "slw/renderer/renderer.hpp"
+#include "slw/rhi/d3d12/d3d12_device.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/sim/sim_world.hpp"
 #include "slw/sim/snapshot_interpolation.hpp"
@@ -75,7 +76,8 @@ struct RenderRuntime {
     bool in_flight_disk_cache = true;
     slw::renderer::CameraParams default_camera{};
     slw::renderer::CameraParams camera{};
-    slw::rhi::vk::VkDeviceContext rhi;
+    std::unique_ptr<slw::rhi::IDevice> rhi;
+    slw::RenderBackend active_backend = slw::RenderBackend::Vulkan;
     slw::renderer::WorldRenderer renderer;
     slw::sim::SimWorld sim_world;
     slw::sim::TripleBuffer<slw::sim::SimSnapshot> sim_triple;
@@ -189,7 +191,10 @@ struct RenderRuntime {
         clear_in_flight();
         renderer.set_thread_pool(nullptr);
         renderer.shutdown();
-        rhi.shutdown();
+        if (rhi) {
+            rhi->shutdown();
+            rhi.reset();
+        }
         gpu_ready = false;
     }
 
@@ -411,13 +416,13 @@ struct RenderRuntime {
         if (auto r = renderer.apply_graphics_config(cfg.graphics, allow_async_aa); !r) {
             return r;
         }
-        if (rhi.swapchain_width() > 0 && rhi.swapchain_height() > 0) {
+        if (rhi && rhi->swapchain_width() > 0 && rhi->swapchain_height() > 0) {
             const auto [iw, ih] =
-                slw::resolve_internal_resolution(rhi.swapchain_width(), rhi.swapchain_height(), cfg.graphics.resolution);
+                slw::resolve_internal_resolution(rhi->swapchain_width(), rhi->swapchain_height(), cfg.graphics.resolution);
             if (auto r = renderer.resize_targets(iw, ih); !r) {
                 return r;
             }
-            if (auto r = renderer.prepare_output_target(rhi.swapchain_width(), rhi.swapchain_height()); !r) {
+            if (auto r = renderer.prepare_output_target(rhi->swapchain_width(), rhi->swapchain_height()); !r) {
                 return r;
             }
         }
@@ -438,8 +443,8 @@ struct RenderRuntime {
             queue_async_load(cfg);
         }
 
-        slw::rhi::vk::DeviceCreateInfo dev_info{};
-        dev_info.hwnd = hwnd;
+        slw::rhi::DeviceCreateInfo dev_info{};
+        dev_info.native_window_handle = hwnd;
         dev_info.width = width;
         dev_info.height = height;
         dev_info.low_priority_queue = true;
@@ -450,15 +455,27 @@ struct RenderRuntime {
 #ifndef NDEBUG
         dev_info.enable_validation = true;
 #endif
-        if (auto r = rhi.initialize(dev_info); !r) {
+        if (cfg.render_backend == slw::RenderBackend::DirectX12) {
+            auto d3d12 = std::make_unique<slw::rhi::d3d12::D3D12DeviceContext>();
+            if (auto r = d3d12->initialize(dev_info); !r) {
+                release_gpu();
+                return r;
+            }
+            rhi = std::move(d3d12);
+        } else {
+            auto vk = std::make_unique<slw::rhi::vk::VkDeviceContext>();
+            if (auto r = vk->initialize(dev_info); !r) {
+                release_gpu();
+                return r;
+            }
+            rhi = std::move(vk);
+        }
+        active_backend = cfg.render_backend;
+        if (auto r = renderer.initialize(*rhi, shader_dir, &cfg.graphics, &thread_pool); !r) {
             release_gpu();
             return r;
         }
-        if (auto r = renderer.initialize(rhi, shader_dir, &cfg.graphics, &thread_pool); !r) {
-            release_gpu();
-            return r;
-        }
-        rhi.save_pipeline_cache();
+        rhi->save_pipeline_cache();
         if (auto r = apply_graphics_and_targets(cfg); !r) {
             release_gpu();
             return r;
@@ -687,13 +704,13 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         if (do_resize) {
-            if (auto r = rt.rhi.resize_swapchain(width, height); !r) {
+            if (auto r = rt.rhi->resize_swapchain(width, height); !r) {
                 if (is_recoverable_gpu_error(r.error().code)) {
                     schedule_recovery(r.error());
                     continue;
                 }
                 slw::log::error("ResizeSwapchain failed: {}", r.error().message);
-            } else if (rt.rhi.swapchain_width() > 0 && rt.rhi.swapchain_height() > 0) {
+            } else if (rt.rhi->swapchain_width() > 0 && rt.rhi->swapchain_height() > 0) {
                 if (auto tr = rt.apply_graphics_and_targets(cfg_copy, /*allow_async_aa=*/true); !tr) {
                     slw::log::error("ResizeTargets failed: {}", tr.error().message);
                     Sleep(100);
@@ -703,6 +720,11 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         if (do_reload) {
+            if (cfg_copy.render_backend != rt.active_backend) {
+                slw::log::info("Render backend changed; reinitializing GPU runtime");
+                rt.release_gpu();
+                continue;
+            }
             if (auto gr = rt.apply_graphics_and_targets(cfg_copy, /*allow_async_aa=*/true); !gr) {
                 if (is_recoverable_gpu_error(gr.error().code)) {
                     schedule_recovery(gr.error());
@@ -738,10 +760,10 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
                 }
             }
             reset_slo_window();
-            if (auto pm_res = rt.rhi.set_prefer_mailbox_present(cfg_copy.fps_cap == 0u); !pm_res) {
+            if (auto pm_res = rt.rhi->set_prefer_mailbox_present(cfg_copy.fps_cap == 0u); !pm_res) {
                 slw::log::warn("Failed to switch swapchain present mode: {}", pm_res.error().message);
             }
-            const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi.swapchain_width(), rt.rhi.swapchain_height(),
+            const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi->swapchain_width(), rt.rhi->swapchain_height(),
                                                                    cfg_copy.graphics.resolution);
             slw::log::info("Render config updated: map='{}', fps_cap={}, exposure={:.2f}, internal={}x{}, aa={}x",
                            cfg_copy.map, cfg_copy.fps_cap, cfg_copy.exposure, iw, ih,
@@ -753,7 +775,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         const auto frame_budget = (fps_cap > 0u) ? std::chrono::nanoseconds(1'000'000'000LL / fps_cap)
                                                  : std::chrono::nanoseconds::zero();
 
-        if (rt.rhi.swapchain_width() == 0 || rt.rhi.swapchain_height() == 0) {
+        if (rt.rhi->swapchain_width() == 0 || rt.rhi->swapchain_height() == 0) {
             Sleep(50);
             continue;
         }
@@ -765,7 +787,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
             slw::log::error("Async AA switch failed: {}", ar.error().message);
         }
         {
-            const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi.swapchain_width(), rt.rhi.swapchain_height(),
+            const auto [iw, ih] = slw::resolve_internal_resolution(rt.rhi->swapchain_width(), rt.rhi->swapchain_height(),
                                                                    cfg_copy.graphics.resolution);
             if (auto tr = rt.renderer.resize_targets(iw, ih); !tr) {
                 if (is_recoverable_gpu_error(tr.error().code)) {
@@ -780,7 +802,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
 
         slw::rhi::FrameContext frame{};
         const auto acq_start = std::chrono::steady_clock::now();
-        auto acq = rt.rhi.begin_frame(frame);
+        auto acq = rt.rhi->begin_frame(frame);
         const double acq_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - acq_start).count();
         if (!acq) {
@@ -980,7 +1002,7 @@ void run_render_thread(DaemonSharedState& shared, slw::host::TrayWatcherWindow& 
         }
 
         const auto pres_start = std::chrono::steady_clock::now();
-        if (auto pres = rt.rhi.end_frame_and_present(frame); !pres) {
+        if (auto pres = rt.rhi->end_frame_and_present(frame); !pres) {
             slw::log::error("EndFrameAndPresent failed: {}", pres.error().message);
             schedule_recovery(is_recoverable_gpu_error(pres.error().code)
                                   ? pres.error()
@@ -1062,7 +1084,7 @@ int run_reinit_verification_test(slw::host::IDesktopHost& desktop_host, const st
             return 1;
         }
         slw::rhi::FrameContext frame{};
-        auto acq = rt.rhi.begin_frame(frame);
+        auto acq = rt.rhi->begin_frame(frame);
         if (!acq || !*acq) {
             slw::log::error("Re-init test cycle {} BeginFrame failed", cycle);
             rt.release_gpu();
@@ -1080,7 +1102,7 @@ int run_reinit_verification_test(slw::host::IDesktopHost& desktop_host, const st
             rt.release_gpu();
             return 1;
         }
-        if (auto pres = rt.rhi.end_frame_and_present(frame); !pres) {
+        if (auto pres = rt.rhi->end_frame_and_present(frame); !pres) {
             slw::log::error("Re-init test cycle {} EndFrameAndPresent failed: {}", cycle, pres.error().message);
             rt.release_gpu();
             return 1;

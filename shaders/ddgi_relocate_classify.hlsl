@@ -1,7 +1,6 @@
 #include "common/ddgi.hlsli"
 
-[[vk::push_constant]]
-DdgiUpdatePushConstants g_pc;
+SLW_PUSH_CONSTANT(DdgiUpdatePushConstants, g_pc);
 
 [numthreads(64, 1, 1)]
 void CSMain(uint3 tid : SV_DispatchThreadID)

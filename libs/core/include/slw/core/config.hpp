@@ -13,6 +13,11 @@
 
 namespace slw {
 
+enum class RenderBackend : uint8_t {
+    Vulkan = 0,
+    DirectX12 = 1,
+};
+
 enum class QualityPreset : uint8_t {
     Low = 0,
     Medium = 1,
@@ -133,6 +138,7 @@ struct Config {
     std::string game; // "" = auto-detect / default ("hl2"), or portable game ID (e.g. "hl2", "bms")
     std::filesystem::path game_dir;
     std::string map = "background05";
+    RenderBackend render_backend = RenderBackend::Vulkan;
     uint32_t fps_cap = 30;
     float exposure = 1.0f;
     bool pause_when_occluded = true;

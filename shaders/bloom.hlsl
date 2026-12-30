@@ -1,7 +1,6 @@
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-BloomPushConstants g_pc;
+SLW_PUSH_CONSTANT(BloomPushConstants, g_pc);
 
 struct VSOutput
 {

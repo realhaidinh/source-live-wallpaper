@@ -23,6 +23,7 @@ target_link_libraries(slw-daemon
         slw_audio
         slw_ipc
         slw_rhi_vulkan
+        slw_rhi_d3d12
         slw_renderer
         slw_host_win32
         user32

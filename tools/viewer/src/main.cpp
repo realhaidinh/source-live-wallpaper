@@ -13,6 +13,7 @@
 #include "slw/formats/vmt.hpp"
 #include "slw/formats/vtf.hpp"
 #include "slw/renderer/renderer.hpp"
+#include "slw/rhi/d3d12/d3d12_device.hpp"
 #include "slw/rhi/vulkan/vk_device.hpp"
 #include "slw/scene/scene_builder.hpp"
 #include "slw/sim/sim_snapshot.hpp"
@@ -304,20 +305,38 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    slw::rhi::vk::VkDeviceContext rhi;
-    slw::rhi::vk::DeviceCreateInfo dev_info{};
-    dev_info.hwnd = hwnd;
+    const slw::RenderBackend selected_backend = opt.backend.value_or(cfg.render_backend);
+    if (opt.gpu_validation && selected_backend != slw::RenderBackend::DirectX12) {
+        slw::log::error("--gpu-validation requires the D3D12 backend");
+        return 1;
+    }
+    slw::rhi::DeviceCreateInfo dev_info{};
+    dev_info.native_window_handle = hwnd;
     dev_info.width = state.width;
     dev_info.height = state.height;
 #ifndef NDEBUG
     dev_info.enable_validation = true;
 #endif
-
     dev_info.pipeline_statistics = opt.gpu_counters && opt.bench_frames > 0;
-    if (auto res = rhi.initialize(dev_info); !res) {
-        slw::log::error("RHI init failed: {}", res.error().message);
-        return 1;
+    dev_info.enable_gpu_based_validation = opt.gpu_validation;
+
+    std::unique_ptr<slw::rhi::IDevice> rhi_owner;
+    if (selected_backend == slw::RenderBackend::DirectX12) {
+        auto d3d12 = std::make_unique<slw::rhi::d3d12::D3D12DeviceContext>();
+        if (auto res = d3d12->initialize(dev_info); !res) {
+            slw::log::error("D3D12 RHI init failed: {}", res.error().message);
+            return 1;
+        }
+        rhi_owner = std::move(d3d12);
+    } else {
+        auto vk = std::make_unique<slw::rhi::vk::VkDeviceContext>();
+        if (auto res = vk->initialize(dev_info); !res) {
+            slw::log::error("Vulkan RHI init failed: {}", res.error().message);
+            return 1;
+        }
+        rhi_owner = std::move(vk);
     }
+    slw::rhi::IDevice& rhi = *rhi_owner;
 
     slw::renderer::WorldRenderer renderer;
     if (auto res = renderer.initialize(rhi, std::filesystem::path(k_slw_shader_dir), nullptr, thread_pool.get());

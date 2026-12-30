@@ -39,9 +39,9 @@ VoidResult DdgiVolume::initialize(rhi::IDevice& rhi, const std::filesystem::path
         return {};
     }
 
-    auto load_cs = [&](std::string_view filename, std::string_view debug_name,
+    auto load_cs = [&](std::string_view stem, std::string_view debug_name,
                        rhi::PipelineHandle& out_handle) -> VoidResult {
-        auto spv = rhi::load_spirv_file(shader_dir / filename);
+        auto spv = rhi::load_shader_binary(rhi, shader_dir, stem);
         if (!spv) {
             return std::unexpected(spv.error());
         }
@@ -56,15 +56,15 @@ VoidResult DdgiVolume::initialize(rhi::IDevice& rhi, const std::filesystem::path
         return {};
     };
 
-    if (auto r = load_cs("ddgi_update_irradiance_cs.spv", "ddgi_update_irradiance_cs", m_irr_pipe); !r) {
+    if (auto r = load_cs("ddgi_update_irradiance_cs", "ddgi_update_irradiance_cs", m_irr_pipe); !r) {
         shutdown();
         return r;
     }
-    if (auto r = load_cs("ddgi_update_visibility_cs.spv", "ddgi_update_visibility_cs", m_vis_pipe); !r) {
+    if (auto r = load_cs("ddgi_update_visibility_cs", "ddgi_update_visibility_cs", m_vis_pipe); !r) {
         shutdown();
         return r;
     }
-    if (auto r = load_cs("ddgi_relocate_classify_cs.spv", "ddgi_relocate_classify_cs", m_reloc_pipe); !r) {
+    if (auto r = load_cs("ddgi_relocate_classify_cs", "ddgi_relocate_classify_cs", m_reloc_pipe); !r) {
         shutdown();
         return r;
     }

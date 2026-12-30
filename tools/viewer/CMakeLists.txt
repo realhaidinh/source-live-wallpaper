@@ -18,6 +18,7 @@ target_link_libraries(slw-viewer
         slw_vfs
         slw_scene
         slw_rhi_vulkan
+        slw_rhi_d3d12
         slw_renderer
         slw_sim
         slw_audio

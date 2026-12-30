@@ -24,6 +24,8 @@ void print_usage() {
                "  --game-dir <path>     Path to Source game/mod directory (auto-detected if omitted)\n"
                "  --hl2-dir <path>      Alias for --game-dir\n"
                "  --map <name>          Map name (default: background05)\n"
+               "  --backend <api>       Render backend: vulkan | dx12 (default: vulkan)\n"
+               "  --gpu-validation      Enable D3D12 GPU-based validation\n"
                "  --preview-model <mdl> Preview a single animated MDL (M9 GPU skinning test)\n"
                "  --seq <name>          Sequence name for --preview-model\n"
                "  --anim-time <sec>     Animation timestamp in seconds for --screenshot\n"
@@ -90,6 +92,20 @@ bool parse_args(int argc, char** argv, CliOptions& opt) {
             if (!val) return false;
             opt.map_name = val;
             opt.has_map_arg = true;
+        } else if (arg == "--backend") {
+            const char* val = require_value(i, arg);
+            if (!val) return false;
+            if (slw::util::equals_ignore_case(val, "vulkan") || slw::util::equals_ignore_case(val, "vk")) {
+                opt.backend = slw::RenderBackend::Vulkan;
+            } else if (slw::util::equals_ignore_case(val, "dx12") || slw::util::equals_ignore_case(val, "d3d12") ||
+                       slw::util::equals_ignore_case(val, "directx12")) {
+                opt.backend = slw::RenderBackend::DirectX12;
+            } else {
+                std::println(stderr, "Invalid --backend value: '{}' (expected vulkan | dx12)", val);
+                return false;
+            }
+        } else if (arg == "--gpu-validation") {
+            opt.gpu_validation = true;
         } else if (arg == "--preview-model") {
             const char* val = require_value(i, arg);
             if (!val) return false;

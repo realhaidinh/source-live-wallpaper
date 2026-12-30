@@ -9,10 +9,10 @@ Roadmap for a single part-time developer (~15–20 hrs/week). Principle: **every
 | **v0.2: Living Scene**          | 11–16 weeks   | **M5–M8 DONE** (Props, Sim, Atmosphere, Clustered Forward + Pure EnTT ECS, Disk Cache, `slw-ui`, IPC, Multi-Monitor, Portable Package) |
 | **v0.3: NPCs**                  | 16–24 weeks   | **M9–M11 DONE** (Skeletal Animation, GPU Skinning, `.ain` Navigation, BVH Grounding, Scripted AI, Ambient FSM, `FlyAway` Birds, Head Tracking, UIA Desktop Click); M12 remaining |
 
-**Current status:** M1–M11, M13 physics/ropes, map audio, graphics upgrades, and
-the hardware RT pipeline are implemented. [Black Mesa support](../superpowers/specs/2026-12-28-black-mesa-support-design.md)
+**Current status:** M1–M11, M13 physics/ropes, map audio, graphics upgrades, the
+hardware RT pipeline, and an optional D3D12 backend are implemented. [Black Mesa support](../superpowers/specs/2026-12-28-black-mesa-support-design.md)
 adds Steam game selection, VPK map discovery, terrain and lighting. The current scene cache
-is SLWC v24. IPC v3 requires complete payloads and matching protocol versions. Update the
+is SLWC v24. IPC v4 requires complete payloads and matching protocol versions. Update the
 daemon and settings UI together. **M12 Stabilization** remains pending.
 Durations above are original planning estimates, not a current remaining estimate.
 
@@ -37,7 +37,7 @@ cache versions, measurements, and file paths; many references to
 
 **Decision Gate Outcomes:**
 
-- Keep **Vulkan 1.3** as the primary backend (no DXGI/DX12 pivot needed).
+- Keep **Vulkan 1.3** as the default backend.
 - Keep **`prop_dynamic` skeletal animation in M9 (v0.3)**; M6 (v0.2) only implements bind pose + parent transform + `SetBodyGroup`.
 
 ---
@@ -248,8 +248,29 @@ The scope is single rigid bodies. The pinned ragdolls in `background03` require 
   - Use `--rt-reflect` in `slw-viewer` with `--water-refl medium` for half-resolution traces or `--water-refl high` for full-resolution traces.
   - At 1080p on the Radeon 780M in `background01`, the denoiser averaged 0.815 ms at half resolution and 2.969 ms at full resolution over 60 frames. Full resolution exceeds the 1.1 ms denoiser budget.
   - [Design specification](../superpowers/specs/2026-12-29-rough-glossy-rt-reflections-design.md) and [implementation plan](../superpowers/plans/2026-12-29-rough-glossy-rt-reflections.md).
-- **Post-v0.3 (evaluate individually):** Linux (Wayland/X11), DX12, Source 2.
+- **Post-v0.3 (evaluate individually):** Linux (Wayland/X11), Source 2.
 - **Key Risks:**
   - _Windows 11 24H2+ Raised Desktop untested in P0:_ Verify on a 24H2+ VM/machine before v0.1 release; `IDesktopHost` isolates any required fallback.
   - _Untrusted game/mod files:_ Mitigated via bounds-checked `std::span` parsers, ASan, and `libFuzzer`.
   - _Source 1 animation complexity:_ Mitigated by dedicated dump/verification tool in M9; v0.1–v0.2 remain shippable independently.
+
+### D3D12 Backend Validation
+
+- The Windows runtime supports D3D12 alongside the default Vulkan backend.
+  Use `render_backend = "dx12"` for the daemon or `--backend dx12` for the
+  viewer. Windows builds and portable packages include both shader formats.
+- Clang Debug and Release passed all three CTest suites. The D3D12 RHI test
+  requires initialization on supported hardware and exercises resize, clear, and
+  present. It skips when no compatible adapter is available.
+- On the Radeon 780M, focused D3D12 GPU-based validation reported zero errors
+  for sampling a bound read-only 4× MSAA depth attachment and building a BLAS
+  twice from a buffer written by the production skinning shader. An inline ray
+  query confirmed a hit through the resulting BLAS and TLAS.
+- Full `background02` captures with animated DXR and ray-traced water looked
+  similar on Vulkan and D3D12. Vulkan synchronization validation reported zero
+  errors. The standard D3D12 debug layer reported optimized-clear warnings and
+  zero errors.
+- Full-scene D3D12 GPU-based validation remains open. The Radeon run was stopped
+  under shader-compilation memory pressure, and the WARP retry crashed before
+  capture. The [viewer verification commands](../../AGENTS.md#verification-tools)
+  enable GPU-based validation for a repeat run. M12 and the 24-hour soak remain pending.

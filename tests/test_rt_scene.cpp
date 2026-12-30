@@ -69,10 +69,14 @@ TEST_CASE("RtScene pure math and AS range helpers") {
     CHECK(slw::renderer::rt_detail::should_rebuild_skinned_blas(12345u, 67890u) == true);
 
     // 5. Sync2 skin-to-BLAS barrier includes shader read for vertexData input (Review Important #1)
-    const slw::rhi::GlobalMemoryBarrier skin_barrier = slw::renderer::rt_detail::make_skin_to_blas_barrier();
+    const slw::rhi::BufferHandle positions{ 5u, 1u };
+    const auto skin_barrier = slw::renderer::rt_detail::make_skin_to_blas_barrier(positions, true);
+    CHECK(skin_barrier.buffer == positions);
     CHECK((skin_barrier.src_stage & slw::rhi::k_stage_compute_shader) != 0u);
     CHECK((skin_barrier.src_access & slw::rhi::k_access_shader_storage_write) != 0u);
     CHECK((skin_barrier.dst_stage & slw::rhi::k_stage_accel_struct_build) != 0u);
+    CHECK((skin_barrier.dst_stage & slw::rhi::k_stage_compute_shader) != 0u);
+    CHECK((skin_barrier.dst_stage & slw::rhi::k_stage_ray_tracing_shader) != 0u);
     CHECK((skin_barrier.dst_access & slw::rhi::k_access_shader_read) != 0u);
 
     // 6. Body-group filtering helper for rigid & skinned sub-batches (Review Important #3)

@@ -17,23 +17,33 @@
 
 namespace slw::rhi {
 
-// Helper to load a compiled .spv shader file from disk.
-[[nodiscard]] inline Result<std::vector<std::byte>> load_spirv_file(const std::filesystem::path& path) {
+// Helper to load a compiled shader binary (.spv or .dxil) from disk.
+[[nodiscard]] inline Result<std::vector<std::byte>> load_shader_file(const std::filesystem::path& path) {
     std::ifstream ifs(path, std::ios::in | std::ios::binary | std::ios::ate);
     if (!ifs.is_open()) {
-        return make_error(ErrorCode::IoError, "Unable to open SPIR-V file: {}", path.string());
+        return make_error(ErrorCode::IoError, "Unable to open shader file: {}", path.string());
     }
     const std::streamoff size_off = ifs.tellg();
-    if (size_off <= 0 || (size_off % 4) != 0) {
-        return make_error(ErrorCode::InvalidFormat, "Invalid SPIR-V file size ({}) for {}", size_off, path.string());
+    if (size_off <= 0) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid shader file size ({}) for {}", size_off, path.string());
     }
     std::vector<std::byte> bytes(static_cast<size_t>(size_off));
     ifs.seekg(0, std::ios::beg);
     ifs.read(reinterpret_cast<char*>(bytes.data()), size_off);
     if (!ifs) {
-        return make_error(ErrorCode::IoError, "Failed to read SPIR-V file: {}", path.string());
+        return make_error(ErrorCode::IoError, "Failed to read shader file: {}", path.string());
     }
     return bytes;
+}
+
+// Helper to load a compiled .spv shader file from disk.
+[[nodiscard]] inline Result<std::vector<std::byte>> load_spirv_file(const std::filesystem::path& path) {
+    auto res = load_shader_file(path);
+    if (!res) return res;
+    if ((res->size() % 4u) != 0u) {
+        return make_error(ErrorCode::InvalidFormat, "Invalid SPIR-V file size ({}) for {}", res->size(), path.string());
+    }
+    return res;
 }
 
 struct DeviceCreateInfo {
@@ -44,6 +54,7 @@ struct DeviceCreateInfo {
     bool low_priority_queue = false;     // Request low-priority GPU queue when supported (yields to compositor)
     bool prefer_mailbox_present = false; // Prefer MAILBOX over FIFO to prevent compositor/VSync stalls under fps_cap
     bool pipeline_statistics = false;
+    bool enable_gpu_based_validation = false; // D3D12 shader and resource-state validation
     std::filesystem::path pipeline_cache_path; // Optional persistent pipeline cache file path
 };
 
@@ -199,6 +210,8 @@ public:
                                               std::span<const BufferHandle, k_rt_geo_buffer_count> geo_buffers) = 0;
 
     // Swapchain & device capabilities
+    [[nodiscard]] virtual BackendApi backend_api() const noexcept { return BackendApi::Vulkan; }
+    [[nodiscard]] virtual std::string_view shader_file_extension() const noexcept { return ".spv"; }
     [[nodiscard]] virtual TextureFormat swapchain_format() const noexcept = 0;
     [[nodiscard]] virtual uint32_t swapchain_width() const noexcept = 0;
     [[nodiscard]] virtual uint32_t swapchain_height() const noexcept = 0;
@@ -222,5 +235,17 @@ public:
     [[nodiscard]] virtual VoidResult end_upload_batch() = 0;
     virtual void trim_upload_staging() = 0;
 };
+
+[[nodiscard]] inline Result<std::vector<std::byte>> load_shader_binary(const IDevice& rhi,
+                                                                       const std::filesystem::path& shader_dir,
+                                                                       std::string_view stem) {
+    std::string filename;
+    filename.reserve(stem.size() + 8u);
+    filename.append(stem);
+    const auto extension = rhi.shader_file_extension();
+    filename.append(extension);
+    const auto path = shader_dir / filename;
+    return extension == ".spv" ? load_spirv_file(path) : load_shader_file(path);
+}
 
 } // namespace slw::rhi

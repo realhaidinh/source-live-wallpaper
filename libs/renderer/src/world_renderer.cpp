@@ -106,47 +106,47 @@ void WorldRenderer::Impl::collect_msaa_pipeline_specs(rhi::SampleCount samples,
     const bool use_msaa = (samples != rhi::SampleCount::Count1);
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWorldVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> world_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Uint1 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, packed_blend_weights)), rhi::VertexFormat::Uint1 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3, "POSITION", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Uint1, "NORMAL", 0 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2, "TEXCOORD", 0 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2, "TEXCOORD", 1 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, packed_blend_weights)), rhi::VertexFormat::Uint1, "TEXCOORD", 2 },
     };
     const std::vector<rhi::VertexBindingDesc> water_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWaterVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> water_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, base_uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, oct_tangent)), rhi::VertexFormat::Snorm16x2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, tangent_sign)), rhi::VertexFormat::Float1 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, position)), rhi::VertexFormat::Float3, "POSITION", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, oct_normal)), rhi::VertexFormat::Snorm16x2, "NORMAL", 0 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, base_uv)), rhi::VertexFormat::Float2, "TEXCOORD", 0 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, oct_tangent)), rhi::VertexFormat::Snorm16x2, "TANGENT", 0 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuWaterVertex, tangent_sign)), rhi::VertexFormat::Float1, "TEXCOORD", 1 },
     };
     const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuPropVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3, "POSITION", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2, "NORMAL", 0 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float2, "TEXCOORD", 0 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1, "COLOR", 0 },
     };
     const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = {
         { 0, static_cast<uint32_t>(sizeof(GpuSkinnedVertex)) }
     };
     const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3, "POSITION", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2, "NORMAL", 0 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float2, "TEXCOORD", 0 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4, "BLENDWEIGHT", 0 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4, "BLENDINDICES", 0 },
     };
     const std::vector<rhi::VertexBindingDesc> particle_bindings = {
         { 0, static_cast<uint32_t>(sizeof(GpuParticleInstance)), true }
     };
     const std::vector<rhi::VertexAttributeDesc> particle_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, pos)), rhi::VertexFormat::Float4 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, axis)), rhi::VertexFormat::Float4 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, packed_color_rg)), rhi::VertexFormat::Uint4 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, tex_index)), rhi::VertexFormat::Uint1 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, flags)), rhi::VertexFormat::Uint1 },
-        { 5, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, overbright)), rhi::VertexFormat::Float2 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, pos)), rhi::VertexFormat::Float4, "TEXCOORD", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, axis)), rhi::VertexFormat::Float4, "TEXCOORD", 1 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, packed_color_rg)), rhi::VertexFormat::Uint4, "TEXCOORD", 2 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, tex_index)), rhi::VertexFormat::Uint1, "TEXCOORD", 3 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, flags)), rhi::VertexFormat::Uint1, "TEXCOORD", 4 },
+        { 5, 0, static_cast<uint32_t>(offsetof(GpuParticleInstance, overbright)), rhi::VertexFormat::Float2, "TEXCOORD", 5 },
     };
 
     auto enqueue = [&](rhi::PipelineHandle& dst, const rhi::GraphicsPipelineDesc& desc) {
@@ -789,70 +789,71 @@ VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::p
         log::info("Draw ring buffers initialized (MDI={})", m_impl->use_mdi ? "enabled" : "fallback");
     }
 
-    // 2. Load compiled SPIR-V shaders
-    auto world_vs = rhi::load_spirv_file(shader_dir / "world_vs.spv");
-    auto world_ps = rhi::load_spirv_file(shader_dir / "world_ps.spv");
-    auto world_baked_ps = rhi::load_spirv_file(shader_dir / "world_baked_ps.spv");
-    auto world_local_ps = rhi::load_spirv_file(shader_dir / "world_local_ps.spv");
-    auto world_terrain_ps = rhi::load_spirv_file(shader_dir / "world_terrain_ps.spv");
-    auto world_local_terrain_ps = rhi::load_spirv_file(shader_dir / "world_local_terrain_ps.spv");
-    auto world_simple_ps = rhi::load_spirv_file(shader_dir / "world_simple_ps.spv");
-    auto world_simple_baked_ps = rhi::load_spirv_file(shader_dir / "world_simple_baked_ps.spv");
-    auto world_simple_local_ps = rhi::load_spirv_file(shader_dir / "world_simple_local_ps.spv");
-    auto world_alphatest_ps = rhi::load_spirv_file(shader_dir / "world_alphatest_ps.spv");
-    auto prop_vs = rhi::load_spirv_file(shader_dir / "prop_vs.spv");
-    auto prop_skinned_vs = rhi::load_spirv_file(shader_dir / "prop_skinned_vs.spv");
-    auto prop_ps = rhi::load_spirv_file(shader_dir / "prop_ps.spv");
-    auto prop_simple_ps = rhi::load_spirv_file(shader_dir / "prop_simple_ps.spv");
-    auto prop_simple_alphatest_ps = rhi::load_spirv_file(shader_dir / "prop_simple_alphatest_ps.spv");
-    auto prop_coverage_ps = rhi::load_spirv_file(shader_dir / "prop_coverage_ps.spv");
-    auto prop_simple_coverage_ps = rhi::load_spirv_file(shader_dir / "prop_simple_coverage_ps.spv");
-    auto prop_baked_coverage_ps = rhi::load_spirv_file(shader_dir / "prop_baked_coverage_ps.spv");
-    auto prop_alphatest_ps = rhi::load_spirv_file(shader_dir / "prop_alphatest_ps.spv");
-    auto teeth_ps = rhi::load_spirv_file(shader_dir / "teeth_ps.spv");
-    auto eyes_ps = rhi::load_spirv_file(shader_dir / "eyes_ps.spv");
-    auto eye_refract_ps = rhi::load_spirv_file(shader_dir / "eyerefract_ps.spv");
-    auto sky_vs = rhi::load_spirv_file(shader_dir / "skybox_vs.spv");
-    auto sky_ps = rhi::load_spirv_file(shader_dir / "skybox_ps.spv");
-    auto water_vs = rhi::load_spirv_file(shader_dir / "water_vs.spv");
-    auto water_ps = rhi::load_spirv_file(shader_dir / "water_ps.spv");
-    auto water_1x_ps = rhi::load_spirv_file(shader_dir / "water_1x_ps.spv");
-    auto sprite_vs = rhi::load_spirv_file(shader_dir / "sprite_vs.spv");
-    auto sprite_ps = rhi::load_spirv_file(shader_dir / "sprite_ps.spv");
-    auto particle_vs = rhi::load_spirv_file(shader_dir / "particle_vs.spv");
-    auto particle_alpha_ps = rhi::load_spirv_file(shader_dir / "particle_alpha_ps.spv");
-    auto particle_additive_ps = rhi::load_spirv_file(shader_dir / "particle_additive_ps.spv");
-    auto exp_cs = rhi::load_spirv_file(shader_dir / "exposure_cs.spv");
-    auto cluster_build_cs = rhi::load_spirv_file(shader_dir / "cluster_build_cs.spv");
-    auto cluster_cull_cs = rhi::load_spirv_file(shader_dir / "cluster_cull_cs.spv");
-    auto tone_vs = rhi::load_spirv_file(shader_dir / "tonemap_vs.spv");
-    auto tone_ps = rhi::load_spirv_file(shader_dir / "tonemap_ps.spv");
-    auto tone_1x_ps = rhi::load_spirv_file(shader_dir / "tonemap_1x_ps.spv");
-    auto post_aa_ps = rhi::load_spirv_file(shader_dir / "post_aa_ps.spv");
-    auto bloom_prefilter_ps = rhi::load_spirv_file(shader_dir / "bloom_prefilter_ps.spv");
-    auto bloom_downsample_ps = rhi::load_spirv_file(shader_dir / "bloom_downsample_ps.spv");
-    auto bloom_upsample_ps = rhi::load_spirv_file(shader_dir / "bloom_upsample_ps.spv");
-    auto bloom_spd_cs = rhi::load_spirv_file(shader_dir / "bloom_spd_cs.spv");
+    // 2. Load compiled shaders (.spv for Vulkan, .dxil for DirectX 12)
+    auto load_sh = [&](std::string_view stem) { return rhi::load_shader_binary(rhi, shader_dir, stem); };
+    auto world_vs = load_sh("world_vs");
+    auto world_ps = load_sh("world_ps");
+    auto world_baked_ps = load_sh("world_baked_ps");
+    auto world_local_ps = load_sh("world_local_ps");
+    auto world_terrain_ps = load_sh("world_terrain_ps");
+    auto world_local_terrain_ps = load_sh("world_local_terrain_ps");
+    auto world_simple_ps = load_sh("world_simple_ps");
+    auto world_simple_baked_ps = load_sh("world_simple_baked_ps");
+    auto world_simple_local_ps = load_sh("world_simple_local_ps");
+    auto world_alphatest_ps = load_sh("world_alphatest_ps");
+    auto prop_vs = load_sh("prop_vs");
+    auto prop_skinned_vs = load_sh("prop_skinned_vs");
+    auto prop_ps = load_sh("prop_ps");
+    auto prop_simple_ps = load_sh("prop_simple_ps");
+    auto prop_simple_alphatest_ps = load_sh("prop_simple_alphatest_ps");
+    auto prop_coverage_ps = load_sh("prop_coverage_ps");
+    auto prop_simple_coverage_ps = load_sh("prop_simple_coverage_ps");
+    auto prop_baked_coverage_ps = load_sh("prop_baked_coverage_ps");
+    auto prop_alphatest_ps = load_sh("prop_alphatest_ps");
+    auto teeth_ps = load_sh("teeth_ps");
+    auto eyes_ps = load_sh("eyes_ps");
+    auto eye_refract_ps = load_sh("eyerefract_ps");
+    auto sky_vs = load_sh("skybox_vs");
+    auto sky_ps = load_sh("skybox_ps");
+    auto water_vs = load_sh("water_vs");
+    auto water_ps = load_sh("water_ps");
+    auto water_1x_ps = load_sh("water_1x_ps");
+    auto sprite_vs = load_sh("sprite_vs");
+    auto sprite_ps = load_sh("sprite_ps");
+    auto particle_vs = load_sh("particle_vs");
+    auto particle_alpha_ps = load_sh("particle_alpha_ps");
+    auto particle_additive_ps = load_sh("particle_additive_ps");
+    auto exp_cs = load_sh("exposure_cs");
+    auto cluster_build_cs = load_sh("cluster_build_cs");
+    auto cluster_cull_cs = load_sh("cluster_cull_cs");
+    auto tone_vs = load_sh("tonemap_vs");
+    auto tone_ps = load_sh("tonemap_ps");
+    auto tone_1x_ps = load_sh("tonemap_1x_ps");
+    auto post_aa_ps = load_sh("post_aa_ps");
+    auto bloom_prefilter_ps = load_sh("bloom_prefilter_ps");
+    auto bloom_downsample_ps = load_sh("bloom_downsample_ps");
+    auto bloom_upsample_ps = load_sh("bloom_upsample_ps");
+    auto bloom_spd_cs = load_sh("bloom_spd_cs");
     if (!bloom_spd_cs) {
-        log::warn("Optional bloom_spd_cs.spv unavailable ({}); falling back to multi-pass compute bloom",
+        log::warn("Optional bloom_spd_cs unavailable ({}); falling back to multi-pass compute bloom",
                   bloom_spd_cs.error().message);
     }
-    auto bloom_prefilter_cs = rhi::load_spirv_file(shader_dir / "bloom_prefilter_cs.spv");
-    auto bloom_downsample_cs = rhi::load_spirv_file(shader_dir / "bloom_downsample_cs.spv");
-    auto bloom_upsample_cs = rhi::load_spirv_file(shader_dir / "bloom_upsample_cs.spv");
-    auto shadow_world_vs = rhi::load_spirv_file(shader_dir / "shadow_world_vs.spv");
-    auto shadow_prop_vs = rhi::load_spirv_file(shader_dir / "shadow_prop_vs.spv");
-    auto shadow_prop_skinned_vs = rhi::load_spirv_file(shader_dir / "shadow_prop_skinned_vs.spv");
-    auto shadow_at_world_ps = rhi::load_spirv_file(shader_dir / "shadow_alphatest_world_ps.spv");
-    auto shadow_at_prop_ps = rhi::load_spirv_file(shader_dir / "shadow_alphatest_prop_ps.spv");
-    auto froxel_inject_cs = rhi::load_spirv_file(shader_dir / "froxel_inject_cs.spv");
-    auto froxel_integrate_cs = rhi::load_spirv_file(shader_dir / "froxel_integrate_cs.spv");
-    auto godray_screen_ps = rhi::load_spirv_file(shader_dir / "godray_screen_ps.spv");
-    auto godray_screen_1x_ps = rhi::load_spirv_file(shader_dir / "godray_screen_1x_ps.spv");
-    auto vol_composite_ps = rhi::load_spirv_file(shader_dir / "volumetric_composite_ps.spv");
-    auto vol_composite_1x_ps = rhi::load_spirv_file(shader_dir / "volumetric_composite_1x_ps.spv");
-    auto depth_froxel_max_cs = rhi::load_spirv_file(shader_dir / "depth_froxel_max_cs.spv");
-    auto depth_froxel_max_1x_cs = rhi::load_spirv_file(shader_dir / "depth_froxel_max_1x_cs.spv");
+    auto bloom_prefilter_cs = load_sh("bloom_prefilter_cs");
+    auto bloom_downsample_cs = load_sh("bloom_downsample_cs");
+    auto bloom_upsample_cs = load_sh("bloom_upsample_cs");
+    auto shadow_world_vs = load_sh("shadow_world_vs");
+    auto shadow_prop_vs = load_sh("shadow_prop_vs");
+    auto shadow_prop_skinned_vs = load_sh("shadow_prop_skinned_vs");
+    auto shadow_at_world_ps = load_sh("shadow_alphatest_world_ps");
+    auto shadow_at_prop_ps = load_sh("shadow_alphatest_prop_ps");
+    auto froxel_inject_cs = load_sh("froxel_inject_cs");
+    auto froxel_integrate_cs = load_sh("froxel_integrate_cs");
+    auto godray_screen_ps = load_sh("godray_screen_ps");
+    auto godray_screen_1x_ps = load_sh("godray_screen_1x_ps");
+    auto vol_composite_ps = load_sh("volumetric_composite_ps");
+    auto vol_composite_1x_ps = load_sh("volumetric_composite_1x_ps");
+    auto depth_froxel_max_cs = load_sh("depth_froxel_max_cs");
+    auto depth_froxel_max_1x_cs = load_sh("depth_froxel_max_1x_cs");
 
     if (!world_vs || !world_ps || !world_baked_ps || !world_local_ps || !world_terrain_ps || !world_local_terrain_ps ||
         !world_simple_ps || !world_simple_baked_ps || !world_simple_local_ps || !world_alphatest_ps || !prop_vs ||
@@ -918,33 +919,33 @@ VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::p
             shutdown();
             return ddgi_init;
         }
-        auto load_rt_spv = [&](const char* name, std::vector<std::byte>& dst) -> VoidResult {
-            auto r = rhi::load_spirv_file(shader_dir / name);
+        auto load_rt_spv = [&](std::string_view stem, std::vector<std::byte>& dst) -> VoidResult {
+            auto r = load_sh(stem);
             if (!r) return std::unexpected(r.error());
             dst = std::move(*r);
             return {};
         };
-        if (auto r = load_rt_spv("rt_prepass_world_vs.spv", m_impl->rt_prepass_world_vs_spv); !r) {
+        if (auto r = load_rt_spv("rt_prepass_world_vs", m_impl->rt_prepass_world_vs_spv); !r) {
             shutdown();
             return r;
         }
-        if (auto r = load_rt_spv("rt_prepass_world_ps.spv", m_impl->rt_prepass_world_ps_spv); !r) {
+        if (auto r = load_rt_spv("rt_prepass_world_ps", m_impl->rt_prepass_world_ps_spv); !r) {
             shutdown();
             return r;
         }
-        if (auto r = load_rt_spv("rt_prepass_prop_vs.spv", m_impl->rt_prepass_prop_vs_spv); !r) {
+        if (auto r = load_rt_spv("rt_prepass_prop_vs", m_impl->rt_prepass_prop_vs_spv); !r) {
             shutdown();
             return r;
         }
-        if (auto r = load_rt_spv("rt_prepass_prop_skinned_vs.spv", m_impl->rt_prepass_prop_skinned_vs_spv); !r) {
+        if (auto r = load_rt_spv("rt_prepass_prop_skinned_vs", m_impl->rt_prepass_prop_skinned_vs_spv); !r) {
             shutdown();
             return r;
         }
-        if (auto r = load_rt_spv("rt_prepass_prop_ps.spv", m_impl->rt_prepass_prop_ps_spv); !r) {
+        if (auto r = load_rt_spv("rt_prepass_prop_ps", m_impl->rt_prepass_prop_ps_spv); !r) {
             shutdown();
             return r;
         }
-        if (auto r = load_rt_spv("rt_water_prepass_ps.spv", m_impl->rt_water_prepass_ps_spv); !r) {
+        if (auto r = load_rt_spv("rt_water_prepass_ps", m_impl->rt_water_prepass_ps_spv); !r) {
             shutdown();
             return r;
         }
@@ -960,27 +961,27 @@ VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::p
 
     const std::vector<rhi::VertexBindingDesc> world_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuWorldVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> world_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Uint1 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, packed_blend_weights)), rhi::VertexFormat::Uint1 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, position)), rhi::VertexFormat::Float3, "POSITION", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, oct_normal)), rhi::VertexFormat::Uint1, "NORMAL", 0 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, base_uv)), rhi::VertexFormat::Float2, "TEXCOORD", 0 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, lightmap_uv)), rhi::VertexFormat::Unorm16x2, "TEXCOORD", 1 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuWorldVertex, packed_blend_weights)), rhi::VertexFormat::Uint1, "TEXCOORD", 2 },
     };
     const std::vector<rhi::VertexBindingDesc> prop_bindings = { { 0, static_cast<uint32_t>(sizeof(GpuPropVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> prop_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, position)), rhi::VertexFormat::Float3, "POSITION", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, oct_normal)), rhi::VertexFormat::Snorm16x2, "NORMAL", 0 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, uv)), rhi::VertexFormat::Float2, "TEXCOORD", 0 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuPropVertex, rgb9e5_color)), rhi::VertexFormat::Uint1, "COLOR", 0 },
     };
     const std::vector<rhi::VertexBindingDesc> skinned_prop_bindings = { { 0, static_cast<uint32_t>(
                                                                                  sizeof(GpuSkinnedVertex)) } };
     const std::vector<rhi::VertexAttributeDesc> skinned_prop_attrs = {
-        { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3 },
-        { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2 },
-        { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float2 },
-        { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4 },
-        { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4 },
+        { 0, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, position)), rhi::VertexFormat::Float3, "POSITION", 0 },
+        { 1, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, oct_normal)), rhi::VertexFormat::Snorm16x2, "NORMAL", 0 },
+        { 2, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, uv)), rhi::VertexFormat::Float2, "TEXCOORD", 0 },
+        { 3, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_weights)), rhi::VertexFormat::Unorm8x4, "BLENDWEIGHT", 0 },
+        { 4, 0, static_cast<uint32_t>(offsetof(GpuSkinnedVertex, bone_indices)), rhi::VertexFormat::Uint8x4, "BLENDINDICES", 0 },
     };
 
     auto assign_pipe = [&](rhi::PipelineHandle& dst, Result<rhi::PipelineHandle> res) -> VoidResult {
@@ -1018,11 +1019,11 @@ VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::p
 
     // Camera feeds use their own single-sample pipelines and do not share the mirrored winding of water reflections.
     {
-        auto world_monitor_ps = rhi::load_spirv_file(shader_dir / "world_monitor_ps.spv");
-        auto prop_monitor_ps = rhi::load_spirv_file(shader_dir / "prop_monitor_ps.spv");
-        auto teeth_monitor_ps = rhi::load_spirv_file(shader_dir / "teeth_monitor_ps.spv");
-        auto eyes_monitor_ps = rhi::load_spirv_file(shader_dir / "eyes_monitor_ps.spv");
-        auto eyerefract_monitor_ps = rhi::load_spirv_file(shader_dir / "eyerefract_monitor_ps.spv");
+        auto world_monitor_ps = load_sh("world_monitor_ps");
+        auto prop_monitor_ps = load_sh("prop_monitor_ps");
+        auto teeth_monitor_ps = load_sh("teeth_monitor_ps");
+        auto eyes_monitor_ps = load_sh("eyes_monitor_ps");
+        auto eyerefract_monitor_ps = load_sh("eyerefract_monitor_ps");
         if (!world_monitor_ps || !prop_monitor_ps || !teeth_monitor_ps || !eyes_monitor_ps || !eyerefract_monitor_ps) {
             shutdown();
             return make_error(ErrorCode::IoError, "Missing compiled monitor SPIR-V shaders in '{}'",
@@ -1130,11 +1131,11 @@ VoidResult WorldRenderer::initialize(rhi::IDevice& rhi, const std::filesystem::p
     // main world_ps/prop_ps stay discard-free to preserve hardware Early-Z/HiZ on 4x MSAA passes).
     // CullMode::Back + frontFaceCCW = false matches handedness flip from make_reflect_z_matrix.
     if (rhi.supports_demote_to_helper_invocation()) {
-        auto world_refl_ps = rhi::load_spirv_file(shader_dir / "world_refl_ps.spv");
-        auto prop_refl_ps = rhi::load_spirv_file(shader_dir / "prop_refl_ps.spv");
-        auto teeth_refl_ps = rhi::load_spirv_file(shader_dir / "teeth_refl_ps.spv");
-        auto eyes_refl_ps = rhi::load_spirv_file(shader_dir / "eyes_refl_ps.spv");
-        auto eye_refract_refl_ps = rhi::load_spirv_file(shader_dir / "eyerefract_refl_ps.spv");
+        auto world_refl_ps = load_sh("world_refl_ps");
+        auto prop_refl_ps = load_sh("prop_refl_ps");
+        auto teeth_refl_ps = load_sh("teeth_refl_ps");
+        auto eyes_refl_ps = load_sh("eyes_refl_ps");
+        auto eye_refract_refl_ps = load_sh("eyerefract_refl_ps");
         if (!world_refl_ps || !prop_refl_ps || !teeth_refl_ps || !eyes_refl_ps || !eye_refract_refl_ps) {
             shutdown();
             return make_error(ErrorCode::IoError, "Missing compiled reflection SPIR-V shaders in '{}'",

@@ -32,7 +32,8 @@ source-live-wallpaper/
 │   ├── ipc/                 Framed protocol and Windows named-pipe transport
 │   ├── rhi/
 │   │   ├── interface/       Abstract RHI interfaces (IDevice, ICommandList), types, and handles
-│   │   └── vulkan/          Vulkan 1.3 backend (VkDeviceContext, VkCommandList, resources, pipelines, AS)
+│   │   ├── vulkan/          Vulkan 1.3 backend (VkDeviceContext, VkCommandList, resources, pipelines, AS)
+│   │   └── d3d12/           DirectX 12 backend (D3D12DeviceContext, D3D12CommandList, resources, pipelines, DXR)
 │   ├── renderer/            WorldRenderer, render ECS, RT scene and shader binding table
 │   └── host/win32/          Desktop attachment, tray, pause, and audio mute watchers
 ├── shaders/                 HLSL entry points and common includes, compiled with DXC
@@ -57,11 +58,11 @@ private implementation details across translation units.
 | --- | --- | --- |
 | Portable libraries | `slw_core`, `slw_vfs`, `slw_formats`, `slw_ecs`, `slw_physics`, `slw_scene`, `slw_sim`, `slw_audio`, `slw_ipc` | Added on Windows and Linux; IPC's named-pipe implementation is Windows-only |
 | Inspection tools | `slw-mapdump`, `slw-mdldump` | `SLW_BUILD_TOOLS=ON` |
-| Windows runtime | `slw_rhi_interface`, `slw_rhi_vulkan`, `slw_renderer`, `slw_host_win32`, `slw-daemon`, `slw-ui`, `slw_shaders` | `SLW_BUILD_RUNTIME=ON` |
+| Windows runtime | `slw_rhi_interface`, `slw_rhi_vulkan`, `slw_rhi_d3d12`, `slw_renderer`, `slw_host_win32`, `slw-daemon`, `slw-ui`, `slw_shaders` | `SLW_BUILD_RUNTIME=ON` |
 | Rendering tool | `slw-viewer` | Both runtime and tools enabled |
 | Tests | `slw_tests`, `slw_rhi_tests` | `SLW_BUILD_TESTS=ON`; RHI tests are Windows-only |
 | Parser fuzzers | See [tests/fuzz/CMakeLists.txt](../tests/fuzz/CMakeLists.txt) | `SLW_ENABLE_FUZZ=ON`, Clang/libFuzzer |
-| Portable distribution | `slw-package` | Windows runtime; stages daemon, UI, shaders, config, and licenses |
+| Portable distribution | `slw-package` | Windows runtime. Stages daemon, UI, SPIR-V and DXIL shaders, config, and licenses. |
 
 Dependencies are pinned and fetched in [cmake/Dependencies.cmake](../cmake/Dependencies.cmake)
 and [libs/physics/CMakeLists.txt](../libs/physics/CMakeLists.txt) using CMake
@@ -97,19 +98,25 @@ in `world_renderer_internal.hpp`, descriptor layouts in `vk_device.cpp`, and
 descriptor updates in `vk_resources.cpp`. Shader permutations and entry points
 are listed in [shaders/CMakeLists.txt](../shaders/CMakeLists.txt).
 
-### RHI (Abstract Interface & Vulkan Backend)
+### RHI (Abstract Interface, Vulkan & DirectX 12 Backends)
 
 The backend-agnostic RHI contract lives in `libs/rhi/interface/include/slw/rhi/`
 ([device.hpp](../libs/rhi/interface/include/slw/rhi/device.hpp),
 [command_list.hpp](../libs/rhi/interface/include/slw/rhi/command_list.hpp),
 [types.hpp](../libs/rhi/interface/include/slw/rhi/types.hpp),
 [handles.hpp](../libs/rhi/interface/include/slw/rhi/handles.hpp)). `slw_renderer`
-links only `slw_rhi_interface` and has zero Vulkan or Win32 dependencies.
+uses `slw_rhi_interface` for GPU work. The daemon and viewer own the concrete device.
+Both use the top-level `render_backend` config value, which defaults to `"vulkan"`.
+The viewer also accepts `--backend vulkan|dx12`. The daemon recreates its GPU runtime
+when a config reload changes the backend.
 
 The concrete Vulkan 1.3 backend is exposed via
 [vk_device.hpp](../libs/rhi/vulkan/include/slw/rhi/vulkan/vk_device.hpp)
-(`VkDeviceContext final : public IDevice`). Implementation files live in
-`libs/rhi/vulkan/src/`:
+(`VkDeviceContext final : public IDevice`), and the concrete DirectX 12 backend
+is exposed via
+[d3d12_device.hpp](../libs/rhi/d3d12/include/slw/rhi/d3d12/d3d12_device.hpp)
+(`D3D12DeviceContext final : public IDevice`). Each backend keeps its implementation
+files under its own `src/` directory.
 
 | File | Responsibility |
 | --- | --- |
@@ -119,6 +126,17 @@ The concrete Vulkan 1.3 backend is exposed via
 | `vk_resources.cpp` | Buffers/textures, staging/readback, descriptor updates, acceleration structures |
 | `vk_pipelines.cpp` | Graphics/compute/RT pipeline creation, shader-group handles, destruction |
 | `vma_impl.cpp` | VulkanMemoryAllocator implementation |
+| `d3d12_device.cpp` | Adapter selection, DXGI swapchain and recovery, root signatures, descriptor heaps, fences, query pools, and validation |
+| `d3d12_command_list.cpp` | `D3D12CommandList` implementation of `ICommandList`, including per-subresource transitions, UAV barriers, rendering, indirect draws, and DXR commands |
+| `d3d12_device_internal.hpp` | Private device state, resource slots, D3D12 conversions, and shader-visible descriptor offsets |
+| `d3d12_resources.cpp` | Buffers, texture uploads and readback, SRV/UAV/RTV/DSV creation, descriptor updates, and acceleration structures |
+| `d3d12_pipelines.cpp` | Graphics pipeline batches, compute pipelines, DXR state objects, and shader-group identifiers |
+
+[ShaderCompile.cmake](../cmake/ShaderCompile.cmake) compiles shared HLSL into SPIR-V
+for Vulkan and DXIL for D3D12. Keep the Vulkan binding annotations and the
+`SLW_DX12` registers in `shaders/common/types.hlsli` in sync with their native
+descriptor layouts. The renderer loads the binary extension reported by the
+active device through `load_shader_binary`.
 
 ### Simulation and physics
 
@@ -171,7 +189,7 @@ adapters are in `libs/sim/include/slw/sim/nav_collision.hpp`.
 ### Applications, tools, and core build splits
 
 - `apps/daemon/src/`: `main.cpp` (Win32 entry point, CLI, tray/IPC callbacks), `daemon_loader.cpp` (`AsyncMapLoader`, VFS/cache/config helpers), `daemon_render.cpp` (`RenderRuntime`, render loop, re-init test), sharing `daemon_internal.hpp`.
-- `tools/viewer/src/`: `main.cpp` (window/Vulkan/sim loop) and `viewer_helpers.cpp/.hpp` (CLI parsing, BMP capture, `--preview-model` scene builder).
+- `tools/viewer/src/` contains `main.cpp` (window, backend selection, and sim loop) and `viewer_helpers.cpp/.hpp` (CLI parsing, BMP capture, and `--preview-model` scene builder).
 - `libs/core/src/`: `toml_impl.cpp` compiles `toml++` once (`TOML_HEADER_ONLY=0`) for `config.cpp` and `map_override.cpp`.
 - `cmake/Dependencies.cmake`: `miniaudio` is fetched `EXCLUDE_FROM_ALL` so only `libs/audio/src/miniaudio_impl.c` compiles the stripped-down audio backend.
 

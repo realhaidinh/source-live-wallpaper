@@ -18,7 +18,13 @@ inline constexpr uint32_t k_rt_geo_buffer_count = 6u; // world_vb, world_ib, pro
 inline constexpr uint32_t k_rw_tex2d_slots = 24u;     // Set 0 binding 21 RWTexture2D<float4> slots
 inline constexpr uint32_t k_rw_tex2d_float_slots = 8u; // Set 0 binding 23 RWTexture2D<float> slots
 inline constexpr uint32_t k_max_bindless_textures = 2048u;
+inline constexpr uint32_t k_max_bindless_cubemaps = 256u;
 inline constexpr uint32_t k_max_push_constant_bytes = 128u;
+
+enum class BackendApi : uint8_t {
+    Vulkan = 0,
+    DirectX12 = 1,
+};
 
 using DeviceAddress = uint64_t;
 
@@ -165,6 +171,8 @@ struct VertexAttributeDesc {
     uint32_t binding = 0;
     uint32_t offset = 0;
     VertexFormat format = VertexFormat::Float3;
+    const char* semantic_name = "TEXCOORD";
+    uint32_t semantic_index = 0;
 };
 
 struct VertexBindingDesc {

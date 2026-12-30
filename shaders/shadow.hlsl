@@ -3,8 +3,7 @@
 #include "common/materials.hlsli"
 #endif
 
-[[vk::push_constant]]
-ShadowPushConstants g_pc;
+SLW_PUSH_CONSTANT(ShadowPushConstants, g_pc);
 
 struct WorldVSInput
 {
@@ -13,7 +12,7 @@ struct WorldVSInput
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
     uint packedBlend     : TEXCOORD2;
-    [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
+    SLW_BASE_INSTANCE_ATTR;
 };
 
 struct PropVSInput
@@ -27,7 +26,7 @@ struct PropVSInput
 #else
     uint   rgb9e5Color : COLOR0;
 #endif
-    [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
+    SLW_BASE_INSTANCE_ATTR;
 };
 
 struct ShadowVSOutput

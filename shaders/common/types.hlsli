@@ -1,6 +1,16 @@
 #ifndef SLW_COMMON_TYPES_HLSLI
 #define SLW_COMMON_TYPES_HLSLI
 
+#ifdef SLW_DX12
+#define SLW_PUSH_CONSTANT(Type, Name) ConstantBuffer<Type> Name : register(b0, space0)
+#define SLW_BASE_INSTANCE_ATTR uint drawIndex : BASEINSTANCE
+#define SLW_VK_LOC(idx)
+#else
+#define SLW_PUSH_CONSTANT(Type, Name) [[vk::push_constant]] Type Name
+#define SLW_BASE_INSTANCE_ATTR [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE
+#define SLW_VK_LOC(idx) [[vk::location(idx)]]
+#endif
+
 // Shared bindless descriptor set (Set 0) matching VkDeviceContext:
 //   binding 0: 3 static samplers (0 = LinearWrapAniso, 1 = LinearClamp, 2 = PointClamp)
 //   binding 1: unbounded runtime array of sampled 2D textures
@@ -188,6 +198,36 @@ struct FrameGlobalsData
     float4   ddgiParams;           // x = normalBias, y = viewBias, z = dynBounceStrength, w = hysteresis
 };
 
+#ifdef SLW_DX12
+SamplerState g_samplers[4] : register(s0, space0);
+SamplerComparisonState g_shadowSamplers[4] : register(s0, space1);
+Texture2D g_textures[] : register(t0, space1);
+StructuredBuffer<PropLightingEntry> g_propLights : register(t0, space0);
+TextureCube g_cubemaps[] : register(t0, space2);
+ConstantBuffer<FrameGlobalsData> g_frame : register(b1, space0);
+#ifdef SLW_EXPOSURE_WRITE
+RWStructuredBuffer<float> g_exposureRW : register(u0, space0);
+#else
+StructuredBuffer<float> g_exposure : register(t1, space0);
+#endif
+StructuredBuffer<WaterMaterialData> g_waterMats : register(t2, space0);
+#ifndef SLW_WATER_DEPTH_1X
+Texture2DMS<float> g_depthMsaa : register(t3, space0);
+#endif
+StructuredBuffer<GpuLightData> g_lights : register(t4, space0);
+#ifdef SLW_CLUSTER_BUILD_WRITE
+RWStructuredBuffer<ClusterAabb> g_clusterAabbsRW : register(u1, space0);
+#else
+StructuredBuffer<ClusterAabb> g_clusterAabbs : register(t5, space0);
+#endif
+#ifdef SLW_CLUSTER_WRITE
+RWStructuredBuffer<ClusterGridEntry> g_clusterGridRW : register(u2, space0);
+RWStructuredBuffer<uint> g_clusterIndicesRW : register(u3, space0);
+#else
+StructuredBuffer<ClusterGridEntry> g_clusterGrid : register(t6, space0);
+StructuredBuffer<uint> g_clusterIndices : register(t7, space0);
+#endif
+#else
 [[vk::binding(0, 0)]] SamplerState g_samplers[4];
 [[vk::binding(0, 0)]] SamplerComparisonState g_shadowSamplers[4];
 [[vk::binding(1, 0)]] Texture2D g_textures[];
@@ -215,6 +255,7 @@ struct FrameGlobalsData
 #else
 [[vk::binding(10, 0)]] StructuredBuffer<ClusterGridEntry> g_clusterGrid;
 [[vk::binding(11, 0)]] StructuredBuffer<uint> g_clusterIndices;
+#endif
 #endif
 // 144 bytes exact (per-draw payload for World multi-draw indirect)
 struct WorldDrawData
@@ -287,6 +328,27 @@ struct PropDrawData
     uint   _padRough1;
 };
 
+#ifdef SLW_DX12
+StructuredBuffer<float4> g_boneMatrices : register(t8, space0);
+StructuredBuffer<WorldDrawData> g_worldDraws : register(t9, space0);
+StructuredBuffer<PropDrawData> g_propDraws : register(t10, space0);
+StructuredBuffer<ShadowSlotData> g_shadowSlots : register(t11, space0);
+Texture2D<float> g_shadowAtlas : register(t12, space0);
+RWTexture3D<float4> g_froxelScatterRW[2] : register(u4, space0);
+RWTexture3D<float4> g_froxelIntegratedRW : register(u6, space0);
+Texture3D<float4> g_froxelIntegratedSampled : register(t13, space0);
+Texture3D<float4> g_froxelScatterSampled[2] : register(t14, space0);
+RWTexture2D<float4> g_rwTex2D[24] : register(u7, space0);
+StructuredBuffer<CubemapProbeData> g_cubemapProbes : register(t16, space0);
+RWTexture2D<float> g_rwTex2DFloat[8] : register(u31, space0);
+#if defined(SLW_RT_CONTACT) || defined(SLW_RT_PIPELINE)
+RaytracingAccelerationStructure g_tlas[4] : register(t17, space0);
+#endif
+#ifdef SLW_RT_SKIN
+ByteAddressBuffer g_rtSkinnedSrc : register(t21, space0);
+RWByteAddressBuffer g_rtSkinnedDst[3] : register(u39, space0);
+#endif
+#else
 [[vk::binding(12, 0)]] StructuredBuffer<float4> g_boneMatrices;
 [[vk::binding(13, 0)]] StructuredBuffer<WorldDrawData> g_worldDraws;
 [[vk::binding(14, 0)]] StructuredBuffer<PropDrawData> g_propDraws;
@@ -305,6 +367,9 @@ struct PropDrawData
 #ifdef SLW_RT_SKIN
 [[vk::binding(25, 0)]] ByteAddressBuffer g_rtSkinnedSrc;
 [[vk::binding(26, 0)]] RWByteAddressBuffer g_rtSkinnedDst[3];
+#endif
+#endif
+#ifdef SLW_RT_SKIN
 
 // 32 bytes (matches RtSkinPushConstantsGpu in rt_scene.cpp)
 struct RtSkinPushConstants
@@ -359,10 +424,17 @@ static const uint SLW_RT_MASK_STATIC  = 0x01u;
 static const uint SLW_RT_MASK_DYNAMIC = 0x02u;
 static const uint SLW_RT_MASK_ALL     = 0xFFu;
 
+#ifdef SLW_DX12
+ByteAddressBuffer g_rtSkinnedPosRead[3] : register(t22, space0);
+StructuredBuffer<RtInstanceMeta> g_rtInstances : register(t25, space0);
+StructuredBuffer<RtGeometryMeta> g_rtGeometries : register(t26, space0);
+ByteAddressBuffer g_rtGeoBuffers[6] : register(t27, space0); // 0=world_vb, 1=world_ib, 2=prop_vb, 3=prop_ib, 4=skinned_vb, 5=skinned_rt_ib
+#else
 [[vk::binding(26, 0)]] ByteAddressBuffer g_rtSkinnedPosRead[3];
 [[vk::binding(27, 0)]] StructuredBuffer<RtInstanceMeta> g_rtInstances;
 [[vk::binding(28, 0)]] StructuredBuffer<RtGeometryMeta> g_rtGeometries;
 [[vk::binding(29, 0)]] ByteAddressBuffer g_rtGeoBuffers[6]; // 0=world_vb, 1=world_ib, 2=prop_vb, 3=prop_ib, 4=skinned_vb, 5=skinned_rt_ib
+#endif
 
 // 64 bytes exact (matches RtTracePushConstantsGpu in rt_pipeline.hpp)
 struct RtTracePushConstants

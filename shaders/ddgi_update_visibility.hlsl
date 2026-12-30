@@ -1,7 +1,6 @@
 #include "common/ddgi.hlsli"
 
-[[vk::push_constant]]
-DdgiUpdatePushConstants g_pc;
+SLW_PUSH_CONSTANT(DdgiUpdatePushConstants, g_pc);
 
 groupshared float2 gs_vis[SLW_DDGI_VIS_INTERIOR][SLW_DDGI_VIS_INTERIOR];
 

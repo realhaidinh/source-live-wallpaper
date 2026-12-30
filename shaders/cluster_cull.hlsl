@@ -1,8 +1,7 @@
 #define SLW_CLUSTER_WRITE
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-ClusterCullPushConstants g_pc;
+SLW_PUSH_CONSTANT(ClusterCullPushConstants, g_pc);
 
 static const uint kBatchSize = 96u; // Match k_cluster_cull_group_size in world_renderer.cpp.
 static const uint kHitMaskWords = (SLW_MAX_GPU_LIGHTS + 31u) / 32u;

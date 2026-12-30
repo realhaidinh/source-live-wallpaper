@@ -264,6 +264,25 @@ std::string_view to_toml_string(AudioOutputMode v) noexcept {
     return "headphones";
 }
 
+Result<RenderBackend> parse_render_backend(std::string_view v) {
+    if (util::equals_ignore_case(v, "vulkan") || util::equals_ignore_case(v, "vk")) return RenderBackend::Vulkan;
+    if (util::equals_ignore_case(v, "dx12") || util::equals_ignore_case(v, "d3d12") ||
+        util::equals_ignore_case(v, "directx12")) {
+        return RenderBackend::DirectX12;
+    }
+    return make_error(ErrorCode::ConfigError, "Invalid render_backend '{}' (expected 'vulkan' or 'dx12')", v);
+}
+
+std::string_view to_toml_string(RenderBackend v) noexcept {
+    switch (v) {
+    case RenderBackend::Vulkan:
+        return "vulkan";
+    case RenderBackend::DirectX12:
+        return "dx12";
+    }
+    return "vulkan";
+}
+
 Result<AcousticsQuality> parse_acoustics_quality(std::string_view v) {
     if (util::equals_ignore_case(v, "off")) return AcousticsQuality::Off;
     if (util::equals_ignore_case(v, "low")) return AcousticsQuality::Low;
@@ -386,6 +405,16 @@ Result<Config> parse_config(std::string_view toml_text) {
             return make_error(ErrorCode::ConfigError, "'map' cannot be empty");
         }
         cfg.map = std::string(*map);
+    }
+
+    if (const toml::node* rb_node = tbl.get("render_backend")) {
+        auto sv = rb_node->value<std::string_view>();
+        if (!sv) {
+            return make_error(ErrorCode::ConfigError, "'render_backend' must be a string");
+        }
+        auto parsed_rb = parse_render_backend(*sv);
+        if (!parsed_rb) return std::unexpected(parsed_rb.error());
+        cfg.render_backend = *parsed_rb;
     }
 
     if (auto fps = tbl["fps_cap"].value<int64_t>()) {
@@ -654,6 +683,7 @@ std::string serialize_config(const Config& cfg) {
     root.insert("game", cfg.game);
     root.insert("game_dir", cfg.game_dir.generic_string());
     root.insert("map", cfg.map);
+    root.insert("render_backend", to_toml_string(cfg.render_backend));
     const int64_t out_fps_cap = (cfg.fps_cap == 0u || cfg.fps_cap == 60u) ? static_cast<int64_t>(cfg.fps_cap) : 30;
     root.insert("fps_cap", out_fps_cap);
     root.insert("exposure", static_cast<double>(cfg.exposure));

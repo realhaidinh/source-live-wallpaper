@@ -2,8 +2,7 @@
 #define SLW_WATER_DEPTH_1X 1
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-RtTracePushConstants g_pc;
+SLW_PUSH_CONSTANT(RtTracePushConstants, g_pc);
 
 uint FetchIndex(uint bufSlot, uint indexPos, bool isU16)
 {

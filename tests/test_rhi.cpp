@@ -3,6 +3,7 @@
 #include "ddgi_volume.hpp"
 #include "rt_pipeline.hpp"
 #include "rt_scene.hpp"
+#include "slw/rhi/d3d12/d3d12_device.hpp"
 #include "slw/rhi/device.hpp"
 #include "slw/rhi/handles.hpp"
 #include "slw/rhi/types.hpp"
@@ -429,5 +430,117 @@ TEST_CASE("IDevice batched & async graphics pipeline creation defaults and unini
     auto uninit_res = uninit_vk.begin_graphics_pipeline_batch(descs, nullptr);
     CHECK(!uninit_res.has_value());
     CHECK(uninit_res.error().code == slw::ErrorCode::RhiError);
+
+    // Uninitialized D3D12DeviceContext must reject batch compilation cleanly with RhiError.
+    slw::rhi::d3d12::D3D12DeviceContext uninit_dx12;
+    auto uninit_dx12_res = uninit_dx12.begin_graphics_pipeline_batch(descs, nullptr);
+    CHECK(!uninit_dx12_res.has_value());
+    CHECK(uninit_dx12_res.error().code == slw::ErrorCode::RhiError);
+}
+
+TEST_CASE("D3D12DeviceContext lifecycle, resources, bindless descriptors, and DXR acceleration structures") {
+    struct TestWindow {
+        HWND handle;
+        ~TestWindow() {
+            if (handle) DestroyWindow(handle);
+        }
+    };
+    const TestWindow window{ CreateWindowExW(0, L"STATIC", L"slw_rhi_dx12_test", WS_POPUP, 0, 0, 64, 64, nullptr,
+                                             nullptr, GetModuleHandleW(nullptr), nullptr) };
+    REQUIRE(window.handle != nullptr);
+
+    slw::rhi::d3d12::D3D12DeviceContext dx12;
+    slw::rhi::DeviceCreateInfo info{};
+    info.native_window_handle = window.handle;
+    info.width = 64u;
+    info.height = 64u;
+    info.enable_validation = false;
+
+    auto init_res = dx12.initialize(info);
+    if (!init_res && init_res.error().code == slw::ErrorCode::UnsupportedFeature) {
+        MESSAGE(init_res.error().message);
+        return;
+    }
+    REQUIRE_MESSAGE(init_res.has_value(), (init_res ? "" : init_res.error().message));
+
+    CHECK(dx12.backend_api() == slw::rhi::BackendApi::DirectX12);
+    CHECK(dx12.shader_file_extension() == ".dxil");
+    CHECK(dx12.swapchain_width() == 64u);
+    CHECK(dx12.swapchain_height() == 64u);
+    CHECK(dx12.supports_multi_draw_indirect());
+    CHECK(dx12.min_as_scratch_alignment() >= 256u);
+
+    // 4x4 mipmapped R8Unorm texture + bindless registration
+    const std::byte mip0[16]{};
+    const std::byte mip1[4]{};
+    const std::byte mip2[1]{};
+    const slw::rhi::TextureSubresourceUpload uploads[3] = {
+        { 0u, 0u, 4u, 4u, mip0 },
+        { 1u, 0u, 2u, 2u, mip1 },
+        { 2u, 0u, 1u, 1u, mip2 },
+    };
+    slw::rhi::TextureDesc r8_desc{};
+    r8_desc.width = 4u;
+    r8_desc.height = 4u;
+    r8_desc.mip_levels = 3u;
+    r8_desc.format = slw::rhi::TextureFormat::R8Unorm;
+    r8_desc.usage = slw::rhi::k_texture_usage_sampled | slw::rhi::k_texture_usage_transfer_dst;
+    r8_desc.register_bindless = true;
+    auto r8_res = dx12.create_texture(r8_desc, uploads);
+    REQUIRE(r8_res.has_value());
+    CHECK(dx12.get_bindless_index(*r8_res) != slw::rhi::k_invalid_bindless_index);
+
+    // Storage texture + global RW binding
+    slw::rhi::TextureDesc rw_desc{};
+    rw_desc.width = 4u;
+    rw_desc.height = 4u;
+    rw_desc.format = slw::rhi::TextureFormat::Rgba16Float;
+    rw_desc.usage = slw::rhi::k_texture_usage_sampled | slw::rhi::k_texture_usage_storage;
+    rw_desc.register_bindless = false;
+    auto rw_res = dx12.create_texture(rw_desc);
+    REQUIRE(rw_res.has_value());
+    dx12.bind_global_rw_texture_2d(15u, *rw_res);
+
+    // Recreate back buffers and clear a frame through the rendering entry point.
+    REQUIRE(dx12.resize_swapchain(80u, 72u).has_value());
+    slw::rhi::FrameContext frame{};
+    auto beg = dx12.begin_frame(frame);
+    REQUIRE(beg.has_value());
+    REQUIRE(*beg);
+    REQUIRE(frame.cmd != nullptr);
+    CHECK(frame.width == 80u);
+    CHECK(frame.height == 72u);
+    slw::rhi::RenderingAttachment color{};
+    color.texture = frame.swapchain_texture;
+    color.clear_color.f32 = { 0.2f, 0.4f, 0.6f, 1.0f };
+    frame.cmd->begin_rendering({ { 0, 0, frame.width, frame.height }, std::span(&color, 1u) });
+    frame.cmd->end_rendering();
+    frame.cmd->transition_image(frame.swapchain_texture, slw::rhi::k_image_aspect_color,
+                                slw::rhi::ImageLayout::ColorAttachment, slw::rhi::ImageLayout::PresentSrc,
+                                slw::rhi::k_stage_color_attachment_output, slw::rhi::k_access_color_attachment_write,
+                                slw::rhi::k_stage_bottom_of_pipe, slw::rhi::k_access_none);
+    CHECK(dx12.end_frame_and_present(frame).has_value());
+    dx12.wait_idle();
+
+    if (dx12.supports_ray_query() || dx12.supports_ray_tracing()) {
+        slw::rhi::BufferDesc bdesc{};
+        bdesc.size_bytes = 256u;
+        bdesc.usage = slw::rhi::k_buffer_usage_storage | slw::rhi::k_buffer_usage_device_address |
+                      slw::rhi::k_buffer_usage_accel_input;
+        auto buf_res = dx12.create_buffer(bdesc);
+        REQUIRE(buf_res.has_value());
+        CHECK(dx12.get_buffer_device_address(*buf_res) != 0u);
+
+        auto as_res = dx12.create_acceleration_structure(slw::rhi::AccelerationStructureType::BottomLevel, 4096u,
+                                                         "test_dx12_blas");
+        REQUIRE(as_res.has_value());
+        CHECK(dx12.get_as_device_address(*as_res) != 0u);
+        dx12.destroy_acceleration_structure(*as_res);
+        dx12.destroy_buffer(*buf_res);
+    }
+
+    dx12.destroy_texture(*rw_res);
+    dx12.destroy_texture(*r8_res);
+    dx12.shutdown();
 }
 #endif

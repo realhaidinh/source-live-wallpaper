@@ -4,8 +4,7 @@
 #include "common/chemical.hlsli"
 #include "common/ddgi.hlsli"
 
-[[vk::push_constant]]
-PropPushConstants g_pc;
+SLW_PUSH_CONSTANT(PropPushConstants, g_pc);
 
 struct VSInput
 {
@@ -18,7 +17,7 @@ struct VSInput
 #else
     uint   rgb9e5Color : COLOR0;
 #endif
-    [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
+    SLW_BASE_INSTANCE_ATTR;
 };
 
 struct VSOutput

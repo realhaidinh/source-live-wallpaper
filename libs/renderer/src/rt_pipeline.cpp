@@ -27,7 +27,7 @@ VoidResult RtPipeline::initialize(rhi::IDevice& rhi, const std::filesystem::path
         return {};
     }
 
-    auto spv = rhi::load_spirv_file(shader_dir / "rt_pipeline_lib.spv");
+    auto spv = rhi::load_shader_binary(rhi, shader_dir, "rt_pipeline_lib");
     if (!spv) {
         return std::unexpected(spv.error());
     }

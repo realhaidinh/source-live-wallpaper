@@ -3,11 +3,9 @@
 #include "common/materials.hlsli"
 
 #if defined(SLW_PREPASS_WORLD)
-[[vk::push_constant]]
-WorldPushConstants g_pc;
+SLW_PUSH_CONSTANT(WorldPushConstants, g_pc);
 #else
-[[vk::push_constant]]
-PropPushConstants g_pc;
+SLW_PUSH_CONSTANT(PropPushConstants, g_pc);
 #endif
 
 struct WorldVSInput
@@ -17,7 +15,7 @@ struct WorldVSInput
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
     uint packedBlend     : TEXCOORD2;
-    [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
+    SLW_BASE_INSTANCE_ATTR;
 };
 
 struct PropVSInput
@@ -31,7 +29,7 @@ struct PropVSInput
 #else
     uint   rgb9e5Color : COLOR0;
 #endif
-    [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
+    SLW_BASE_INSTANCE_ATTR;
 };
 
 struct PrepassVSOutput

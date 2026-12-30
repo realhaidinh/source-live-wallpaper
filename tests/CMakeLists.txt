@@ -80,6 +80,7 @@ if(WIN32)
             slw_core
             slw_rhi_interface
             slw_rhi_vulkan
+            slw_rhi_d3d12
             slw_renderer
             doctest::doctest
     )

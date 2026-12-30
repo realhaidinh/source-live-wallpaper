@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 
 namespace slw::renderer {
 
@@ -53,7 +54,7 @@ VoidResult RtScene::initialize(rhi::IDevice& rhi, const std::filesystem::path& s
         return {};
     }
 
-    auto spv = rhi::load_spirv_file(shader_dir / "rt_skin_cs.spv");
+    auto spv = rhi::load_shader_binary(rhi, shader_dir, "rt_skin_cs");
     if (!spv) {
         return std::unexpected(spv.error());
     }
@@ -826,6 +827,8 @@ bool RtScene::record_frame_update(rhi::ICommandList& cmd, uint32_t ring_slot, co
     // 3. Compute skinning + dynamic BLAS build/refit for visible skinned characters
     bool dispatched_skinning = false;
     if (!input.skinned_entities.empty() && m_rt_skin_pipe.is_valid() && m_total_rt_skinned_vertices > 0u) {
+        const rhi::BufferBarrier skin_to_blas =
+            rt_detail::make_skin_to_blas_barrier(m_skinned_rt_pos_buffers[ring_slot], m_rhi->supports_ray_tracing());
         for (const auto& sf : input.skinned_entities) {
             if (!sf.visible) continue;
             auto it = m_skinned_lookup.find(sf.entity_id);
@@ -834,6 +837,10 @@ bool RtScene::record_frame_update(rhi::ICommandList& cmd, uint32_t ring_slot, co
             if (se.vertex_count == 0u || !se.blas[ring_slot].is_valid()) continue;
 
             if (!dispatched_skinning) {
+                auto before_skinning = skin_to_blas;
+                std::swap(before_skinning.src_stage, before_skinning.dst_stage);
+                std::swap(before_skinning.src_access, before_skinning.dst_access);
+                cmd.pipeline_barrier(rhi::BarrierBatch{ {}, std::span(&before_skinning, 1u), {} });
                 cmd.bind_pipeline(rhi::PipelineBindPoint::Compute, m_rt_skin_pipe);
                 cmd.bind_global_descriptors(rhi::PipelineBindPoint::Compute);
                 dispatched_skinning = true;
@@ -852,8 +859,7 @@ bool RtScene::record_frame_update(rhi::ICommandList& cmd, uint32_t ring_slot, co
         }
 
         if (dispatched_skinning) {
-            const rhi::GlobalMemoryBarrier skin_to_blas = rt_detail::make_skin_to_blas_barrier();
-            cmd.pipeline_barrier(rhi::BarrierBatch{ std::span(&skin_to_blas, 1u), {}, {} });
+            cmd.pipeline_barrier(rhi::BarrierBatch{ {}, std::span(&skin_to_blas, 1u), {} });
 
             uint64_t scratch_cursor = 0u;
             bool built_any_skinned_blas = false;

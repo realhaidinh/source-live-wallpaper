@@ -3,8 +3,7 @@
 #include "common/rotor_wash.hlsli"
 #include "common/chemical.hlsli"
 
-[[vk::push_constant]]
-WaterPushConstants g_pc;
+SLW_PUSH_CONSTANT(WaterPushConstants, g_pc);
 
 struct VSOutput
 {

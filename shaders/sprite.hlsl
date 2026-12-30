@@ -1,7 +1,6 @@
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-SpritePushConstants g_pc;
+SLW_PUSH_CONSTANT(SpritePushConstants, g_pc);
 
 struct VSOutput
 {

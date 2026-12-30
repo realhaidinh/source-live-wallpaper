@@ -4,7 +4,7 @@ Guidance for AI coding agents working in this repository.
 
 ## Project Overview
 
-A **C++23 / Vulkan 1.3** live desktop wallpaper engine that renders Source Engine 1 (Half-Life 2) maps directly from the user's local Steam installation.
+A **C++23** live desktop wallpaper engine that renders Source Engine 1 maps directly from the user's local Steam installation. Vulkan 1.3 is the default backend. Windows users can select Direct3D 12 through `render_backend = "dx12"` in `slw.toml` or `--backend dx12` in the viewer.
 
 - **Specs & Roadmap:**
   - Technical Spec: `docs/specs/source_live_wallpaper_technical_specification.md`
@@ -17,7 +17,7 @@ A **C++23 / Vulkan 1.3** live desktop wallpaper engine that renders Source Engin
 ## Repository Layout
 
 See [docs/project_structure.md](docs/project_structure.md) for build targets and
-the renderer, Vulkan RHI, and simulation source-file ownership tables.
+the renderer, Vulkan and D3D12 RHI, and simulation source-file ownership tables.
 
 ```text
 apps/
@@ -30,17 +30,17 @@ libs/
   audio/         Portable miniaudio + dynamically loaded Steam Audio (Embree) engine (soundscripts, soundscapes, acoustics pathing, streaming LRU, equal-power/HRTF)
   ecs/           Shared EnTT (ENTT_NOEXCEPTION) components & Source lightstyle evaluator
   physics/       Portable Jolt Physics 5.3.0 rigid bodies/constraints, buoyancy, rotor wash, Verlet rope solver
-  scene/         Scene IR, LightmapAtlasPacker, scene_builder*.cpp (5 modular TUs), scene_cache (SLWC v17), skeleton_pose
+  scene/         Scene IR, LightmapAtlasPacker, scene_builder*.cpp (5 modular TUs), scene_cache (SLWC v24), skeleton_pose
   sim/           Portable 20 Hz SimWorld (sim_world*.cpp + sim_ai.cpp + sim_effects.cpp + sim_pcf.cpp + sim_rope.cpp, Pimpl'd EnTT registry), EntityIoQueue, TripleBuffer, SimThread
   ipc/           Framed Named Pipe protocol (\\.\pipe\slw_ipc, user-SID restricted)
-  rhi/           interface/ (handles/types) + vulkan/ (vk_device.cpp lifecycle, vk_resources.cpp resources/descriptors/AS, vk_pipelines.cpp pipelines)
+  rhi/           interface/ (IDevice, ICommandList, handles/types), vulkan/ (Vulkan 1.3), d3d12/ (Direct3D 12 and DXR)
   renderer/      Modular WorldRenderer (world_renderer*.cpp, pure EnTT RenderRegistry, clustered forward 16x9x24, water, GPU skinning, rt_scene + rt_pipeline)
   host/win32/    IDesktopHost (Classic WorkerW & Raised Progman), TrayWatcher, AutoPauseWatcher, AudioMuteWatcher
-shaders/         HLSL -> SPIR-V via DXC (world, prop/prop_skinned, eyes, teeth, skybox, water, sprite, shadow, depth_pyramid, froxel_*, godray_screen, volumetric_composite, cluster_*, exposure, bloom, tonemap, post_aa, rt_pipeline [lib_6_6], rt_prepass, rt_water_prepass, rt_skin; common/materials.hlsli)
+shaders/         Shared HLSL -> Vulkan SPIR-V (SM 6.6) and D3D12 DXIL (SM 6.5) via DXC
 tools/
   mapdump/       CLI BSP/VMT/VTF inspection tool
   mdldump/       CLI MDL/.ani/$includemodel skeleton & math verification tool
-  viewer/        Interactive/offscreen Vulkan viewer (--screenshot, --bench, --preview-model, --stress-*)
+  viewer/        Interactive/offscreen Vulkan or D3D12 viewer (--backend, --screenshot, --bench, --preview-model, --gpu-validation)
 tests/           doctest unit & real-HL2 integration tests + libFuzzer targets in tests/fuzz/
 cmake/           FetchContent dependencies, compiler/PCH options, DXC compilation, portable packaging
 config/          slw.example.toml runtime configuration template
@@ -83,6 +83,10 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
 .\build\win-msvc-debug\tools\viewer\slw-viewer.exe --map background01 --width 1280 --height 720 --screenshot bg01.bmp
 .\build\win-msvc-debug\tools\viewer\slw-viewer.exe --map background02 --width 1280 --height 720 --screenshot bg02.bmp
 
+# D3D12 GPU-based validation requires the Windows Graphics Tools optional feature.
+.\build\win-clang-debug\tools\viewer\slw-viewer.exe --backend dx12 --gpu-validation --game hl2 --map background02 --aa 4x --water all --width 480 --height 270 --screenshot bg02-dx12-water.bmp
+.\build\win-clang-debug\tools\viewer\slw-viewer.exe --backend dx12 --gpu-validation --game hl2 --map background02 --aa 4x --water rt --shadows rt --rt-reflect --sim-time 3 --frames 5 --width 480 --height 270 --screenshot bg02-dx12-rt.bmp
+
 # Animated GPU-skinned model preview
 .\build\win-msvc-debug\tools\viewer\slw-viewer.exe --preview-model models/gman.mdl --seq walk_all_Moderate --anim-time 0.4 --screenshot gman.bmp
 
@@ -123,11 +127,14 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
    - Public APIs in `libs/core`, `libs/vfs`, `libs/formats`, `libs/ecs`, `libs/physics`, `libs/scene`, `libs/sim`, `libs/audio`, and the portable IPC protocol must stay free of Win32/Vulkan headers. Keep platform-specific discovery/audio backends guarded and the IPC named-pipe transport in its Win32-specific files.
    - `SimRegistry` (Sim thread, 20 Hz) and `RenderRegistry` (Render thread) are strictly thread-isolated; communicate only via `TripleBuffer<SimSnapshot>` (carrying prev/curr transforms, lights, sprites, and `AnimState`—never bone matrices).
    - Worker pool jobs must **never** call `wait()` (deadlock-free rule).
-4. **Vulkan 1.3 / Shaders:**
-   - Single graphics queue with explicit Synchronization2 barriers (`VkBufferMemoryBarrier2` / `VkImageMemoryBarrier2`); no async compute queue.
+4. **RHI and Shaders**
+   - Keep the shared renderer on `IDevice` and `ICommandList`. Device creation belongs in daemon/viewer, and native API types stay in their backend libraries.
+   - Use one graphics queue per backend. Vulkan uses explicit Synchronization2 barriers. D3D12 translates resource-specific RHI barriers into resource-state transitions and uses UAV barriers for ordering.
    - Bindless Set 0 bindings `0..23` (plus `24..29` when hardware ray tracing is enabled: TLASes, RT skinning buffers, RT instance/geometry metadata, and read-only VB/IB buffers) are defined in `shaders/common/types.hlsli` and the descriptor layouts in `libs/rhi/vulkan/src/vk_device.cpp`; descriptor updates live in `vk_resources.cpp`. Keep these in lockstep (`binding 1` 2D textures, `binding 3` cubemaps, `binding 22` O(1) `CubemapProbeData[]` indexed by cubemap slot).
+   - Keep D3D12 registers under `SLW_DX12` in sync with the root signatures and descriptor offsets in `d3d12_device.cpp` and `d3d12_device_internal.hpp`. Descriptor updates live in `d3d12_resources.cpp`. Match D3D12 vertex input semantics with HLSL and keep Vulkan locations synchronized.
+   - D3D12 water binds a read-only depth view with both depth-read and shader-resource states. DXR skinning uses a buffer barrier to transition positions from UAV writes to acceleration-structure and shader reads, then transitions them back before reusing a slot.
    - Keep push constants `<= 128` bytes and `static_assert(sizeof(...))` every GPU struct against its HLSL layout.
-   - Use negative-height viewport for Y-flip and Source right-handed Z-up coordinates (`QAngle` = `Rz(yaw) * Ry(pitch) * Rx(roll)`).
+   - Use Source right-handed Z-up coordinates (`QAngle` = `Rz(yaw) * Ry(pitch) * Rx(roll)`). Vulkan uses a negative-height viewport. D3D12 uses its native viewport orientation.
 5. **SIMD Optimization Guidelines (Apply Where Profiling Warrants):**
    - **High-ROI hotspots:**
      - `libs/scene/src/skeleton_pose.cpp`: SoA bone TRS blending (`nlerp_shortest` / `mix`) and `SkinMatrix3x4` forward kinematics (`compute_skin_matrices`) for 15–20+ active NPCs.
@@ -141,4 +148,5 @@ $env:VK_LAYER_VALIDATE_SYNC = "1"
 6. **Definition of Done for Changes:**
    - Both Debug and Release presets (`win-clang-*` and/or `win-msvc-*`) build cleanly and pass `ctest` 100%.
    - Any renderer/shader/RHI change must be verified with `VK_LAYER_VALIDATE_SYNC=1` (0 validation/sync errors) and visual screenshot inspection.
+   - For D3D12 changes, also exercise the affected paths with the D3D12 debug layer and use `--gpu-validation` for resource-state and descriptor checks. Confirm the enablement log, run completion, and diagnostic counts. If shader compilation blocks a full capture, record the blocker and the scope of any focused tests.
    - Keep `docs/plans/source_live_wallpaper_implementation_plan.md` updated when completing milestones.

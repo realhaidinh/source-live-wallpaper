@@ -1,7 +1,6 @@
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-SkyPushConstants g_pc;
+SLW_PUSH_CONSTANT(SkyPushConstants, g_pc);
 
 struct VSOutput
 {

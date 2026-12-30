@@ -1,8 +1,7 @@
 #define SLW_EXPOSURE_WRITE
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-ExposurePushConstants g_pc;
+SLW_PUSH_CONSTANT(ExposurePushConstants, g_pc);
 
 groupshared float gs_logLum[144];
 

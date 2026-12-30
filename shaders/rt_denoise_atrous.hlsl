@@ -1,8 +1,7 @@
 #define SLW_WATER_DEPTH_1X 1
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-RtDenoisePushConstants g_pc;
+SLW_PUSH_CONSTANT(RtDenoisePushConstants, g_pc);
 
 [numthreads(8, 8, 1)]
 void CSMain(uint3 id : SV_DispatchThreadID)

@@ -46,6 +46,8 @@ struct CliOptions {
     std::optional<slw::AcousticsQuality> acoustics_quality;
     std::optional<slw::AudioOutputMode> audio_output_mode;
     std::filesystem::path override_file;
+    std::optional<slw::RenderBackend> backend;
+    bool gpu_validation = false;
     slw::GraphicsConfig graphics{};
     float sim_time = 0.0f;
 };

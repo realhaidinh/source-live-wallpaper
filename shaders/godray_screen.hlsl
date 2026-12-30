@@ -1,7 +1,6 @@
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-TonemapPushConstants g_pc;
+SLW_PUSH_CONSTANT(TonemapPushConstants, g_pc);
 
 struct VSOutput
 {

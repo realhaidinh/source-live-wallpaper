@@ -10,8 +10,7 @@ struct DepthPyramidPushConstants
     uint flags;                 // bit 0 = write froxel max-depth, bit 1 = write 1x linear depth
 };
 
-[[vk::push_constant]]
-DepthPyramidPushConstants g_pc;
+SLW_PUSH_CONSTANT(DepthPyramidPushConstants, g_pc);
 
 static const uint SLW_DEPTH_PYR_WRITE_FROXEL = 1u << 0u;
 static const uint SLW_DEPTH_PYR_WRITE_LINEAR = 1u << 1u;

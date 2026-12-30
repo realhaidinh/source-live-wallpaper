@@ -14,17 +14,16 @@ struct ParticlePushConstants
     float4   camPosAndFlags;
 };
 
-[[vk::push_constant]]
-ParticlePushConstants g_pc;
+SLW_PUSH_CONSTANT(ParticlePushConstants, g_pc);
 
 struct VSInput
 {
-    [[vk::location(0)]] float4 posAndSize        : TEXCOORD0; // xyz = pos, w = size
-    [[vk::location(1)]] float4 axisAndRot        : TEXCOORD1; // xyz = axis/normal, w = rot (rad)
-    [[vk::location(2)]] uint4  packedColorUv     : TEXCOORD2; // x = colorRG f16x2, y = colorBA f16x2, z = uvMin unorm16x2, w = uvMax unorm16x2
-    [[vk::location(3)]] uint   texIndex          : TEXCOORD3;
-    [[vk::location(4)]] uint   flags             : TEXCOORD4;
-    [[vk::location(5)]] float2 overbrightAddSelf : TEXCOORD5; // x = overbright, y = addSelf
+    SLW_VK_LOC(0) float4 posAndSize        : TEXCOORD0; // xyz = pos, w = size
+    SLW_VK_LOC(1) float4 axisAndRot        : TEXCOORD1; // xyz = axis/normal, w = rot (rad)
+    SLW_VK_LOC(2) uint4  packedColorUv     : TEXCOORD2; // x = colorRG f16x2, y = colorBA f16x2, z = uvMin unorm16x2, w = uvMax unorm16x2
+    SLW_VK_LOC(3) uint   texIndex          : TEXCOORD3;
+    SLW_VK_LOC(4) uint   flags             : TEXCOORD4;
+    SLW_VK_LOC(5) float2 overbrightAddSelf : TEXCOORD5; // x = overbright, y = addSelf
 };
 
 struct VSOutput

@@ -16,8 +16,7 @@ struct RtUnifiedPushConstants
     int4  d5;
 };
 
-[[vk::push_constant]]
-RtUnifiedPushConstants g_pcRaw;
+SLW_PUSH_CONSTANT(RtUnifiedPushConstants, g_pcRaw);
 
 RtTracePushConstants GetTracePc()
 {
@@ -796,7 +795,7 @@ void MissDdgi(inout DdgiPayload payload)
 }
 
 // -----------------------------------------------------------------------------
-// AnyHit Shaders (Alpha-tested grates, fences, foliage — Reflect & Shadow payloads)
+// AnyHit Shaders (Alpha-tested grates, fences, foliage â€” Reflect & Shadow payloads)
 // -----------------------------------------------------------------------------
 bool ShouldIgnoreWorldAlpha(BuiltInTriangleIntersectionAttributes attr)
 {

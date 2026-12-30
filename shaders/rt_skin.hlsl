@@ -1,7 +1,6 @@
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-RtSkinPushConstants g_pc;
+SLW_PUSH_CONSTANT(RtSkinPushConstants, g_pc);
 
 // Deforms GpuSkinnedVertex (32 B: float3 pos @0, snorm16x2 octNrm @12, float2 uv @16, unorm8x4 weights @24, uint8x4 indices @28)
 // into tightly packed local-space float3 positions (12 B) for per-frame BLAS refit.

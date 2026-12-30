@@ -3,8 +3,7 @@
 #include "common/materials.hlsli"
 #include "common/ddgi.hlsli"
 
-[[vk::push_constant]]
-WorldPushConstants g_pc;
+SLW_PUSH_CONSTANT(WorldPushConstants, g_pc);
 
 struct VSInput
 {
@@ -13,7 +12,7 @@ struct VSInput
     float2 baseUv        : TEXCOORD0;
     float2 lightmapUv    : TEXCOORD1;
     uint packedBlend     : TEXCOORD2;
-    [[vk::builtin("BaseInstance")]] uint drawIndex : BASEINSTANCE;
+    SLW_BASE_INSTANCE_ATTR;
 };
 
 struct VSOutput

@@ -9,6 +9,9 @@ game_dir = ""
 # Map name inside <game_dir>/maps (without .bsp extension)
 map = "background01"
 
+# Graphics API backend: "vulkan" or "dx12"
+render_backend = "vulkan"
+
 # Target framerate cap (0 = uncapped, 30, or 60)
 fps_cap = 30
 

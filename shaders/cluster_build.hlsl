@@ -1,8 +1,7 @@
 #define SLW_CLUSTER_BUILD_WRITE
 #include "common/types.hlsli"
 
-[[vk::push_constant]]
-ClusterBuildPushConstants g_pc;
+SLW_PUSH_CONSTANT(ClusterBuildPushConstants, g_pc);
 
 float3 ScreenToView(float2 screenUv, float ndcZ)
 {

@@ -155,11 +155,14 @@ compute_as_range_info(uint32_t first_index, uint32_t index_count, uint32_t verte
     return { width > 1u ? ((width + 1u) / 2u) : 1u, height > 1u ? ((height + 1u) / 2u) : 1u };
 }
 
-[[nodiscard]] inline rhi::GlobalMemoryBarrier make_skin_to_blas_barrier() noexcept {
-    rhi::GlobalMemoryBarrier barrier{};
+[[nodiscard]] inline rhi::BufferBarrier make_skin_to_blas_barrier(rhi::BufferHandle positions,
+                                                                   bool ray_tracing) noexcept {
+    rhi::BufferBarrier barrier{};
+    barrier.buffer = positions;
     barrier.src_stage = rhi::k_stage_compute_shader;
     barrier.src_access = rhi::k_access_shader_storage_write;
-    barrier.dst_stage = rhi::k_stage_accel_struct_build;
+    barrier.dst_stage = rhi::k_stage_accel_struct_build | rhi::k_stage_compute_shader;
+    if (ray_tracing) barrier.dst_stage |= rhi::k_stage_ray_tracing_shader;
     barrier.dst_access = rhi::k_access_shader_read | rhi::k_access_accel_struct_read;
     return barrier;
 }
