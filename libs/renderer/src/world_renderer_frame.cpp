@@ -1263,10 +1263,9 @@ VoidResult WorldRenderer::record_frame(VkCommandBuffer cmd, const RenderTargetVi
     fg.csm_splits = csm_splits;
     fg.prev_view_proj = reset_froxel_now ? world_view_proj : m_impl->prev_world_view_proj;
     fg.inv_view_proj = glm::inverse(world_view_proj);
-    const uint32_t rt_hist_curr = m_impl->rt_history_ping & 1u;
     const uint32_t rt_refl_out_bindless =
         rt_materials_active && m_impl->rt_denoiser_ready()
-            ? rhi->get_bindless_index(m_impl->rt_refl_history_tex[rt_hist_curr])
+            ? rhi->get_bindless_index(m_impl->rt_refl_atrous_ping_tex)
             : (m_impl->rt_reflect_tex.is_valid() ? rhi->get_bindless_index(m_impl->rt_reflect_tex) : 0xFFFFFFFFu);
     fg.rt_tex_meta = glm::uvec4(
         m_impl->rt_contact_vis_tex.is_valid() ? rhi->get_bindless_index(m_impl->rt_contact_vis_tex) : 0xFFFFFFFFu,

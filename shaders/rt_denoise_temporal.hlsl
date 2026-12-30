@@ -67,8 +67,9 @@ bool LoadHistory(int2 prevPx, float expectedDepth, float3 n, float roughness, ou
         return false;
     }
 
+    // prevNormalRoughTexIdx is RGBA8Unorm with oct-normal remapped to [0, 1].
     float4 prevNMask = g_textures[g_pc.prevNormalRoughTexIdx].Load(int3(prevPx, 0));
-    if (abs(prevNMask.b - roughness) >= 0.15f || dot(DecodeOctSnorm(prevNMask.xy), n) <= 0.90f)
+    if (abs(prevNMask.b - roughness) >= 0.15f || dot(DecodeOctSnorm(prevNMask.xy * 2.0f - 1.0f), n) <= 0.90f)
     {
         return false;
     }
@@ -95,6 +96,7 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float roughness = saturate(nMask.b);
     if (nMask.w <= 1e-3f || roughness > 0.75f)
     {
+        // Write only 2-byte R16F sentinel on skipped pixels.
         g_rwTex2DFloat[g_pc.outPrevDepthRwSlot][px] = 0.0f;
         return;
     }
@@ -107,9 +109,9 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     }
 
     // A zero linear depth marks pixels that have no normal, radiance or moments written in this frame.
-    float linCurr = LinearizeDepthDenoise(rawD, g_pc.zNear, g_pc.zFar);
+    float linCurr = min(LinearizeDepthDenoise(rawD, g_pc.zNear, g_pc.zFar), 65000.0f);
     g_rwTex2DFloat[g_pc.outPrevDepthRwSlot][px] = linCurr;
-    g_rwTex2D[g_pc.outPrevNormalRoughRwSlot][px] = nMask;
+    g_rwTex2D[g_pc.outPrevNormalRoughRwSlot][px] = float4(saturate(nMask.xy * 0.5f + 0.5f), roughness, 0.0f);
 
     float4 rawRefl = g_textures[g_pc.rawReflTexIdx].Load(int3(px, 0));
     float hitT = g_textures[g_pc.hitDistTexIdx].Load(int3(px, 0)).r;
@@ -196,17 +198,33 @@ void CSMain(uint3 id : SV_DispatchThreadID)
     float3 variance = max(m2 * invW - mean * mean, float3(0.0f, 0.0f, 0.0f));
     float3 sigma = sqrt(variance);
 
-    const float kClampSigma = 1.5f;
-    float3 histYcc = RgbToYCoCg(max(prevHist.rgb, 0.0f));
-    float3 minYcc = mean - kClampSigma * sigma;
-    float3 maxYcc = mean + kClampSigma * sigma;
-    float3 clampedYcc = clamp(histYcc, minYcc, maxYcc);
-    float3 clampedHistRgb = YCoCgToRgb(clampedYcc);
+    bool isStaticCam = (g_frame.shadowAndVolMeta.w & SLW_FRAME_META_STATIC_CAM) != 0u;
+    float maxHistory = isStaticCam ? 32.0f : 20.0f;
+    float historyLen = min(clamp(prevMoments.z, 0.0f, maxHistory) + 1.0f, maxHistory);
+    float baseAlpha = max(rcp(historyLen), rcp(maxHistory));
 
-    float clampMag = length(clampedYcc - histYcc) / max(length(sigma) + 0.05f, 1e-3f);
-    float historyLen = min(clamp(prevMoments.z, 0.0f, 20.0f) + 1.0f, 20.0f);
-    float baseAlpha = max(rcp(historyLen), 0.05f);
-    float alpha = lerp(baseAlpha, max(baseAlpha, 0.35f), saturate(clampMag * 0.25f));
+    // Combine temporal variance from accumulated moments with the 3x3 spatial spread so
+    // high-variance 1-spp GGX lobes are not violently clamped by a small noisy neighborhood,
+    // while low-variance surfaces still reject ghosting on genuine lighting/object changes.
+    float prevVar = max(prevMoments.y - prevMoments.x * prevMoments.x, 0.0f);
+    float prevSigma = sqrt(prevVar);
+    float3 prevRgb = max(prevHist.rgb, 0.0f);
+    float3 clampedHistRgb = prevRgb;
+    float alpha = baseAlpha;
+    if (weightSum >= 4.0f)
+    {
+        float3 histYcc = RgbToYCoCg(prevRgb);
+        float3 effectiveSigma = max(sigma, float3(prevSigma, prevSigma * 0.5f, prevSigma * 0.5f));
+        float kClamp = lerp(2.5f, 4.5f, saturate(roughness * 2.0f));
+        float3 minYcc = mean - kClamp * effectiveSigma;
+        float3 maxYcc = mean + kClamp * effectiveSigma;
+        float3 clampedYcc = clamp(histYcc, minYcc, maxYcc);
+        float clampWeight = saturate((weightSum - 3.0f) / 3.0f);
+        clampedHistRgb = lerp(prevRgb, YCoCgToRgb(clampedYcc), clampWeight);
+
+        float clampMag = length(clampedYcc - histYcc) / max(length(effectiveSigma) + 0.1f, 1e-3f);
+        alpha = lerp(baseAlpha, max(baseAlpha, 0.20f), saturate((clampMag - 0.5f) * 0.25f) * clampWeight);
+    }
 
     float3 outRgb = lerp(clampedHistRgb, rawRgb, alpha);
     float outConf = lerp(saturate(prevHist.a), rawConfidence, alpha);

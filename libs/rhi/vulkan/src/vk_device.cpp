@@ -868,7 +868,7 @@ VoidResult VkDeviceContext::initialize(const DeviceCreateInfo& info) {
         bindings[2].binding = 2;
         bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[2].descriptorCount = 1;
-        bindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_VERTEX_BIT | rt_stages;
+        bindings[2].stageFlags = k_all_stages;
 
         bindings[3].binding = 3;
         bindings[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;

@@ -1359,6 +1359,7 @@ struct WorldRenderer::Impl {
     rhi::PipelineHandle rt_water_prepass_pipe{};
     rhi::PipelineHandle rt_denoise_temporal_pipe{};
     rhi::PipelineHandle rt_denoise_atrous_pipe{};
+    rhi::PipelineHandle rt_reflect_opaque_cs_pipe{};
     VkPipeline vk_rt_prepass_world_cull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_prepass_world_nocull_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_prepass_prop_cull_pipe = VK_NULL_HANDLE;
@@ -1368,6 +1369,7 @@ struct WorldRenderer::Impl {
     VkPipeline vk_rt_water_prepass_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_denoise_temporal_pipe = VK_NULL_HANDLE;
     VkPipeline vk_rt_denoise_atrous_pipe = VK_NULL_HANDLE;
+    VkPipeline vk_rt_reflect_opaque_cs_pipe = VK_NULL_HANDLE;
 
     rhi::TextureHandle rt_opaque_depth_tex{};
     rhi::TextureHandle rt_normal_mask_tex{};

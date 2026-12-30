@@ -259,19 +259,26 @@ float LinearizeDepthRt(float ndcDepth, float zNear, float zFar)
     return (zNear * zFar) / max(zFar - ndcDepth * (zFar - zNear), 1e-4f);
 }
 
-float3 TraceReflectionRayWithDist(float3 origin, float3 reflDir, float viewDepth, out float outHitT)
+float3 TraceReflectionRayWithDist(float3 origin, float3 reflDir, float viewDepth, float roughness, out float outHitT)
 {
     RtTracePushConstants g_pc = GetTracePc();
+    // Pass roughness to ClosestHit via payload.hitT (overwritten on hit) to drive texture MIP bias
+    // without growing the 20-byte ReflectPayload.
     ReflectPayload payload;
     payload.color = float3(0.0f, 0.0f, 0.0f);
     payload.hit = 0u;
-    payload.hitT = g_pc.maxReflectDist;
+    payload.hitT = roughness;
+
+    // Rough surfaces have wide GGX lobes where distant hits blur into the environment; shorten TMax
+    // to reduce incoherent BVH traversal depth on rough rays.
+    float maxDist = lerp(g_pc.maxReflectDist, min(g_pc.maxReflectDist, 1024.0f),
+                         saturate((roughness - 0.15f) / 0.60f));
 
     RayDesc ray;
     ray.Origin = origin;
     ray.Direction = reflDir;
     ray.TMin = max(0.5f, viewDepth * 0.001f);
-    ray.TMax = g_pc.maxReflectDist;
+    ray.TMax = maxDist;
 
     TraceRay(
         g_tlas[g_pc.tlasSlot],
@@ -291,8 +298,8 @@ float3 TraceReflectionRayWithDist(float3 origin, float3 reflDir, float viewDepth
 
     outHitT = g_pc.maxReflectDist;
 
-    // Main-world miss -> optional 3D skybox TLAS (slot 3), then 6-face 2D skybox fallback
-    if ((g_pc.flags & 1u) != 0u)
+    // Main-world miss -> optional 3D skybox TLAS (slot 3) on sharper reflections, then 6-face 2D skybox fallback
+    if ((g_pc.flags & 1u) != 0u && roughness < 0.35f)
     {
         float skyScale = max(g_frame.viewportAndSkyScale.z, 1e-3f);
         RayDesc skyRay;
@@ -301,6 +308,7 @@ float3 TraceReflectionRayWithDist(float3 origin, float3 reflDir, float viewDepth
         skyRay.TMin = 0.05f;
         skyRay.TMax = g_pc.maxReflectDist;
 
+        payload.hitT = roughness;
         TraceRay(
             g_tlas[3],
             RAY_FLAG_NONE,
@@ -322,7 +330,7 @@ float3 TraceReflectionRayWithDist(float3 origin, float3 reflDir, float viewDepth
 float3 TraceReflectionRay(float3 origin, float3 reflDir, float viewDepth)
 {
     float ignoredHitT = 0.0f;
-    return TraceReflectionRayWithDist(origin, reflDir, viewDepth, ignoredHitT);
+    return TraceReflectionRayWithDist(origin, reflDir, viewDepth, 0.0f, ignoredHitT);
 }
 
 // -----------------------------------------------------------------------------
@@ -572,7 +580,7 @@ void RayGenOpaqueReflect()
 
     float3 origin = worldPos + geomN * max(0.5f, viewDist * 0.001f);
     float hitT = g_pc.maxReflectDist;
-    float3 col = TraceReflectionRayWithDist(origin, R, viewDist, hitT);
+    float3 col = TraceReflectionRayWithDist(origin, R, viewDist, roughness, hitT);
 
     // Suppress concave-mirror focal caustics (when a smooth concave wall focuses reflected rays
     // near hitT == R/2, horizontal magnification explodes). Attenuate smoothly as roughness increases.
@@ -917,39 +925,44 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
     float w1 = attr.barycentrics.x;
     float w2 = attr.barycentrics.y;
 
-    uint ns0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 12u);
-    uint blend0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 28u);
-    float3 n0 = DecodeWorldNormal(ns0, blend0);
-    uint ns1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 12u);
-    uint blend1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 28u);
-    float3 n1 = DecodeWorldNormal(ns1, blend1);
-    uint ns2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 12u);
-    uint blend2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 28u);
-    float3 n2 = DecodeWorldNormal(ns2, blend2);
-    float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
-    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
-
     float2 uv0 = asfloat(g_rtGeoBuffers[0].Load2(idx.x * 32u + 16u));
     float2 uv1 = asfloat(g_rtGeoBuffers[0].Load2(idx.y * 32u + 16u));
     float2 uv2 = asfloat(g_rtGeoBuffers[0].Load2(idx.z * 32u + 16u));
     float2 baseUv = uv0 * w0 + uv1 * w1 + uv2 * w2;
 
-    float2 lm0 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 24u));
-    float2 lm1 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 24u));
-    float2 lm2 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 24u));
-    float2 lmUv = lm0 * w0 + lm1 * w1 + lm2 * w2;
+    float rayRoughness = saturate(payload.hitT);
+    float mip = clamp(log2(max(RayTCurrent() * (0.0025f + rayRoughness * 0.025f), 1.0f)), 0.0f, 6.0f);
 
     float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, mip);
 
-    if ((geom.matFlags & (SLW_MAT_DISPLACEMENT | SLW_MAT_4WAY_BLEND)) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
+    bool needBlend = (geom.matFlags & (SLW_MAT_DISPLACEMENT | SLW_MAT_4WAY_BLEND)) != 0u &&
+                     (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u;
+    bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_WORLD) || ((geom.matFlags & SLW_MAT_SKY3D) != 0u);
+    bool isUnlit = (geom.matFlags & SLW_MAT_UNLIT) != 0u;
+    bool needDynLights = !isUnlit && !isSky3D &&
+        ((g_frame.lightCountsAndFlags.w > 0u) ||
+         ((g_frame.shadowAndVolMeta.w & SLW_FRAME_META_HAS_NONBAKED_DIR) != 0u));
+
+    uint ns0 = 0u, blend0 = 0u, ns1 = 0u, blend1 = 0u, ns2 = 0u, blend2 = 0u;
+    if (needBlend || needDynLights)
+    {
+        ns0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 12u);
+        blend0 = g_rtGeoBuffers[0].Load(idx.x * 32u + 28u);
+        ns1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 12u);
+        blend1 = g_rtGeoBuffers[0].Load(idx.y * 32u + 28u);
+        ns2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 12u);
+        blend2 = g_rtGeoBuffers[0].Load(idx.z * 32u + 28u);
+    }
+
+    if (needBlend)
     {
         float b0 = DecodeWorldWeights(ns0, blend0).y;
         float b1 = DecodeWorldWeights(ns1, blend1).y;
         float b2 = DecodeWorldWeights(ns2, blend2).y;
         float blend = saturate(b0 * w0 + b1 * w1 + b2 * w2);
         float4 albedo2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
-            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, mip);
         albedo = lerp(albedo, albedo2, blend);
     }
 
@@ -957,24 +970,32 @@ void ClosestHitWorld(inout ReflectPayload payload, in BuiltInTriangleIntersectio
     if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
     {
         float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
-            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, 0.0f);
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], baseUv, mip);
         float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
         baseRgb *= tex2.rgb * mult;
     }
     float3 hitPos = WorldRayOrigin() + WorldRayDirection() * RayTCurrent();
-    bool isSky3D = (inst.geomClass == SLW_RT_CLASS_SKY3D_WORLD) || ((geom.matFlags & SLW_MAT_SKY3D) != 0u);
 
     float3 rgb;
-    if ((geom.matFlags & SLW_MAT_UNLIT) != 0u)
+    if (isUnlit)
     {
         rgb = baseRgb;
     }
     else
     {
+        float2 lm0 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.x * 32u + 24u));
+        float2 lm1 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.y * 32u + 24u));
+        float2 lm2 = DecodeUnorm16x2(g_rtGeoBuffers[0].Load(idx.z * 32u + 24u));
+        float2 lmUv = lm0 * w0 + lm1 * w1 + lm2 * w2;
         float3 lm = g_textures[NonUniformResourceIndex(geom.lightmapOrLightEntry)].SampleLevel(
             g_samplers[SLW_SAMPLER_LINEAR_CLAMP], lmUv, 0.0f).rgb;
-        if (!isSky3D)
+        if (needDynLights)
         {
+            float3 n0 = DecodeWorldNormal(ns0, blend0);
+            float3 n1 = DecodeWorldNormal(ns1, blend1);
+            float3 n2 = DecodeWorldNormal(ns2, blend2);
+            float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
+            float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
             lm += EvalLightsRt(hitPos, worldN, false, false);
         }
         rgb = baseRgb * lm;
@@ -1001,24 +1022,21 @@ void ClosestHitRigidProp(inout ReflectPayload payload, in BuiltInTriangleInterse
     float w1 = attr.barycentrics.x;
     float w2 = attr.barycentrics.y;
 
-    float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.x * 28u + 12u)));
-    float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.y * 28u + 12u)));
-    float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.z * 28u + 12u)));
-    float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
-    float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
-
     float2 uv0 = asfloat(g_rtGeoBuffers[2].Load2(idx.x * 28u + 16u));
     float2 uv1 = asfloat(g_rtGeoBuffers[2].Load2(idx.y * 28u + 16u));
     float2 uv2 = asfloat(g_rtGeoBuffers[2].Load2(idx.z * 28u + 16u));
     float2 uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
 
+    float rayRoughness = saturate(payload.hitT);
+    float mip = clamp(log2(max(RayTCurrent() * (0.0025f + rayRoughness * 0.025f), 1.0f)), 0.0f, 6.0f);
+
     float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, mip);
     float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
     if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
     {
         float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
-            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, mip);
         float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
         baseRgb *= tex2.rgb * mult;
     }
@@ -1032,6 +1050,12 @@ void ClosestHitRigidProp(inout ReflectPayload payload, in BuiltInTriangleInterse
     }
     else
     {
+        float3 n0 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.x * 28u + 12u)));
+        float3 n1 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.y * 28u + 12u)));
+        float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[2].Load(idx.z * 28u + 12u)));
+        float3 objN = normalize(n0 * w0 + n1 * w1 + n2 * w2);
+        float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), objN));
+
         float3 irr;
         if ((geom.matFlags & SLW_MAT_PROP_VHV) != 0u)
         {
@@ -1093,13 +1117,16 @@ void ClosestHitSkinnedProp(inout ReflectPayload payload, in BuiltInTriangleInter
     float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.z * 32u + 12u)));
     float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), normalize(n0 * w0 + n1 * w1 + n2 * w2)));
 
+    float rayRoughness = saturate(payload.hitT);
+    float mip = clamp(log2(max(RayTCurrent() * (0.0025f + rayRoughness * 0.025f), 1.0f)), 0.0f, 6.0f);
+
     float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, mip);
     float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
     if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
     {
         float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
-            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, mip);
         float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
         baseRgb *= tex2.rgb * mult;
     }
@@ -1389,13 +1416,16 @@ void ClosestHitDdgiSkinnedProp(inout DdgiPayload payload, in BuiltInTriangleInte
     float3 n2 = DecodeOctSnorm(DecodeSnorm16x2(g_rtGeoBuffers[4].Load(idx.z * 32u + 12u)));
     float3 worldN = normalize(mul((float3x3)ObjectToWorld3x4(), normalize(n0 * w0 + n1 * w1 + n2 * w2)));
 
+    float rayRoughness = saturate(payload.hitT);
+    float mip = clamp(log2(max(RayTCurrent() * (0.0025f + rayRoughness * 0.025f), 1.0f)), 0.0f, 6.0f);
+
     float4 albedo = g_textures[NonUniformResourceIndex(geom.baseTexIndex)].SampleLevel(
-        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+        g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, mip);
     float3 baseRgb = albedo.rgb * geom.tintAndAlpha.rgb;
     if ((geom.matFlags & SLW_MAT_UNLIT_TWO_TEX) != 0u && (geom.matFlags & SLW_MAT_HAS_BASE2) != 0u)
     {
         float4 tex2 = g_textures[NonUniformResourceIndex(geom.baseTex2Index)].SampleLevel(
-            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, 0.0f);
+            g_samplers[SLW_SAMPLER_LINEAR_WRAP_ANISO], uv, mip);
         float mult = ((geom.matFlags & SLW_MAT_MOD2X) != 0u) ? 2.0f : 1.0f;
         baseRgb *= tex2.rgb * mult;
     }

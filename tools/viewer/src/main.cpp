@@ -823,6 +823,7 @@ int main(int argc, char** argv) {
         double gpu_cull_l = 0.0, gpu_shadow = 0.0, gpu_refl = 0.0, gpu_p1_opq = 0.0, gpu_p1_sky = 0.0,
                gpu_p1_trans = 0.0, gpu_p1_res = 0.0, gpu_p2 = 0.0, gpu_pre_bloom = 0.0, gpu_bloom = 0.0,
                gpu_p3_tone = 0.0, gpu_tot = 0.0, gpu_max = 0.0;
+        double gpu_rt_prepass = 0.0, gpu_rt_trace = 0.0, gpu_rt_temp = 0.0, gpu_rt_atrous = 0.0;
         double cpu_cull = 0.0, cpu_shadow = 0.0, cpu_p1 = 0.0, cpu_p2 = 0.0, cpu_p3 = 0.0, cpu_tot = 0.0, cpu_max = 0.0;
         double wall_ms_sum = 0.0;
         uint32_t valid_gpu = 0;
@@ -915,6 +916,10 @@ int main(int argc, char** argv) {
                     const double pre_bloom = static_cast<double>((ts[9] - ts[8]) & ts_mask) * to_ms;
                     const double bloom = static_cast<double>((ts[10] - ts[9]) & ts_mask) * to_ms;
                     const double p3_tone = static_cast<double>((ts[11] - ts[10]) & ts_mask) * to_ms;
+                    const double rt_pre = static_cast<double>((ts[13] - ts[12]) & ts_mask) * to_ms;
+                    const double rt_tr = static_cast<double>((ts[14] - ts[13]) & ts_mask) * to_ms;
+                    const double rt_tmp = static_cast<double>((ts[15] - ts[14]) & ts_mask) * to_ms;
+                    const double rt_atr = static_cast<double>((ts[16] - ts[15]) & ts_mask) * to_ms;
                     const double tot =
                         cull_l + shadow + refl + p1_opq + p1_sky + p1_trans + p1_res + p2 + pre_bloom + bloom + p3_tone;
                     gpu_cull_l += cull_l;
@@ -928,6 +933,10 @@ int main(int argc, char** argv) {
                     gpu_pre_bloom += pre_bloom;
                     gpu_bloom += bloom;
                     gpu_p3_tone += p3_tone;
+                    gpu_rt_prepass += rt_pre;
+                    gpu_rt_trace += rt_tr;
+                    gpu_rt_temp += rt_tmp;
+                    gpu_rt_atrous += rt_atr;
                     gpu_tot += tot;
                     gpu_max = std::max(gpu_max, tot);
                     valid_gpu += 1u;
@@ -947,12 +956,13 @@ int main(int argc, char** argv) {
                     "GPU avg={:.3f}ms max={:.3f}ms (cull_l={:.3f}, shadow={:.3f}, refl={:.3f}, p1_opq={:.3f}, "
                     "p1_sky={:.3f}, "
                     "p1_trans={:.3f}, p1_res={:.3f}, p2_water_trans={:.3f}, p2b_exp_vol={:.3f}, p2c_bloom={:.3f}, "
-                    "p3_tone={:.3f}) | sync_wall={:.3f}ms",
+                    "p3_tone={:.3f}) | rt_refl(pre={:.3f}, trace={:.3f}, temp={:.3f}, atrous={:.3f}) | sync_wall={:.3f}ms",
                     map_name, opt.width, opt.height, completed_frames, opt.stress_lights, opt.stress_entities,
                     st.draw_calls, st.pipeline_binds, st.push_constant_bytes, cpu_tot / n, cpu_max, cpu_cull / n,
                     cpu_p1 / n, cpu_shadow / n, cpu_p2 / n, cpu_p3 / n, gpu_tot / gn, gpu_max, gpu_cull_l / gn,
                     gpu_shadow / gn, gpu_refl / gn, gpu_p1_opq / gn, gpu_p1_sky / gn, gpu_p1_trans / gn,
                     gpu_p1_res / gn, gpu_p2 / gn, gpu_pre_bloom / gn, gpu_bloom / gn, gpu_p3_tone / gn,
+                    gpu_rt_prepass / gn, gpu_rt_trace / gn, gpu_rt_temp / gn, gpu_rt_atrous / gn,
                     wall_ms_sum / n);
             } else {
                 slw::log::info(

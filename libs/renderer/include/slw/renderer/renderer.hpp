@@ -191,7 +191,12 @@ struct FrameGpuQuery {
     //   [9]  before_bloom (after exposure + depth/volumetrics + godray composite)
     //   [10] after_bloom (Pass 2c compute bloom)
     //   [11] after_tonemap (Pass 3 tonemap + fused froxel/LUT + post_aa)
-    static constexpr uint32_t k_query_count = 12u;
+    //   [12] before_rt_prepass (after shadow atlas + TLAS + DDGI)
+    //   [13] after_rt_prepass (after opaque RT prepass + contact shadow)
+    //   [14] after_rt_opaque_trace (after RayGenOpaqueReflect)
+    //   [15] after_rt_denoise_temporal (after temporal reflection denoiser)
+    //   [16] after_rt_denoise_atrous (after 3-pass A-trous reflection denoiser)
+    static constexpr uint32_t k_query_count = 17u;
     uint32_t first_query = 0;
     // Optional pipeline statistics for reflection, opaque props, world (opaque + alpha-test), and alpha-tested props.
     static constexpr uint32_t k_statistics_count = 4;

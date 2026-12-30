@@ -923,10 +923,13 @@ void WorldRenderer::Impl::destroy_rt_denoiser() {
     destroy_texture(rt_refl_atrous_ping_tex);
     if (rt_denoise_temporal_pipe.is_valid()) rhi->destroy_pipeline(rt_denoise_temporal_pipe);
     if (rt_denoise_atrous_pipe.is_valid()) rhi->destroy_pipeline(rt_denoise_atrous_pipe);
+    if (rt_reflect_opaque_cs_pipe.is_valid()) rhi->destroy_pipeline(rt_reflect_opaque_cs_pipe);
     rt_denoise_temporal_pipe = {};
     rt_denoise_atrous_pipe = {};
+    rt_reflect_opaque_cs_pipe = {};
     vk_rt_denoise_temporal_pipe = VK_NULL_HANDLE;
     vk_rt_denoise_atrous_pipe = VK_NULL_HANDLE;
+    vk_rt_reflect_opaque_cs_pipe = VK_NULL_HANDLE;
     rt_history_ping = 0u;
     rt_history_reset_pending = true;
     rt_history_initialized = {};
@@ -948,18 +951,31 @@ VoidResult WorldRenderer::Impl::create_rt_denoiser() {
     };
     if (auto result = make_pipeline("rt_denoise_temporal_cs.spv", rt_denoise_temporal_pipe); !result) return result;
     if (auto result = make_pipeline("rt_denoise_atrous_cs.spv", rt_denoise_atrous_pipe); !result) return result;
+    if (rhi->supports_ray_query()) {
+        if (auto result = make_pipeline("rt_reflect_opaque_cs.spv", rt_reflect_opaque_cs_pipe); result) {
+            vk_rt_reflect_opaque_cs_pipe = rhi->get_vk_pipeline(rt_reflect_opaque_cs_pipe);
+        } else {
+            log::warn("Inline RayQuery opaque reflection pipeline unavailable ({}); using RT pipeline fallback",
+                      result.error().message);
+        }
+    }
 
     constexpr uint32_t usage = rhi::k_texture_usage_storage | rhi::k_texture_usage_sampled;
-    for (auto* texture :
-         { &rt_refl_history_tex[0], &rt_refl_history_tex[1], &rt_refl_moments_tex[0], &rt_refl_moments_tex[1],
-           &rt_prev_normal_rough_tex[0], &rt_prev_normal_rough_tex[1], &rt_refl_atrous_ping_tex }) {
+    for (auto* texture : { &rt_refl_history_tex[0], &rt_refl_history_tex[1], &rt_refl_moments_tex[0],
+                           &rt_refl_moments_tex[1], &rt_refl_atrous_ping_tex }) {
         if (auto result = make_rt_texture(*rhi, rt_refl_w, rt_refl_h, rhi::TextureFormat::Rgba16Float, usage, *texture);
             !result) {
             return result;
         }
     }
+    for (auto& texture : rt_prev_normal_rough_tex) {
+        if (auto result = make_rt_texture(*rhi, rt_refl_w, rt_refl_h, rhi::TextureFormat::Rgba8Unorm, usage, texture);
+            !result) {
+            return result;
+        }
+    }
     for (auto& texture : rt_prev_depth_tex) {
-        if (auto result = make_rt_texture(*rhi, rt_refl_w, rt_refl_h, rhi::TextureFormat::R32Float, usage, texture);
+        if (auto result = make_rt_texture(*rhi, rt_refl_w, rt_refl_h, rhi::TextureFormat::R16Float, usage, texture);
             !result) {
             return result;
         }

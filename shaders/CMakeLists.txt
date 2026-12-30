@@ -678,6 +678,14 @@ slw_add_hlsl_shader(
     OUT_NAME rt_denoise_atrous_cs
 )
 
+slw_add_hlsl_shader(
+    TARGET slw_shaders
+    SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/rt_reflect_opaque_cs.hlsl"
+    STAGE cs
+    ENTRY CSMain
+    OUT_NAME rt_reflect_opaque_cs
+)
+
 # DDGI probe volume update compute shaders (loaded lazily when VkDeviceContext::supports_ray_tracing())
 slw_add_hlsl_shader(
     TARGET slw_shaders
